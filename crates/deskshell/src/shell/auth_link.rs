@@ -611,18 +611,15 @@ mod tests {
         let mut ipc = Ipc::start(&dir);
         let mut shell = shell();
         hold_keyboard(&mut shell, true);
-        for args in [&["screenshot", "area"], &["screenshot", "full"]] {
-            let reply = ipc.call(&mut shell, args).await;
-            assert!(reply.contains("busy"), "{args:?}: {reply}");
-            assert!(
-                !shell.shots.flow.is_active(),
-                "{args:?}: nothing captured"
-            );
-            assert!(
-                !shell.selector.has_keyboard(),
-                "{args:?}: no selector surface"
-            );
-        }
+        let reply = ipc
+            .call(&mut shell, &["screenshot", "area"])
+            .await;
+        assert!(reply.contains("busy"), "{reply}");
+        assert!(!shell.shots.flow.is_active(), "nothing captured");
+        assert!(
+            !shell.selector.has_keyboard(),
+            "no selector surface"
+        );
         let reply = ipc
             .call(&mut shell, &["sharepicker", "pick", "", "share"])
             .await;
@@ -652,7 +649,6 @@ mod tests {
         move |request| {
             Message::Screenshot(screenshot_link::Event::Trigger {
                 run,
-                mode: Mode::Area,
                 request: Some(request),
                 locked: false,
             })
@@ -671,7 +667,7 @@ mod tests {
         with_output(&mut shell);
         // The call passed the first check, then a sheet took the keyboard while the lock's
         // state was read.
-        let run = shell.shots.flow.reserve();
+        let run = shell.shots.flow.reserve(Mode::Area);
         hold_keyboard(&mut shell, true);
         let reply = ipc
             .call_as(
@@ -683,7 +679,7 @@ mod tests {
         assert!(reply.contains("busy"), "{reply}");
         assert!(!shell.shots.flow.is_active());
         hold_keyboard(&mut shell, false);
-        let run = shell.shots.flow.reserve();
+        let run = shell.shots.flow.reserve(Mode::Area);
         let reply = ipc
             .call_as(
                 &mut shell,

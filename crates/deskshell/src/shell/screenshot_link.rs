@@ -86,7 +86,6 @@ impl std::fmt::Debug for Saved {
 pub enum Event {
     Trigger {
         run: u64,
-        mode: Mode,
         request: Option<Request>,
         locked: bool,
     },
@@ -207,25 +206,25 @@ impl Shell {
         mode: Mode,
         request: Option<Request>,
     ) -> Task<Message> {
-        if self.auth_has_keyboard() {
+        if mode.selects() && self.auth_has_keyboard() {
             info!("an auth prompt holds the keyboard, the screenshot is refused");
             if let Some(request) = request {
                 request.reply(Reply::Text(String::from("busy")));
             }
             return self.screenshot_held();
         }
-        let (run, closing) = self.screenshot_arrive();
+        let (run, closing) = self.screenshot_arrive(mode);
         self.share_region_sweep();
         let systemd = self.systemd.clone();
         let lookup = Task::future(async move {
             let locked = locked(systemd).await;
-            Message::Screenshot(Event::Trigger { run, mode, request, locked })
+            Message::Screenshot(Event::Trigger { run, request, locked })
         });
         Task::batch([closing, lookup])
     }
 
-    fn screenshot_arrive(&mut self) -> (u64, Task<Message>) {
-        let run = self.shots.flow.reserve();
+    fn screenshot_arrive(&mut self, mode: Mode) -> (u64, Task<Message>) {
+        let run = self.shots.flow.reserve(mode);
         let mut shot_requests = std::mem::take(&mut self.shot_requests);
         self.selector.cancel(&mut shot_requests);
         let closing = self.shot_requests(&mut shot_requests);
@@ -241,9 +240,7 @@ impl Shell {
 
     fn screenshot_step(&mut self, event: Event) -> Task<Message> {
         match event {
-            Event::Trigger { run, mode, request, locked } => {
-                self.screenshot_start(run, mode, request, locked)
-            }
+            Event::Trigger { run, request, locked } => self.screenshot_start(run, request, locked),
             Event::Clear { run } => self.screenshot_clear(run),
             Event::Check { run, locked } => self.screenshot_check(run, locked),
             Event::Captured { run, result, locked } => {
@@ -290,7 +287,6 @@ impl Shell {
     fn screenshot_start(
         &mut self,
         run: u64,
-        mode: Mode,
         request: Option<Request>,
         locked: bool,
     ) -> Task<Message> {
@@ -305,7 +301,9 @@ impl Shell {
             self.shots.flow.locked(run);
             return Task::none();
         }
-        let answer = if run != self.shots.flow.current() || self.auth_has_keyboard() {
+        let busy = run != self.shots.flow.current()
+            || (self.shots.flow.selects() && self.auth_has_keyboard());
+        let answer = if busy {
             "busy"
         } else if locked {
             "locked"
@@ -324,7 +322,7 @@ impl Shell {
         let started = self
             .shots
             .flow
-            .start(run, mode, Duration::ZERO, &mut requests);
+            .start(run, Duration::ZERO, &mut requests);
         if let Some(request) = request {
             request.reply(Reply::Text(String::from(if started {
                 "ok"
@@ -402,7 +400,7 @@ impl Shell {
         if let Some(wait) = self.clearance.wait(Instant::now()) {
             return self.check_after(run, wait);
         }
-        if locked || self.auth_has_keyboard() {
+        if locked || (self.shots.flow.selects() && self.auth_has_keyboard()) {
             info!(
                 locked,
                 "the session locked or an auth prompt took the keyboard"
@@ -607,10 +605,11 @@ impl Shell {
         self.shots.launched.push(argv.to_vec());
     }
 
-    /// An auth prompt took the keyboard, so the selection ends and no selector maps over it.
+    /// An auth prompt took the keyboard, so a selection ends and no selector maps over it. A full
+    /// screenshot maps no surface and goes on.
     pub(super) fn screenshot_yield(&mut self) -> Task<Message> {
         let native = !self.share_region_owns(self.shots.flow.current());
-        let ended = self.shots.flow.cancel();
+        let ended = self.shots.flow.selects() && self.shots.flow.cancel();
         let mut requests = std::mem::take(&mut self.shot_requests);
         if self.selector.cancel(&mut requests) {
             info!("an auth prompt took the keyboard, the screenshot selection is cancelled");
@@ -681,9 +680,13 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use deskshell_core::screenshot::pixels::Rect;
     use deskshell_notify::Post;
+    use iced::futures::StreamExt;
+    use iced_test::runtime::Action;
+    use iced_test::runtime::task::into_stream;
     use tokio::sync::mpsc;
 
     use super::*;
@@ -773,9 +776,27 @@ mod tests {
 
     fn trigger(mode: Mode, locked: bool) -> impl FnOnce(&mut Shell, Request) -> Message {
         move |shell, request| {
-            let (run, _) = shell.screenshot_arrive();
-            Message::Screenshot(Event::Trigger { run, mode, request: Some(request), locked })
+            let (run, _) = shell.screenshot_arrive(mode);
+            Message::Screenshot(Event::Trigger { run, request: Some(request), locked })
         }
+    }
+
+    fn looked_up(run: u64) -> impl FnOnce(&mut Shell, Request) -> Message {
+        move |_, request| {
+            Message::Screenshot(Event::Trigger { run, request: Some(request), locked: false })
+        }
+    }
+
+    async fn outputs(task: Task<Message>) -> Vec<Message> {
+        let mut messages = Vec::new();
+        if let Some(mut stream) = into_stream(task) {
+            while let Some(action) = stream.next().await {
+                if let Action::Output(message) = action {
+                    messages.push(message);
+                }
+            }
+        }
+        messages
     }
 
     fn summary(command: NotifyCommand) -> (String, String, Option<String>) {
@@ -815,7 +836,7 @@ mod tests {
         assert_eq!(title, "Screenshot unavailable");
         assert_eq!(body, "An authentication prompt is open");
         let reply = ipc
-            .call(&mut shell, "full", trigger(Mode::Full, false))
+            .call(&mut shell, "area", trigger(Mode::Area, false))
             .await;
         assert!(
             reply.contains("busy"),
@@ -823,6 +844,93 @@ mod tests {
         );
         assert!(!shell.shots.flow.is_active());
         assert_eq!(shell.shots.held_reads, 1);
+    }
+
+    #[tokio::test]
+    async fn a_full_screenshot_runs_under_an_auth_prompt() {
+        let mut ipc = Ipc::start("full-held");
+        let (mut shell, mut posts) = shell();
+        let captures = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&captures);
+        shell.shots.capture = Arc::new(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![frame("TEST-1", 64, 36)])
+        });
+        hold_keyboard(&mut shell);
+        let socket = ipc.socket.clone();
+        let client = tokio::task::spawn_blocking(move || {
+            deskshell_ipc::call(
+                &socket,
+                "screenshot",
+                "full",
+                &[],
+                Duration::from_secs(5),
+            )
+        });
+        let request = tokio::time::timeout(Duration::from_secs(5), ipc.requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let task = shell.update(Message::Ipc(request));
+        assert!(
+            shell.shots.flow.is_active(),
+            "the call goes on to its lock read"
+        );
+        for message in outputs(task).await {
+            let _ = shell.update(message);
+        }
+        let reply = format!("{:?}", client.await.unwrap());
+        assert!(
+            reply.contains("locked"),
+            "the test shell has no systemd, so its lock read fails closed: {reply}"
+        );
+
+        let reply = ipc
+            .call(&mut shell, "full", |shell, request| {
+                let (run, _) = shell.screenshot_arrive(Mode::Full);
+                let _ = shell.screenshot_yield();
+                Message::Screenshot(Event::Trigger { run, request: Some(request), locked: false })
+            })
+            .await;
+        assert!(
+            reply.contains("ok"),
+            "a sheet that opens during the lock read: {reply}"
+        );
+        let run = shell.shots.flow.current();
+        let _ = shell.screenshot_yield();
+        assert!(
+            shell.shots.flow.capturing(run),
+            "a sheet that opens during the settle"
+        );
+        let task = shell.update(Message::Screenshot(Event::Check {
+            run,
+            locked: false,
+        }));
+        let messages = outputs(task).await;
+        assert_eq!(
+            captures.load(Ordering::SeqCst),
+            1,
+            "the capture ran under the prompt"
+        );
+        assert!(
+            matches!(
+                &messages[..],
+                [Message::Screenshot(Event::Captured { run: captured, result: Ok(_), .. })]
+                    if *captured == run
+            ),
+            "{messages:?}"
+        );
+        assert_eq!(shell.shots.held_reads, 0);
+        assert!(posts.try_recv().is_err(), "no notice");
+
+        let _ = shell.update(Message::Screenshot(Event::Check {
+            run,
+            locked: true,
+        }));
+        assert!(
+            !shell.shots.flow.is_active(),
+            "the lock still refuses it"
+        );
     }
 
     #[tokio::test]
@@ -905,7 +1013,7 @@ mod tests {
             "locked during the settle"
         );
 
-        ipc.call(&mut shell, "full", trigger(Mode::Full, false))
+        ipc.call(&mut shell, "area", trigger(Mode::Area, false))
             .await;
         hold_keyboard(&mut shell);
         let _ = shell.update(Message::Screenshot(Event::Check {
@@ -1041,27 +1149,25 @@ mod tests {
     #[tokio::test]
     async fn a_sheet_during_the_lock_read_reports_once() {
         let mut ipc = Ipc::start("sheet-read");
-        let (mut shell, _posts) = shell();
-        let (run, _) = shell.screenshot_arrive();
+        let (mut shell, mut posts) = shell();
+        let (run, _) = shell.screenshot_arrive(Mode::Area);
         let _ = shell.update(Message::AuthEvent(auth::Event::Flow(Some(
             polkit_flow(),
         ))));
         assert!(shell.auth_has_keyboard());
+        assert!(!shell.shots.flow.is_active());
         assert_eq!(shell.shots.held_reads, 1);
         let reply = ipc
-            .call(&mut shell, "full", move |_, request| {
-                Message::Screenshot(Event::Trigger {
-                    run,
-                    mode: Mode::Full,
-                    request: Some(request),
-                    locked: false,
-                })
-            })
+            .call(&mut shell, "area", looked_up(run))
             .await;
         assert!(reply.contains("busy"), "{reply}");
         assert_eq!(
             shell.shots.held_reads, 1,
             "the late read adds no notice"
+        );
+        assert!(
+            posts.try_recv().is_err(),
+            "the notice waits for its lock read"
         );
     }
 
@@ -1079,12 +1185,12 @@ mod tests {
     fn a_failed_capture_posts_screenshot_failed() {
         let (mut shell, mut posts) = shell();
         let mut requests = Vec::new();
-        let run = shell.shots.flow.reserve();
+        let run = shell.shots.flow.reserve(Mode::Full);
         assert!(
             shell
                 .shots
                 .flow
-                .start(run, Mode::Full, Duration::ZERO, &mut requests)
+                .start(run, Duration::ZERO, &mut requests)
         );
         let _ = shell.update(Message::Screenshot(Event::Captured {
             locked: false,
@@ -1299,22 +1405,19 @@ mod tests {
     async fn an_auth_prompt_during_the_lock_read_starts_nothing() {
         let mut ipc = Ipc::start("yield-lookup");
         let (mut shell, _posts) = shell();
-        let (run, _) = shell.screenshot_arrive();
+        let (run, _) = shell.screenshot_arrive(Mode::Area);
         assert!(
             shell.shots.flow.is_active(),
             "the trigger is pending"
         );
         let _ = shell.screenshot_yield();
         assert!(!shell.shots.flow.is_active());
+        assert!(
+            !shell.auth_has_keyboard(),
+            "the sheet is gone again when the lock read is back"
+        );
         let reply = ipc
-            .call(&mut shell, "area", move |_, request| {
-                Message::Screenshot(Event::Trigger {
-                    run,
-                    mode: Mode::Area,
-                    request: Some(request),
-                    locked: false,
-                })
-            })
+            .call(&mut shell, "area", looked_up(run))
             .await;
         assert!(reply.contains("busy"), "{reply}");
         assert!(!shell.shots.flow.is_active());
@@ -1324,24 +1427,14 @@ mod tests {
     async fn two_triggers_whose_lock_reads_come_back_out_of_order() {
         let mut ipc = Ipc::start("order");
         let (mut shell, _posts) = shell();
-        let (first, _) = shell.screenshot_arrive();
-        let (second, _) = shell.screenshot_arrive();
-        let answer = |run, mode| {
-            move |_: &mut Shell, request| {
-                Message::Screenshot(Event::Trigger {
-                    run,
-                    mode,
-                    request: Some(request),
-                    locked: false,
-                })
-            }
-        };
+        let (first, _) = shell.screenshot_arrive(Mode::Area);
+        let (second, _) = shell.screenshot_arrive(Mode::Full);
         let reply = ipc
-            .call(&mut shell, "full", answer(second, Mode::Full))
+            .call(&mut shell, "full", looked_up(second))
             .await;
         assert!(reply.contains("ok"), "{reply}");
         let reply = ipc
-            .call(&mut shell, "area", answer(first, Mode::Area))
+            .call(&mut shell, "area", looked_up(first))
             .await;
         assert!(
             reply.contains("busy"),
@@ -1361,7 +1454,7 @@ mod tests {
         let server = deskshell_ipc::Server::bind(&socket).unwrap();
         let mut requests = server.spawn(Duration::from_millis(50));
         let (mut shell, _posts) = shell();
-        let (run, _) = shell.screenshot_arrive();
+        let (run, _) = shell.screenshot_arrive(Mode::Area);
         let path = socket.clone();
         let client = tokio::task::spawn_blocking(move || {
             deskshell_ipc::call(
@@ -1383,7 +1476,6 @@ mod tests {
         assert!(request.is_cancelled());
         let _ = shell.update(Message::Screenshot(Event::Trigger {
             run,
-            mode: Mode::Area,
             request: Some(request),
             locked: false,
         }));

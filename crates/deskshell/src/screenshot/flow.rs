@@ -23,6 +23,13 @@ pub enum Mode {
     Region,
 }
 
+impl Mode {
+    /// Area and Region show a selector, which takes the keyboard. Full maps no surface.
+    pub fn selects(self) -> bool {
+        self != Self::Full
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Picture {
     Crop { frames: Frames, index: usize, rect: Rect },
@@ -32,7 +39,7 @@ pub enum Picture {
 #[derive(Debug, Clone)]
 pub enum Request {
     // The lock and the auth prompts are checked again before every capture, so nothing is
-    // captured while the session is locked or a prompt holds the keyboard.
+    // captured while the session is locked, or for a selector while a prompt holds the keyboard.
     Capture { run: u64, settle: Duration },
     Select { run: u64, frames: Frames, mode: Mode },
     Save(Picture),
@@ -44,7 +51,7 @@ pub enum Request {
 enum Stage {
     #[default]
     Idle,
-    Pending,
+    Pending(Mode),
     Capturing(Mode),
     Selecting(Frames, Mode),
 }
@@ -56,27 +63,24 @@ pub struct Flow {
 }
 
 impl Flow {
-    pub fn reserve(&mut self) -> u64 {
+    pub fn reserve(&mut self, mode: Mode) -> u64 {
         self.run += 1;
-        self.stage = Stage::Pending;
+        self.stage = Stage::Pending(mode);
         self.run
     }
 
-    pub fn start(
-        &mut self,
-        run: u64,
-        mode: Mode,
-        settle: Duration,
-        requests: &mut Vec<Request>,
-    ) -> bool {
-        if run != self.run || !matches!(self.stage, Stage::Pending) {
-            info!(
-                run,
-                newest = self.run,
-                "a superseded screenshot trigger starts nothing"
-            );
-            return false;
-        }
+    pub fn start(&mut self, run: u64, settle: Duration, requests: &mut Vec<Request>) -> bool {
+        let mode = match self.stage {
+            Stage::Pending(mode) if run == self.run => mode,
+            _ => {
+                info!(
+                    run,
+                    newest = self.run,
+                    "a superseded screenshot trigger starts nothing"
+                );
+                return false;
+            }
+        };
         info!(run, ?mode, "screenshot starts");
         self.stage = Stage::Capturing(mode);
         requests.push(Request::Capture { run, settle });
@@ -113,6 +117,17 @@ impl Flow {
 
     pub fn capturing(&self, run: u64) -> bool {
         run == self.run && matches!(self.stage, Stage::Capturing(_))
+    }
+
+    /// Whether the run under way shows a selector, or will once its lock read is back or its
+    /// capture is done.
+    pub fn selects(&self) -> bool {
+        match &self.stage {
+            Stage::Pending(mode) | Stage::Capturing(mode) | Stage::Selecting(_, mode) => {
+                mode.selects()
+            }
+            Stage::Idle => false,
+        }
     }
 
     pub fn frames(&self) -> Option<&Frames> {
@@ -234,20 +249,60 @@ mod tests {
     }
 
     fn begin(flow: &mut Flow, mode: Mode, settle: Duration, requests: &mut Vec<Request>) -> u64 {
-        let run = flow.reserve();
-        assert!(flow.start(run, mode, settle, requests));
+        let run = flow.reserve(mode);
+        assert!(flow.start(run, settle, requests));
         run
+    }
+
+    #[test]
+    fn only_a_run_with_a_selector_selects() {
+        let mut flow = Flow::default();
+        let mut requests = Vec::new();
+        assert!(!flow.selects(), "idle");
+        flow.reserve(Mode::Full);
+        assert!(!flow.selects(), "full, pending");
+        flow.reserve(Mode::Area);
+        assert!(flow.selects(), "area, pending");
+
+        begin(
+            &mut flow,
+            Mode::Full,
+            Duration::ZERO,
+            &mut requests,
+        );
+        assert!(!flow.selects(), "full, capturing");
+
+        for mode in [Mode::Area, Mode::Region] {
+            let run = begin(&mut flow, mode, Duration::ZERO, &mut requests);
+            assert!(flow.selects(), "{mode:?}, capturing");
+            flow.captured(run, Ok(two()), &mut requests);
+            assert!(flow.frames().is_some());
+            assert!(flow.selects(), "{mode:?}, selecting");
+        }
+
+        let run = begin(
+            &mut flow,
+            Mode::Area,
+            Duration::ZERO,
+            &mut requests,
+        );
+        flow.captured(run, Ok(two()), &mut requests);
+        flow.chosen(run, Choice::Delay, &mut requests);
+        assert!(
+            flow.selects(),
+            "area, capturing again after a delay"
+        );
     }
 
     #[test]
     fn two_triggers_that_complete_out_of_order() {
         let mut flow = Flow::default();
         let mut requests = Vec::new();
-        let first = flow.reserve();
-        let second = flow.reserve();
-        assert!(flow.start(second, Mode::Full, Duration::ZERO, &mut requests));
+        let first = flow.reserve(Mode::Area);
+        let second = flow.reserve(Mode::Full);
+        assert!(flow.start(second, Duration::ZERO, &mut requests));
         assert!(
-            !flow.start(first, Mode::Area, Duration::ZERO, &mut requests),
+            !flow.start(first, Duration::ZERO, &mut requests),
             "the older trigger's lock read came back last and starts nothing"
         );
         assert_eq!(capture(&requests), Some((second, Duration::ZERO)));
@@ -258,9 +313,9 @@ mod tests {
     fn a_cancel_during_the_lock_read_or_the_capture() {
         let mut flow = Flow::default();
         let mut requests = Vec::new();
-        let run = flow.reserve();
+        let run = flow.reserve(Mode::Area);
         assert!(flow.cancel(), "a pending trigger counts as open");
-        assert!(!flow.start(run, Mode::Area, Duration::ZERO, &mut requests));
+        assert!(!flow.start(run, Duration::ZERO, &mut requests));
         assert!(requests.is_empty());
 
         let run = begin(

@@ -402,7 +402,7 @@ mod tests {
             "the close does not answer"
         );
         for event in [
-            Event::Trigger { run, mode: Mode::Region, request: None, locked: false },
+            Event::Trigger { run, request: None, locked: false },
             Event::Check { run, locked: false },
             Event::Captured { run, result: Ok(frames()), locked: false },
         ] {
@@ -521,6 +521,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_auth_prompt_during_the_region_lock_read_answers_empty_at_once() {
+        let mut ipc = Ipc::start("region-pending-auth");
+        let mut shell = shell();
+        let (client, request) = ipc.pick("share").await;
+        let _ = shell.update(Message::Ipc(request));
+        let _ = shell.share_choice(String::from("/region"));
+        let run = shell.shots.flow.current();
+        assert!(
+            shell.shots.flow.is_active(),
+            "the region's trigger is pending"
+        );
+        let _ = shell.screenshot_yield();
+        assert_eq!(answer(client).await, "");
+        assert_eq!(shell.shots.held_reads, 0);
+        let _ = shell.update(Message::Screenshot(Event::Trigger {
+            run,
+            request: None,
+            locked: false,
+        }));
+        assert!(
+            !shell.shots.flow.is_active(),
+            "the late lock read starts nothing"
+        );
+        assert!(!shell.selector.is_pending());
+    }
+
+    #[tokio::test]
     async fn a_locked_session_refuses_the_region() {
         let mut ipc = Ipc::start("region-locked");
         let mut shell = shell();
@@ -530,7 +557,6 @@ mod tests {
         let run = shell.shots.flow.current();
         let _ = shell.update(Message::Screenshot(Event::Trigger {
             run,
-            mode: Mode::Region,
             request: None,
             locked: true,
         }));
