@@ -53,7 +53,7 @@ pub trait DisplayBackend: Send + Sync {
     fn vrr(&self) -> DisplayFuture<'_, Result<i32, String>>;
     fn set_vrr(&self, mode: VrrMode) -> DisplayFuture<'_, Result<(), String>>;
     fn monitors(&self) -> DisplayFuture<'_, Result<Vec<Monitor>, String>>;
-    fn eval_monitor<'a>(&'a self, rule: &'a str) -> DisplayFuture<'a, Result<(), String>>;
+    fn reload(&self) -> DisplayFuture<'_, Result<(), String>>;
     fn night_light(&self) -> DisplayFuture<'_, NightLight>;
     fn toggle_night_light(&self) -> DisplayFuture<'_, ()>;
     fn resume_night_light(&self) -> DisplayFuture<'_, ()>;
@@ -62,7 +62,7 @@ pub trait DisplayBackend: Send + Sync {
 #[derive(Clone)]
 pub struct DisplayControl {
     pub backend: Arc<dyn DisplayBackend>,
-    /// Hyprland's `misc.lua` and `hdr.lua` read the state files here at start.
+    /// Hyprland's `misc.lua` and `hdr.lua` read the state files here at start and on every reload.
     pub state_dir: PathBuf,
 }
 
@@ -111,10 +111,10 @@ impl DisplayBackend for HyprDisplay {
         })
     }
 
-    fn eval_monitor<'a>(&'a self, rule: &'a str) -> DisplayFuture<'a, Result<(), String>> {
+    fn reload(&self) -> DisplayFuture<'_, Result<(), String>> {
         Box::pin(async move {
             self.client
-                .eval(rule)
+                .reload()
                 .await
                 .map_err(|error| error.to_string())
         })
@@ -149,34 +149,12 @@ pub fn vrr_from_option(reply: &Value) -> Result<i32, String> {
         .ok_or_else(|| "Hyprland gave no number for misc:vrr.".to_owned())
 }
 
-/// A monitor name that cannot end a Lua string or leave the state dir.
+/// A monitor name that stays one file in the state dir.
 pub fn valid_monitor_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-}
-
-pub fn hdr_rule(monitor: &Monitor, on: bool) -> Option<String> {
-    if !valid_monitor_name(&monitor.name) {
-        return None;
-    }
-    let color = if on {
-        r#"bitdepth=10, cm="hdr", sdrbrightness=1.20, sdrsaturation=1.00"#
-    } else {
-        r#"bitdepth=8, cm="srgb", sdrbrightness=1.00, sdrsaturation=1.00"#
-    };
-    Some(format!(
-        r#"hl.monitor({{ output="{}", mode="{}x{}@{}", position="{}x{}", scale={}, transform={}, {color} }})"#,
-        monitor.name,
-        monitor.width,
-        monitor.height,
-        monitor.refresh_rate,
-        monitor.x,
-        monitor.y,
-        monitor.scale,
-        monitor.transform,
-    ))
 }
 
 /// The temp file's name never ends in `.hdr`, since `hdr.lua` reads every `*.hdr` file.
@@ -242,7 +220,7 @@ async fn save_state(dir: &Path, name: String, contents: String) -> io::Result<Pa
 }
 
 pub const VRR_STATE: &str = "vrr-mode";
-/// Hyprland applies a monitor rule only after the eval has replied.
+/// How long the toggle waits for the monitor to show the new preset.
 pub const HDR_SWITCH_TIMEOUT: Duration = Duration::from_secs(2);
 const HDR_POLL: Duration = Duration::from_millis(50);
 
@@ -313,6 +291,21 @@ pub(crate) async fn toggle_vrr(backend: &dyn DisplayBackend, state_dir: &Path) -
     )
 }
 
+fn hdr_state(on: bool) -> String {
+    if on { "on\n" } else { "off\n" }.to_owned()
+}
+
+/// Puts back the state that matches the screen, so the next start does not switch.
+async fn restore_hdr_state(state_dir: &Path, file: String, on: bool) -> bool {
+    match save_state(state_dir, file, hdr_state(on)).await {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::warn!("cannot restore the HDR state file: {error}");
+            false
+        }
+    }
+}
+
 pub(crate) async fn toggle_hdr(backend: &dyn DisplayBackend, state_dir: &Path) -> Effect {
     const TOGGLE: &str = "HDR Toggle";
     let monitors = match backend.monitors().await {
@@ -332,14 +325,14 @@ pub(crate) async fn toggle_hdr(backend: &dyn DisplayBackend, state_dir: &Path) -
         return toast(TOGGLE, "No focused monitor to toggle.", true);
     };
     let name = &monitor.name;
-    let on = !hdr_enabled(&monitor.color_management_preset);
-    let Some(rule) = hdr_rule(monitor, on) else {
+    if !valid_monitor_name(name) {
         return toast(
             TOGGLE,
             format!("Refused the monitor name {name:?}."),
             true,
         );
-    };
+    }
+    let on = !hdr_enabled(&monitor.color_management_preset);
     if on && !monitor.hdr_capable() {
         return toast(
             TOGGLE,
@@ -347,38 +340,45 @@ pub(crate) async fn toggle_hdr(backend: &dyn DisplayBackend, state_dir: &Path) -
             true,
         );
     }
-    if let Err(reason) = backend.eval_monitor(&rule).await {
-        return toast(
-            TOGGLE,
-            format!("Failed to apply monitor state on {name}: {reason}"),
-            true,
-        );
-    }
-    // A queued toggle decides from the live preset, so this one ends only once Hyprland
-    // shows it, or the next would read the old preset and ask for the same again.
-    if !hdr_switched(backend, name, on).await {
-        return toast(
-            TOGGLE,
-            format!("HDR did not switch on {name}"),
-            true,
-        );
-    }
-    let state = if on { "on" } else { "off" };
-    let done = if on { "enabled" } else { "disabled" };
-    if let Err(error) = save_state(
-        state_dir,
-        format!("{name}.hdr"),
-        format!("{state}\n"),
-    )
-    .await
-    {
+    let file = format!("{name}.hdr");
+    if let Err(error) = save_state(state_dir, file.clone(), hdr_state(on)).await {
         tracing::warn!("cannot save the HDR state of {name}: {error}");
         return toast(
             TOGGLE,
-            format!("HDR {done} on {name}, but it will not survive a restart: {error}"),
+            format!(
+                "HDR stays as it is on {name}: cannot write {}: {error}",
+                state_dir.join(&file).display()
+            ),
             true,
         );
     }
+    // A reply lost to the timeout can still have reloaded, so the live preset decides.
+    let reloaded = backend.reload().await;
+    // A queued toggle decides from the live preset, so this one ends only once Hyprland
+    // shows it, or the next would read the old preset and ask for the same again.
+    if !hdr_switched(backend, name, on).await {
+        let path = state_dir.join(&file);
+        if restore_hdr_state(state_dir, file, !on).await
+            && let Err(reason) = backend.reload().await
+        {
+            tracing::warn!(
+                "cannot reload Hyprland after restoring {}: {reason}",
+                path.display()
+            );
+        }
+        let body = match reloaded {
+            Err(reason) => format!("Failed to reload Hyprland for HDR on {name}: {reason}"),
+            Ok(()) => format!(
+                "HDR did not switch on {name}: the Hyprland config did not apply {}",
+                path.display()
+            ),
+        };
+        return toast(TOGGLE, body, true);
+    }
+    if let Err(reason) = reloaded {
+        tracing::warn!("the reload for HDR on {name} failed, but the preset switched: {reason}");
+    }
+    let done = if on { "enabled" } else { "disabled" };
     toast(TOGGLE, format!("HDR {done} on {name}"), false)
 }
 

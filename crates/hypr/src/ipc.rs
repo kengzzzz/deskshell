@@ -121,6 +121,10 @@ impl Client {
             .await
     }
 
+    pub async fn reload(&self) -> Result<(), Error> {
+        self.expect_ok("/reload").await
+    }
+
     /// Hyprland answers a `[[BATCH]]` in one event loop pass, so the replies form a
     /// consistent snapshot.
     pub async fn batch(&self, commands: &[&str]) -> Result<Batch, Error> {

@@ -9,21 +9,25 @@ use std::time::{Duration, Instant};
 
 use common::{EmptyUpdates, TempDir, until};
 use deskshell_system::display::{
-    DisplayBackend, DisplayControl, DisplayFuture, HardwareDetails, Monitor, VrrMode, hdr_rule,
+    DisplayBackend, DisplayControl, DisplayFuture, HardwareDetails, Monitor, VrrMode,
 };
 use deskshell_system::{Backends, Command, Config, Effect, NightLight, NoGpu, Service, State};
 use tokio::sync::{Semaphore, mpsc, watch};
+
+type Presets = Vec<(String, String)>;
 
 #[derive(Default)]
 struct Fake {
     vrr: Mutex<Option<Result<i32, String>>>,
     monitors: Mutex<Option<Result<Vec<Monitor>, String>>>,
-    eval_error: Mutex<Option<String>>,
+    command_error: Mutex<Option<String>>,
+    state_dir: Mutex<Option<PathBuf>>,
     night_light: Mutex<NightLight>,
     log: Mutex<Vec<String>>,
     gate: Option<Semaphore>,
     apply_after: Mutex<Option<Duration>>,
-    pending: Mutex<Option<(Instant, String)>>,
+    reload_reply_lost: Mutex<bool>,
+    pending: Mutex<Option<(Instant, Presets)>>,
 }
 
 impl Fake {
@@ -88,7 +92,12 @@ impl DisplayBackend for Fake {
         Box::pin(async move {
             self.pass().await;
             self.log(format!("set_vrr {}", mode.number()));
-            if let Some(error) = self.eval_error.lock().unwrap().clone() {
+            if let Some(error) = self
+                .command_error
+                .lock()
+                .unwrap()
+                .clone()
+            {
                 return Err(error);
             }
             *self.vrr.lock().unwrap() = Some(Ok(i32::from(mode.number())));
@@ -96,37 +105,64 @@ impl DisplayBackend for Fake {
         })
     }
 
-    /// Applies an evaluated rule once its delay passed, as Hyprland applies a monitor rule
-    /// after the eval replied.
+    /// Applies the reloaded state once its delay passed, as Hyprland applies monitor rules
+    /// after the reload replied.
     fn monitors(&self) -> DisplayFuture<'_, Result<Vec<Monitor>, String>> {
         Box::pin(async move {
             self.log("monitors");
             let mut pending = self.pending.lock().unwrap();
             let mut monitors = self.monitors.lock().unwrap();
-            if let Some((_, preset)) = pending.take_if(|(due, _)| *due <= Instant::now())
+            if let Some((_, presets)) = pending.take_if(|(due, _)| *due <= Instant::now())
                 && let Some(Ok(monitors)) = &mut *monitors
             {
-                for monitor in monitors
-                    .iter_mut()
-                    .filter(|m| m.focused)
-                {
-                    preset.clone_into(&mut monitor.color_management_preset);
+                for monitor in monitors.iter_mut() {
+                    if let Some((_, preset)) = presets
+                        .iter()
+                        .find(|(name, _)| *name == monitor.name)
+                    {
+                        preset.clone_into(&mut monitor.color_management_preset);
+                    }
                 }
             }
             monitors.clone().unwrap()
         })
     }
 
-    fn eval_monitor<'a>(&'a self, rule: &'a str) -> DisplayFuture<'a, Result<(), String>> {
+    fn reload(&self) -> DisplayFuture<'_, Result<(), String>> {
         Box::pin(async move {
             self.pass().await;
-            self.log(format!("eval {rule}"));
-            if let Some(error) = self.eval_error.lock().unwrap().clone() {
+            self.log("reload");
+            if let Some(error) = self
+                .command_error
+                .lock()
+                .unwrap()
+                .clone()
+            {
                 return Err(error);
             }
-            let preset = if rule.contains(r#"cm="hdr""#) { "hdr" } else { "srgb" };
+            let names: Vec<String> = match &*self.monitors.lock().unwrap() {
+                Some(Ok(monitors)) => monitors
+                    .iter()
+                    .map(|m| m.name.clone())
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let state = self.state_dir.lock().unwrap().clone();
+            let presets = names
+                .into_iter()
+                .map(|name| {
+                    let on = state
+                        .as_ref()
+                        .and_then(|dir| fs::read_to_string(dir.join(format!("{name}.hdr"))).ok())
+                        .is_some_and(|contents| contents.lines().next() == Some("on"));
+                    (name, if on { "hdr" } else { "srgb" }.to_owned())
+                })
+                .collect();
             if let Some(delay) = *self.apply_after.lock().unwrap() {
-                *self.pending.lock().unwrap() = Some((Instant::now() + delay, preset.to_owned()));
+                *self.pending.lock().unwrap() = Some((Instant::now() + delay, presets));
+            }
+            if *self.reload_reply_lost.lock().unwrap() {
+                return Err("Hyprland IPC timed out".into());
             }
             Ok(())
         })
@@ -182,9 +218,6 @@ fn monitor(name: &str, focused: bool, preset: &str) -> Monitor {
     serde_json::from_str(&monitor_json(name, focused, preset)).unwrap()
 }
 
-const RULE_ON: &str = r#"hl.monitor({ output="DP-1", mode="2560x1440@143.99899", position="-2560x120", scale=1.5, transform=1, bitdepth=10, cm="hdr", sdrbrightness=1.20, sdrsaturation=1.00 })"#;
-const RULE_OFF: &str = r#"hl.monitor({ output="DP-1", mode="2560x1440@143.99899", position="-2560x120", scale=1.5, transform=1, bitdepth=8, cm="srgb", sdrbrightness=1.00, sdrsaturation=1.00 })"#;
-
 struct Running {
     root: TempDir,
     fake: Arc<Fake>,
@@ -200,11 +233,12 @@ impl Running {
     }
 
     fn start_in(root: TempDir, fake: Fake, state_dir: Option<PathBuf>) -> Self {
+        let state_dir = state_dir.unwrap_or_else(|| root.path().join("state/hypr"));
+        *fake.state_dir.lock().unwrap() = Some(state_dir.clone());
         let fake = Arc::new(fake);
         let mut config = Config::new();
         config.proc_root = root.path().join("proc");
         config.sys_root = root.path().join("sys");
-        let state_dir = state_dir.unwrap_or_else(|| root.path().join("state/hypr"));
         let backends = Backends {
             gpu: Box::new(NoGpu),
             i2c: None,
@@ -392,10 +426,10 @@ async fn vrr_without_a_number_does_nothing() {
 }
 
 #[tokio::test]
-async fn a_failed_eval_writes_no_state() {
+async fn a_rejected_command_keeps_the_state() {
     let fake = Fake::new(false);
-    *fake.eval_error.lock().unwrap() = Some("Hyprland rejected the command: bad".into());
-    let mut running = Running::start("display-eval", fake);
+    *fake.command_error.lock().unwrap() = Some("Hyprland rejected the command: bad".into());
+    let mut running = Running::start("display-rejected", fake);
     running.ready().await;
 
     running.service.send(Command::ToggleVrr);
@@ -407,14 +441,18 @@ async fn a_failed_eval_writes_no_state() {
         body.contains("DP-1") && body.contains("rejected"),
         "{body}"
     );
-    assert!(no_state_files(
-        &running.root.path().join("state/hypr")
-    ));
+    assert_eq!(running.state_file("vrr-mode"), None);
+    assert_eq!(
+        running
+            .state_file("DP-1.hdr")
+            .as_deref(),
+        Some("off\n")
+    );
     running.service.shutdown().await;
 }
 
 #[tokio::test]
-async fn a_state_file_that_cannot_be_written_keeps_the_change() {
+async fn an_unwritable_state_dir_keeps_vrr_but_not_hdr() {
     let root = TempDir::new("display-readonly");
     let blocker = root.path().join("not-a-dir");
     fs::write(&blocker, "").unwrap();
@@ -433,9 +471,10 @@ async fn a_state_file_that_cannot_be_written_keeps_the_change() {
     running.service.send(Command::ToggleHdr);
     let body = critical(&running.toast().await, "HDR Toggle");
     assert!(
-        body.contains("HDR enabled on DP-1, but it will not survive a restart"),
+        body.starts_with("HDR stays as it is on DP-1: cannot write"),
         "{body}"
     );
+    assert_eq!(running.fake.count("reload"), 0);
     running.service.shutdown().await;
 }
 
@@ -455,7 +494,7 @@ async fn hdr_on_is_refused_without_hdr_support() {
             .fake
             .calls()
             .iter()
-            .any(|call| call.starts_with("eval"))
+            .any(|call| call == "reload")
     );
     assert!(no_state_files(
         &running.root.path().join("state/hypr")
@@ -482,16 +521,7 @@ async fn hdr_off_is_allowed_without_hdr_support() {
             .as_deref(),
         Some("off\n")
     );
-    let evals: Vec<_> = running
-        .fake
-        .calls()
-        .into_iter()
-        .filter_map(|call| {
-            call.strip_prefix("eval ")
-                .map(str::to_owned)
-        })
-        .collect();
-    assert_eq!(evals, [RULE_OFF]);
+    assert_eq!(running.fake.count("reload"), 1);
     running.service.shutdown().await;
 }
 
@@ -539,16 +569,7 @@ async fn hdr_follows_the_live_preset() {
         Some("off\n")
     );
 
-    let evals: Vec<_> = running
-        .fake
-        .calls()
-        .into_iter()
-        .filter_map(|call| {
-            call.strip_prefix("eval ")
-                .map(str::to_owned)
-        })
-        .collect();
-    assert_eq!(evals, [RULE_ON, RULE_OFF]);
+    assert_eq!(running.fake.count("reload"), 2);
     let mut names: Vec<_> = fs::read_dir(running.root.path().join("state/hypr"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -558,32 +579,8 @@ async fn hdr_follows_the_live_preset() {
     running.service.shutdown().await;
 }
 
-#[test]
-fn hdr_rules_from_monitor_json() {
-    let monitor = monitor("DP-1", true, "srgb");
-    assert_eq!(hdr_rule(&monitor, true).as_deref(), Some(RULE_ON));
-    assert_eq!(
-        hdr_rule(&monitor, false).as_deref(),
-        Some(RULE_OFF)
-    );
-
-    let mut plain = monitor;
-    plain.name = "HDMI-A-1".into();
-    plain.refresh_rate = 60.0;
-    plain.scale = 1.0;
-    plain.x = 0;
-    plain.y = 0;
-    plain.transform = 0;
-    assert_eq!(
-        hdr_rule(&plain, true).as_deref(),
-        Some(
-            r#"hl.monitor({ output="HDMI-A-1", mode="2560x1440@60", position="0x0", scale=1, transform=0, bitdepth=10, cm="hdr", sdrbrightness=1.20, sdrsaturation=1.00 })"#
-        )
-    );
-}
-
 #[tokio::test]
-async fn hdr_refuses_a_name_that_could_end_the_string() {
+async fn hdr_refuses_an_unsafe_monitor_name() {
     let fake = Fake::new(false);
     *fake.monitors.lock().unwrap() = Some(Ok(vec![monitor(
         r#"DP-1", cm="hdr"#,
@@ -603,7 +600,7 @@ async fn hdr_refuses_a_name_that_could_end_the_string() {
             .fake
             .calls()
             .iter()
-            .any(|call| call.starts_with("eval"))
+            .any(|call| call == "reload")
     );
     assert!(no_state_files(
         &running.root.path().join("state/hypr")
@@ -631,7 +628,7 @@ async fn hdr_needs_a_focused_enabled_monitor() {
             .fake
             .calls()
             .iter()
-            .any(|call| call.starts_with("eval"))
+            .any(|call| call == "reload")
     );
     running.service.shutdown().await;
 }
@@ -735,12 +732,12 @@ async fn toggles_run_one_after_another() {
         .calls()
         .into_iter()
         .filter(|call| {
-            call.starts_with("set_vrr") || call.starts_with("eval") || call == "toggle_night_light"
+            call.starts_with("set_vrr") || call == "reload" || call == "toggle_night_light"
         })
         .collect();
     assert_eq!(
         actions,
-        ["set_vrr 2".to_owned(), format!("eval {RULE_ON}"), "toggle_night_light".to_owned()]
+        ["set_vrr 2", "reload", "toggle_night_light"]
     );
     running.service.shutdown().await;
 }
@@ -767,16 +764,7 @@ async fn queued_hdr_toggles_wait_for_the_preset() {
             .as_deref(),
         Some("off\n")
     );
-    let evals: Vec<_> = running
-        .fake
-        .calls()
-        .into_iter()
-        .filter_map(|call| {
-            call.strip_prefix("eval ")
-                .map(str::to_owned)
-        })
-        .collect();
-    assert_eq!(evals, [RULE_ON, RULE_OFF]);
+    assert_eq!(running.fake.count("reload"), 2);
     let preset = running
         .fake
         .monitors
@@ -792,7 +780,60 @@ async fn queued_hdr_toggles_wait_for_the_preset() {
 }
 
 #[tokio::test]
-async fn hdr_that_never_switches_writes_nothing() {
+async fn a_lost_reload_reply_counts_once_hdr_switched() {
+    let fake = Fake::new(false);
+    *fake.reload_reply_lost.lock().unwrap() = true;
+    let mut running = Running::start("display-hdr-lost-reply", fake);
+    running.ready().await;
+    running.service.send(Command::ToggleHdr);
+    assert_eq!(
+        running.toast().await,
+        notify("HDR Toggle", "HDR enabled on DP-1")
+    );
+    assert_eq!(
+        running
+            .state_file("DP-1.hdr")
+            .as_deref(),
+        Some("on\n")
+    );
+    assert_eq!(running.fake.count("reload"), 1);
+    running.service.shutdown().await;
+}
+
+#[tokio::test]
+async fn hdr_switches_the_monitor_it_toggled() {
+    let fake = Fake::new(false);
+    *fake.monitors.lock().unwrap() = Some(Ok(vec![
+        monitor("DP-1", false, "srgb"),
+        monitor("DP-2", true, "srgb"),
+    ]));
+    let mut running = Running::start("display-hdr-by-name", fake);
+    running.ready().await;
+    running.service.send(Command::ToggleHdr);
+    assert_eq!(
+        running.toast().await,
+        notify("HDR Toggle", "HDR enabled on DP-2")
+    );
+    let presets: Vec<_> = running
+        .fake
+        .monitors
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.name, m.color_management_preset))
+        .collect();
+    assert_eq!(
+        presets,
+        [("DP-1".to_owned(), "srgb".to_owned()), ("DP-2".to_owned(), "hdr".to_owned())]
+    );
+    running.service.shutdown().await;
+}
+
+#[tokio::test]
+async fn hdr_that_never_switches_restores_the_state() {
     let fake = Fake::new(false);
     *fake.apply_after.lock().unwrap() = None;
     let mut running = Running::start("display-hdr-stuck", fake);
@@ -800,15 +841,22 @@ async fn hdr_that_never_switches_writes_nothing() {
     let start = Instant::now();
     running.service.send(Command::ToggleHdr);
     let body = critical(&running.toast().await, "HDR Toggle");
-    assert_eq!(body, "HDR did not switch on DP-1");
+    assert!(
+        body.starts_with("HDR did not switch on DP-1: the Hyprland config did not apply"),
+        "{body}"
+    );
     let waited = start.elapsed();
     assert!(
         waited >= Duration::from_secs(2) && waited < Duration::from_secs(4),
         "{waited:?}"
     );
-    assert!(no_state_files(
-        &running.root.path().join("state/hypr")
-    ));
+    assert_eq!(
+        running
+            .state_file("DP-1.hdr")
+            .as_deref(),
+        Some("off\n")
+    );
+    assert_eq!(running.fake.count("reload"), 2);
     assert!(
         running.fake.count("monitors") > 10,
         "polled every 50 ms"
