@@ -6,6 +6,7 @@ greeter=${DESKSHELL_GREETER:-/usr/bin/deskshell-greeter}
 config=${DESKSHELL_GREETER_HYPRLAND:-/etc/greetd/deskshell-hyprland.lua}
 ready="$XDG_RUNTIME_DIR/deskshell-greeter-ready"
 launched="$XDG_RUNTIME_DIR/deskshell-greeter-launched"
+drm=/sys/class/drm
 
 # The Hyprland config starts the greeter from this.
 export DESKSHELL_GREETER="$greeter"
@@ -50,19 +51,34 @@ cancel_stale() {
     return "$status"
 }
 
+monitor_connected() {
+    for connector in "$drm"/card*-*/status; do
+        read -r state 2>/dev/null <"$connector" && [ "$state" = connected ] && return 0
+    done
+    return 1
+}
+
+# A compositor or greeter that hangs before it is up would hold the VT forever. The
+# greeter is up once it shows on a monitor, and a monitor still off at boot is no hang,
+# so only the seconds with a monitor connected count.
+hang_guard() {
+    left=30
+    while [ "$left" -gt 0 ]; do
+        sleep 1
+        [ -e "$ready" ] && return 0
+        monitor_connected && left=$((left - 1))
+    done
+    kill -TERM "$1" 2>/dev/null
+    sleep 3
+    kill -KILL "$1" 2>/dev/null
+}
+
 run_greeter() {
     rm -f "$ready" "$launched"
     systemd-cat --identifier=deskshell-greeter Hyprland -c "$config" <&0 &
     pid=$!
 
-    # A compositor or greeter that hangs before it is up would hold the VT forever.
-    (
-        sleep 30
-        [ -e "$ready" ] && exit 0
-        kill -TERM "$pid" 2>/dev/null
-        sleep 3
-        kill -KILL "$pid" 2>/dev/null
-    ) &
+    hang_guard "$pid" &
     guard=$!
 
     while kill -0 "$pid" 2>/dev/null; do
