@@ -32,19 +32,16 @@ fn helper(dir: &Path, name: &str, body: &str) -> PathBuf {
     path
 }
 
-fn run(script: &str) -> String {
+fn run(script: &str) -> (String, String) {
     let output = Command::new("/bin/sh")
         .arg("-c")
         .arg(script)
         .env_clear()
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap()
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    (String::from_utf8(output.stdout).unwrap(), stderr)
 }
 
 fn statuses(greeter: &Path, times: usize) -> Vec<i32> {
@@ -54,6 +51,7 @@ fn statuses(greeter: &Path, times: usize) -> Vec<i32> {
         function("cancel_stale")
     );
     run(&script)
+        .0
         .lines()
         .map(|line| line.parse().unwrap())
         .collect()
@@ -78,8 +76,7 @@ fn cancel_stale_keeps_the_helpers_status() {
     );
 }
 
-/// A fake `/sys/class/drm` with one GPU and two connectors, all disconnected.
-fn fake_drm(dir: &Path) -> PathBuf {
+fn fake_drm(dir: &Path) {
     let drm = dir.join("drm");
     for connector in ["card1-DP-3", "card1-HDMI-A-1"] {
         fs::create_dir_all(drm.join(connector)).unwrap();
@@ -92,33 +89,43 @@ fn fake_drm(dir: &Path) -> PathBuf {
     fs::create_dir_all(drm.join("card1")).unwrap();
     fs::create_dir_all(drm.join("renderD128")).unwrap();
     fs::write(drm.join("version"), "drm 1.1.0 20060810\n").unwrap();
-    drm
 }
 
-/// What `hang_guard` did to the compositor, and how many seconds it slept. `sleep` and
-/// `kill` are stubs. DP-3 connects and the greeter gets ready after the given seconds.
-fn guard(drm: &Path, connect_at: Option<u32>, ready_at: Option<u32>) -> (Vec<String>, u32) {
+#[derive(Default)]
+struct Events {
+    connect: Option<u32>,
+    ready: Option<u32>,
+    gone: Option<u32>,
+}
+
+fn guard(dir: &Path, events: &Events) -> (Vec<String>, u32) {
     let at = |seconds: Option<u32>| seconds.map_or_else(|| "never".to_owned(), |s| s.to_string());
     let script = format!(
-        "drm='{drm}'\nready='{drm}/../ready'\n{connected}\n{guard}\n\
+        "drm='{dir}/drm'\nready='{dir}/ready'\ngone='{dir}/gone'\n{off}\n{guard}\n\
          slept=0\n\
          sleep() {{\n\
              slept=$((slept + $1))\n\
              [ \"$slept\" = {connect} ] && echo connected >\"$drm/card1-DP-3/status\"\n\
              [ \"$slept\" = {ready} ] && : >\"$ready\"\n\
+             [ \"$slept\" = {gone} ] && : >\"$gone\"\n\
              [ \"$slept\" -ge 1000 ] && {{ echo \"slept $slept\"; exit 0; }}\n\
              return 0\n\
          }}\n\
-         kill() {{ echo \"kill $*\"; }}\n\
+         kill() {{\n\
+             if [ \"$1\" = -0 ]; then [ ! -e \"$gone\" ]; return; fi\n\
+             echo \"kill $*\"\n\
+         }}\n\
          hang_guard 42\n\
          echo \"slept $slept\"\n",
-        drm = drm.display(),
-        connected = function("monitor_connected"),
+        dir = dir.display(),
+        off = function("monitors_off"),
         guard = function("hang_guard"),
-        connect = at(connect_at),
-        ready = at(ready_at),
+        connect = at(events.connect),
+        ready = at(events.ready),
+        gone = at(events.gone),
     );
-    let output = run(&script);
+    let (output, stderr) = run(&script);
+    assert_eq!(stderr, "", "nothing reaches the VT");
     let mut kills = Vec::new();
     let mut slept = None;
     for line in output.lines() {
@@ -130,58 +137,90 @@ fn guard(drm: &Path, connect_at: Option<u32>, ready_at: Option<u32>) -> (Vec<Str
     (kills, slept.expect("the guard ends"))
 }
 
+fn stopped(slept: u32) -> (Vec<String>, u32) {
+    (
+        vec!["kill -TERM 42".to_owned(), "kill -KILL 42".to_owned()],
+        slept,
+    )
+}
+
 #[test]
 fn hang_guard_stops_a_greeter_that_never_shows_on_a_monitor() {
     let dir = TestDir::new();
-    let drm = fake_drm(dir.path());
-    fs::write(drm.join("card1-DP-3/status"), "connected\n").unwrap();
-    assert_eq!(
-        guard(&drm, None, None),
-        (
-            vec!["kill -TERM 42".to_owned(), "kill -KILL 42".to_owned()],
-            33
-        )
-    );
+    fake_drm(dir.path());
+    fs::write(
+        dir.path().join("drm/card1-DP-3/status"),
+        "connected\n",
+    )
+    .unwrap();
+    assert_eq!(guard(dir.path(), &Events::default()), stopped(33));
 }
 
 #[test]
 fn hang_guard_leaves_a_ready_greeter_alone() {
     let dir = TestDir::new();
-    let drm = fake_drm(dir.path());
-    fs::write(drm.join("card1-DP-3/status"), "connected\n").unwrap();
-    assert_eq!(guard(&drm, None, Some(5)), (vec![], 5));
+    fake_drm(dir.path());
+    fs::write(
+        dir.path().join("drm/card1-DP-3/status"),
+        "connected\n",
+    )
+    .unwrap();
+    let events = Events { ready: Some(5), ..Events::default() };
+    assert_eq!(guard(dir.path(), &events), (vec![], 5));
 }
 
 #[test]
 fn hang_guard_waits_for_a_monitor_that_is_off_at_boot() {
     let dir = TestDir::new();
-    let drm = fake_drm(dir.path());
+    fake_drm(dir.path());
     assert_eq!(
-        guard(&drm, None, None),
+        guard(dir.path(), &Events::default()),
         (vec![], 1000),
         "no monitor never trips the guard"
     );
+    let events = Events { connect: Some(100), ready: Some(110), ..Events::default() };
     assert_eq!(
-        guard(&drm, Some(100), Some(110)),
+        guard(dir.path(), &events),
         (vec![], 110),
         "a monitor that comes on late gets the greeter"
     );
     let dir = TestDir::new();
-    let drm = fake_drm(dir.path());
+    fake_drm(dir.path());
+    let events = Events { connect: Some(100), ..Events::default() };
     assert_eq!(
-        guard(&drm, Some(100), None),
-        (
-            vec!["kill -TERM 42".to_owned(), "kill -KILL 42".to_owned()],
-            132
-        ),
+        guard(dir.path(), &events),
+        stopped(132),
         "the 30 s count only once the monitor connects"
     );
 }
 
 #[test]
-fn hang_guard_without_connectors_waits() {
+fn hang_guard_counts_unless_a_connector_says_disconnected() {
     let dir = TestDir::new();
-    let drm = dir.path().join("drm");
-    fs::create_dir_all(&drm).unwrap();
-    assert_eq!(guard(&drm, None, None), (vec![], 1000));
+    fs::create_dir_all(dir.path().join("drm")).unwrap();
+    assert_eq!(
+        guard(dir.path(), &Events::default()),
+        stopped(33),
+        "no connector at all"
+    );
+    let dir = TestDir::new();
+    fake_drm(dir.path());
+    fs::write(
+        dir.path().join("drm/card1-DP-3/status"),
+        "unknown\n",
+    )
+    .unwrap();
+    assert_eq!(
+        guard(dir.path(), &Events::default()),
+        stopped(33),
+        "a connector that cannot tell"
+    );
+}
+
+#[test]
+fn hang_guard_ends_with_its_compositor() {
+    let dir = TestDir::new();
+    fake_drm(dir.path());
+    let events = Events { gone: Some(50), ..Events::default() };
+    assert_eq!(guard(dir.path(), &events), (vec![], 50));
 }

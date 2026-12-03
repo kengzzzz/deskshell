@@ -51,22 +51,25 @@ cancel_stale() {
     return "$status"
 }
 
-monitor_connected() {
+monitors_off() {
+    found=
     for connector in "$drm"/card*-*/status; do
-        read -r state 2>/dev/null <"$connector" && [ "$state" = connected ] && return 0
+        read -r state 2>/dev/null <"$connector" || continue
+        [ "$state" = disconnected ] || return 1
+        found=1
     done
-    return 1
+    [ -n "$found" ]
 }
 
-# A compositor or greeter that hangs before it is up would hold the VT forever. The
-# greeter is up once it shows on a monitor, and a monitor still off at boot is no hang,
-# so only the seconds with a monitor connected count.
+# A hang before the greeter shows would hold the VT forever. A monitor still off at
+# boot is no hang, so seconds with every connector disconnected do not count.
 hang_guard() {
     left=30
     while [ "$left" -gt 0 ]; do
         sleep 1
         [ -e "$ready" ] && return 0
-        monitor_connected && left=$((left - 1))
+        kill -0 "$1" 2>/dev/null || return 0
+        monitors_off || left=$((left - 1))
     done
     kill -TERM "$1" 2>/dev/null
     sleep 3
