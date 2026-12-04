@@ -90,6 +90,7 @@ impl Fixture {
             updates: std::sync::Arc::new(EmptyUpdates),
             display: None,
             cpu_freq,
+            peripherals: None,
         };
         let (service, state, effects) = Service::start(config, backends);
         Self { root, service, state, effects }

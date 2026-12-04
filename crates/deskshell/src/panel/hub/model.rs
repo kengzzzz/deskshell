@@ -7,7 +7,9 @@ use std::sync::LazyLock;
 use deskshell_media::{Audio, Device};
 use deskshell_net::view::{self as net_view};
 use deskshell_net::{Bluetooth, BtDevice, BtState, Network, Security, WifiNetwork, WiredDevice};
-use deskshell_system::{Brightness, CpuPower, NightLight, PowerMode, Stats, Updates};
+use deskshell_system::{
+    Brightness, Charge, CpuPower, NightLight, Peripheral, PeripheralKind, PowerMode, Stats, Updates,
+};
 use jiff::Zoned;
 
 pub const SLIDER_HEIGHT: f32 = 52.0;
@@ -391,6 +393,35 @@ pub fn bluetooth_status(device: &BtDevice) -> &'static str {
     }
 }
 
+pub fn peripheral_icon(kind: PeripheralKind) -> &'static str {
+    match kind {
+        PeripheralKind::Mouse => "mouse",
+        PeripheralKind::Keyboard => "keyboard",
+        PeripheralKind::Other => "battery_full",
+    }
+}
+
+pub fn peripheral_status(peripheral: &Peripheral) -> &'static str {
+    if !peripheral.connected {
+        "Not connected"
+    } else if peripheral.charging {
+        "Charging"
+    } else {
+        "Connected"
+    }
+}
+
+pub fn charge_text(charge: Charge) -> &'static str {
+    match charge {
+        Charge::Percent(value) => percent(value),
+        Charge::Full => "Full",
+        Charge::High => "High",
+        Charge::Normal => "Normal",
+        Charge::Low => "Low",
+        Charge::Critical => "Critical",
+    }
+}
+
 pub fn bluetooth_forgettable(device: &BtDevice) -> bool {
     device.paired && !device.connected
 }
@@ -443,6 +474,29 @@ mod tests {
     use deskshell_net::{Adapter, ConnState, PowerState, WifiDevice};
 
     use super::*;
+
+    #[test]
+    fn peripheral_texts() {
+        let mut mouse = Peripheral {
+            id: String::from("keychron:3434:0001"),
+            name: String::from("Mouse"),
+            kind: PeripheralKind::Mouse,
+            connected: true,
+            charge: Some(Charge::Percent(78)),
+            charging: false,
+        };
+        assert_eq!(peripheral_status(&mouse), "Connected");
+        mouse.charging = true;
+        assert_eq!(peripheral_status(&mouse), "Charging");
+        mouse.connected = false;
+        assert_eq!(peripheral_status(&mouse), "Not connected");
+        assert_eq!(charge_text(Charge::Percent(78)), "78%");
+        assert_eq!(charge_text(Charge::Critical), "Critical");
+        assert_eq!(
+            peripheral_icon(PeripheralKind::Other),
+            "battery_full"
+        );
+    }
 
     #[test]
     fn percent_tables() {

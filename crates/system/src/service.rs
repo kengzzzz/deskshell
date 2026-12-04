@@ -19,8 +19,9 @@ use crate::ddc::{I2cBuses, Timing};
 use crate::display::{self, DisplayBackend, DisplayControl};
 use crate::gpu::GpuSensor;
 use crate::helpers::{is_reboot_package, update_counts};
-use crate::model::{Command, Effect, NightLight, PowerMode, State, Stats};
+use crate::model::{Command, Effect, NightLight, Peripheral, PowerMode, State, Stats};
 use crate::nvml::Nvml;
+use crate::peripherals::{self, LowBattery, PeripheralSource, Readings};
 use crate::stats::Sampler;
 use crate::updates::{Checked, UpdateSource};
 
@@ -34,6 +35,7 @@ pub struct Config {
     pub ddc_timing: Timing,
     pub cpu_power_state: Option<PathBuf>,
     pub boost_interval: Duration,
+    pub peripheral_interval: Duration,
 }
 
 impl Config {
@@ -47,6 +49,7 @@ impl Config {
             ddc_timing: Timing::default(),
             cpu_power_state: None,
             boost_interval: boost::INTERVAL,
+            peripheral_interval: Duration::from_mins(5),
         }
     }
 }
@@ -64,11 +67,20 @@ pub struct Backends {
     pub updates: Arc<dyn UpdateSource>,
     pub display: Option<DisplayControl>,
     pub cpu_freq: Option<Arc<dyn CpuFreq>>,
+    /// Without a source nothing writes to a hidraw node.
+    pub peripherals: Option<Arc<dyn PeripheralSource>>,
 }
 
 impl Backends {
     pub fn new(updates: Arc<dyn UpdateSource>) -> Self {
-        Self { gpu: Box::new(Nvml::new()), i2c: None, updates, display: None, cpu_freq: None }
+        Self {
+            gpu: Box::new(Nvml::new()),
+            i2c: None,
+            updates,
+            display: None,
+            cpu_freq: None,
+            peripherals: None,
+        }
     }
 }
 
@@ -134,6 +146,15 @@ impl Service {
             tx
         });
 
+        let peripherals_tx = backends.peripherals.map(|source| {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let check = PeripheralCheck { source, state: state.clone(), effects: effects.clone() };
+            tasks.push(tokio::spawn(
+                check.run(config.peripheral_interval, rx),
+            ));
+            tx
+        });
+
         let (display_tx, display_rx) = mpsc::unbounded_channel();
         let display = DisplayPart {
             control: backends
@@ -155,6 +176,7 @@ impl Service {
             updates: updates_tx,
             display: display_tx,
             brightness: brightness_tx,
+            peripherals: peripherals_tx,
         };
         router.refresh_system();
         router.send_display(DisplayMsg::Refresh);
@@ -808,12 +830,86 @@ impl DisplayPart {
     }
 }
 
+/// Scans on its timer and when the Hub opens.
+struct PeripheralCheck {
+    source: Arc<dyn PeripheralSource>,
+    state: watch::Sender<State>,
+    effects: mpsc::UnboundedSender<Effect>,
+}
+
+impl PeripheralCheck {
+    fn scan(&self, read: &mut Read<Vec<Peripheral>>) {
+        read.trigger(|| {
+            let source = Arc::clone(&self.source);
+            Box::pin(async move {
+                // The shell's runtime has 2 blocking threads, and a silent receiver would
+                // hold one for seconds, so each scan gets its own thread.
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let spawned = std::thread::Builder::new()
+                    .name("peripherals".into())
+                    .spawn(move || {
+                        let _ = tx.send(source.scan());
+                    });
+                if let Err(err) = spawned {
+                    tracing::warn!(%err, "cannot start a device battery scan");
+                    return Vec::new();
+                }
+                rx.await.unwrap_or_default()
+            })
+        });
+    }
+
+    fn apply(&self, found: Vec<Peripheral>, readings: &mut Readings, low: &mut LowBattery) {
+        self.state.send_if_modified(|state| {
+            let merged = readings.merge(found);
+            let changed = merged != state.peripherals;
+            if changed {
+                state.peripherals = merged;
+            }
+            changed
+        });
+        low.check(
+            &self.state.borrow().peripherals,
+            |peripheral, charge| {
+                let (summary, body) = peripherals::low_battery_text(peripheral, charge);
+                let _ = self
+                    .effects
+                    .send(Effect::Notify { summary, body, critical: false });
+            },
+        );
+    }
+
+    async fn run(self, interval: Duration, mut rx: mpsc::UnboundedReceiver<()>) {
+        let mut timer = tokio::time::interval(interval);
+        timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut read = Read::default();
+        let mut readings = Readings::default();
+        let mut low = LowBattery::default();
+        loop {
+            tokio::select! {
+                _ = timer.tick() => self.scan(&mut read),
+                msg = rx.recv() => match msg {
+                    None => break,
+                    Some(()) => self.scan(&mut read),
+                },
+                found = read.finished() => {
+                    self.apply(found, &mut readings, &mut low);
+                    if read.take_again() {
+                        self.scan(&mut read);
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct Router {
     stats: mpsc::UnboundedSender<StatsMsg>,
     power: mpsc::UnboundedSender<PowerMsg>,
     updates: mpsc::UnboundedSender<()>,
     display: mpsc::UnboundedSender<DisplayMsg>,
     brightness: Option<mpsc::UnboundedSender<brightness::Msg>>,
+    peripherals: Option<mpsc::UnboundedSender<()>>,
 }
 
 async fn tick(poll: &mut Option<Interval>) {
@@ -859,6 +955,9 @@ impl Router {
             Command::Poll(true) => {
                 if poll.is_none() {
                     let _ = self.stats.send(StatsMsg::Start);
+                    if let Some(peripherals) = &self.peripherals {
+                        let _ = peripherals.send(());
+                    }
                     let mut interval = tokio::time::interval(poll_interval);
                     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
                     *poll = Some(interval);

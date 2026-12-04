@@ -231,6 +231,8 @@ impl Hub {
         }
         model::network_order(network, &mut derived.networks);
         model::bluetooth_order(&inputs.net.bluetooth, &mut derived.bluetooth);
+        self.connections
+            .keep_tab(!system.peripherals.is_empty());
         let focus = self.connections.sync(network);
         Task::batch([loads, focus.unwrap_or_else(Task::none)])
     }

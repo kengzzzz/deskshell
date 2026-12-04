@@ -14,7 +14,10 @@ use deskshell_net::{
     WifiNetwork, WiredDevice,
 };
 use deskshell_notify::{Action, Entry, Image, Pixels, Urgency};
-use deskshell_system::{Brightness, CpuPower, Display, NightLight, PowerMode, Stats, Updates};
+use deskshell_system::{
+    Brightness, Charge, CpuPower, Display, NightLight, Peripheral, PeripheralKind, PowerMode,
+    Stats, Updates,
+};
 use jiff::Zoned;
 
 pub const MINUTE: i64 = 60_000;
@@ -296,7 +299,56 @@ pub fn system() -> deskshell_system::State {
             vrr: 2,
             brightness: Some(Brightness { value: 70, max: 100, monitor: "Monitor".into() }),
         },
+        peripherals: Vec::new(),
     }
+}
+
+pub fn peripheral(
+    id: &str,
+    name: &str,
+    kind: PeripheralKind,
+    connected: bool,
+    charge: Option<Charge>,
+    charging: bool,
+) -> Peripheral {
+    Peripheral { id: id.into(), name: name.into(), kind, connected, charge, charging }
+}
+
+pub fn peripherals() -> Vec<Peripheral> {
+    vec![
+        peripheral(
+            "power_supply:kbd",
+            "Keyboard",
+            PeripheralKind::Keyboard,
+            true,
+            Some(Charge::High),
+            true,
+        ),
+        peripheral(
+            "keychron:3434:0001",
+            "Keychron mouse",
+            PeripheralKind::Mouse,
+            true,
+            Some(Charge::Percent(78)),
+            false,
+        ),
+        peripheral(
+            "power_supply:pad",
+            "Long Name Wireless Presentation Remote",
+            PeripheralKind::Other,
+            true,
+            Some(Charge::Percent(12)),
+            false,
+        ),
+        peripheral(
+            "power_supply:away",
+            "Spare mouse",
+            PeripheralKind::Mouse,
+            false,
+            None,
+            false,
+        ),
+    ]
 }
 
 pub fn full() -> Sources {

@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use common::{TempDir, cpufreq_tree, policy_values, until, write};
 use deskshell_system::{
-    Backends, Command, Config, Effect, NoGpu, Package, PowerMode, Service, State, UpdateRun,
-    UpdateSource,
+    Backends, Charge, Command, Config, Effect, NoGpu, Package, Peripheral, PeripheralKind,
+    PeripheralSource, PowerMode, Service, State, UpdateRun, UpdateSource,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -101,6 +101,7 @@ impl Fixture {
             updates: Arc::clone(&self.updates) as Arc<dyn UpdateSource>,
             display: None,
             cpu_freq: None,
+            peripherals: None,
         };
         Service::start(config, backends)
     }
@@ -304,6 +305,7 @@ async fn a_bare_service_leaves_the_state_alone_but_the_update_error() {
         updates: Arc::new(Failing),
         display: None,
         cpu_freq: None,
+        peripherals: None,
     };
     let (service, mut state, _effects) = Service::start(config, backends);
     service.send(Command::ToggleNightLight);
@@ -315,5 +317,116 @@ async fn a_bare_service_leaves_the_state_alone_but_the_update_error() {
     expected.updates.error = Some(String::from("no server answered"));
     expected.cpu_power = deskshell_system::cpufreq::unavailable();
     assert_eq!(now, expected);
+    service.shutdown().await;
+}
+
+/// Hands out its readings in turn and repeats the last one.
+struct FakePeripherals {
+    readings: std::sync::Mutex<Vec<Vec<Peripheral>>>,
+    scans: AtomicUsize,
+}
+
+impl FakePeripherals {
+    fn new(mut readings: Vec<Vec<Peripheral>>) -> Self {
+        readings.reverse();
+        Self { readings: std::sync::Mutex::new(readings), scans: AtomicUsize::new(0) }
+    }
+
+    fn scans(&self) -> usize {
+        self.scans.load(Ordering::SeqCst)
+    }
+}
+
+impl PeripheralSource for FakePeripherals {
+    fn scan(&self) -> Vec<Peripheral> {
+        self.scans
+            .fetch_add(1, Ordering::SeqCst);
+        let mut readings = self.readings.lock().unwrap();
+        if readings.len() > 1 { readings.pop().unwrap() } else { readings[0].clone() }
+    }
+}
+
+fn mouse(charge: Option<Charge>, connected: bool) -> Peripheral {
+    Peripheral {
+        id: String::from("keychron:3434:0001"),
+        name: String::from("Mouse"),
+        kind: PeripheralKind::Mouse,
+        connected,
+        charge,
+        charging: false,
+    }
+}
+
+#[tokio::test]
+async fn peripherals_scan_at_start_and_when_the_hub_opens() {
+    let root = TempDir::new("peripherals");
+    let mut config = Config::new();
+    config.proc_root = root.path().join("proc");
+    config.sys_root = root.path().join("sys");
+    let source = Arc::new(FakePeripherals::new(vec![
+        vec![mouse(Some(Charge::Percent(40)), true)],
+        vec![mouse(None, true)],
+        vec![mouse(Some(Charge::Percent(15)), true)],
+    ]));
+    let backends = Backends {
+        gpu: Box::new(NoGpu),
+        i2c: None,
+        updates: Arc::new(FixedUpdates::default()),
+        display: None,
+        cpu_freq: None,
+        peripherals: Some(Arc::clone(&source) as Arc<dyn PeripheralSource>),
+    };
+    let (service, mut state, mut effects) = Service::start(config, backends);
+    let first = until(&mut state, |state| !state.peripherals.is_empty()).await;
+    assert_eq!(
+        first.peripherals,
+        vec![mouse(Some(Charge::Percent(40)), true)]
+    );
+
+    service.send(Command::Poll(true));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while source.scans() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the Hub's open scans");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        state.borrow().peripherals,
+        vec![mouse(Some(Charge::Percent(40)), true)],
+        "a missed reading keeps the last charge"
+    );
+    service.send(Command::Poll(true));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        source.scans(),
+        2,
+        "only the Hub's open edge scans"
+    );
+
+    service.send(Command::Poll(false));
+    service.send(Command::Poll(true));
+    let low = until(&mut state, |state| {
+        state.peripherals == [mouse(Some(Charge::Percent(15)), true)]
+    })
+    .await;
+    assert_eq!(low.peripherals.len(), 1);
+    let mut notices = Vec::new();
+    while let Ok(Some(effect)) =
+        tokio::time::timeout(Duration::from_millis(300), effects.recv()).await
+    {
+        if let Effect::Notify { summary, body, critical } = effect {
+            notices.push((summary, body, critical));
+        }
+    }
+    assert_eq!(
+        notices,
+        vec![(
+            String::from("Mouse battery is low"),
+            String::from("15% left. Charge it soon."),
+            false
+        )]
+    );
     service.shutdown().await;
 }

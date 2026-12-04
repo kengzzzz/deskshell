@@ -1,4 +1,4 @@
-//! CPU, memory, temperatures, power mode, updates and display controls, with no UI.
+//! CPU, memory, temperatures, power mode, updates, display controls and device batteries, no UI.
 
 mod brightness;
 pub mod camera;
@@ -10,6 +10,7 @@ pub mod hwmon;
 pub mod install;
 mod model;
 pub mod nvml;
+mod peripherals;
 mod service;
 pub mod stats;
 pub mod systemd;
@@ -22,10 +23,11 @@ pub use helpers::{
     is_reboot_package, keyboard_flag, reboot_packages, split_updates, update_counts,
 };
 pub use model::{
-    Brightness, Command, CpuPower, Display, Effect, NightLight, Package, PowerMode, State, Stats,
-    Updates,
+    Brightness, Charge, Command, CpuPower, Display, Effect, NightLight, Package, Peripheral,
+    PeripheralKind, PowerMode, State, Stats, Updates,
 };
 pub use nvml::Nvml;
+pub use peripherals::{PeripheralSource, SysPeripherals};
 pub use service::{Backends, Config, Service};
 pub use updates::{Checked, UpdateRun, UpdateSource};
 

@@ -17,8 +17,8 @@ use deskshell_system::display::{DisplayControl, HyprDisplay};
 use deskshell_system::systemd::Systemd;
 use deskshell_system::{
     Backends, Camera, CameraConfig, CameraService, Checked, Command as SystemCommand,
-    Config as SystemConfig, Effect as SystemEffect, Package, State as SystemState, UpdateRun,
-    UpdateSource,
+    Config as SystemConfig, Effect as SystemEffect, Package, State as SystemState, SysPeripherals,
+    UpdateRun, UpdateSource,
 };
 use deskshell_tray::{Command as TrayCommand, State as TrayState};
 use tokio::sync::{mpsc, watch};
@@ -253,6 +253,10 @@ pub fn start(runtime: &tokio::runtime::Runtime) -> (Links, Handles) {
         let backends = Backends {
             i2c: Some(Arc::new(LinuxI2c::new(PathBuf::from("/dev")))),
             display: display_control(),
+            peripherals: Some(Arc::new(SysPeripherals::new(
+                config.sys_root.clone(),
+                PathBuf::from("/dev"),
+            ))),
             ..Backends::new(Arc::new(PacmanUpdates::new(pacman_config())))
         };
         let (service, state, effects) = deskshell_system::Service::start(config, backends);

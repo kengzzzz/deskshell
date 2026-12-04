@@ -164,6 +164,50 @@ fn main() {
     );
     render(&dir, "audio", &hub, &env, full.inputs(), WIDTH);
 
+    let mut devices: Sources = full.clone();
+    devices.system.peripherals = hub_common::peripherals();
+    send(
+        &mut hub,
+        devices.inputs(),
+        Message::Connections(ConnectionsMessage::Tab(Tab::Bluetooth)),
+    );
+    render(
+        &dir,
+        "devices-bluetooth",
+        &hub,
+        &env,
+        devices.inputs(),
+        WIDTH,
+    );
+    send(
+        &mut hub,
+        devices.inputs(),
+        Message::Connections(ConnectionsMessage::Tab(Tab::Devices)),
+    );
+    render(
+        &dir,
+        "devices",
+        &hub,
+        &env,
+        devices.inputs(),
+        WIDTH,
+    );
+    let _ = hub.refresh(&theme, &panel_sources.apps, full.inputs(), &now);
+    assert_eq!(hub.tab(), Tab::Network, "the fallback is kept");
+    render(
+        &dir,
+        "devices-gone",
+        &hub,
+        &env,
+        full.inputs(),
+        WIDTH,
+    );
+    send(
+        &mut hub,
+        full.inputs(),
+        Message::Connections(ConnectionsMessage::Tab(Tab::Audio)),
+    );
+
     let mut muted: Sources = full.clone();
     if let Some(sink) = &mut muted.audio.sink {
         sink.muted = true;

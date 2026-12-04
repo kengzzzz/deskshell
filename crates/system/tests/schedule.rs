@@ -47,8 +47,14 @@ fn start_service(
     let mut config = Config::new();
     config.proc_root = root.path().join("proc");
     config.sys_root = root.path().join("sys");
-    let backends =
-        Backends { gpu: Box::new(NoGpu), i2c: None, updates, display: None, cpu_freq: Some(freq) };
+    let backends = Backends {
+        gpu: Box::new(NoGpu),
+        i2c: None,
+        updates,
+        display: None,
+        cpu_freq: Some(freq),
+        peripherals: None,
+    };
     let (service, state, _effects) = Service::start(config, backends);
     (service, state)
 }

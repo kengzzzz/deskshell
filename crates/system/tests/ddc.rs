@@ -285,6 +285,7 @@ fn start(sys: &Path, buses: &FakeBuses) -> (Service, watch::Receiver<State>) {
         updates: Arc::new(EmptyUpdates),
         display: None,
         cpu_freq: None,
+        peripherals: None,
     };
     let (service, state, _effects) = Service::start(config, backends);
     (service, state)
@@ -486,6 +487,7 @@ async fn without_buses_nothing_touches_i2c() {
         updates: Arc::new(EmptyUpdates),
         display: None,
         cpu_freq: None,
+        peripherals: None,
     };
     let (service, state, _effects) = Service::start(config, backends);
     service.send(Command::RefreshDisplay);

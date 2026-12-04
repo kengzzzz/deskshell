@@ -1,4 +1,4 @@
-//! The Hub connections column: network, Bluetooth and audio device tabs.
+//! The Hub connections column: network, Bluetooth, audio and battery device tabs.
 
 use std::fmt;
 
@@ -6,6 +6,7 @@ use deskshell_media::DeviceKind;
 use deskshell_media::audio::Command as AudioCommand;
 use deskshell_net::view::{self as net_view, BtAction, Selection};
 use deskshell_net::{Command as NetCommand, NetError, Network, Psk};
+use deskshell_system::Peripheral;
 use deskshell_ui::text::{Tone, mixed};
 use deskshell_ui::{Theme, icon, pill_button, scroll, switch, text_input};
 use iced::font::Weight;
@@ -28,14 +29,22 @@ pub enum Tab {
     Network,
     Bluetooth,
     Audio,
+    /// Shown only while some device reports a battery.
+    Devices,
 }
 
 impl Tab {
-    const ALL: [(Self, &'static str, &'static str); 3] = [
+    const ALL: [(Self, &'static str, &'static str); 4] = [
         (Self::Network, "Network", "lan"),
         (Self::Bluetooth, "Bluetooth", "bluetooth"),
         (Self::Audio, "Audio", "speaker"),
+        (Self::Devices, "Devices", "mouse"),
     ];
+
+    /// The Devices tab falls back to Network once its last device is gone.
+    fn shown(self, devices: bool) -> Self {
+        if self == Self::Devices && !devices { Self::Network } else { self }
+    }
 }
 
 /// The password field's text. Its `Debug` output hides it.
@@ -103,6 +112,11 @@ impl Connections {
 
     pub fn set_tab(&mut self, tab: Tab) {
         self.tab = tab;
+    }
+
+    /// Keeps the fallback, so a device that comes back does not switch the page by itself.
+    pub fn keep_tab(&mut self, devices: bool) {
+        self.tab = self.tab.shown(devices);
     }
 
     pub fn pending(&self) -> Option<(&str, &str)> {
@@ -296,15 +310,25 @@ impl Connections {
         derived: &'a Derived,
     ) -> Element<'a, Message> {
         let colors = &theme.colors;
+        let devices = !inputs.system.peripherals.is_empty();
+        let current = self.tab.shown(devices);
         let tabs = Row::with_children(
             Tab::ALL
                 .iter()
+                .filter(|&&(tab, ..)| devices || tab != Tab::Devices)
                 .map(|&(tab, name, symbol)| {
-                    let selected = self.tab == tab;
+                    let selected = current == tab;
                     let ink = if selected { colors.accent_text } else { colors.text_secondary };
                     let base = if selected { colors.accent } else { Color::TRANSPARENT };
                     let hover = if selected { base } else { colors.container_high };
                     let weight = if selected { Weight::Bold } else { Weight::Normal };
+                    // Four equal tabs leave a bold "Bluetooth" no room, so they share by
+                    // label length.
+                    let width = if devices {
+                        Length::FillPortion(u16::try_from(name.len()).map_or(1, |len| len + 4))
+                    } else {
+                        Length::Fill
+                    };
                     button(
                         container(
                             row![
@@ -320,7 +344,7 @@ impl Connections {
                         .center(Length::Fill),
                     )
                     .padding(0)
-                    .width(Length::Fill)
+                    .width(width)
                     .height(Length::Fill)
                     .on_press(Message::Tab(tab))
                     .style(move |_, status| button::Style {
@@ -338,10 +362,11 @@ impl Connections {
         let tabs = card(tabs, colors.container_high, 22.0)
             .padding(4)
             .height(44);
-        let page = match self.tab {
+        let page = match current {
             Tab::Network => self.network_page(theme, inputs, derived),
             Tab::Bluetooth => bluetooth_page(theme, inputs, derived),
             Tab::Audio => audio_page(theme, inputs),
+            Tab::Devices => devices_page(theme, inputs),
         };
         card(
             column![tabs, page].spacing(10),
@@ -831,6 +856,79 @@ fn bluetooth_row<'a>(
         ..button::Style::default()
     })
     .into()
+}
+
+fn devices_page<'a>(theme: &'a Theme, inputs: Inputs<'a>) -> Element<'a, Message> {
+    let colors = &theme.colors;
+    let header = container(label(
+        theme,
+        "Devices",
+        14.0,
+        Weight::Bold,
+        colors.text_primary,
+    ))
+    .width(Length::Fill);
+    let list = Column::with_children(
+        inputs
+            .system
+            .peripherals
+            .iter()
+            .map(|peripheral| peripheral_row(theme, peripheral)),
+    )
+    .spacing(4)
+    .width(Length::Fill);
+    column![container(header).padding(Padding { left: 4.0, ..Padding::ZERO }), list_view(list),]
+        .spacing(8)
+        .height(Length::Fill)
+        .into()
+}
+
+fn peripheral_row<'a>(theme: &'a Theme, peripheral: &'a Peripheral) -> Element<'a, Message> {
+    let colors = &theme.colors;
+    let connected = peripheral.connected;
+    let names = column![
+        elided(
+            theme,
+            &peripheral.name,
+            13.0,
+            Weight::Semibold,
+            colors.text_primary
+        ),
+        label(
+            theme,
+            model::peripheral_status(peripheral),
+            12.0,
+            Weight::Normal,
+            colors.text_secondary,
+        ),
+    ]
+    .width(Length::Fill);
+    let mut content = Row::with_capacity(3)
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .push(
+            icon(model::peripheral_icon(peripheral.kind))
+                .fill(connected)
+                .color(if connected { colors.accent } else { colors.text_secondary }),
+        )
+        .push(names);
+    if let Some(charge) = peripheral.charge {
+        let color = if charge.is_low() { colors.danger } else { colors.success };
+        content = content.push(label(
+            theme,
+            model::charge_text(charge),
+            12.0,
+            Weight::Semibold,
+            color,
+        ));
+    }
+    let background = if connected { colors.accent_container } else { Color::TRANSPARENT };
+    card(content, background, 14.0)
+        .padding(Padding { left: 12.0, right: 12.0, ..Padding::ZERO })
+        .width(Length::Fill)
+        .height(50)
+        .center_y(50)
+        .into()
 }
 
 fn audio_page<'a>(theme: &'a Theme, inputs: Inputs<'a>) -> Element<'a, Message> {

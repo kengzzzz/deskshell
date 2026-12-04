@@ -8,6 +8,59 @@ pub struct State {
     pub cpu_power: CpuPower,
     pub updates: Updates,
     pub display: Display,
+    /// Mice, keyboards and other devices that report a battery, sorted by name.
+    pub peripherals: Vec<Peripheral>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Peripheral {
+    /// The same on every scan, so a reading can be matched to the last one.
+    pub id: String,
+    pub name: String,
+    pub kind: PeripheralKind,
+    pub connected: bool,
+    pub charge: Option<Charge>,
+    pub charging: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeripheralKind {
+    Mouse,
+    Keyboard,
+    Other,
+}
+
+/// A percent, or the coarse level a supply reports when it has no percent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Charge {
+    Percent(u8),
+    Full,
+    High,
+    Normal,
+    Low,
+    Critical,
+}
+
+impl Charge {
+    pub const LOW: u8 = 20;
+    /// A low battery warns again only after it charged or climbed to this.
+    pub const RECOVERED: u8 = 25;
+
+    pub fn is_low(self) -> bool {
+        match self {
+            Self::Percent(percent) => percent < Self::LOW,
+            Self::Low | Self::Critical => true,
+            Self::Full | Self::High | Self::Normal => false,
+        }
+    }
+
+    pub fn is_recovered(self) -> bool {
+        match self {
+            Self::Percent(percent) => percent >= Self::RECOVERED,
+            Self::Full | Self::High | Self::Normal => true,
+            Self::Low | Self::Critical => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
