@@ -123,6 +123,18 @@ pub async fn run_hooked(
     let Some(_lock) = lock(&paths.agent_socket, timing, &mut shutdown).await else {
         return Exit::Stopped;
     };
+    let dir = install::socket_dir(&paths.agent_socket).display();
+    match install::private_dir(&paths.agent_socket) {
+        Ok(true) => {}
+        Ok(false) => {
+            error!("another user can write to {dir}, so this one exits");
+            return Exit::Usage;
+        }
+        Err(err) => {
+            error!(%err, "cannot read {dir}");
+            return Exit::Failed;
+        }
+    }
     let names = Names::new(&paths.agent_socket);
     if install::answers(&names.daemon, timing.probe).await {
         error!("yubikey-touch-detector proxies gpg-agent, so this one exits");

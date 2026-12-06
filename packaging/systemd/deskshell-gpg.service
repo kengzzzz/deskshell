@@ -16,8 +16,9 @@
 # proxy the check reaches the agent itself. A proxy that stays down past a check costs the
 # agent process and its caches, so the restart comes fast.
 #
-# Exit status 2 (usage error), 3 (yubikey-touch-detector proxies the agent) and 4 (no card
-# key) do not restart. After adding a card key, start the unit again.
+# Exit status 2 (usage error, or a socket directory another user can write), 3
+# (yubikey-touch-detector proxies the agent) and 4 (no card key) do not restart. After adding
+# a card key, start the unit again.
 #
 # Enable it only at the swap, in the same step that disables yubikey-touch-detector. It is
 # not PartOf the graphical session, so gpg works the same outside Hyprland.

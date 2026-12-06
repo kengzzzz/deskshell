@@ -7,6 +7,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -59,6 +60,7 @@ impl Session {
         let dir = TempDir::new(tag);
         let gnupg = dir.path().join("gnupg");
         fs::create_dir(&gnupg).unwrap();
+        fs::set_permissions(&gnupg, fs::Permissions::from_mode(0o700)).unwrap();
         let home = dir.path().join("home");
         let keys = home.join("private-keys-v1.d");
         fs::create_dir_all(&keys).unwrap();

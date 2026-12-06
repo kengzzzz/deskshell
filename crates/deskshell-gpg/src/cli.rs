@@ -22,7 +22,7 @@ Exit status:
 
   0  stopped by SIGTERM or SIGINT, or --restore finished
   1  could not start
-  2  usage error
+  2  usage error, or another user can write to the agent socket's directory
   3  yubikey-touch-detector proxies gpg-agent
   4  no card key in the GnuPG home
 ";

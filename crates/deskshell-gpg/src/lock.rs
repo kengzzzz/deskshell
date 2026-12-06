@@ -6,7 +6,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use crate::install::Names;
+use crate::install::{Names, socket_dir};
 use crate::sys;
 
 #[derive(Debug)]
@@ -24,11 +24,7 @@ impl Lock {
     /// An `flock` on the directory itself creates nothing there, with a lock file as fallback.
     /// The kernel drops it when the process dies, so `--restore` after a crash always gets it.
     pub fn try_acquire(agent_socket: &Path) -> Result<Self, LockError> {
-        let dir = match agent_socket.parent() {
-            Some(dir) if !dir.as_os_str().is_empty() => dir,
-            _ => Path::new("."),
-        };
-        let dir = sys::open_dir(dir).map_err(LockError::Failed)?;
+        let dir = sys::open_dir(socket_dir(agent_socket)).map_err(LockError::Failed)?;
         match lock(dir) {
             Err(LockError::Failed(err)) => {
                 tracing::debug!(%err, "cannot lock the socket directory, using a lock file");

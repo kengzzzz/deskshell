@@ -106,6 +106,29 @@ async fn getinfo_pid(path: &Path) {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_socket_dir_another_user_can_write_is_left_alone() {
+    let s = Session::new("shared-dir");
+    let agent = FakeAgent::bind(&s.names.public, Script::default());
+    let shared =
+        |mode| fs::set_permissions(s.gnupg_dir(), fs::Permissions::from_mode(mode)).unwrap();
+    shared(0o770);
+    assert_eq!(start(&s).exit().await, Exit::Usage);
+    assert_eq!(FileId::of(&s.names.public), Some(agent.id));
+    assert!(!exists(&s.names.backend));
+
+    shared(0o700);
+    let proxy = start(&s);
+    installed(&s, agent.id).await;
+    proxy.crash().await;
+    shared(0o730);
+    assert_eq!(restore(&s).await, Restored::Nothing);
+    assert_ne!(FileId::of(&s.names.public), Some(agent.id));
+    shared(0o700);
+    assert_eq!(restore(&s).await, Restored::Done);
+    assert_eq!(FileId::of(&s.names.public), Some(agent.id));
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn step_3_links_the_agent_and_a_stop_restores_it() {
     let s = Session::new("step3");
     let mut watch = DeleteWatch::new(s.gnupg_dir());

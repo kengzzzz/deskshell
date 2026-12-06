@@ -76,6 +76,8 @@ impl Frames {
 
     /// Keeps the key blob and none of the data to sign after it.
     fn keep(&mut self, mut body: &[u8]) {
+        // Growing would leave a copy behind that the wipe misses.
+        self.head.reserve_exact(KEEP);
         loop {
             let want = self
                 .head
@@ -439,16 +441,18 @@ mod tests {
             })
             .collect();
         assert_eq!(ops.len(), TRACKED);
-        for op in ops {
+        conn.server(&message(14, b""));
+        assert_eq!(f.drain(), [Event::Finish(ops[0])]);
+        conn.client(&sign_request(CARD_BLOB));
+        let last = started(&f.drain());
+        for &op in &ops[1..] {
             conn.server(&message(14, b""));
             assert_eq!(f.drain(), [Event::Finish(op)]);
         }
         conn.server(&message(14, b""));
         assert_eq!(f.drain(), [], "the untracked request's reply");
-        conn.client(&sign_request(CARD_BLOB));
-        let op = started(&f.drain());
         conn.server(&message(14, b""));
-        assert_eq!(f.drain(), [Event::Finish(op)]);
+        assert_eq!(f.drain(), [Event::Finish(last)]);
     }
 
     #[tokio::test(flavor = "current_thread")]

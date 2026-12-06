@@ -11,6 +11,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tracing::{info, warn};
 
 use crate::lock::{Lock, LockError};
+use crate::sys;
 
 #[derive(Clone, Debug)]
 pub struct Names {
@@ -95,6 +96,20 @@ impl Seen {
 pub enum Point {
     Probed,
     Linked,
+}
+
+pub fn socket_dir(agent_socket: &Path) -> &Path {
+    match agent_socket.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
+}
+
+/// Another user who can write here could bind a listener at a backend name, and a takeover or a
+/// restore would publish it.
+pub fn private_dir(agent_socket: &Path) -> io::Result<bool> {
+    let meta = fs::metadata(socket_dir(agent_socket))?;
+    Ok(meta.uid() == sys::uid() && meta.mode() & 0o022 == 0)
 }
 
 pub async fn answers(path: &Path, probe: Duration) -> bool {
@@ -366,6 +381,17 @@ pub async fn restore(agent_socket: &Path, probe: Duration) -> io::Result<Restore
             None
         }
     };
+    match private_dir(agent_socket) {
+        Ok(true) => {}
+        Ok(false) => {
+            warn!(
+                "another user can write to {}, so nothing is restored",
+                socket_dir(agent_socket).display()
+            );
+            return Ok(Restored::Nothing);
+        }
+        Err(_) => return Ok(Restored::Nothing),
+    }
     let ssh = Names::ssh(agent_socket);
     match restore_names(&ssh, probe).await {
         Ok(Restored::Done) => info!("restored {}", ssh.public.display()),
