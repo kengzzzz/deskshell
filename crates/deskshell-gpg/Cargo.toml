@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 deskshell-auth.workspace = true
 rustix = { workspace = true, features = ["fs", "net", "process"] }
+sha1.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true

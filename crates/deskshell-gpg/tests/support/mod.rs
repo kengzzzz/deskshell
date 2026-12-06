@@ -84,8 +84,10 @@ impl Session {
     pub fn paths(&self) -> deskshell_gpg::Paths {
         deskshell_gpg::Paths {
             agent_socket: self.names.public.clone(),
+            ssh: false,
             home: self.home.clone(),
             state_socket: self.state_socket.clone(),
+            proc_dir: self.dir.path().join("proc"),
         }
     }
 }
@@ -418,6 +420,12 @@ impl DeleteWatch {
     /// No `IN_DELETE` of `S.gpg-agent`, which gpg-agent shuts down on, and the public name never
     /// moved away. Every rename pairs up by cookie.
     pub fn assert_agent_would_live(&mut self) {
+        self.assert_kept("S.gpg-agent");
+    }
+
+    /// `name` was never deleted or moved away, and every rename pairs up by cookie.
+    pub fn assert_kept(&mut self, name: &str) {
+        let name = name.as_bytes();
         self.drain();
         assert!(!self.dir_gone, "the socket directory was removed");
         let names = |list: &[(u32, Vec<u8>)]| {
@@ -429,17 +437,18 @@ impl DeleteWatch {
             !self
                 .moved_from
                 .iter()
-                .any(|(_, name)| name == b"S.gpg-agent"),
-            "S.gpg-agent was moved away: {:?}",
+                .any(|(_, moved)| moved == name),
+            "{} was moved away: {:?}",
+            String::from_utf8_lossy(name),
             names(&self.moved_from)
         );
-        for (cookie, name) in &self.moved_from {
+        for (cookie, moved) in &self.moved_from {
             assert!(
                 self.moved_to
                     .iter()
                     .any(|(to, _)| to == cookie),
                 "a rename of {} left the directory: {:?}",
-                String::from_utf8_lossy(name),
+                String::from_utf8_lossy(moved),
                 names(&self.moved_to)
             );
         }
@@ -447,11 +456,12 @@ impl DeleteWatch {
             !self
                 .deleted
                 .iter()
-                .any(|name| name == b"S.gpg-agent"),
-            "S.gpg-agent was deleted: {:?}",
+                .any(|deleted| deleted == name),
+            "{} was deleted: {:?}",
+            String::from_utf8_lossy(name),
             self.deleted
                 .iter()
-                .map(|name| String::from_utf8_lossy(name))
+                .map(|deleted| String::from_utf8_lossy(deleted))
                 .collect::<Vec<_>>()
         );
     }

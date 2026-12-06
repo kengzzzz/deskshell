@@ -8,11 +8,15 @@ use tokio::io::Interest;
 use tokio::net::UnixStream;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::assuan::Lines;
-use crate::conn::Conn;
 use crate::sys::{self, Control};
 
 const DATA_LEN: usize = 16 * 1024;
+
+/// Reads what passes through one connection. Calls come under the relay's lock, in order per side.
+pub trait Watch {
+    fn client(&mut self, data: &[u8]);
+    fn server(&mut self, data: &[u8]);
+}
 
 #[derive(Clone, Copy)]
 enum Side {
@@ -21,10 +25,10 @@ enum Side {
 }
 
 /// Each direction writes everything it read before it reads again, so nothing is lost at close.
-pub async fn relay(client: &UnixStream, backend: &UnixStream, conn: &Mutex<Conn<'_>>) {
+pub async fn relay(client: &UnixStream, backend: &UnixStream, watch: &Mutex<impl Watch>) {
     let ended = tokio::select! {
-        ended = pump(client, backend, Side::Client, conn) => ended,
-        ended = pump(backend, client, Side::Server, conn) => ended,
+        ended = pump(client, backend, Side::Client, watch) => ended,
+        ended = pump(backend, client, Side::Server, watch) => ended,
     };
     if let Err(err) = ended {
         tracing::debug!(%err, "proxied connection failed");
@@ -35,12 +39,11 @@ async fn pump(
     src: &UnixStream,
     dst: &UnixStream,
     side: Side,
-    conn: &Mutex<Conn<'_>>,
+    watch: &Mutex<impl Watch>,
 ) -> io::Result<()> {
     let mut data = Zeroizing::new(vec![0; DATA_LEN].into_boxed_slice());
     let mut control = Control::new();
     let mut fds: Vec<OwnedFd> = Vec::new();
-    let mut lines = Lines::default();
     loop {
         let got = src
             .async_io(Interest::READABLE, || {
@@ -51,15 +54,15 @@ async fn pump(
             return Ok(());
         }
         let bytes = &data[..got];
-        lines.feed(bytes, |line| {
-            let mut conn = conn
+        {
+            let mut watch = watch
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             match side {
-                Side::Client => conn.client_line(line),
-                Side::Server => conn.server_line(line),
+                Side::Client => watch.client(bytes),
+                Side::Server => watch.server(bytes),
             }
-        });
+        }
         send_all(dst, bytes, &fds).await?;
         // A session key or a loopback passphrase must not wait here for the next read.
         data[..got].zeroize();

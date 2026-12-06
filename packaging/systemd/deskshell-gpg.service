@@ -1,12 +1,14 @@
-# The GPG touch detector: it proxies gpg-agent's socket and serves GPG touch waits to the
-# shell on $XDG_RUNTIME_DIR/deskshell-gpg.sock.
+# The GPG touch detector: it proxies gpg-agent's socket and its ssh socket, and serves GPG
+# touch waits to the shell on $XDG_RUNTIME_DIR/deskshell-gpg.sock. A card signature through
+# S.gpg-agent.ssh counts as a GPG wait too.
 #
 # It gives gpg-agent's socket a second name, S.gpg-agent.deskshell-gpg, as a hard link,
 # then renames its own socket over S.gpg-agent. So S.gpg-agent is never missing and never
-# unlinked, because gpg-agent shuts down when it sees that name deleted.
+# unlinked, because gpg-agent shuts down when it sees that name deleted. The ssh socket gets
+# the same treatment, with S.gpg-agent.ssh.deskshell-gpg as its second name.
 #
 # Fail open: ExecStopPost runs after every exit, a crash included. When the agent answers
-# at the backend name and S.gpg-agent does not, --restore renames the agent's socket back.
+# at a backend name and its public name does not, --restore renames the socket back.
 # So gpg works between a crash and the restart, and keeps working if restarts hit the start
 # limit. The next start takes over again.
 #
@@ -22,7 +24,7 @@
 
 [Unit]
 Description=deskshell GPG touch detector
-After=gpg-agent.socket
+After=gpg-agent.socket gpg-agent-ssh.socket
 
 [Service]
 ExecStart=/usr/bin/deskshell-gpg

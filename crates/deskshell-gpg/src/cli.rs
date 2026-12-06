@@ -9,14 +9,14 @@ use std::process::{Command, Stdio};
 pub const USAGE: &str = "\
 usage: deskshell-gpg [--agent-socket PATH] [--home DIR] [--state-socket PATH] [--restore]
 
-Proxies gpg-agent's socket and serves GPG touch waits on the state socket. It is meant to
-run as deskshell-gpg.service.
+Proxies gpg-agent's socket and its ssh socket, S.gpg-agent.ssh beside it, and serves GPG
+touch waits on the state socket. It is meant to run as deskshell-gpg.service.
 
   --agent-socket PATH  gpg-agent's socket. Default: $XDG_RUNTIME_DIR/gnupg/S.gpg-agent for
                        the default home, else what gpgconf reports
   --home DIR           the GnuPG home. Default: $GNUPGHOME, else ~/.gnupg
   --state-socket PATH  Default: $XDG_RUNTIME_DIR/deskshell-gpg.sock
-  --restore            puts the agent's socket back after a crash, then exits
+  --restore            puts the agent's sockets back after a crash, then exits
 
 Exit status:
 

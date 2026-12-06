@@ -28,6 +28,16 @@ impl Keygrip {
         Some(Self(digits.map(|b| b.to_ascii_uppercase())))
     }
 
+    pub fn from_digest(digest: &[u8; GRIP_LEN / 2]) -> Self {
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        let mut digits = [0; GRIP_LEN];
+        let (pairs, _) = digits.as_chunks_mut::<2>();
+        for (pair, byte) in pairs.iter_mut().zip(digest) {
+            *pair = [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 0xF)]];
+        }
+        Self(digits)
+    }
+
     pub fn as_str(&self) -> &str {
         std::str::from_utf8(&self.0).expect("hex digits are ASCII")
     }

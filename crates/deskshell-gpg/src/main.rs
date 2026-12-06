@@ -1,8 +1,9 @@
-//! deskshell-gpg: the gpg-agent socket proxy that reports GPG touch waits.
+//! deskshell-gpg: the gpg-agent socket proxy that reports GPG and ssh touch waits.
 
 use std::env;
 use std::io::{self, Write};
 use std::panic;
+use std::path::PathBuf;
 use std::process::{self, ExitCode};
 
 use deskshell_auth::touch::gpg_socket;
@@ -73,7 +74,13 @@ fn main() -> ExitCode {
     let exit = match state_socket {
         None => runtime.block_on(deskshell_gpg::restore(&agent_socket, timing)),
         Some(state_socket) => {
-            let paths = Paths { agent_socket, home: resolved.home, state_socket };
+            let paths = Paths {
+                agent_socket,
+                ssh: true,
+                home: resolved.home,
+                state_socket,
+                proc_dir: PathBuf::from("/proc"),
+            };
             runtime.block_on(async {
                 let (Ok(mut term), Ok(mut int)) = (
                     signal(SignalKind::terminate()),

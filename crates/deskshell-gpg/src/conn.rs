@@ -1,21 +1,18 @@
 //! One proxied connection's Assuan lines, adapted from yubikey-touch-detector 1.15.0.
 
-use std::time::Duration;
-
-use tokio::io::Interest;
-use tokio::io::unix::AsyncFd;
 use tokio::task::AbortHandle;
 
-use crate::assuan::fields;
+use crate::assuan::{Lines, fields};
 use crate::keys::{Keygrip, Keys};
-use crate::sys;
+use crate::pinentry::process_exit;
+use crate::relay::Watch;
 use crate::waits::{Block, Event, OpId, Waits, next_op};
-
-const PINENTRY_POLL: Duration = Duration::from_millis(100);
 
 pub struct Conn<'a> {
     keys: &'a Keys,
     waits: &'a Waits,
+    client_lines: Lines,
+    server_lines: Lines,
     signing: Option<Keygrip>,
     decrypt: Option<Keygrip>,
     op: Option<OpId>,
@@ -28,6 +25,8 @@ impl<'a> Conn<'a> {
         Self {
             keys,
             waits,
+            client_lines: Lines::default(),
+            server_lines: Lines::default(),
             signing: None,
             decrypt: None,
             op: None,
@@ -138,23 +137,23 @@ impl<'a> Conn<'a> {
     }
 }
 
-impl Drop for Conn<'_> {
-    fn drop(&mut self) {
-        self.finish();
+impl Watch for Conn<'_> {
+    fn client(&mut self, data: &[u8]) {
+        let mut lines = std::mem::take(&mut self.client_lines);
+        lines.feed(data, |line| self.client_line(line));
+        self.client_lines = lines;
+    }
+
+    fn server(&mut self, data: &[u8]) {
+        let mut lines = std::mem::take(&mut self.server_lines);
+        lines.feed(data, |line| self.server_line(line));
+        self.server_lines = lines;
     }
 }
 
-async fn process_exit(pid: i32) {
-    if let Ok(pidfd) = sys::pidfd_open(pid)
-        // SAFETY: the AsyncFd owns the OwnedFd, which stays open and keeps its number
-        // until the AsyncFd drops it.
-        && let Ok(pidfd) = unsafe { AsyncFd::register_with_interest(pidfd, Interest::READABLE) }
-        && pidfd.readable().await.is_ok()
-    {
-        return;
-    }
-    while sys::process_exists(pid) {
-        tokio::time::sleep(PINENTRY_POLL).await;
+impl Drop for Conn<'_> {
+    fn drop(&mut self) {
+        self.finish();
     }
 }
 
@@ -163,6 +162,7 @@ mod tests {
     use std::cell::RefCell;
     use std::fs;
     use std::process::{Child, Command};
+    use std::time::Duration;
 
     use tokio::sync::mpsc::UnboundedReceiver;
     use tokio::sync::mpsc::error::TryRecvError;

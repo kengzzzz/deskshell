@@ -18,25 +18,38 @@ pub struct Names {
     pub backend: PathBuf,
     pub new: PathBuf,
     pub link: PathBuf,
-    /// yubikey-touch-detector's backend. When it answers, the daemon proxies the agent.
+    /// yubikey-touch-detector's backend. When it answers, the daemon proxies the socket.
     pub daemon: PathBuf,
 }
 
 impl Names {
     pub fn new(agent_socket: &Path) -> Self {
-        let with = |suffix: &str| {
-            let mut name = OsString::from(agent_socket.as_os_str());
-            name.push(suffix);
-            PathBuf::from(name)
-        };
+        Self::with(
+            agent_socket.to_path_buf(),
+            ".yubikey-touch-detector",
+        )
+    }
+
+    /// gpg-agent's ssh socket, which sits beside its socket, so the same lock covers it.
+    pub fn ssh(agent_socket: &Path) -> Self {
+        Self::with(suffixed(agent_socket, ".ssh"), ".original")
+    }
+
+    fn with(public: PathBuf, daemon: &str) -> Self {
         Self {
-            public: agent_socket.to_path_buf(),
-            backend: with(".deskshell-gpg"),
-            new: with(".deskshell-gpg.new"),
-            link: with(".deskshell-gpg.link"),
-            daemon: with(".yubikey-touch-detector"),
+            backend: suffixed(&public, ".deskshell-gpg"),
+            new: suffixed(&public, ".deskshell-gpg.new"),
+            link: suffixed(&public, ".deskshell-gpg.link"),
+            daemon: suffixed(&public, daemon),
+            public,
         }
     }
+}
+
+fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = OsString::from(path.as_os_str());
+    name.push(suffix);
+    PathBuf::from(name)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +110,8 @@ pub enum Retry {
     Neither,
     Changed,
     Failed,
+    /// yubikey-touch-detector proxies the ssh socket. The agent socket exits instead.
+    Daemon,
 }
 
 pub enum Install {
@@ -339,8 +354,9 @@ pub enum Restored {
     Locked,
 }
 
-/// Does nothing while another process holds the [`Lock`]. Any other lock error still restores,
-/// because it must fail open.
+/// Restores the agent's socket and its ssh socket, and reports the agent's. Does nothing while
+/// another process holds the [`Lock`]. Any other lock error still restores, because it must fail
+/// open.
 pub async fn restore(agent_socket: &Path, probe: Duration) -> io::Result<Restored> {
     let _lock = match Lock::try_acquire(agent_socket) {
         Ok(lock) => Some(lock),
@@ -350,11 +366,20 @@ pub async fn restore(agent_socket: &Path, probe: Duration) -> io::Result<Restore
             None
         }
     };
-    let names = Names::new(agent_socket);
-    let seen = Seen::now(&names);
+    let ssh = Names::ssh(agent_socket);
+    match restore_names(&ssh, probe).await {
+        Ok(Restored::Done) => info!("restored {}", ssh.public.display()),
+        Ok(_) => {}
+        Err(err) => warn!(%err, "cannot restore {}", ssh.public.display()),
+    }
+    restore_names(&Names::new(agent_socket), probe).await
+}
+
+async fn restore_names(names: &Names, probe: Duration) -> io::Result<Restored> {
+    let seen = Seen::now(names);
     if !answers(&names.backend, probe).await
         || answers(&names.public, probe).await
-        || !seen.still(&names)
+        || !seen.still(names)
     {
         return Ok(Restored::Nothing);
     }
@@ -388,6 +413,24 @@ mod tests {
         assert_eq!(
             names.daemon,
             Path::new("/run/user/1000/gnupg/S.gpg-agent.yubikey-touch-detector")
+        );
+
+        let ssh = Names::ssh(Path::new("/run/user/1000/gnupg/S.gpg-agent"));
+        assert_eq!(
+            ssh.public,
+            Path::new("/run/user/1000/gnupg/S.gpg-agent.ssh")
+        );
+        assert_eq!(
+            ssh.backend,
+            Path::new("/run/user/1000/gnupg/S.gpg-agent.ssh.deskshell-gpg")
+        );
+        assert_eq!(
+            ssh.link,
+            Path::new("/run/user/1000/gnupg/S.gpg-agent.ssh.deskshell-gpg.link")
+        );
+        assert_eq!(
+            ssh.daemon,
+            Path::new("/run/user/1000/gnupg/S.gpg-agent.ssh.original")
         );
     }
 }
