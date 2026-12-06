@@ -77,7 +77,9 @@ impl Frames {
     /// Keeps the key blob and none of the data to sign after it.
     fn keep(&mut self, mut body: &[u8]) {
         // Growing would leave a copy behind that the wipe misses.
-        self.head.reserve_exact(KEEP);
+        if self.head.is_empty() {
+            self.head.reserve_exact(KEEP);
+        }
         loop {
             let want = self
                 .head
@@ -145,6 +147,8 @@ impl<'a> SshConn<'a> {
             finish(self.waits, &op);
         }
         self.tracked = 0;
+        self.client.head.zeroize();
+        self.server.head.zeroize();
     }
 }
 
@@ -325,6 +329,22 @@ mod tests {
     }
 
     #[test]
+    fn the_kept_blob_never_moves() {
+        let mut frames = Frames::default();
+        let sign = sign_request(CARD_BLOB);
+        for _ in 0..2 {
+            for byte in sign.chunks(1) {
+                frames.feed(byte, |_| {});
+                if !frames.head.is_empty() {
+                    assert_eq!(frames.head.capacity(), KEEP);
+                }
+            }
+            assert!(frames.head.is_empty());
+            assert_eq!(frames.head.capacity(), KEEP);
+        }
+    }
+
+    #[test]
     fn a_zero_length_loses_the_stream() {
         let mut data = vec![0, 0, 0, 0];
         data.extend(message(11, b""));
@@ -453,6 +473,18 @@ mod tests {
         assert_eq!(f.drain(), [], "the untracked request's reply");
         conn.server(&message(14, b""));
         assert_eq!(f.drain(), [Event::Finish(last)]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_lost_stream_wipes_a_part_kept_blob() {
+        let f = Fixture::new();
+        let keys = Keys::new(f.home.path());
+        let pinentries = Arc::new(Pinentries::new(f.proc.path()));
+        let mut conn = SshConn::new(&keys, &f.waits, &pinentries);
+        conn.client(&sign_request(CARD_BLOB)[..HEADER + 20]);
+        assert!(!conn.client.head.is_empty());
+        conn.server(&[0, 0, 0, 0]);
+        assert!(conn.client.head.is_empty());
     }
 
     #[tokio::test(flavor = "current_thread")]

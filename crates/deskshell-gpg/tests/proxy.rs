@@ -129,6 +129,17 @@ async fn a_socket_dir_another_user_can_write_is_left_alone() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_shared_dir_the_lock_cannot_open_still_exits() {
+    let s = Session::new("unreadable-dir");
+    let agent = FakeAgent::bind(&s.names.public, Script::default());
+    fs::set_permissions(s.gnupg_dir(), fs::Permissions::from_mode(0o330)).unwrap();
+    let exit = timeout(WAIT, start(&s).task).await;
+    fs::set_permissions(s.gnupg_dir(), fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(exit.unwrap().unwrap(), Exit::Usage);
+    assert_eq!(FileId::of(&s.names.public), Some(agent.id));
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn step_3_links_the_agent_and_a_stop_restores_it() {
     let s = Session::new("step3");
     let mut watch = DeleteWatch::new(s.gnupg_dir());

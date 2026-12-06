@@ -2,7 +2,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -106,6 +106,9 @@ pub fn resolve(args: &Args, env: Env<'_>) -> Result<Resolved, String> {
             .ok_or("HOME is not set, pass --home")?,
     };
     let agent_socket = match (&args.agent_socket, set(env.runtime_dir)) {
+        (Some(path), _) if !names_a_file(path) => {
+            return Err("--agent-socket must name the socket, with no / or /. at the end".into());
+        }
         (Some(path), _) => AgentSocket::Path(path.clone()),
         (None, Some(runtime)) if default_home.as_deref() == Some(home.as_path()) => {
             AgentSocket::Path(Path::new(runtime).join("gnupg/S.gpg-agent"))
@@ -117,6 +120,12 @@ pub fn resolve(args: &Args, env: Env<'_>) -> Result<Resolved, String> {
         .clone()
         .or_else(|| env.state_socket.map(Path::to_path_buf));
     Ok(Resolved { home, agent_socket, state_socket })
+}
+
+/// `Path` skips a trailing `/` or `/.`, but the socket's other names append to the bytes.
+fn names_a_file(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_bytes();
+    path.file_name().is_some() && !bytes.ends_with(b"/") && !bytes.ends_with(b"/.")
 }
 
 fn set(value: Option<&OsStr>) -> Option<&OsStr> {
@@ -294,6 +303,27 @@ mod tests {
                 state_socket: Some("/t/state.sock".into()),
             }
         );
+    }
+
+    #[test]
+    fn the_agent_socket_names_a_file() {
+        for bad in ["/t/gnupg/", "/t/gnupg/.", "/t/gnupg/..", ".", "/"] {
+            let args = Args {
+                agent_socket: Some(bad.into()),
+                home: Some("/t/home".into()),
+                ..Args::default()
+            };
+            assert!(
+                resolve(&args, env(None, None, None)).is_err(),
+                "{bad}"
+            );
+        }
+        let args = Args {
+            agent_socket: Some("S.gpg-agent".into()),
+            home: Some("/t/home".into()),
+            ..Args::default()
+        };
+        assert!(resolve(&args, env(None, None, None)).is_ok());
     }
 
     #[test]

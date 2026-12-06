@@ -112,10 +112,11 @@ pub fn private_dir(agent_socket: &Path) -> io::Result<bool> {
     Ok(meta.uid() == sys::uid() && meta.mode() & 0o022 == 0)
 }
 
+/// Only a listener of this uid answers, so no takeover or restore publishes another user's.
 pub async fn answers(path: &Path, probe: Duration) -> bool {
     matches!(
         tokio::time::timeout(probe, UnixStream::connect(path)).await,
-        Ok(Ok(_))
+        Ok(Ok(stream)) if stream.peer_cred().is_ok_and(|cred| cred.uid() == sys::uid())
     )
 }
 

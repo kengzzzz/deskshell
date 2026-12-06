@@ -119,11 +119,16 @@ pub async fn run_hooked(
         }
         Ok(count) => info!("{count} card keys"),
     }
+    let dir = install::socket_dir(&paths.agent_socket).display();
+    // Before the lock too, which retries for good on a directory it cannot open.
+    if let Ok(false) = install::private_dir(&paths.agent_socket) {
+        error!("another user can write to {dir}, so this one exits");
+        return Exit::Usage;
+    }
     let mut shutdown = std::pin::pin!(shutdown);
     let Some(_lock) = lock(&paths.agent_socket, timing, &mut shutdown).await else {
         return Exit::Stopped;
     };
-    let dir = install::socket_dir(&paths.agent_socket).display();
     match install::private_dir(&paths.agent_socket) {
         Ok(true) => {}
         Ok(false) => {
