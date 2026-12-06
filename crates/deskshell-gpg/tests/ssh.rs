@@ -357,3 +357,36 @@ async fn a_pinentry_holds_an_ssh_signature_off_until_it_exits() {
 
     assert_eq!(proxy.stop().await, Exit::Stopped);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_restart_of_the_ssh_proxy_leaves_a_gpg_wait_on() {
+    let _serial = serial().await;
+    let s = Session::new("ssh-restart");
+    let ssh = Names::ssh(&s.names.public);
+    let script = Script { op_delay: ms(1500), pinentry: None };
+    let agent = FakeAgent::bind(&s.names.public, script);
+    let ssh_agent = FakeSshAgent::bind(&ssh.public, ms(0));
+    let proxy = start(with_ssh(&s));
+    installed(&s.names, agent.id).await;
+    installed(&ssh, ssh_agent.id).await;
+    let mut state = StateClient::connect(&s.state_socket).await;
+    assert_eq!(&state.frame().await, b"GPG_0");
+
+    let mut client = AgentClient::connect(&s.names.public).await;
+    client
+        .send(&format!("SIGKEY {CARD}\n"))
+        .await;
+    assert_eq!(client.line().await, "OK");
+    client.send("PKSIGN\n").await;
+    assert_eq!(&state.frame().await, b"GPG_1");
+
+    let other = s.gnupg_dir().join("other");
+    let _other = std::os::unix::net::UnixListener::bind(&other).unwrap();
+    fs::rename(&other, &ssh.public).unwrap();
+    state.none_within(ms(500)).await;
+    assert_eq!(client.line().await, "D (7:sig-val)");
+    assert_eq!(client.line().await, "OK");
+    assert_eq!(&state.frame().await, b"GPG_0");
+
+    assert_eq!(proxy.stop().await, Exit::Stopped);
+}

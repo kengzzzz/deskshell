@@ -36,7 +36,7 @@ use crate::lock::{Lock, LockError};
 use crate::pinentry::Pinentries;
 use crate::ssh::SshConn;
 use crate::state::StateSocket;
-use crate::waits::{Event, Waits};
+use crate::waits::Waits;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
@@ -267,9 +267,9 @@ async fn proxy(
                 let end = serve(
                     listener, &installed, names, protocol, shared, timing, &mut stop,
                 );
-                let end = end.await;
-                shared.waits.send(Event::Reset);
-                match end {
+                // No tracker reset: the other proxy's waits share it, and every closed
+                // connection here already sent its own finish.
+                match end.await {
                     End::Stop => {
                         installed.restore(names);
                         return Exit::Stopped;
