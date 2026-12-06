@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use tokio::task::AbortHandle;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::grip::ssh_keygrip;
 use crate::keys::Keys;
@@ -16,10 +17,12 @@ pub const SIGN_REQUEST: u8 = 13;
 /// Room for the length and key blob of any card key. RSA 4096 takes 535 bytes.
 const KEEP: usize = 4 + 2048;
 const HEADER: usize = 5;
+/// ssh clients wait for each reply, so only a client that pipelines goes past this.
+const TRACKED: usize = 4;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Frame<'a> {
-    /// `head` holds the start of a sign request's body, and nothing for other messages.
+    /// `head` holds a sign request's key blob as an ssh string, and nothing for other messages.
     Message { kind: u8, head: &'a [u8] },
     /// A message of length 0 has no type, so the stream no longer splits into messages.
     Lost,
@@ -31,7 +34,7 @@ pub struct Frames {
     header: [u8; HEADER],
     have: usize,
     left: usize,
-    head: Vec<u8>,
+    head: Zeroizing<Vec<u8>>,
     lost: bool,
 }
 
@@ -48,7 +51,6 @@ impl Frames {
                     on(Frame::Lost);
                 } else if self.have == HEADER {
                     self.left = self.len() - 1;
-                    self.head.clear();
                     if self.left == 0 {
                         self.complete(&mut on);
                     }
@@ -57,9 +59,7 @@ impl Frames {
             }
             let (body, rest) = data.split_at(self.left.min(data.len()));
             if self.header[4] == SIGN_REQUEST {
-                let room = KEEP - self.head.len().min(KEEP);
-                self.head
-                    .extend_from_slice(&body[..room.min(body.len())]);
+                self.keep(body);
             }
             self.left -= body.len();
             data = rest;
@@ -74,8 +74,34 @@ impl Frames {
         usize::try_from(u32::from_be_bytes([a, b, c, d])).unwrap_or(usize::MAX)
     }
 
+    /// Keeps the key blob and none of the data to sign after it.
+    fn keep(&mut self, mut body: &[u8]) {
+        loop {
+            let want = self
+                .head
+                .first_chunk::<4>()
+                .map_or(4, |len| {
+                    usize::try_from(u32::from_be_bytes(*len))
+                        .ok()
+                        .and_then(|len| len.checked_add(4))
+                        .filter(|&want| want <= KEEP)
+                        .unwrap_or(4)
+                });
+            let take = want
+                .saturating_sub(self.head.len())
+                .min(body.len());
+            if take == 0 {
+                return;
+            }
+            self.head
+                .extend_from_slice(&body[..take]);
+            body = &body[take..];
+        }
+    }
+
     fn complete(&mut self, on: &mut impl FnMut(Frame<'_>)) {
         on(Frame::Message { kind: self.header[4], head: &self.head });
+        self.head.zeroize();
         self.have = 0;
     }
 }
@@ -94,6 +120,7 @@ pub struct SshConn<'a> {
     client: Frames,
     server: Frames,
     pending: VecDeque<Option<Op>>,
+    tracked: usize,
     lost: bool,
 }
 
@@ -106,6 +133,7 @@ impl<'a> SshConn<'a> {
             client: Frames::default(),
             server: Frames::default(),
             pending: VecDeque::new(),
+            tracked: 0,
             lost: false,
         }
     }
@@ -114,6 +142,7 @@ impl<'a> SshConn<'a> {
         for op in self.pending.drain(..).flatten() {
             finish(self.waits, &op);
         }
+        self.tracked = 0;
     }
 }
 
@@ -122,10 +151,11 @@ impl Watch for SshConn<'_> {
         if self.lost {
             return;
         }
-        let Self { keys, waits, pinentries, client, pending, lost, .. } = self;
+        let Self { keys, waits, pinentries, client, pending, tracked, lost, .. } = self;
         client.feed(data, |frame| match frame {
             Frame::Message { kind, head } => {
-                let card = kind == SIGN_REQUEST && card_key(keys, head);
+                let card = kind == SIGN_REQUEST && *tracked < TRACKED && card_key(keys, head);
+                *tracked += usize::from(card);
                 pending.push_back(card.then(|| start(waits, pinentries)));
             }
             Frame::Lost => *lost = true,
@@ -139,10 +169,11 @@ impl Watch for SshConn<'_> {
         if self.lost {
             return;
         }
-        let Self { waits, server, pending, lost, .. } = self;
+        let Self { waits, server, pending, tracked, lost, .. } = self;
         server.feed(data, |frame| match frame {
             Frame::Message { .. } => {
                 if let Some(Some(op)) = pending.pop_front() {
+                    *tracked -= 1;
                     finish(waits, &op);
                 }
             }
@@ -258,7 +289,7 @@ mod tests {
         let sign = sign_request(CARD_BLOB);
         let mut both = identities;
         both.extend(&sign);
-        let whole = [(11, 0), (SIGN_REQUEST, sign.len() - HEADER)];
+        let whole = [(11, 0), (SIGN_REQUEST, 4 + CARD_BLOB.len() / 2)];
         assert_eq!(frames(&[&both[..]]), whole);
         for cut in 1..both.len() {
             let (a, b) = both.split_at(cut);
@@ -269,7 +300,15 @@ mod tests {
     }
 
     #[test]
-    fn only_the_start_of_a_sign_request_is_kept() {
+    fn only_the_key_blob_of_a_sign_request_is_kept() {
+        let mut heads = Vec::new();
+        Frames::default().feed(&sign_request(CARD_BLOB), |frame| {
+            if let Frame::Message { head, .. } = frame {
+                heads.push(head.to_vec());
+            }
+        });
+        assert_eq!(heads, [string(&hex(CARD_BLOB))]);
+
         let mut big = string(&[7; 5000]);
         big.extend(string(b"data"));
         let sign = message(SIGN_REQUEST, &big);
@@ -278,7 +317,8 @@ mod tests {
         both.extend(&sign);
         assert_eq!(
             frames(&[&both[..]]),
-            [(17, 0), (SIGN_REQUEST, KEEP)]
+            [(17, 0), (SIGN_REQUEST, 4)],
+            "a blob longer than any card key's"
         );
     }
 
@@ -378,6 +418,37 @@ mod tests {
         }
         drop(conn);
         assert_eq!(f.drain(), []);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_pipelining_client_has_only_a_few_ops() {
+        let f = Fixture::new();
+        let keys = Keys::new(f.home.path());
+        let pinentries = Arc::new(Pinentries::new(f.proc.path()));
+        let mut conn = SshConn::new(&keys, &f.waits, &pinentries);
+        let many: Vec<u8> = (0..=TRACKED)
+            .flat_map(|_| sign_request(CARD_BLOB))
+            .collect();
+        conn.client(&many);
+        let ops: Vec<OpId> = f
+            .drain()
+            .into_iter()
+            .map(|event| match event {
+                Event::Start(op) => op,
+                other => panic!("expected a start, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(ops.len(), TRACKED);
+        for op in ops {
+            conn.server(&message(14, b""));
+            assert_eq!(f.drain(), [Event::Finish(op)]);
+        }
+        conn.server(&message(14, b""));
+        assert_eq!(f.drain(), [], "the untracked request's reply");
+        conn.client(&sign_request(CARD_BLOB));
+        let op = started(&f.drain());
+        conn.server(&message(14, b""));
+        assert_eq!(f.drain(), [Event::Finish(op)]);
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -226,13 +226,10 @@ async fn lock<S: Future<Output = ()>>(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Protocol {
-    /// gpg-agent's own socket.
     Assuan,
-    /// gpg-agent's ssh socket.
     Ssh,
 }
 
-/// What every proxied connection reads and reports to.
 #[derive(Clone)]
 struct Shared {
     keys: Arc<Keys>,
@@ -404,6 +401,13 @@ async fn client(
         }
         Err(err) => return Client::Busy(err),
     };
+    if !agent
+        .peer_cred()
+        .is_ok_and(|cred| cred.uid() == sys::uid())
+    {
+        warn!("refused an agent socket of another user");
+        return Client::Refused;
+    }
     debug!("proxied connection opened");
     let Shared { keys, waits, pinentries } = &shared;
     match protocol {

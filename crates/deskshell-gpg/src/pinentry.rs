@@ -24,7 +24,6 @@ impl Pinentries {
         Self { proc: proc.to_path_buf(), uid: sys::uid() }
     }
 
-    /// This user's gpg-agent processes.
     fn agents(&self) -> Vec<i32> {
         let Ok(entries) = fs::read_dir(&self.proc) else {
             return Vec::new();
