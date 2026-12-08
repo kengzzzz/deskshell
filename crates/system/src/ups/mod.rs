@@ -397,6 +397,7 @@ pub(crate) async fn run(
 
 #[cfg(test)]
 mod tests {
+    use super::policy::Toast;
     use super::*;
 
     #[test]
@@ -428,6 +429,34 @@ mod tests {
                 input_volts: Some(0),
                 temperature: Some(28),
             }
+        );
+    }
+
+    #[test]
+    fn a_real_outage_toasts_twice_and_never_powers_off() {
+        let rating = megatec::parse_rating(b"#220.0 013 72.00 50.0");
+        let replies: [&[u8]; 8] = [
+            b"(242.0 243.4 229.8 000 50.0 2.26 33.0 00000000",
+            b"(136.2 242.1 229.8 000 00.0 2.21 33.0 10000000",
+            b"(007.9 242.1 229.8 000 00.0 2.20 33.0 10000000",
+            b"(008.3 242.1 229.7 000 00.0 2.16 33.0 10000000",
+            b"(009.3 242.1 229.8 000 00.0 2.12 33.0 10000000",
+            b"(009.1 242.1 229.9 000 00.0 2.08 33.0 10000000",
+            b"(008.6 242.1 229.9 000 00.0 2.07 33.0 10000000",
+            b"(216.1 242.1 230.0 000 49.8 2.07 33.0 00000000",
+        ];
+        let mut policy = Policy::new(true);
+        let mut actions = Vec::new();
+        for reply in replies {
+            let status = megatec::parse_status(reply).unwrap();
+            policy.observe(
+                Some(&summarize(&status, rating.as_ref())),
+                &mut actions,
+            );
+        }
+        assert_eq!(
+            actions,
+            [Action::Toast(Toast::OnBattery(Some(100))), Action::Toast(Toast::MainsBack),]
         );
     }
 }
