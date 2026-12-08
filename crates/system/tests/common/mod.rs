@@ -7,8 +7,9 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -17,6 +18,7 @@ use deskshell_system::cpufreq::{self, ApplyError, CpuFreq, Reading};
 use deskshell_system::ddc::{I2c, I2cBuses};
 use deskshell_system::{Checked, GpuSensor, PowerMode, State, UpdateRun, UpdateSource};
 use tokio::sync::{mpsc, oneshot, watch};
+use zbus::Connection;
 
 pub struct TempDir(PathBuf);
 
@@ -538,4 +540,78 @@ pub fn policy_values(sys: &Path, file: &str) -> Vec<String> {
             .unwrap()
         })
         .collect()
+}
+
+const BUS_CONFIG: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path=SOCKET</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"#;
+
+/// A bus with no service directories, so nothing here talks to the session or system bus.
+pub struct PrivateBus {
+    pub child: Child,
+    pub address: String,
+    dir: PathBuf,
+}
+
+impl PrivateBus {
+    pub fn start() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = PathBuf::from(format!("/tmp/dsh-sys-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("bus.conf");
+        let socket = dir.join("bus");
+        fs::write(
+            &config,
+            BUS_CONFIG.replace("SOCKET", &socket.to_string_lossy()),
+        )
+        .unwrap();
+        let mut child = Command::new("/usr/bin/dbus-daemon")
+            .arg(format!("--config-file={}", config.display()))
+            .args(["--nofork", "--nopidfile", "--print-address=1"])
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env_remove("DBUS_SYSTEM_BUS_ADDRESS")
+            .env_remove("DBUS_STARTER_ADDRESS")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("start dbus-daemon");
+        let mut address = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        let address = address.trim().to_owned();
+        assert!(
+            address.starts_with("unix:path=/tmp/dsh-sys-"),
+            "unexpected address {address}"
+        );
+        Self { child, address, dir }
+    }
+
+    pub async fn connect(&self) -> Connection {
+        zbus::connection::Builder::address(self.address.as_str())
+            .build()
+            .await
+            .unwrap()
+    }
+}
+
+impl Drop for PrivateBus {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.dir);
+    }
 }

@@ -85,15 +85,20 @@ impl PowerOff for Logind {
             let conn = zbus::Connection::system()
                 .await
                 .map_err(|err| err.to_string())?;
-            let manager = Login1Proxy::new(&conn)
-                .await
-                .map_err(|err| err.to_string())?;
-            manager
-                .power_off(false)
-                .await
-                .map_err(|err| err.to_string())
+            power_off_on(&conn).await
         })
     }
+}
+
+/// `PowerOff(false)` to the logind on `conn`. Tests pass a private bus.
+pub async fn power_off_on(conn: &zbus::Connection) -> Result<(), String> {
+    let manager = Login1Proxy::new(conn)
+        .await
+        .map_err(|err| err.to_string())?;
+    manager
+        .power_off(false)
+        .await
+        .map_err(|err| err.to_string())
 }
 
 pub struct UpsBackend {
@@ -205,9 +210,8 @@ fn summarize(status: &Status, rating: Option<&Rating>) -> UpsStatus {
     }
 }
 
-/// A thread owns the port and answers one poll at a time. The shell's runtime has 2 blocking
-/// threads, and a silent UPS would hold one for a second at each poll. The thread ends with
-/// the sender.
+/// Owns the port and answers one poll at a time, off the runtime's 2 blocking threads. It
+/// ends with the sender.
 fn spawn_worker(
     opener: Arc<dyn UpsOpener>,
 ) -> io::Result<std::sync::mpsc::Sender<oneshot::Sender<Reply>>> {
@@ -223,7 +227,7 @@ fn spawn_worker(
     Ok(tx)
 }
 
-/// After a good reply the last status stays through this many failed polls minus one.
+/// The failed poll that shows the fault. The ones before it keep the last status.
 const KEEP_FAILED: u8 = 3;
 
 #[derive(Debug, Clone, Copy)]

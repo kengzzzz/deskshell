@@ -8,8 +8,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{EmptyUpdates, TempDir, until};
-use deskshell_system::ups::{PowerOff, PowerOffTask, Query, UpsBackend, UpsOpener, UpsPort};
+use common::{EmptyUpdates, PrivateBus, TempDir, until};
+use deskshell_system::ups::{
+    PowerOff, PowerOffTask, Query, UpsBackend, UpsOpener, UpsPort, power_off_on,
+};
 use deskshell_system::{Backends, Command, Config, Effect, NoGpu, Service, State, Ups, UpsStatus};
 use tokio::sync::{mpsc, watch};
 
@@ -24,6 +26,8 @@ struct Script {
     sent: Mutex<Vec<Query>>,
     opens: AtomicUsize,
     denied: bool,
+    /// Blocks the status request with this number, counted from 1, until released.
+    hold: Mutex<Option<(usize, std::sync::mpsc::Receiver<()>)>>,
 }
 
 impl Script {
@@ -33,7 +37,14 @@ impl Script {
             sent: Mutex::default(),
             opens: AtomicUsize::new(0),
             denied: false,
+            hold: Mutex::default(),
         })
+    }
+
+    fn hold_at(&self, request: usize) -> std::sync::mpsc::Sender<()> {
+        let (release, wait) = std::sync::mpsc::channel();
+        *self.hold.lock().unwrap() = Some((request, wait));
+        release
     }
 
     fn statuses(&self) -> usize {
@@ -67,6 +78,16 @@ impl UpsPort for Port {
         self.0.sent.lock().unwrap().push(query);
         if query == Query::Rating {
             return Ok(b"#220.0 013 72.00 50.0".to_vec());
+        }
+        let count = self.0.statuses();
+        let held = self
+            .0
+            .hold
+            .lock()
+            .unwrap()
+            .take_if(|(at, _)| *at == count);
+        if let Some((_, wait)) = held {
+            let _ = wait.recv();
         }
         let mut replies = self.0.replies.lock().unwrap();
         let reply = if replies.len() > 1 { replies.pop_front().unwrap() } else { replies[0] };
@@ -275,18 +296,22 @@ async fn no_power_off_without_the_setting() {
 #[tokio::test]
 async fn keeps_the_last_status_through_two_failed_polls() {
     let script = Script::new(&[Some(MAINS), None, None, None, Some(MAINS)]);
+    let release = script.hold_at(4);
     let (_root, service, mut state, _effects) = start(&script, None);
     until(&mut state, |state| {
         matches!(state.ups, Some(Ups::Ready(_)))
     })
     .await;
-    wait_for("two failed polls", || script.statuses() >= 3).await;
-    assert!(matches!(state.borrow().ups, Some(Ups::Ready(_))));
+    wait_for("the fourth poll", || script.statuses() >= 4).await;
+    assert!(
+        matches!(state.borrow().ups, Some(Ups::Ready(_))),
+        "two failed polls keep the last status"
+    );
+    release.send(()).unwrap();
     until(&mut state, |state| {
         state.ups == Some(Ups::NoReply)
     })
     .await;
-    assert!(script.statuses() >= 4);
     until(&mut state, |state| {
         matches!(state.ups, Some(Ups::Ready(_)))
     })
@@ -323,4 +348,64 @@ async fn no_ups_leaves_the_state_alone() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(state.borrow().ups, None);
     service.shutdown().await;
+}
+
+/// logind's manager, which records each `PowerOff` and can refuse it.
+struct Login1 {
+    calls: Arc<Mutex<Vec<bool>>>,
+    refuse: bool,
+}
+
+#[zbus::interface(name = "org.freedesktop.login1.Manager")]
+impl Login1 {
+    fn power_off(&self, interactive: bool) -> zbus::fdo::Result<()> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(interactive);
+        if self.refuse {
+            Err(zbus::fdo::Error::AccessDenied(String::from(
+                "Operation inhibited",
+            )))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+async fn login1(bus: &PrivateBus, refuse: bool) -> (zbus::Connection, Arc<Mutex<Vec<bool>>>) {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let server = bus.connect().await;
+    server
+        .object_server()
+        .at(
+            "/org/freedesktop/login1",
+            Login1 { calls: Arc::clone(&calls), refuse },
+        )
+        .await
+        .unwrap();
+    server
+        .request_name("org.freedesktop.login1")
+        .await
+        .unwrap();
+    (server, calls)
+}
+
+#[tokio::test]
+async fn logind_gets_one_power_off_that_never_asks() {
+    let bus = PrivateBus::start();
+    let (_server, calls) = login1(&bus, false).await;
+    let client = bus.connect().await;
+    assert_eq!(power_off_on(&client).await, Ok(()));
+    assert_eq!(*calls.lock().unwrap(), [false]);
+}
+
+#[tokio::test]
+async fn a_logind_refusal_comes_back_as_text() {
+    let bus = PrivateBus::start();
+    let (_server, calls) = login1(&bus, true).await;
+    let client = bus.connect().await;
+    let error = power_off_on(&client).await.unwrap_err();
+    assert!(error.contains("Operation inhibited"), "{error}");
+    assert_eq!(calls.lock().unwrap().len(), 1);
 }
