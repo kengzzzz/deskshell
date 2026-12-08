@@ -10,6 +10,35 @@ pub struct State {
     pub display: Display,
     /// Mice, keyboards and other devices that report a battery, sorted by name.
     pub peripherals: Vec<Peripheral>,
+    /// `None` when no UPS is configured.
+    pub ups: Option<Ups>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ups {
+    /// Before the first poll ends.
+    Starting,
+    Ready(UpsStatus),
+    /// The port is missing, which also covers an unplugged adapter.
+    NoPort,
+    /// The port refused to open. It needs a uaccess udev rule.
+    NoAccess,
+    /// The port opened, but the UPS gave no valid reply.
+    NoReply,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpsStatus {
+    pub on_battery: bool,
+    pub battery_low: bool,
+    /// Bypass on an online UPS, boost on a line-interactive one.
+    pub bypass: bool,
+    pub failed: bool,
+    /// A rough percent from the battery voltage, only on battery.
+    pub charge: Option<u8>,
+    pub input_volts: Option<u16>,
+    /// Degrees Celsius.
+    pub temperature: Option<i16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

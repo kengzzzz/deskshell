@@ -15,12 +15,14 @@ use deskshell_media::{
 use deskshell_system::ddc::LinuxI2c;
 use deskshell_system::display::{DisplayControl, HyprDisplay};
 use deskshell_system::systemd::Systemd;
+use deskshell_system::ups::{Logind, PowerOff, SerialUps, UpsBackend};
 use deskshell_system::{
     Backends, Camera, CameraConfig, CameraService, Checked, Command as SystemCommand,
     Config as SystemConfig, Effect as SystemEffect, Package, State as SystemState, SysPeripherals,
     UpdateRun, UpdateSource,
 };
 use deskshell_tray::{Command as TrayCommand, State as TrayState};
+use serde::Deserialize;
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 
@@ -59,6 +61,68 @@ pub fn cpu_power_state(state: Option<&OsStr>, home: Option<&OsStr>) -> Option<Pa
                 .map(|home| PathBuf::from(home).join(".local/state"))
         })
         .map(|state| state.join(deskshell_system::cpufreq::STATE_FILE))
+}
+
+pub fn ups_config(config: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    config
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            home.filter(|home| !home.is_empty())
+                .map(|home| PathBuf::from(home).join(".config"))
+        })
+        .map(|config| config.join("deskshell/ups.toml"))
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpsFile {
+    pub port: PathBuf,
+    #[serde(default)]
+    pub power_off: bool,
+}
+
+pub fn parse_ups(text: &str) -> Result<UpsFile, String> {
+    let file: UpsFile = toml::from_str(text).map_err(|err| err.to_string())?;
+    if !file.port.is_absolute() {
+        return Err(String::from("port must be an absolute path"));
+    }
+    Ok(file)
+}
+
+/// Without the file nothing opens a serial port. Bytes sent to an unknown device are unsafe,
+/// so no port is ever guessed.
+fn ups_backend() -> Option<UpsBackend> {
+    let path = ups_config(
+        env::var_os("XDG_CONFIG_HOME").as_deref(),
+        env::var_os("HOME").as_deref(),
+    )?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) => {
+            warn!(path = %path.display(), %err, "cannot read the UPS config, the UPS stays off");
+            return None;
+        }
+    };
+    let file = match parse_ups(&text) {
+        Ok(file) => file,
+        Err(err) => {
+            warn!(path = %path.display(), "UPS config rejected, the UPS stays off: {err}");
+            return None;
+        }
+    };
+    info!(
+        port = %file.port.display(),
+        power_off = file.power_off,
+        "UPS configured"
+    );
+    Some(UpsBackend {
+        opener: Arc::new(SerialUps::new(file.port)),
+        power_off: file
+            .power_off
+            .then(|| Arc::new(Logind) as Arc<dyn PowerOff>),
+    })
 }
 
 fn display_control() -> Option<DisplayControl> {
@@ -257,6 +321,7 @@ pub fn start(runtime: &tokio::runtime::Runtime) -> (Links, Handles) {
                 config.sys_root.clone(),
                 PathBuf::from("/dev"),
             ))),
+            ups: ups_backend(),
             ..Backends::new(Arc::new(PacmanUpdates::new(pacman_config())))
         };
         let (service, state, effects) = deskshell_system::Service::start(config, backends);
@@ -563,5 +628,45 @@ mod tests {
             ))
         );
         assert_eq!(cpu_power_state(Some(OsStr::new("")), None), None);
+    }
+
+    #[test]
+    fn ups_config_paths() {
+        assert_eq!(
+            ups_config(
+                Some(OsStr::new("/config")),
+                Some(OsStr::new("/home/user"))
+            ),
+            Some(PathBuf::from("/config/deskshell/ups.toml"))
+        );
+        assert_eq!(
+            ups_config(
+                Some(OsStr::new("")),
+                Some(OsStr::new("/home/user"))
+            ),
+            Some(PathBuf::from(
+                "/home/user/.config/deskshell/ups.toml"
+            ))
+        );
+        assert_eq!(ups_config(None, None), None);
+    }
+
+    #[test]
+    fn ups_files() {
+        assert_eq!(
+            parse_ups("port = \"/dev/ttyUSB9\"\n"),
+            Ok(UpsFile { port: PathBuf::from("/dev/ttyUSB9"), power_off: false })
+        );
+        assert_eq!(
+            parse_ups("port = \"/dev/ttyUSB9\"\npower_off = true\n"),
+            Ok(UpsFile { port: PathBuf::from("/dev/ttyUSB9"), power_off: true })
+        );
+        assert!(parse_ups("").is_err(), "the port is required");
+        assert!(parse_ups("port = \"ttyUSB9\"\n").is_err());
+        assert!(parse_ups("port = \"/dev/ttyUSB9\"\npower_off = \"yes\"\n").is_err());
+        assert!(
+            parse_ups("port = \"/dev/ttyUSB9\"\npoweroff = true\n").is_err(),
+            "a misspelt key is not ignored"
+        );
     }
 }

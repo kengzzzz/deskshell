@@ -102,6 +102,7 @@ impl Fixture {
             display: None,
             cpu_freq: None,
             peripherals: None,
+            ups: None,
         };
         Service::start(config, backends)
     }
@@ -306,6 +307,7 @@ async fn a_bare_service_leaves_the_state_alone_but_the_update_error() {
         display: None,
         cpu_freq: None,
         peripherals: None,
+        ups: None,
     };
     let (service, mut state, _effects) = Service::start(config, backends);
     service.send(Command::ToggleNightLight);
@@ -375,6 +377,7 @@ async fn peripherals_scan_at_start_and_when_the_hub_opens() {
         display: None,
         cpu_freq: None,
         peripherals: Some(Arc::clone(&source) as Arc<dyn PeripheralSource>),
+        ups: None,
     };
     let (service, mut state, mut effects) = Service::start(config, backends);
     let first = until(&mut state, |state| !state.peripherals.is_empty()).await;

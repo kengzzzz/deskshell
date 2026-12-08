@@ -249,6 +249,7 @@ impl Running {
             }),
             cpu_freq: None,
             peripherals: None,
+            ups: None,
         };
         let (service, state, effects) = Service::start(config, backends);
         Self { root, fake, service, state, effects }

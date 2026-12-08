@@ -1,0 +1,274 @@
+//! What each poll leads to: the toasts once per outage, and power off after a run of low reads.
+
+use crate::model::{Effect, UpsStatus};
+
+/// Reads in a row with b7 and b6 both set before power off.
+pub(crate) const LOW_READS: u8 = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Toast {
+    OnBattery(Option<u8>),
+    LowBattery { power_off: bool },
+    MainsBack,
+    PowerOffFailed(String),
+}
+
+impl Toast {
+    pub(crate) fn effect(self) -> Effect {
+        let (summary, body, critical) = match self {
+            Self::OnBattery(charge) => (
+                "UPS on battery",
+                match charge {
+                    Some(charge) => format!("Mains power is out. About {charge}% left."),
+                    None => String::from("Mains power is out."),
+                },
+                true,
+            ),
+            Self::LowBattery { power_off: true } => (
+                "UPS battery is low",
+                String::from("The computer powers off in a few seconds."),
+                true,
+            ),
+            Self::LowBattery { power_off: false } => (
+                "UPS battery is low",
+                String::from("Save your work and shut down now."),
+                true,
+            ),
+            Self::MainsBack => (
+                "UPS back on mains",
+                String::from("Mains power is back."),
+                false,
+            ),
+            Self::PowerOffFailed(error) => (
+                "Cannot power off",
+                format!("The UPS battery is low, but logind refused to power off: {error}"),
+                true,
+            ),
+        };
+        Effect::Notify { summary: summary.to_owned(), body, critical }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Action {
+    Toast(Toast),
+    PowerOff,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Policy {
+    power_off: bool,
+    outage: bool,
+    low_told: bool,
+    streak: u8,
+    requested: bool,
+    failure_told: bool,
+}
+
+impl Policy {
+    pub(crate) fn new(power_off: bool) -> Self {
+        Self { power_off, ..Self::default() }
+    }
+
+    /// `None` is a failed or garbled poll, which starts the count again.
+    pub(crate) fn observe(&mut self, status: Option<&UpsStatus>, actions: &mut Vec<Action>) {
+        let Some(status) = status else {
+            self.streak = 0;
+            return;
+        };
+        if status.on_battery {
+            if !self.outage {
+                self.outage = true;
+                actions.push(Action::Toast(Toast::OnBattery(status.charge)));
+            }
+            if status.battery_low && !self.low_told {
+                self.low_told = true;
+                actions.push(Action::Toast(Toast::LowBattery {
+                    power_off: self.power_off,
+                }));
+            }
+        } else if self.outage {
+            *self = Self::new(self.power_off);
+            actions.push(Action::Toast(Toast::MainsBack));
+        }
+        if status.on_battery && status.battery_low {
+            self.streak = self.streak.saturating_add(1);
+        } else {
+            self.streak = 0;
+        }
+        if self.power_off && self.streak >= LOW_READS && !self.requested {
+            self.requested = true;
+            actions.push(Action::PowerOff);
+        }
+    }
+
+    /// The next read that still qualifies tries again. The first refusal of an outage posts a
+    /// toast.
+    pub(crate) fn power_off_failed(&mut self, error: String) -> Option<Toast> {
+        self.requested = false;
+        (!std::mem::replace(&mut self.failure_told, true)).then_some(Toast::PowerOffFailed(error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(on_battery: bool, battery_low: bool) -> UpsStatus {
+        UpsStatus {
+            on_battery,
+            battery_low,
+            bypass: false,
+            failed: false,
+            charge: on_battery.then_some(40),
+            input_volts: Some(if on_battery { 0 } else { 230 }),
+            temperature: Some(27),
+        }
+    }
+
+    fn run(policy: &mut Policy, reads: &[Option<UpsStatus>]) -> Vec<Action> {
+        let mut actions = Vec::new();
+        for read in reads {
+            policy.observe(read.as_ref(), &mut actions);
+        }
+        actions
+    }
+
+    const MAINS: Option<UpsStatus> = Some(UpsStatus {
+        on_battery: false,
+        battery_low: false,
+        bypass: false,
+        failed: false,
+        charge: None,
+        input_volts: Some(230),
+        temperature: Some(27),
+    });
+
+    #[test]
+    fn toasts_once_per_outage() {
+        let mut policy = Policy::new(true);
+        let battery = Some(status(true, false));
+        assert_eq!(
+            run(
+                &mut policy,
+                &[MAINS, battery, battery, None, battery]
+            ),
+            vec![Action::Toast(Toast::OnBattery(Some(40)))]
+        );
+        assert_eq!(
+            run(&mut policy, &[MAINS, MAINS]),
+            vec![Action::Toast(Toast::MainsBack)]
+        );
+        assert_eq!(
+            run(&mut policy, &[battery]),
+            vec![Action::Toast(Toast::OnBattery(Some(40)))],
+            "a new outage toasts again"
+        );
+    }
+
+    #[test]
+    fn mains_at_start_posts_nothing() {
+        let mut policy = Policy::new(true);
+        assert!(run(&mut policy, &[MAINS, None, MAINS]).is_empty());
+    }
+
+    #[test]
+    fn low_on_mains_posts_nothing() {
+        let mut policy = Policy::new(true);
+        let recharging = Some(status(false, true));
+        assert!(run(&mut policy, &[recharging; 5]).is_empty());
+    }
+
+    #[test]
+    fn powers_off_after_three_low_reads_in_a_row() {
+        let mut policy = Policy::new(true);
+        let low = Some(status(true, true));
+        assert_eq!(
+            run(&mut policy, &[low, low]),
+            vec![
+                Action::Toast(Toast::OnBattery(Some(40))),
+                Action::Toast(Toast::LowBattery { power_off: true }),
+            ]
+        );
+        assert_eq!(run(&mut policy, &[low]), vec![Action::PowerOff]);
+        assert!(
+            run(&mut policy, &[low, low]).is_empty(),
+            "one request per outage while it runs"
+        );
+    }
+
+    #[test]
+    fn a_failed_read_starts_the_count_again() {
+        let mut policy = Policy::new(true);
+        let low = Some(status(true, true));
+        let battery = Some(status(true, false));
+        let actions = run(&mut policy, &[low, low, None, low, low]);
+        assert!(
+            !actions.contains(&Action::PowerOff),
+            "{actions:?}"
+        );
+        let actions = run(&mut policy, &[battery, low, low]);
+        assert!(
+            !actions.contains(&Action::PowerOff),
+            "{actions:?}"
+        );
+        assert_eq!(run(&mut policy, &[low]), vec![Action::PowerOff]);
+    }
+
+    #[test]
+    fn a_refused_power_off_tries_again_and_toasts_once() {
+        let mut policy = Policy::new(true);
+        let low = Some(status(true, true));
+        run(&mut policy, &[low, low, low]);
+        assert_eq!(
+            policy.power_off_failed(String::from("denied")),
+            Some(Toast::PowerOffFailed(String::from("denied")))
+        );
+        assert_eq!(run(&mut policy, &[low]), vec![Action::PowerOff]);
+        assert_eq!(
+            policy.power_off_failed(String::from("denied")),
+            None
+        );
+        run(&mut policy, &[MAINS]);
+        run(&mut policy, &[low, low, low]);
+        assert!(
+            policy
+                .power_off_failed(String::from("denied"))
+                .is_some(),
+            "a new outage toasts a refusal again"
+        );
+    }
+
+    #[test]
+    fn never_powers_off_without_the_setting() {
+        let mut policy = Policy::new(false);
+        let low = Some(status(true, true));
+        assert_eq!(
+            run(&mut policy, &[low; 6]),
+            vec![
+                Action::Toast(Toast::OnBattery(Some(40))),
+                Action::Toast(Toast::LowBattery { power_off: false }),
+            ]
+        );
+    }
+
+    #[test]
+    fn toast_texts() {
+        assert_eq!(
+            Toast::OnBattery(Some(80)).effect(),
+            Effect::Notify {
+                summary: String::from("UPS on battery"),
+                body: String::from("Mains power is out. About 80% left."),
+                critical: true,
+            }
+        );
+        assert_eq!(
+            Toast::MainsBack.effect(),
+            Effect::Notify {
+                summary: String::from("UPS back on mains"),
+                body: String::from("Mains power is back."),
+                critical: false,
+            }
+        );
+    }
+}

@@ -286,6 +286,7 @@ fn start(sys: &Path, buses: &FakeBuses) -> (Service, watch::Receiver<State>) {
         display: None,
         cpu_freq: None,
         peripherals: None,
+        ups: None,
     };
     let (service, state, _effects) = Service::start(config, backends);
     (service, state)
@@ -488,6 +489,7 @@ async fn without_buses_nothing_touches_i2c() {
         display: None,
         cpu_freq: None,
         peripherals: None,
+        ups: None,
     };
     let (service, state, _effects) = Service::start(config, backends);
     service.send(Command::RefreshDisplay);

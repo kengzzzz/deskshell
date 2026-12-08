@@ -6,7 +6,7 @@ use deskshell_media::DeviceKind;
 use deskshell_media::audio::Command as AudioCommand;
 use deskshell_net::view::{self as net_view, BtAction, Selection};
 use deskshell_net::{Command as NetCommand, NetError, Network, Psk};
-use deskshell_system::Peripheral;
+use deskshell_system::{Peripheral, Ups};
 use deskshell_ui::text::{Tone, mixed};
 use deskshell_ui::{Theme, icon, pill_button, scroll, switch, text_input};
 use iced::font::Weight;
@@ -310,7 +310,7 @@ impl Connections {
         derived: &'a Derived,
     ) -> Element<'a, Message> {
         let colors = &theme.colors;
-        let devices = !inputs.system.peripherals.is_empty();
+        let devices = model::has_devices(inputs.system);
         let current = self.tab.shown(devices);
         let tabs = Row::with_children(
             Tab::ALL
@@ -366,7 +366,7 @@ impl Connections {
             Tab::Network => self.network_page(theme, inputs, derived),
             Tab::Bluetooth => bluetooth_page(theme, inputs, derived),
             Tab::Audio => audio_page(theme, inputs),
-            Tab::Devices => devices_page(theme, inputs),
+            Tab::Devices => devices_page(theme, inputs, derived),
         };
         card(
             column![tabs, page].spacing(10),
@@ -858,7 +858,11 @@ fn bluetooth_row<'a>(
     .into()
 }
 
-fn devices_page<'a>(theme: &'a Theme, inputs: Inputs<'a>) -> Element<'a, Message> {
+fn devices_page<'a>(
+    theme: &'a Theme,
+    inputs: Inputs<'a>,
+    derived: &'a Derived,
+) -> Element<'a, Message> {
     let colors = &theme.colors;
     let header = container(label(
         theme,
@@ -871,9 +875,16 @@ fn devices_page<'a>(theme: &'a Theme, inputs: Inputs<'a>) -> Element<'a, Message
     let list = Column::with_children(
         inputs
             .system
-            .peripherals
-            .iter()
-            .map(|peripheral| peripheral_row(theme, peripheral)),
+            .ups
+            .map(|ups| ups_row(theme, ups, derived))
+            .into_iter()
+            .chain(
+                inputs
+                    .system
+                    .peripherals
+                    .iter()
+                    .map(|peripheral| peripheral_row(theme, peripheral)),
+            ),
     )
     .spacing(4)
     .width(Length::Fill);
@@ -923,6 +934,62 @@ fn peripheral_row<'a>(theme: &'a Theme, peripheral: &'a Peripheral) -> Element<'
         ));
     }
     let background = if connected { colors.accent_container } else { Color::TRANSPARENT };
+    card(content, background, 14.0)
+        .padding(Padding { left: 12.0, right: 12.0, ..Padding::ZERO })
+        .width(Length::Fill)
+        .height(50)
+        .center_y(50)
+        .into()
+}
+
+fn ups_row<'a>(theme: &'a Theme, ups: Ups, derived: &'a Derived) -> Element<'a, Message> {
+    let colors = &theme.colors;
+    let ready = matches!(ups, Ups::Ready(_));
+    let on_battery = matches!(ups, Ups::Ready(status) if status.on_battery);
+    let glyph = if on_battery {
+        colors.danger
+    } else if ready {
+        colors.accent
+    } else {
+        colors.text_secondary
+    };
+    let names = column![
+        label(
+            theme,
+            "UPS",
+            13.0,
+            Weight::Semibold,
+            colors.text_primary
+        ),
+        elided(
+            theme,
+            &derived.ups_detail,
+            12.0,
+            Weight::Normal,
+            colors.text_secondary,
+        ),
+    ]
+    .width(Length::Fill);
+    let mut content = Row::with_capacity(3)
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .push(
+            icon(model::ups_icon(ups))
+                .fill(ready)
+                .color(glyph),
+        )
+        .push(names);
+    if !derived.ups_charge.is_empty() {
+        let color = if derived.ups_low { colors.danger } else { colors.success };
+        content = content.push(label(
+            theme,
+            &derived.ups_charge,
+            12.0,
+            Weight::Semibold,
+            color,
+        ));
+    }
+    let background = if ready { colors.accent_container } else { Color::TRANSPARENT };
     card(content, background, 14.0)
         .padding(Padding { left: 12.0, right: 12.0, ..Padding::ZERO })
         .width(Length::Fill)

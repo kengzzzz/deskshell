@@ -192,6 +192,38 @@ fn main() {
         devices.inputs(),
         WIDTH,
     );
+    let mut ups = devices.clone();
+    ups.system.ups = Some(hub_common::ups(false));
+    let _ = hub.refresh(&theme, &panel_sources.apps, ups.inputs(), &now);
+    render(
+        &dir,
+        "devices-ups",
+        &hub,
+        &env,
+        ups.inputs(),
+        WIDTH,
+    );
+    let mut battery = full.clone();
+    battery.system.ups = Some(hub_common::ups(true));
+    let _ = hub.refresh(
+        &theme,
+        &panel_sources.apps,
+        battery.inputs(),
+        &now,
+    );
+    assert_eq!(
+        hub.tab(),
+        Tab::Devices,
+        "a UPS alone keeps the tab"
+    );
+    render(
+        &dir,
+        "devices-ups-battery",
+        &hub,
+        &env,
+        battery.inputs(),
+        WIDTH,
+    );
     let _ = hub.refresh(&theme, &panel_sources.apps, full.inputs(), &now);
     assert_eq!(hub.tab(), Tab::Network, "the fallback is kept");
     render(

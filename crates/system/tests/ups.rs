@@ -1,0 +1,326 @@
+//! The UPS part against a fake port and a fake power off, on the real clock.
+
+mod common;
+
+use std::collections::VecDeque;
+use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::{EmptyUpdates, TempDir, until};
+use deskshell_system::ups::{PowerOff, PowerOffTask, Query, UpsBackend, UpsOpener, UpsPort};
+use deskshell_system::{Backends, Command, Config, Effect, NoGpu, Service, State, Ups, UpsStatus};
+use tokio::sync::{mpsc, watch};
+
+const MAINS: &[u8] = b"(243.2 243.4 229.8 000 49.8 2.26 27.0 00000000";
+const BATTERY: &[u8] = b"(000.0 243.4 229.8 000 49.8 1.95 27.0 10000000";
+const LOW: &[u8] = b"(000.0 243.4 229.8 000 49.8 1.75 27.0 11000000";
+
+/// Answers each status request with the next scripted reply and repeats the last one. `None`
+/// is a timeout.
+struct Script {
+    replies: Mutex<VecDeque<Option<&'static [u8]>>>,
+    sent: Mutex<Vec<Query>>,
+    opens: AtomicUsize,
+    denied: bool,
+}
+
+impl Script {
+    fn new(replies: &[Option<&'static [u8]>]) -> Arc<Self> {
+        Arc::new(Self {
+            replies: Mutex::new(replies.iter().copied().collect()),
+            sent: Mutex::default(),
+            opens: AtomicUsize::new(0),
+            denied: false,
+        })
+    }
+
+    fn statuses(&self) -> usize {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|&&query| query == Query::Status)
+            .count()
+    }
+}
+
+struct Opener(Arc<Script>);
+
+impl UpsOpener for Opener {
+    fn open(&self) -> io::Result<Box<dyn UpsPort>> {
+        self.0
+            .opens
+            .fetch_add(1, Ordering::SeqCst);
+        if self.0.denied {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(Box::new(Port(Arc::clone(&self.0))))
+    }
+}
+
+struct Port(Arc<Script>);
+
+impl UpsPort for Port {
+    fn exchange(&mut self, query: Query) -> io::Result<Vec<u8>> {
+        self.0.sent.lock().unwrap().push(query);
+        if query == Query::Rating {
+            return Ok(b"#220.0 013 72.00 50.0".to_vec());
+        }
+        let mut replies = self.0.replies.lock().unwrap();
+        let reply = if replies.len() > 1 { replies.pop_front().unwrap() } else { replies[0] };
+        reply
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| io::ErrorKind::TimedOut.into())
+    }
+}
+
+#[derive(Default)]
+struct FakePowerOff {
+    calls: AtomicUsize,
+    refuse: bool,
+}
+
+impl PowerOff for FakePowerOff {
+    fn power_off(&self) -> PowerOffTask {
+        self.calls
+            .fetch_add(1, Ordering::SeqCst);
+        let refuse = self.refuse;
+        Box::pin(async move { if refuse { Err(String::from("Access denied")) } else { Ok(()) } })
+    }
+}
+
+fn start(
+    script: &Arc<Script>,
+    power_off: Option<Arc<FakePowerOff>>,
+) -> (
+    TempDir,
+    Service,
+    watch::Receiver<State>,
+    mpsc::UnboundedReceiver<Effect>,
+) {
+    start_with(script, power_off, Duration::from_millis(60))
+}
+
+fn start_with(
+    script: &Arc<Script>,
+    power_off: Option<Arc<FakePowerOff>>,
+    mains: Duration,
+) -> (
+    TempDir,
+    Service,
+    watch::Receiver<State>,
+    mpsc::UnboundedReceiver<Effect>,
+) {
+    let root = TempDir::new("ups");
+    let mut config = Config::new();
+    config.proc_root = root.path().join("proc");
+    config.sys_root = root.path().join("sys");
+    config.ups_interval = mains;
+    config.ups_battery_interval = Duration::from_millis(20);
+    let backends = Backends {
+        gpu: Box::new(NoGpu),
+        i2c: None,
+        updates: Arc::new(EmptyUpdates),
+        display: None,
+        cpu_freq: None,
+        peripherals: None,
+        ups: Some(UpsBackend {
+            opener: Arc::new(Opener(Arc::clone(script))),
+            power_off: power_off.map(|power_off| power_off as Arc<dyn PowerOff>),
+        }),
+    };
+    let (service, state, effects) = Service::start(config, backends);
+    (root, service, state, effects)
+}
+
+async fn notices(effects: &mut mpsc::UnboundedReceiver<Effect>) -> Vec<(String, bool)> {
+    let mut notices = Vec::new();
+    while let Ok(Some(effect)) =
+        tokio::time::timeout(Duration::from_millis(300), effects.recv()).await
+    {
+        if let Effect::Notify { summary, critical, .. } = effect {
+            notices.push((summary, critical));
+        }
+    }
+    notices
+}
+
+async fn wait_for(what: &str, done: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+#[tokio::test]
+async fn shows_the_status_and_toasts_an_outage() {
+    let script =
+        Script::new(&[Some(MAINS), Some(MAINS), Some(BATTERY), Some(BATTERY), Some(MAINS)]);
+    let (_root, service, mut state, mut effects) = start(&script, None);
+    let mains = until(&mut state, |state| {
+        matches!(state.ups, Some(Ups::Ready(_)))
+    })
+    .await;
+    assert_eq!(
+        mains.ups,
+        Some(Ups::Ready(UpsStatus {
+            on_battery: false,
+            battery_low: false,
+            bypass: false,
+            failed: false,
+            charge: None,
+            input_volts: Some(243),
+            temperature: Some(27),
+        }))
+    );
+    until(&mut state, |state| {
+        matches!(
+            state.ups,
+            Some(Ups::Ready(UpsStatus {
+                on_battery: true,
+                charge: Some(50),
+                ..
+            }))
+        )
+    })
+    .await;
+    until(&mut state, |state| {
+        matches!(
+            state.ups,
+            Some(Ups::Ready(UpsStatus { on_battery: false, .. }))
+        )
+    })
+    .await;
+    assert_eq!(
+        notices(&mut effects).await,
+        vec![(String::from("UPS on battery"), true), (String::from("UPS back on mains"), false),]
+    );
+    assert_eq!(
+        script.opens.load(Ordering::SeqCst),
+        1,
+        "the port stays open"
+    );
+    assert_eq!(
+        script.sent.lock().unwrap()[0],
+        Query::Rating,
+        "the rating is asked once after the open"
+    );
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn powers_off_after_three_low_reads() {
+    let script =
+        Script::new(&[Some(BATTERY), Some(LOW), Some(LOW), None, Some(LOW), Some(LOW), Some(LOW)]);
+    let power_off = Arc::new(FakePowerOff::default());
+    let (_root, service, _state, mut effects) = start(&script, Some(Arc::clone(&power_off)));
+    wait_for("power off", || {
+        power_off.calls.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    assert!(
+        script.statuses() >= 7,
+        "the failed read started the count again, {} reads",
+        script.statuses()
+    );
+    assert_eq!(
+        notices(&mut effects).await,
+        vec![(String::from("UPS on battery"), true), (String::from("UPS battery is low"), true),]
+    );
+    assert_eq!(
+        power_off.calls.load(Ordering::SeqCst),
+        1,
+        "one request while it runs"
+    );
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_refused_power_off_toasts_once_and_tries_again() {
+    let script = Script::new(&[Some(LOW)]);
+    let power_off = Arc::new(FakePowerOff { refuse: true, ..FakePowerOff::default() });
+    let (_root, service, _state, mut effects) = start(&script, Some(Arc::clone(&power_off)));
+    wait_for("the retries", || {
+        power_off.calls.load(Ordering::SeqCst) >= 3
+    })
+    .await;
+    assert_eq!(
+        notices(&mut effects).await,
+        vec![
+            (String::from("UPS on battery"), true),
+            (String::from("UPS battery is low"), true),
+            (String::from("Cannot power off"), true),
+        ]
+    );
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn no_power_off_without_the_setting() {
+    let script = Script::new(&[Some(LOW)]);
+    let (_root, service, _state, mut effects) = start(&script, None);
+    wait_for("several reads", || script.statuses() >= 6).await;
+    assert_eq!(
+        notices(&mut effects).await,
+        vec![(String::from("UPS on battery"), true), (String::from("UPS battery is low"), true),]
+    );
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn keeps_the_last_status_through_two_failed_polls() {
+    let script = Script::new(&[Some(MAINS), None, None, None, Some(MAINS)]);
+    let (_root, service, mut state, _effects) = start(&script, None);
+    until(&mut state, |state| {
+        matches!(state.ups, Some(Ups::Ready(_)))
+    })
+    .await;
+    wait_for("two failed polls", || script.statuses() >= 3).await;
+    assert!(matches!(state.borrow().ups, Some(Ups::Ready(_))));
+    until(&mut state, |state| {
+        state.ups == Some(Ups::NoReply)
+    })
+    .await;
+    assert!(script.statuses() >= 4);
+    until(&mut state, |state| {
+        matches!(state.ups, Some(Ups::Ready(_)))
+    })
+    .await;
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_refused_open_shows_no_access_and_the_hub_polls() {
+    let script =
+        Arc::new(Script { denied: true, ..Arc::into_inner(Script::new(&[Some(MAINS)])).unwrap() });
+    let (_root, service, mut state, _effects) = start_with(&script, None, Duration::from_secs(60));
+    until(&mut state, |state| {
+        state.ups == Some(Ups::NoAccess)
+    })
+    .await;
+    let opens = script.opens.load(Ordering::SeqCst);
+    service.send(Command::Poll(true));
+    wait_for("the Hub's poll", || {
+        script.opens.load(Ordering::SeqCst) > opens
+    })
+    .await;
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn no_ups_leaves_the_state_alone() {
+    let root = TempDir::new("no-ups");
+    let mut config = Config::new();
+    config.proc_root = root.path().join("proc");
+    config.sys_root = root.path().join("sys");
+    let backends = Backends { gpu: Box::new(NoGpu), ..Backends::new(Arc::new(EmptyUpdates)) };
+    let (service, state, _effects) = Service::start(config, backends);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(state.borrow().ups, None);
+    service.shutdown().await;
+}

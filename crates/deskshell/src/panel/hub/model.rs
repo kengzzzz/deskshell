@@ -8,7 +8,8 @@ use deskshell_media::{Audio, Device};
 use deskshell_net::view::{self as net_view};
 use deskshell_net::{Bluetooth, BtDevice, BtState, Network, Security, WifiNetwork, WiredDevice};
 use deskshell_system::{
-    Brightness, Charge, CpuPower, NightLight, Peripheral, PeripheralKind, PowerMode, Stats, Updates,
+    Brightness, Charge, CpuPower, NightLight, Peripheral, PeripheralKind, PowerMode, State, Stats,
+    Updates, Ups,
 };
 use jiff::Zoned;
 
@@ -411,6 +412,64 @@ pub fn peripheral_status(peripheral: &Peripheral) -> &'static str {
     }
 }
 
+/// The Devices tab shows with a battery device or a configured UPS.
+pub fn has_devices(system: &State) -> bool {
+    !system.peripherals.is_empty() || system.ups.is_some()
+}
+
+pub fn ups_icon(ups: Ups) -> &'static str {
+    match ups {
+        Ups::Ready(status) if status.on_battery => "battery_alert",
+        _ => "power",
+    }
+}
+
+pub fn ups_detail(ups: Ups, out: &mut String) {
+    out.clear();
+    let status = match ups {
+        Ups::Starting => return out.push_str("Starting"),
+        Ups::NoPort => return out.push_str("No port"),
+        Ups::NoAccess => return out.push_str("No access to the port"),
+        Ups::NoReply => return out.push_str("No reply"),
+        Ups::Ready(status) => status,
+    };
+    out.push_str(if status.failed {
+        "UPS fault"
+    } else if status.on_battery {
+        "On battery"
+    } else if status.bypass {
+        "Bypass"
+    } else {
+        "On mains"
+    });
+    if let Some(volts) = status.input_volts {
+        let _ = write!(out, " · {volts} V");
+    }
+    if let Some(celsius) = status.temperature {
+        let _ = write!(out, " · {celsius} °C");
+    }
+}
+
+/// The right side of the row: the rough charge on battery, or a low battery on mains. The
+/// flag asks for the danger color.
+pub fn ups_charge(ups: Ups, out: &mut String) -> bool {
+    out.clear();
+    let Ups::Ready(status) = ups else {
+        return false;
+    };
+    match status.charge {
+        Some(charge) if status.on_battery => {
+            let _ = write!(out, "~{charge}%");
+            status.battery_low || charge < BATTERY_LOW
+        }
+        _ if status.battery_low => {
+            out.push_str("Battery low");
+            true
+        }
+        _ => false,
+    }
+}
+
 pub fn charge_text(charge: Charge) -> &'static str {
     match charge {
         Charge::Percent(value) => percent(value),
@@ -474,6 +533,76 @@ mod tests {
     use deskshell_net::{Adapter, ConnState, PowerState, WifiDevice};
 
     use super::*;
+
+    #[test]
+    fn ups_texts() {
+        use deskshell_system::UpsStatus;
+
+        let mains = UpsStatus {
+            on_battery: false,
+            battery_low: false,
+            bypass: false,
+            failed: false,
+            charge: None,
+            input_volts: Some(243),
+            temperature: Some(27),
+        };
+        let mut detail = String::new();
+        let mut charge = String::new();
+        ups_detail(Ups::Ready(mains), &mut detail);
+        assert_eq!(detail, "On mains · 243 V · 27 °C");
+        assert!(!ups_charge(Ups::Ready(mains), &mut charge));
+        assert_eq!(charge, "");
+        assert_eq!(ups_icon(Ups::Ready(mains)), "power");
+
+        let recharging = UpsStatus { battery_low: true, ..mains };
+        assert!(ups_charge(Ups::Ready(recharging), &mut charge));
+        assert_eq!(charge, "Battery low");
+
+        let battery = UpsStatus {
+            on_battery: true,
+            charge: Some(64),
+            input_volts: Some(0),
+            temperature: None,
+            ..mains
+        };
+        ups_detail(Ups::Ready(battery), &mut detail);
+        assert_eq!(detail, "On battery · 0 V");
+        assert!(!ups_charge(Ups::Ready(battery), &mut charge));
+        assert_eq!(charge, "~64%");
+        assert_eq!(ups_icon(Ups::Ready(battery)), "battery_alert");
+        assert!(ups_charge(
+            Ups::Ready(UpsStatus { charge: Some(19), ..battery }),
+            &mut charge
+        ));
+        assert!(ups_charge(
+            Ups::Ready(UpsStatus { battery_low: true, ..battery }),
+            &mut charge
+        ));
+
+        ups_detail(
+            Ups::Ready(UpsStatus { failed: true, bypass: true, ..mains }),
+            &mut detail,
+        );
+        assert!(detail.starts_with("UPS fault"));
+        ups_detail(
+            Ups::Ready(UpsStatus { bypass: true, ..mains }),
+            &mut detail,
+        );
+        assert!(detail.starts_with("Bypass"));
+        ups_detail(Ups::NoAccess, &mut detail);
+        assert_eq!(detail, "No access to the port");
+        assert!(!ups_charge(Ups::NoReply, &mut charge));
+        assert_eq!(charge, "");
+    }
+
+    #[test]
+    fn devices_show_for_a_ups() {
+        let mut system = State::default();
+        assert!(!has_devices(&system));
+        system.ups = Some(Ups::Starting);
+        assert!(has_devices(&system));
+    }
 
     #[test]
     fn peripheral_texts() {

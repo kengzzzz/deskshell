@@ -54,6 +54,7 @@ fn start_service(
         display: None,
         cpu_freq: Some(freq),
         peripherals: None,
+        ups: None,
     };
     let (service, state, _effects) = Service::start(config, backends);
     (service, state)

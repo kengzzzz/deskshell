@@ -24,6 +24,7 @@ use crate::nvml::Nvml;
 use crate::peripherals::{self, LowBattery, PeripheralSource, Readings};
 use crate::stats::Sampler;
 use crate::updates::{Checked, UpdateSource};
+use crate::ups::{self, UpsBackend};
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -36,6 +37,8 @@ pub struct Config {
     pub cpu_power_state: Option<PathBuf>,
     pub boost_interval: Duration,
     pub peripheral_interval: Duration,
+    pub ups_interval: Duration,
+    pub ups_battery_interval: Duration,
 }
 
 impl Config {
@@ -50,6 +53,8 @@ impl Config {
             cpu_power_state: None,
             boost_interval: boost::INTERVAL,
             peripheral_interval: Duration::from_mins(5),
+            ups_interval: Duration::from_secs(5),
+            ups_battery_interval: Duration::from_secs(2),
         }
     }
 }
@@ -69,6 +74,8 @@ pub struct Backends {
     pub cpu_freq: Option<Arc<dyn CpuFreq>>,
     /// Without a source nothing writes to a hidraw node.
     pub peripherals: Option<Arc<dyn PeripheralSource>>,
+    /// Without one nothing opens a serial port.
+    pub ups: Option<UpsBackend>,
 }
 
 impl Backends {
@@ -80,6 +87,7 @@ impl Backends {
             display: None,
             cpu_freq: None,
             peripherals: None,
+            ups: None,
         }
     }
 }
@@ -155,6 +163,20 @@ impl Service {
             tx
         });
 
+        let ups_tx = backends.ups.map(|backend| {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let rates =
+                ups::Rates { mains: config.ups_interval, battery: config.ups_battery_interval };
+            tasks.push(tokio::spawn(ups::run(
+                backend,
+                rates,
+                state.clone(),
+                effects.clone(),
+                rx,
+            )));
+            tx
+        });
+
         let (display_tx, display_rx) = mpsc::unbounded_channel();
         let display = DisplayPart {
             control: backends
@@ -177,6 +199,7 @@ impl Service {
             display: display_tx,
             brightness: brightness_tx,
             peripherals: peripherals_tx,
+            ups: ups_tx,
         };
         router.refresh_system();
         router.send_display(DisplayMsg::Refresh);
@@ -910,6 +933,7 @@ struct Router {
     display: mpsc::UnboundedSender<DisplayMsg>,
     brightness: Option<mpsc::UnboundedSender<brightness::Msg>>,
     peripherals: Option<mpsc::UnboundedSender<()>>,
+    ups: Option<mpsc::UnboundedSender<()>>,
 }
 
 async fn tick(poll: &mut Option<Interval>) {
@@ -957,6 +981,9 @@ impl Router {
                     let _ = self.stats.send(StatsMsg::Start);
                     if let Some(peripherals) = &self.peripherals {
                         let _ = peripherals.send(());
+                    }
+                    if let Some(ups) = &self.ups {
+                        let _ = ups.send(());
                     }
                     let mut interval = tokio::time::interval(poll_interval);
                     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);

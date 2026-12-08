@@ -91,6 +91,7 @@ impl Fixture {
             display: None,
             cpu_freq,
             peripherals: None,
+            ups: None,
         };
         let (service, state, effects) = Service::start(config, backends);
         Self { root, service, state, effects }

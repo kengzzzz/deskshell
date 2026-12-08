@@ -300,7 +300,20 @@ pub fn system() -> deskshell_system::State {
             brightness: Some(Brightness { value: 70, max: 100, monitor: "Monitor".into() }),
         },
         peripherals: Vec::new(),
+        ups: None,
     }
+}
+
+pub fn ups(on_battery: bool) -> deskshell_system::Ups {
+    deskshell_system::Ups::Ready(deskshell_system::UpsStatus {
+        on_battery,
+        battery_low: false,
+        bypass: false,
+        failed: false,
+        charge: on_battery.then_some(64),
+        input_volts: Some(if on_battery { 0 } else { 243 }),
+        temperature: Some(27),
+    })
 }
 
 pub fn peripheral(

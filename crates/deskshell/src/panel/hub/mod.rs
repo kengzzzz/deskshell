@@ -111,6 +111,9 @@ struct Derived {
     wired: Vec<String>,
     networks: Vec<(usize, usize)>,
     bluetooth: Vec<usize>,
+    ups_detail: String,
+    ups_charge: String,
+    ups_low: bool,
 }
 
 #[derive(Debug, Default)]
@@ -231,8 +234,12 @@ impl Hub {
         }
         model::network_order(network, &mut derived.networks);
         model::bluetooth_order(&inputs.net.bluetooth, &mut derived.bluetooth);
+        if let Some(ups) = system.ups {
+            model::ups_detail(ups, &mut derived.ups_detail);
+            derived.ups_low = model::ups_charge(ups, &mut derived.ups_charge);
+        }
         self.connections
-            .keep_tab(!system.peripherals.is_empty());
+            .keep_tab(model::has_devices(system));
         let focus = self.connections.sync(network);
         Task::batch([loads, focus.unwrap_or_else(Task::none)])
     }
