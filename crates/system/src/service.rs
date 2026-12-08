@@ -39,6 +39,7 @@ pub struct Config {
     pub peripheral_interval: Duration,
     pub ups_interval: Duration,
     pub ups_battery_interval: Duration,
+    pub ups_power_off_timeout: Duration,
 }
 
 impl Config {
@@ -55,6 +56,7 @@ impl Config {
             peripheral_interval: Duration::from_mins(5),
             ups_interval: Duration::from_secs(5),
             ups_battery_interval: Duration::from_secs(2),
+            ups_power_off_timeout: Duration::from_secs(10),
         }
     }
 }
@@ -165,11 +167,14 @@ impl Service {
 
         let ups_tx = backends.ups.map(|backend| {
             let (tx, rx) = mpsc::unbounded_channel();
-            let rates =
-                ups::Rates { mains: config.ups_interval, battery: config.ups_battery_interval };
+            let timing = ups::Timing {
+                mains: config.ups_interval,
+                battery: config.ups_battery_interval,
+                power_off: config.ups_power_off_timeout,
+            };
             tasks.push(tokio::spawn(ups::run(
                 backend,
-                rates,
+                timing,
                 state.clone(),
                 effects.clone(),
                 rx,

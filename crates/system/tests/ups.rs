@@ -100,7 +100,11 @@ impl UpsPort for Port {
 #[derive(Default)]
 struct FakePowerOff {
     calls: AtomicUsize,
+    /// Calls that got past the gate, the point where logind would act.
+    dispatched: Arc<AtomicUsize>,
     refuse: bool,
+    /// Each call waits for a permit. With none it never ends.
+    gate: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl PowerOff for FakePowerOff {
@@ -108,7 +112,15 @@ impl PowerOff for FakePowerOff {
         self.calls
             .fetch_add(1, Ordering::SeqCst);
         let refuse = self.refuse;
-        Box::pin(async move { if refuse { Err(String::from("Access denied")) } else { Ok(()) } })
+        let gate = self.gate.clone();
+        let dispatched = Arc::clone(&self.dispatched);
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.acquire().await.unwrap().forget();
+            }
+            dispatched.fetch_add(1, Ordering::SeqCst);
+            if refuse { Err(String::from("Access denied")) } else { Ok(()) }
+        })
     }
 }
 
@@ -121,13 +133,19 @@ fn start(
     watch::Receiver<State>,
     mpsc::UnboundedReceiver<Effect>,
 ) {
-    start_with(script, power_off, Duration::from_millis(60))
+    start_with(
+        script,
+        power_off,
+        Duration::from_millis(60),
+        Duration::from_secs(5),
+    )
 }
 
 fn start_with(
     script: &Arc<Script>,
     power_off: Option<Arc<FakePowerOff>>,
     mains: Duration,
+    power_off_timeout: Duration,
 ) -> (
     TempDir,
     Service,
@@ -140,6 +158,7 @@ fn start_with(
     config.sys_root = root.path().join("sys");
     config.ups_interval = mains;
     config.ups_battery_interval = Duration::from_millis(20);
+    config.ups_power_off_timeout = power_off_timeout;
     let backends = Backends {
         gpu: Box::new(NoGpu),
         i2c: None,
@@ -282,6 +301,95 @@ async fn a_refused_power_off_toasts_once_and_tries_again() {
 }
 
 #[tokio::test]
+async fn mains_cancels_a_power_off_logind_has_not_got() {
+    let mut replies = vec![Some(LOW); 8];
+    replies.push(Some(MAINS));
+    let script = Script::new(&replies);
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let power_off =
+        Arc::new(FakePowerOff { gate: Some(Arc::clone(&gate)), ..FakePowerOff::default() });
+    let (_root, service, mut state, mut effects) = start(&script, Some(Arc::clone(&power_off)));
+    until(&mut state, |state| {
+        matches!(
+            state.ups,
+            Some(Ups::Ready(UpsStatus { on_battery: false, .. }))
+        )
+    })
+    .await;
+    assert_eq!(
+        power_off.calls.load(Ordering::SeqCst),
+        1,
+        "no second call while one is pending"
+    );
+    gate.add_permits(1);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        power_off
+            .dispatched
+            .load(Ordering::SeqCst),
+        0
+    );
+    assert_eq!(
+        notices(&mut effects).await,
+        vec![
+            (String::from("UPS on battery"), true),
+            (String::from("UPS battery is low"), true),
+            (String::from("UPS back on mains"), false),
+        ]
+    );
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_power_off_that_hangs_times_out_and_tries_again() {
+    let script = Script::new(&[Some(LOW)]);
+    let power_off = Arc::new(FakePowerOff {
+        gate: Some(Arc::new(tokio::sync::Semaphore::new(0))),
+        ..FakePowerOff::default()
+    });
+    let (_root, service, _state, mut effects) = start_with(
+        &script,
+        Some(Arc::clone(&power_off)),
+        Duration::from_millis(60),
+        Duration::from_millis(100),
+    );
+    wait_for("a retry after the timeout", || {
+        power_off.calls.load(Ordering::SeqCst) >= 2
+    })
+    .await;
+    assert_eq!(
+        notices(&mut effects).await,
+        vec![
+            (String::from("UPS on battery"), true),
+            (String::from("UPS battery is low"), true),
+            (String::from("Cannot power off"), true),
+        ]
+    );
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_poll_after_a_failure_resyncs_with_the_rating() {
+    let script = Script::new(&[Some(MAINS), None, Some(MAINS)]);
+    let (_root, service, _state, _effects) = start(&script, None);
+    wait_for("the poll after the failure", || {
+        script.statuses() >= 3
+    })
+    .await;
+    let sent = script.sent.lock().unwrap().clone();
+    assert_eq!(
+        sent[..5],
+        [Query::Rating, Query::Status, Query::Status, Query::Rating, Query::Status]
+    );
+    assert_eq!(
+        script.opens.load(Ordering::SeqCst),
+        1,
+        "a timeout keeps the port open"
+    );
+    service.shutdown().await;
+}
+
+#[tokio::test]
 async fn no_power_off_without_the_setting() {
     let script = Script::new(&[Some(LOW)]);
     let (_root, service, _state, mut effects) = start(&script, None);
@@ -323,7 +431,12 @@ async fn keeps_the_last_status_through_two_failed_polls() {
 async fn a_refused_open_shows_no_access_and_the_hub_polls() {
     let script =
         Arc::new(Script { denied: true, ..Arc::into_inner(Script::new(&[Some(MAINS)])).unwrap() });
-    let (_root, service, mut state, _effects) = start_with(&script, None, Duration::from_secs(60));
+    let (_root, service, mut state, _effects) = start_with(
+        &script,
+        None,
+        Duration::from_secs(60),
+        Duration::from_secs(5),
+    );
     until(&mut state, |state| {
         state.ups == Some(Ups::NoAccess)
     })

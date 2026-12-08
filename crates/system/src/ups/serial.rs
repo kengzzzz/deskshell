@@ -44,7 +44,14 @@ pub(crate) fn configure(fd: impl AsFd) -> io::Result<()> {
     tio.control_modes -=
         ControlModes::CSIZE | ControlModes::CSTOPB | ControlModes::PARENB | ControlModes::CRTSCTS;
     tio.control_modes |= ControlModes::CS8 | ControlModes::CREAD | ControlModes::CLOCAL;
-    tio.input_modes -= InputModes::IXON | InputModes::IXOFF | InputModes::IXANY;
+    tio.input_modes -= InputModes::IXON
+        | InputModes::IXOFF
+        | InputModes::IXANY
+        | InputModes::IGNPAR
+        | InputModes::PARMRK;
+    // A byte the adapter flags with a framing or parity error then reads as NUL, which no
+    // reply may hold, instead of passing through as a valid digit.
+    tio.input_modes |= InputModes::INPCK;
     // With VMIN 0 a read of an empty port returns 0, the same as a hang-up. With VMIN 1 and
     // O_NONBLOCK it fails with EAGAIN.
     tio.special_codes[SpecialCodeIndex::VMIN] = 1;
@@ -63,8 +70,14 @@ fn set_lines(fd: impl AsFd) -> io::Result<()> {
     Ok(())
 }
 
-/// Drops stale input, writes the request and returns the bytes before the first `\r`.
-pub(crate) fn exchange(fd: impl AsFd, request: &[u8], timeout: Duration) -> io::Result<Vec<u8>> {
+/// Drops stale input, writes the request and returns the bytes before the first `\r` of the
+/// first line that starts with `start`. Other lines are skipped.
+pub(crate) fn exchange(
+    fd: impl AsFd,
+    request: &[u8],
+    start: u8,
+    timeout: Duration,
+) -> io::Result<Vec<u8>> {
     let fd = fd.as_fd();
     let deadline = Instant::now() + timeout;
     termios::tcflush(fd, QueueSelector::IFlush)?;
@@ -73,37 +86,43 @@ pub(crate) fn exchange(fd: impl AsFd, request: &[u8], timeout: Duration) -> io::
         match rustix::io::write(fd, left) {
             Ok(written) => left = &left[written..],
             Err(Errno::AGAIN) => wait(fd, PollFlags::OUT, deadline)?,
-            Err(Errno::INTR) => {}
+            Err(Errno::INTR) => past(deadline)?,
             Err(err) => return Err(err.into()),
         }
     }
-    let mut reply = Vec::with_capacity(REPLY_MAX);
+    let mut line = Vec::with_capacity(REPLY_MAX);
     let mut chunk = [0; REPLY_MAX];
     loop {
         match rustix::io::read(fd, &mut chunk) {
             Ok(0) => return Err(hung_up()),
             Ok(read) => {
-                let chunk = &chunk[..read];
-                if let Some(end) = chunk
-                    .iter()
-                    .position(|&byte| byte == b'\r')
-                {
-                    reply.extend_from_slice(&chunk[..end]);
-                    if reply.len() > REPLY_MAX {
-                        return Err(overlong());
+                for &byte in &chunk[..read] {
+                    if byte != b'\r' {
+                        line.push(byte);
+                        if line.len() > REPLY_MAX {
+                            return Err(overlong());
+                        }
+                    } else if line.first() == Some(&start) {
+                        return Ok(line);
+                    } else {
+                        line.clear();
                     }
-                    return Ok(reply);
                 }
-                reply.extend_from_slice(chunk);
-                if reply.len() > REPLY_MAX {
-                    return Err(overlong());
-                }
+                past(deadline)?;
             }
             Err(Errno::AGAIN) => wait(fd, PollFlags::IN, deadline)?,
-            Err(Errno::INTR) => {}
+            Err(Errno::INTR) => past(deadline)?,
             Err(err) => return Err(err.into()),
         }
     }
+}
+
+fn past(deadline: Instant) -> io::Result<()> {
+    if Instant::now() < deadline { Ok(()) } else { Err(timed_out()) }
+}
+
+fn timed_out() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "no reply")
 }
 
 fn hung_up() -> io::Error {
@@ -118,10 +137,7 @@ fn wait(fd: BorrowedFd<'_>, flags: PollFlags, deadline: Instant) -> io::Result<(
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "no reply",
-            ));
+            return Err(timed_out());
         }
         let timeout =
             Timespec::try_from(left).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
@@ -189,7 +205,7 @@ mod tests {
             master,
             b"(243.2 243.4 229.8 000 49.8 2.26 27.0 00000000\r",
         );
-        let reply = exchange(&slave, b"Q1\r", REPLY_TIMEOUT).unwrap();
+        let reply = exchange(&slave, b"Q1\r", b'(', REPLY_TIMEOUT).unwrap();
         assert_eq!(
             reply,
             b"(243.2 243.4 229.8 000 49.8 2.26 27.0 00000000"
@@ -207,9 +223,46 @@ mod tests {
         .unwrap();
         thread::sleep(Duration::from_millis(50));
         let fake = ups(master, b"#220.0 013 72.00 50.0\r");
-        let reply = exchange(&slave, b"F\r", REPLY_TIMEOUT).unwrap();
+        let reply = exchange(&slave, b"F\r", b'#', REPLY_TIMEOUT).unwrap();
         assert_eq!(reply, b"#220.0 013 72.00 50.0");
         assert_eq!(fake.join().unwrap(), b"F\r");
+    }
+
+    #[test]
+    fn a_late_status_line_is_skipped_for_the_rating() {
+        let (master, slave) = pty();
+        let fake = ups(
+            master,
+            b"(000.0 000.0 229.8 000 49.8 1.80 27.0 11000000\r#220.0 013 72.00 50.0\r",
+        );
+        let reply = exchange(&slave, b"F\r", b'#', REPLY_TIMEOUT).unwrap();
+        assert_eq!(reply, b"#220.0 013 72.00 50.0");
+        fake.join().unwrap();
+    }
+
+    #[test]
+    fn a_late_rating_line_is_skipped_for_the_status() {
+        let (master, slave) = pty();
+        let fake = ups(
+            master,
+            b"#220.0 013 72.00 50.0\r(243.2 243.4 229.8 000 49.8 2.26 27.0 00000000\r",
+        );
+        let reply = exchange(&slave, b"Q1\r", b'(', REPLY_TIMEOUT).unwrap();
+        assert_eq!(
+            reply,
+            b"(243.2 243.4 229.8 000 49.8 2.26 27.0 00000000"
+        );
+        fake.join().unwrap();
+    }
+
+    #[test]
+    fn flagged_bytes_read_as_nul() {
+        let (_master, slave) = pty();
+        let input = termios::tcgetattr(&slave)
+            .unwrap()
+            .input_modes;
+        assert!(input.contains(InputModes::INPCK));
+        assert!(!input.intersects(InputModes::IGNPAR | InputModes::PARMRK));
     }
 
     #[test]
@@ -217,7 +270,7 @@ mod tests {
         let (master, slave) = pty();
         let fake = ups(master, b"(243.2 243.4 229.8");
         let started = Instant::now();
-        let err = exchange(&slave, b"Q1\r", Duration::from_millis(150)).unwrap_err();
+        let err = exchange(&slave, b"Q1\r", b'(', Duration::from_millis(150)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() >= Duration::from_millis(150));
         fake.join().unwrap();
@@ -228,7 +281,7 @@ mod tests {
         let (master, slave) = pty();
         drop(master);
         let started = Instant::now();
-        let err = exchange(&slave, b"Q1\r", REPLY_TIMEOUT).unwrap_err();
+        let err = exchange(&slave, b"Q1\r", b'(', REPLY_TIMEOUT).unwrap_err();
         assert_ne!(err.kind(), io::ErrorKind::TimedOut, "{err}");
         assert!(started.elapsed() < Duration::from_millis(500));
     }
@@ -237,7 +290,7 @@ mod tests {
     fn an_overlong_reply_is_refused() {
         let (master, slave) = pty();
         let fake = ups(master, &[b'1'; 80]);
-        let err = exchange(&slave, b"Q1\r", REPLY_TIMEOUT).unwrap_err();
+        let err = exchange(&slave, b"Q1\r", b'(', REPLY_TIMEOUT).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         fake.join().unwrap();
     }

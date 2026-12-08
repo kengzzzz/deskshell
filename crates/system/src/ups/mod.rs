@@ -55,7 +55,12 @@ struct SerialPort {
 
 impl UpsPort for SerialPort {
     fn exchange(&mut self, query: Query) -> io::Result<Vec<u8>> {
-        serial::exchange(&self.fd, query.bytes(), serial::REPLY_TIMEOUT)
+        serial::exchange(
+            &self.fd,
+            query.bytes(),
+            query.reply_start(),
+            serial::REPLY_TIMEOUT,
+        )
     }
 }
 
@@ -130,41 +135,42 @@ type Reply = Result<UpsStatus, Fault>;
 struct Poller {
     opener: Arc<dyn UpsOpener>,
     port: Option<Box<dyn UpsPort>>,
+    /// After a failed poll a late reply may still come. The UPS answers in order, so an `F`
+    /// reply proves that every older `Q1` reply has passed.
+    synced: bool,
     rating: Option<Rating>,
     logged: Option<String>,
 }
 
 impl Poller {
+    fn new(opener: Arc<dyn UpsOpener>) -> Self {
+        Self { opener, port: None, synced: false, rating: None, logged: None }
+    }
+
     fn poll(&mut self) -> Reply {
-        let port = match &mut self.port {
-            Some(port) => port,
-            None => {
-                let mut port = self.opener.open().map_err(|err| {
-                    self.log(format!("cannot open the UPS port: {err}"));
-                    if err.kind() == io::ErrorKind::PermissionDenied {
-                        Fault::Denied
-                    } else {
-                        Fault::Missing
-                    }
-                })?;
-                self.rating = port
-                    .exchange(Query::Rating)
-                    .ok()
-                    .as_deref()
-                    .and_then(megatec::parse_rating);
-                self.port.insert(port)
-            }
-        };
-        let reply = match port.exchange(Query::Status) {
-            Ok(reply) => reply,
-            Err(err) => {
-                if err.kind() != io::ErrorKind::TimedOut {
-                    self.port = None;
+        if self.port.is_none() {
+            let port = self.opener.open().map_err(|err| {
+                self.log(format!("cannot open the UPS port: {err}"));
+                if err.kind() == io::ErrorKind::PermissionDenied {
+                    Fault::Denied
+                } else {
+                    Fault::Missing
                 }
-                self.log(format!("the UPS did not answer: {err}"));
-                return Err(Fault::Silent);
+            })?;
+            self.port = Some(port);
+            self.synced = false;
+        }
+        if !self.synced {
+            let reply = self.exchange(Query::Rating)?;
+            match megatec::parse_rating(&reply) {
+                Some(rating) => {
+                    self.rating = Some(rating);
+                    self.synced = true;
+                }
+                None => return Err(self.garbled(&reply)),
             }
-        };
+        }
+        let reply = self.exchange(Query::Status)?;
         match megatec::parse_status(&reply) {
             Some(status) => {
                 if self.logged.take().is_some() {
@@ -172,14 +178,37 @@ impl Poller {
                 }
                 Ok(summarize(&status, self.rating.as_ref()))
             }
-            None => {
-                self.log(format!(
-                    "the UPS sent an unknown reply: {:?}",
-                    String::from_utf8_lossy(&reply)
-                ));
-                Err(Fault::Silent)
-            }
+            None => Err(self.garbled(&reply)),
         }
+    }
+
+    /// A timeout or a bad frame keeps the port open and asks for a resync. Any other error
+    /// closes it.
+    fn exchange(&mut self, query: Query) -> Result<Vec<u8>, Fault> {
+        let port = self
+            .port
+            .as_mut()
+            .ok_or(Fault::Silent)?;
+        port.exchange(query).map_err(|err| {
+            self.synced = false;
+            if !matches!(
+                err.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::InvalidData
+            ) {
+                self.port = None;
+            }
+            self.log(format!("the UPS did not answer: {err}"));
+            Fault::Silent
+        })
+    }
+
+    fn garbled(&mut self, reply: &[u8]) -> Fault {
+        self.synced = false;
+        self.log(format!(
+            "the UPS sent an unknown reply: {:?}",
+            String::from_utf8_lossy(reply)
+        ));
+        Fault::Silent
     }
 
     fn log(&mut self, message: String) {
@@ -211,34 +240,44 @@ fn summarize(status: &Status, rating: Option<&Rating>) -> UpsStatus {
 }
 
 /// Owns the port and answers one poll at a time, off the runtime's 2 blocking threads. It
-/// ends with the sender.
+/// ends with the sender and reports once the port is closed.
 fn spawn_worker(
     opener: Arc<dyn UpsOpener>,
-) -> io::Result<std::sync::mpsc::Sender<oneshot::Sender<Reply>>> {
+) -> io::Result<(
+    std::sync::mpsc::Sender<oneshot::Sender<Reply>>,
+    oneshot::Receiver<()>,
+)> {
     let (tx, rx) = std::sync::mpsc::channel::<oneshot::Sender<Reply>>();
+    let (closed, ended) = oneshot::channel();
     std::thread::Builder::new()
         .name(String::from("ups"))
         .spawn(move || {
-            let mut poller = Poller { opener, port: None, rating: None, logged: None };
+            let mut poller = Poller::new(opener);
             for reply in rx {
-                let _ = reply.send(poller.poll());
+                if !reply.is_closed() {
+                    let _ = reply.send(poller.poll());
+                }
             }
+            drop(poller);
+            let _ = closed.send(());
         })?;
-    Ok(tx)
+    Ok((tx, ended))
 }
 
 /// The failed poll that shows the fault. The ones before it keep the last status.
 const KEEP_FAILED: u8 = 3;
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Rates {
+pub(crate) struct Timing {
     pub mains: Duration,
     pub battery: Duration,
+    /// A call that hangs counts as refused, so the next low read tries again.
+    pub power_off: Duration,
 }
 
 pub(crate) async fn run(
     backend: UpsBackend,
-    rates: Rates,
+    timing: Timing,
     state: watch::Sender<State>,
     effects: mpsc::UnboundedSender<Effect>,
     mut rx: mpsc::UnboundedReceiver<()>,
@@ -251,7 +290,7 @@ pub(crate) async fn run(
         });
     };
     publish(Ups::Starting);
-    let worker = match spawn_worker(Arc::clone(&backend.opener)) {
+    let (worker, ended) = match spawn_worker(Arc::clone(&backend.opener)) {
         Ok(worker) => worker,
         Err(err) => {
             warn!(%err, "cannot start the UPS poll thread");
@@ -293,6 +332,12 @@ pub(crate) async fn run(
                         }
                     }
                 }
+                // A call not yet sent is cancelled. One that logind already has goes on.
+                if matches!(reply, Ok(UpsStatus { on_battery: false, .. }))
+                    && powering.take().is_some()
+                {
+                    warn!("mains is back, the power off is cancelled");
+                }
                 policy.observe(reply.as_ref().ok(), &mut actions);
                 for action in actions.drain(..) {
                     match action {
@@ -300,9 +345,19 @@ pub(crate) async fn run(
                             let _ = effects.send(toast.effect());
                         }
                         Action::PowerOff => {
-                            if let Some(power_off) = &backend.power_off {
+                            if let Some(power_off) = &backend.power_off
+                                && powering.is_none()
+                            {
                                 warn!("the UPS battery is low, powering off");
-                                powering = Some(power_off.power_off());
+                                let call = power_off.power_off();
+                                let limit = timing.power_off;
+                                powering = Some(Box::pin(async move {
+                                    tokio::time::timeout(limit, call)
+                                        .await
+                                        .unwrap_or_else(|_| {
+                                            Err(format!("logind did not answer in {limit:?}"))
+                                        })
+                                }));
                             }
                         }
                     }
@@ -311,12 +366,12 @@ pub(crate) async fn run(
                     state.borrow().ups,
                     Some(Ups::Ready(UpsStatus { on_battery: true, .. }))
                 );
-                next = Instant::now() + if on_battery { rates.battery } else { rates.mains };
+                next = Instant::now() + if on_battery { timing.battery } else { timing.mains };
             }
             done = async { powering.as_mut().expect("guarded").await }, if powering.is_some() => {
                 powering = None;
                 if let Err(error) = done {
-                    warn!(%error, "logind refused to power off");
+                    warn!(%error, "the power off failed");
                     if let Some(toast) = policy.power_off_failed(error) {
                         let _ = effects.send(toast.effect());
                     }
@@ -332,6 +387,9 @@ pub(crate) async fn run(
             },
         }
     }
+    drop(polling);
+    drop(worker);
+    let _ = ended.await;
 }
 
 #[cfg(test)]

@@ -41,7 +41,7 @@ impl Toast {
             ),
             Self::PowerOffFailed(error) => (
                 "Cannot power off",
-                format!("The UPS battery is low, but logind refused to power off: {error}"),
+                format!("The UPS battery is low, but the power off failed: {error}"),
                 true,
             ),
         };
