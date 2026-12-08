@@ -55,10 +55,16 @@ struct SerialPort {
 
 impl UpsPort for SerialPort {
     fn exchange(&mut self, query: Query) -> io::Result<Vec<u8>> {
+        // The rating is asked only after an open or a failed poll, when the count of low reads is 0.
+        let stray = match query {
+            Query::Status => serial::Stray::Refuse,
+            Query::Rating => serial::Stray::Drop,
+        };
         serial::exchange(
             &self.fd,
             query.bytes(),
             query.reply_start(),
+            stray,
             serial::REPLY_TIMEOUT,
         )
     }

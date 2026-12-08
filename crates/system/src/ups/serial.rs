@@ -70,17 +70,30 @@ fn set_lines(fd: impl AsFd) -> io::Result<()> {
     Ok(())
 }
 
-/// Drops stale input, writes the request and returns the bytes before the first `\r` of the
-/// first line that starts with `start`. Other lines are skipped.
+/// What an exchange does with bytes that are not its reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stray {
+    Drop,
+    /// A lost status could join two runs of low reads into one, so a status exchange fails
+    /// on anything but its reply and line ends. A failed poll starts the count again.
+    Refuse,
+}
+
+/// Clears stale input, writes the request and returns the bytes before the `\r` of the first
+/// line that starts with `start`. Other lines are skipped.
 pub(crate) fn exchange(
     fd: impl AsFd,
     request: &[u8],
     start: u8,
+    stray: Stray,
     timeout: Duration,
 ) -> io::Result<Vec<u8>> {
     let fd = fd.as_fd();
     let deadline = Instant::now() + timeout;
-    termios::tcflush(fd, QueueSelector::IFlush)?;
+    match stray {
+        Stray::Drop => termios::tcflush(fd, QueueSelector::IFlush)?,
+        Stray::Refuse => drain(fd, deadline)?,
+    }
     let mut left = request;
     while !left.is_empty() {
         match rustix::io::write(fd, left) {
@@ -93,20 +106,28 @@ pub(crate) fn exchange(
     let mut line = Vec::with_capacity(REPLY_MAX);
     // A line with another first byte is dropped as it comes, so its length never matters.
     let mut skipping = false;
+    let mut skipped = false;
     let mut chunk = [0; REPLY_MAX];
     loop {
         match rustix::io::read(fd, &mut chunk) {
             Ok(0) => return Err(hung_up()),
             Ok(read) => {
-                for &byte in &chunk[..read] {
-                    if byte == b'\r' {
-                        if !skipping && !line.is_empty() {
-                            return Ok(line);
+                for (at, &byte) in chunk[..read].iter().enumerate() {
+                    let line_end = byte == b'\r' || (byte == b'\n' && line.is_empty());
+                    if line_end && !skipping {
+                        if !line.is_empty() {
+                            let rest = &chunk[at + 1..read];
+                            return if stray == Stray::Refuse && (skipped || !line_ends(rest)) {
+                                Err(out_of_step())
+                            } else {
+                                Ok(line)
+                            };
                         }
+                    } else if byte == b'\r' {
                         skipping = false;
-                        line.clear();
                     } else if skipping || (line.is_empty() && byte != start) {
                         skipping = true;
+                        skipped = true;
                     } else {
                         line.push(byte);
                         if line.len() > REPLY_MAX {
@@ -123,6 +144,32 @@ pub(crate) fn exchange(
     }
 }
 
+/// Reads all that came since the last exchange, and fails if any of it was more than line
+/// ends. It sends nothing then, so the UPS gets a quiet poll to catch up.
+fn drain(fd: BorrowedFd<'_>, deadline: Instant) -> io::Result<()> {
+    let mut stale = false;
+    let mut chunk = [0; REPLY_MAX];
+    loop {
+        match rustix::io::read(fd, &mut chunk) {
+            Ok(0) => return Err(hung_up()),
+            Ok(read) => {
+                stale |= !line_ends(&chunk[..read]);
+                past(deadline)?;
+            }
+            Err(Errno::AGAIN) if stale => return Err(out_of_step()),
+            Err(Errno::AGAIN) => return Ok(()),
+            Err(Errno::INTR) => past(deadline)?,
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
+fn line_ends(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .all(|&byte| byte == b'\r' || byte == b'\n')
+}
+
 fn past(deadline: Instant) -> io::Result<()> {
     if Instant::now() < deadline { Ok(()) } else { Err(timed_out()) }
 }
@@ -137,6 +184,13 @@ fn hung_up() -> io::Error {
 
 fn overlong() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "overlong reply")
+}
+
+fn out_of_step() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "a reply came out of step",
+    )
 }
 
 fn wait(fd: BorrowedFd<'_>, flags: PollFlags, deadline: Instant) -> io::Result<()> {
@@ -204,6 +258,18 @@ mod tests {
         })
     }
 
+    /// Like `ups`, but writes the whole reply at once, so one read can hold all of it.
+    fn ups_at_once(master: OwnedFd, reply: &'static [u8]) -> thread::JoinHandle<Vec<u8>> {
+        thread::spawn(move || {
+            let mut request = [0; 3];
+            rustix::io::read(&master, &mut request).unwrap();
+            assert_eq!(&request, b"Q1\r");
+            rustix::io::write(&master, reply).unwrap();
+            thread::sleep(Duration::from_millis(200));
+            request.to_vec()
+        })
+    }
+
     #[test]
     fn a_reply_ends_at_the_carriage_return() {
         let (master, slave) = pty();
@@ -211,7 +277,14 @@ mod tests {
             master,
             b"(243.2 243.4 229.8 000 49.8 2.26 27.0 00000000\r",
         );
-        let reply = exchange(&slave, b"Q1\r", b'(', REPLY_TIMEOUT).unwrap();
+        let reply = exchange(
+            &slave,
+            b"Q1\r",
+            b'(',
+            Stray::Refuse,
+            REPLY_TIMEOUT,
+        )
+        .unwrap();
         assert_eq!(
             reply,
             b"(243.2 243.4 229.8 000 49.8 2.26 27.0 00000000"
@@ -225,7 +298,7 @@ mod tests {
         rustix::io::write(&master, b"#230.0 010 48.00 60.0\r").unwrap();
         thread::sleep(Duration::from_millis(50));
         let fake = ups(master, b"#220.0 013 72.00 50.0\r");
-        let reply = exchange(&slave, b"F\r", b'#', REPLY_TIMEOUT).unwrap();
+        let reply = exchange(&slave, b"F\r", b'#', Stray::Drop, REPLY_TIMEOUT).unwrap();
         assert_eq!(reply, b"#220.0 013 72.00 50.0");
         assert_eq!(fake.join().unwrap(), b"F\r");
     }
@@ -237,7 +310,7 @@ mod tests {
             master,
             b"(000.0 000.0 229.8 000 49.8 1.80 27.0 11000000\r#220.0 013 72.00 50.0\r",
         );
-        let reply = exchange(&slave, b"F\r", b'#', REPLY_TIMEOUT).unwrap();
+        let reply = exchange(&slave, b"F\r", b'#', Stray::Drop, REPLY_TIMEOUT).unwrap();
         assert_eq!(reply, b"#220.0 013 72.00 50.0");
         fake.join().unwrap();
     }
@@ -250,19 +323,92 @@ mod tests {
             b"(000.0 000.0 229.8 000 49.8 1.80 27.0 11000000 000.0 000.0 229.8 000 49.8 1.80 27.0 \
               11000000\r#220.0 013 72.00 50.0\r",
         );
-        let reply = exchange(&slave, b"F\r", b'#', REPLY_TIMEOUT).unwrap();
+        let reply = exchange(&slave, b"F\r", b'#', Stray::Drop, REPLY_TIMEOUT).unwrap();
         assert_eq!(reply, b"#220.0 013 72.00 50.0");
         fake.join().unwrap();
     }
 
     #[test]
-    fn a_late_rating_line_is_skipped_for_the_status() {
+    fn a_late_rating_line_puts_the_status_out_of_step() {
         let (master, slave) = pty();
         let fake = ups(
             master,
             b"#220.0 013 72.00 50.0\r(243.2 243.4 229.8 000 49.8 2.26 27.0 00000000\r",
         );
-        let reply = exchange(&slave, b"Q1\r", b'(', REPLY_TIMEOUT).unwrap();
+        let err = exchange(
+            &slave,
+            b"Q1\r",
+            b'(',
+            Stray::Refuse,
+            REPLY_TIMEOUT,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        fake.join().unwrap();
+    }
+
+    #[test]
+    fn a_stale_status_puts_the_next_out_of_step_and_sends_nothing() {
+        let (master, slave) = pty();
+        rustix::io::write(
+            &master,
+            b"(000.0 242.1 229.8 000 00.0 2.07 33.0 10000000\r",
+        )
+        .unwrap();
+        thread::sleep(Duration::from_millis(50));
+        let err = exchange(
+            &slave,
+            b"Q1\r",
+            b'(',
+            Stray::Refuse,
+            REPLY_TIMEOUT,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let mut fds = [PollFd::new(&master, PollFlags::IN)];
+        assert_eq!(
+            poll(&mut fds, Some(&Timespec::default())).unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn two_status_lines_in_one_read_are_out_of_step() {
+        let (master, slave) = pty();
+        let fake = ups_at_once(
+            master,
+            b"(000.0 242.1 229.8 000 00.0 2.07 33.0 10000000\r\
+              (216.1 242.1 230.0 000 49.8 2.07 33.0 00000000\r",
+        );
+        let err = exchange(
+            &slave,
+            b"Q1\r",
+            b'(',
+            Stray::Refuse,
+            REPLY_TIMEOUT,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        fake.join().unwrap();
+    }
+
+    #[test]
+    fn line_ends_around_a_status_are_fine() {
+        let (master, slave) = pty();
+        rustix::io::write(&master, b"\r\n").unwrap();
+        thread::sleep(Duration::from_millis(50));
+        let fake = ups_at_once(
+            master,
+            b"\n(243.2 243.4 229.8 000 49.8 2.26 27.0 00000000\r\n",
+        );
+        let reply = exchange(
+            &slave,
+            b"Q1\r",
+            b'(',
+            Stray::Refuse,
+            REPLY_TIMEOUT,
+        )
+        .unwrap();
         assert_eq!(
             reply,
             b"(243.2 243.4 229.8 000 49.8 2.26 27.0 00000000"
@@ -285,7 +431,14 @@ mod tests {
         let (master, slave) = pty();
         let fake = ups(master, b"(243.2 243.4 229.8");
         let started = Instant::now();
-        let err = exchange(&slave, b"Q1\r", b'(', Duration::from_millis(150)).unwrap_err();
+        let err = exchange(
+            &slave,
+            b"Q1\r",
+            b'(',
+            Stray::Refuse,
+            Duration::from_millis(150),
+        )
+        .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() >= Duration::from_millis(150));
         fake.join().unwrap();
@@ -296,7 +449,14 @@ mod tests {
         let (master, slave) = pty();
         drop(master);
         let started = Instant::now();
-        let err = exchange(&slave, b"Q1\r", b'(', REPLY_TIMEOUT).unwrap_err();
+        let err = exchange(
+            &slave,
+            b"Q1\r",
+            b'(',
+            Stray::Refuse,
+            REPLY_TIMEOUT,
+        )
+        .unwrap_err();
         assert_ne!(err.kind(), io::ErrorKind::TimedOut, "{err}");
         assert!(started.elapsed() < Duration::from_millis(500));
     }
@@ -308,7 +468,14 @@ mod tests {
             master,
             b"(243.2 243.4 229.8 000 49.8 2.26 27.0 00000000 243.2 243.4 229.8 000 49.8",
         );
-        let err = exchange(&slave, b"Q1\r", b'(', REPLY_TIMEOUT).unwrap_err();
+        let err = exchange(
+            &slave,
+            b"Q1\r",
+            b'(',
+            Stray::Refuse,
+            REPLY_TIMEOUT,
+        )
+        .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         fake.join().unwrap();
     }
