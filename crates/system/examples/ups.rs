@@ -1,8 +1,4 @@
 //! Reads a Megatec UPS once. Sends only `F` and `Q1`, which change nothing on the UPS.
-//!
-//! ```text
-//! cargo run -p deskshell-system --example ups -- /dev/serial/by-id/<adapter>
-//! ```
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -15,7 +11,7 @@ fn main() -> ExitCode {
         .nth(1)
         .map(PathBuf::from)
     else {
-        eprintln!("usage: ups <port>");
+        eprintln!("usage: cargo run -p deskshell-system --example ups -- <port>");
         return ExitCode::FAILURE;
     };
     let mut port = match SerialUps::new(path).open() {

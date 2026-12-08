@@ -91,21 +91,27 @@ pub(crate) fn exchange(
         }
     }
     let mut line = Vec::with_capacity(REPLY_MAX);
+    // A line with another first byte is dropped as it comes, so its length never matters.
+    let mut skipping = false;
     let mut chunk = [0; REPLY_MAX];
     loop {
         match rustix::io::read(fd, &mut chunk) {
             Ok(0) => return Err(hung_up()),
             Ok(read) => {
                 for &byte in &chunk[..read] {
-                    if byte != b'\r' {
+                    if byte == b'\r' {
+                        if !skipping && !line.is_empty() {
+                            return Ok(line);
+                        }
+                        skipping = false;
+                        line.clear();
+                    } else if skipping || (line.is_empty() && byte != start) {
+                        skipping = true;
+                    } else {
                         line.push(byte);
                         if line.len() > REPLY_MAX {
                             return Err(overlong());
                         }
-                    } else if line.first() == Some(&start) {
-                        return Ok(line);
-                    } else {
-                        line.clear();
                     }
                 }
                 past(deadline)?;
@@ -216,11 +222,7 @@ mod tests {
     #[test]
     fn stale_input_is_dropped_before_the_request() {
         let (master, slave) = pty();
-        rustix::io::write(
-            &master,
-            b"(000.0 000.0 229.8 000 49.8 1.80 27.0 11000000\r",
-        )
-        .unwrap();
+        rustix::io::write(&master, b"#230.0 010 48.00 60.0\r").unwrap();
         thread::sleep(Duration::from_millis(50));
         let fake = ups(master, b"#220.0 013 72.00 50.0\r");
         let reply = exchange(&slave, b"F\r", b'#', REPLY_TIMEOUT).unwrap();
@@ -234,6 +236,19 @@ mod tests {
         let fake = ups(
             master,
             b"(000.0 000.0 229.8 000 49.8 1.80 27.0 11000000\r#220.0 013 72.00 50.0\r",
+        );
+        let reply = exchange(&slave, b"F\r", b'#', REPLY_TIMEOUT).unwrap();
+        assert_eq!(reply, b"#220.0 013 72.00 50.0");
+        fake.join().unwrap();
+    }
+
+    #[test]
+    fn an_overlong_line_of_another_kind_is_skipped() {
+        let (master, slave) = pty();
+        let fake = ups(
+            master,
+            b"(000.0 000.0 229.8 000 49.8 1.80 27.0 11000000 000.0 000.0 229.8 000 49.8 1.80 27.0 \
+              11000000\r#220.0 013 72.00 50.0\r",
         );
         let reply = exchange(&slave, b"F\r", b'#', REPLY_TIMEOUT).unwrap();
         assert_eq!(reply, b"#220.0 013 72.00 50.0");
@@ -289,7 +304,10 @@ mod tests {
     #[test]
     fn an_overlong_reply_is_refused() {
         let (master, slave) = pty();
-        let fake = ups(master, &[b'1'; 80]);
+        let fake = ups(
+            master,
+            b"(243.2 243.4 229.8 000 49.8 2.26 27.0 00000000 243.2 243.4 229.8 000 49.8",
+        );
         let err = exchange(&slave, b"Q1\r", b'(', REPLY_TIMEOUT).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         fake.join().unwrap();

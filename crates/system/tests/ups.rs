@@ -341,6 +341,42 @@ async fn mains_cancels_a_power_off_logind_has_not_got() {
 }
 
 #[tokio::test]
+async fn a_ready_mains_read_wins_over_a_ready_call() {
+    let mut replies = vec![Some(LOW); 3];
+    replies.push(Some(MAINS));
+    let script = Script::new(&replies);
+    let release = script.hold_at(4);
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let power_off =
+        Arc::new(FakePowerOff { gate: Some(Arc::clone(&gate)), ..FakePowerOff::default() });
+    let (_root, service, mut state, _effects) = start(&script, Some(Arc::clone(&power_off)));
+    wait_for("the call and the held mains poll", || {
+        power_off.calls.load(Ordering::SeqCst) == 1 && script.statuses() >= 4
+    })
+    .await;
+    release.send(()).unwrap();
+    // Blocks the test runtime's only thread, so the part wakes with both the mains reply and
+    // the permit ready.
+    std::thread::sleep(Duration::from_millis(100));
+    gate.add_permits(1);
+    until(&mut state, |state| {
+        matches!(
+            state.ups,
+            Some(Ups::Ready(UpsStatus { on_battery: false, .. }))
+        )
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        power_off
+            .dispatched
+            .load(Ordering::SeqCst),
+        0
+    );
+    service.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_power_off_that_hangs_times_out_and_tries_again() {
     let script = Script::new(&[Some(LOW)]);
     let power_off = Arc::new(FakePowerOff {

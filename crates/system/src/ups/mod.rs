@@ -306,15 +306,10 @@ pub(crate) async fn run(
     let mut powering: Option<PowerOffTask> = None;
     let mut next = Instant::now();
     loop {
+        // A reply that is ready runs first, so a mains read drops a pending power off before
+        // the call can go out.
         tokio::select! {
-            () = tokio::time::sleep_until(next), if polling.is_none() => {
-                let (tx, reply) = oneshot::channel();
-                if worker.send(tx).is_err() {
-                    warn!("the UPS poll thread ended");
-                    break;
-                }
-                polling = Some(reply);
-            }
+            biased;
             reply = async { polling.as_mut().expect("guarded").await }, if polling.is_some() => {
                 polling = None;
                 let reply = reply.unwrap_or(Err(Fault::Silent));
@@ -376,6 +371,14 @@ pub(crate) async fn run(
                         let _ = effects.send(toast.effect());
                     }
                 }
+            }
+            () = tokio::time::sleep_until(next), if polling.is_none() => {
+                let (tx, reply) = oneshot::channel();
+                if worker.send(tx).is_err() {
+                    warn!("the UPS poll thread ended");
+                    break;
+                }
+                polling = Some(reply);
             }
             msg = rx.recv() => match msg {
                 None => break,
