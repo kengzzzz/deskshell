@@ -132,9 +132,11 @@ fn number(field: &str) -> Option<Option<f32>> {
 
 /// The nominal cell voltage of a lead-acid battery.
 const CELL_VOLTS: f32 = 2.0;
-/// NUT's guess for empty and full from the nominal voltage, 104/120 and 130/120 of it.
+/// NUT's guess for empty, 104/120 of the nominal voltage.
 const EMPTY_CELL: f32 = CELL_VOLTS * 104.0 / 120.0;
-const FULL_CELL: f32 = CELL_VOLTS * 130.0 / 120.0;
+/// A full battery on a light load once the float charge has drained, as measured on the real
+/// UPS. NUT's 130/120 sits above it, so a full battery read about 78%.
+const FULL_CELL: f32 = 2.07;
 /// Below this a reading is per cell.
 const PER_CELL_MAX: f32 = 3.0;
 
@@ -249,8 +251,17 @@ mod tests {
             Some(100),
             "the float charge on mains"
         );
-        assert_eq!(charge(2.17, None), Some(100));
-        assert_eq!(charge(1.95, None), Some(50));
+        assert_eq!(
+            charge(2.21, None),
+            Some(100),
+            "the first read on battery"
+        );
+        assert_eq!(
+            charge(2.07, None),
+            Some(100),
+            "a full battery under load"
+        );
+        assert_eq!(charge(1.95, None), Some(64));
         assert_eq!(charge(1.74, None), Some(2));
         assert_eq!(charge(1.60, None), Some(0));
         assert_eq!(charge(0.0, None), None);
@@ -260,7 +271,7 @@ mod tests {
     fn a_pack_reading_needs_the_rating() {
         let rating = parse_rating(b"#220.0 013 72.00 50.0").unwrap();
         assert_eq!(charge(70.2, None), None);
-        assert_eq!(charge(70.2, Some(&rating)), Some(50), "36 cells");
+        assert_eq!(charge(70.2, Some(&rating)), Some(64), "36 cells");
         let blank = Rating { battery_volts: None, ..rating };
         assert_eq!(charge(70.2, Some(&blank)), None);
     }

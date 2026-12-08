@@ -223,7 +223,7 @@ async fn shows_the_status_and_toasts_an_outage() {
             state.ups,
             Some(Ups::Ready(UpsStatus {
                 on_battery: true,
-                charge: Some(50),
+                charge: Some(64),
                 ..
             }))
         )

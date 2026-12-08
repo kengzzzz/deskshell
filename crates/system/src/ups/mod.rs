@@ -431,7 +431,7 @@ mod tests {
                 battery_low: true,
                 bypass: false,
                 failed: false,
-                charge: Some(50),
+                charge: Some(64),
                 input_volts: Some(0),
                 temperature: Some(28),
             }
