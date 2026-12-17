@@ -2,12 +2,14 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -35,6 +37,9 @@ const LIST_CAP: u64 = 64 << 20;
 const CACHE_CAP: u64 = 16 << 20;
 const REPLY_FRAMES: usize = 8;
 const CHUNK: usize = 4096;
+const MAX_READS: usize = 2 * (FRAME_CAP as usize / CHUNK) + 2;
+const OUT_CAP: usize = 4 * (8 + FRAME_CAP as usize);
+const MAX_GAMES: usize = 64;
 
 const HANDSHAKE: u32 = 0;
 const FRAME: u32 = 1;
@@ -60,9 +65,16 @@ pub fn running_games(proc: &Path, uid: u32) -> Vec<Game> {
         .flatten()
         .filter_map(|e| {
             let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+            if !e
+                .metadata()
+                .is_ok_and(|m| m.uid() == uid)
+            {
+                return None;
+            }
             let (ticks, app_id) = reaper(&e.path(), uid)?;
             Some((ticks, pid, app_id))
         })
+        .take(MAX_GAMES)
         .collect();
     if found.is_empty() {
         return Vec::new();
@@ -81,6 +93,17 @@ pub fn running_games(proc: &Path, uid: u32) -> Vec<Game> {
                 .saturating_add(ticks.saturating_mul(1000) / hz),
         })
         .collect()
+}
+
+impl Game {
+    fn process(&self) -> (u32, u64, u32) {
+        (self.pid, self.start_ticks, self.app_id)
+    }
+}
+
+fn still_running(proc: &Path, uid: u32, game: &Game) -> bool {
+    reaper(&proc.join(game.pid.to_string()), uid)
+        .is_some_and(|(ticks, app_id)| (ticks, app_id) == (game.start_ticks, game.app_id))
 }
 
 /// The dir is opened once and both files are read through it, so a reused pid can neither mix
@@ -272,12 +295,24 @@ pub fn store_cache(path: &Path, map: &Map) -> Result<()> {
     if text.len() as u64 > CACHE_CAP {
         return Err("the game list is too large to cache".into());
     }
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".{}.tmp", std::process::id()));
+    tmp.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let tmp = PathBuf::from(tmp);
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, path)?;
-    Ok(())
+    let written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .and_then(|()| fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(written?)
 }
 
 pub fn write_frame(w: &mut impl Write, op: u32, body: &[u8]) -> io::Result<()> {
@@ -320,42 +355,67 @@ struct Session {
     game: Game,
     opened: Instant,
     buf: Vec<u8>,
+    out: Vec<u8>,
 }
 
 impl Session {
-    /// Frames are taken out after each read, so the buffer holds at most one partial frame.
+    /// Never blocks. Reads are capped per poll, frames come out after each read, and pongs wait
+    /// in a capped queue, so Discord can't hold the poll or grow either buffer.
     fn alive(&mut self) -> bool {
         let mut chunk = [0; CHUNK];
-        loop {
+        for _ in 0..MAX_READS {
             match self.stream.read(&mut chunk) {
                 Ok(0) => return false,
                 Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
-                Err(e) if e.kind() == ErrorKind::WouldBlock => return true,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(_) => return false,
             }
-            while self.buf.len() >= 8 {
-                let Ok((op, len)) = frame_head(&self.buf) else { return false };
-                let end = 8 + len as usize;
-                if self.buf.len() < end {
-                    break;
-                }
-                match op {
-                    CLOSE => return false,
-                    PING if self.pong(end).is_err() => return false,
-                    _ => {}
-                }
-                self.buf.drain(..end);
+            if !self.take_frames() {
+                return false;
             }
         }
+        self.flush()
     }
 
-    /// Blocks up to the write timeout, so a full send buffer does not end the session.
-    fn pong(&mut self, end: usize) -> io::Result<()> {
-        self.stream.set_nonblocking(false)?;
-        let sent = write_frame(&mut self.stream, PONG, &self.buf[8..end]);
-        self.stream.set_nonblocking(true)?;
-        sent
+    fn take_frames(&mut self) -> bool {
+        while self.buf.len() >= 8 {
+            let Ok((op, len)) = frame_head(&self.buf) else { return false };
+            let end = 8 + len as usize;
+            if self.buf.len() < end {
+                break;
+            }
+            match op {
+                CLOSE => return false,
+                PING => {
+                    if self.out.len() + end > OUT_CAP {
+                        return false;
+                    }
+                    self.out
+                        .extend_from_slice(&PONG.to_le_bytes());
+                    self.out
+                        .extend_from_slice(&self.buf[4..end]);
+                }
+                _ => {}
+            }
+            self.buf.drain(..end);
+        }
+        true
+    }
+
+    fn flush(&mut self) -> bool {
+        while !self.out.is_empty() {
+            match self.stream.write(&self.out) {
+                Ok(0) => return false,
+                Ok(n) => {
+                    self.out.drain(..n);
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return true,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(_) => return false,
+            }
+        }
+        true
     }
 }
 
@@ -375,21 +435,53 @@ fn connect(dir: &Path) -> io::Result<UnixStream> {
     Err(last)
 }
 
-fn reply(stream: &UnixStream, reader: &mut impl Read) -> std::result::Result<Value, String> {
-    loop {
-        let (op, body) = read_frame(reader).map_err(|e| format!("no reply from Discord: {e}"))?;
-        match op {
-            PING => write_frame(&mut &*stream, PONG, &body).map_err(|e| format!("pong: {e}"))?,
-            CLOSE => {
-                let value: Value = serde_json::from_slice(&body).unwrap_or_default();
-                return Err(format!(
-                    "Discord closed the session: {}",
-                    value["message"]
-                ));
-            }
-            _ => {
-                return serde_json::from_slice(&body)
-                    .map_err(|e| format!("a reply that is not JSON: {e}"));
+/// One deadline for every read and write of the handshake and `SET_ACTIVITY`.
+struct Setup<'a> {
+    stream: &'a UnixStream,
+    reader: frame::Deadline<'a>,
+    until: Instant,
+}
+
+impl<'a> Setup<'a> {
+    fn new(stream: &'a UnixStream) -> Self {
+        Self {
+            stream,
+            reader: frame::Deadline::new(stream, IO_TIMEOUT),
+            until: Instant::now() + IO_TIMEOUT,
+        }
+    }
+
+    fn send(&self, op: u32, body: &[u8]) -> io::Result<()> {
+        let left = self
+            .until
+            .saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        self.stream
+            .set_write_timeout(Some(left))?;
+        write_frame(&mut &*self.stream, op, body)
+    }
+
+    fn reply(&mut self) -> std::result::Result<Value, String> {
+        loop {
+            let (op, body) =
+                read_frame(&mut self.reader).map_err(|e| format!("no reply from Discord: {e}"))?;
+            match op {
+                PING => self
+                    .send(PONG, &body)
+                    .map_err(|e| format!("pong: {e}"))?,
+                CLOSE => {
+                    let value: Value = serde_json::from_slice(&body).unwrap_or_default();
+                    return Err(format!(
+                        "Discord closed the session: {}",
+                        value["message"]
+                    ));
+                }
+                _ => {
+                    return serde_json::from_slice(&body)
+                        .map_err(|e| format!("a reply that is not JSON: {e}"));
+                }
             }
         }
     }
@@ -403,18 +495,12 @@ fn open(
 ) -> std::result::Result<(UnixStream, String), OpenError> {
     let refused = OpenError::Refused;
     let stream = connect(dir).map_err(OpenError::Absent)?;
-    stream
-        .set_write_timeout(Some(IO_TIMEOUT))
-        .map_err(|e| refused(e.to_string()))?;
-    let mut reader = frame::Deadline::new(&stream, IO_TIMEOUT);
+    let mut setup = Setup::new(&stream);
     let hello = json!({ "v": 1, "client_id": client.to_string() });
-    write_frame(
-        &mut &stream,
-        HANDSHAKE,
-        hello.to_string().as_bytes(),
-    )
-    .map_err(|e| refused(format!("handshake: {e}")))?;
-    let ready = reply(&stream, &mut reader).map_err(refused)?;
+    setup
+        .send(HANDSHAKE, hello.to_string().as_bytes())
+        .map_err(|e| refused(format!("handshake: {e}")))?;
+    let ready = setup.reply().map_err(refused)?;
     if ready["evt"] != "READY" {
         return Err(refused(format!("no READY but {}", ready["evt"])));
     }
@@ -426,14 +512,11 @@ fn open(
             "activity": { "timestamps": { "start": game.start_ms } },
         },
     });
-    write_frame(
-        &mut &stream,
-        FRAME,
-        activity.to_string().as_bytes(),
-    )
-    .map_err(|e| refused(format!("SET_ACTIVITY: {e}")))?;
+    setup
+        .send(FRAME, activity.to_string().as_bytes())
+        .map_err(|e| refused(format!("SET_ACTIVITY: {e}")))?;
     for _ in 0..REPLY_FRAMES {
-        let answer = reply(&stream, &mut reader).map_err(refused)?;
+        let answer = setup.reply().map_err(refused)?;
         if answer["nonce"] != nonce {
             continue;
         }
@@ -472,7 +555,8 @@ pub struct Presence {
     fetching: Option<JoinHandle<Result<Map>>>,
     fetch_failed: Option<Instant>,
     session: Option<Session>,
-    retry_at: Option<Instant>,
+    backoff: Option<(u32, Instant)>,
+    drops: Option<(u32, u32)>,
     nonce: u64,
     warned: Option<String>,
 }
@@ -485,7 +569,8 @@ impl Presence {
             fetching: None,
             fetch_failed: None,
             session: None,
-            retry_at: None,
+            backoff: None,
+            drops: None,
             nonce: 0,
             warned: None,
         }
@@ -505,9 +590,11 @@ impl Presence {
 
     pub fn step(&mut self) {
         self.collect_fetch();
+        self.service();
         let games = running_games(&self.config.proc, self.config.uid);
         if games.is_empty() {
             self.close("the game exited");
+            self.drops = None;
             return;
         }
         if self.map.is_none() && self.fetching.is_none() {
@@ -528,26 +615,17 @@ impl Presence {
             self.close("no game Discord knows is running");
             return;
         };
-        if let Some(session) = self.session.as_mut()
-            && (
-                session.game.pid,
-                session.game.start_ticks,
-                session.game.app_id,
-            ) == (game.pid, game.start_ticks, game.app_id)
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.game.process() == game.process())
         {
-            if session.alive() {
-                return;
-            }
-            let brief = session.opened.elapsed() < self.config.retry;
-            self.close("Discord dropped the session");
-            if brief {
-                self.retry_at = Some(Instant::now() + self.config.retry);
-            }
+            return;
         }
         self.close("the game changed");
         if self
-            .retry_at
-            .is_some_and(|at| Instant::now() < at)
+            .backoff
+            .is_some_and(|(app_id, until)| app_id == game.app_id && Instant::now() < until)
         {
             return;
         }
@@ -563,16 +641,46 @@ impl Presence {
                     "Discord shows {name:?} for Steam app {}",
                     game.app_id
                 );
-                self.session =
-                    Some(Session { stream, game, opened: Instant::now(), buf: Vec::new() });
-                self.retry_at = None;
+                self.session = Some(Session {
+                    stream,
+                    game,
+                    opened: Instant::now(),
+                    buf: Vec::new(),
+                    out: Vec::new(),
+                });
+                self.backoff = None;
                 self.warned = None;
             }
             Err(OpenError::Absent(e)) => self.warn_once(format!("Discord is not running: {e}")),
             Err(OpenError::Refused(e)) => {
-                self.retry_at = Some(Instant::now() + self.config.retry);
+                self.backoff = Some((game.app_id, Instant::now() + self.config.retry));
                 self.warn_once(e);
             }
+        }
+    }
+
+    /// Before the scan, so a long scan never holds back the session's pongs or its clear.
+    fn service(&mut self) {
+        let Some(session) = self.session.as_mut() else { return };
+        if !still_running(&self.config.proc, self.config.uid, &session.game) {
+            self.close("the game exited");
+            return;
+        }
+        if session.alive() {
+            return;
+        }
+        let (app_id, brief) = (
+            session.game.app_id,
+            session.opened.elapsed() < self.config.retry,
+        );
+        self.close("Discord dropped the session");
+        self.drops = match self.drops {
+            Some((app, n)) if brief && app == app_id => Some((app, n + 1)),
+            _ if brief => Some((app_id, 1)),
+            _ => None,
+        };
+        if self.drops.is_some_and(|(_, n)| n >= 2) {
+            self.backoff = Some((app_id, Instant::now() + self.config.retry));
         }
     }
 

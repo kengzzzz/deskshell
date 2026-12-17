@@ -100,6 +100,7 @@ enum Mode {
     Refuse,
     PingFirst,
     Silent,
+    RefuseGameA,
 }
 
 struct FakeDiscord {
@@ -186,7 +187,11 @@ fn serve(conn: usize, mut stream: UnixStream, tx: &Sender<Event>, mode: Mode) {
                 let ready = json!({"cmd": "DISPATCH", "evt": "READY", "data": {"v": 1}});
                 presence::write_frame(&mut stream, 1, ready.to_string().as_bytes()).unwrap();
             }
-            (0, Mode::Refuse) => {
+            (0, Mode::RefuseGameA) if value["client_id"] != CLIENT => {
+                let ready = json!({"cmd": "DISPATCH", "evt": "READY", "data": {"v": 1}});
+                presence::write_frame(&mut stream, 1, ready.to_string().as_bytes()).unwrap();
+            }
+            (0, Mode::Refuse | Mode::RefuseGameA) => {
                 let close = json!({"code": 4000, "message": "Invalid Client ID"});
                 let _ = presence::write_frame(&mut stream, 2, close.to_string().as_bytes());
                 break;
@@ -411,7 +416,7 @@ fn a_silent_discord_is_given_up_within_the_deadline() {
 }
 
 #[test]
-fn a_session_dropped_at_once_waits_for_the_retry() {
+fn a_session_dropped_at_once_twice_waits_for_the_retry() {
     let dir = TestDir::new();
     let proc = Proc::new(&dir);
     let discord = FakeDiscord::start(dir.path(), 0, Mode::Ready);
@@ -423,11 +428,50 @@ fn a_session_dropped_at_once_waits_for_the_retry() {
 
     discord.kick();
     assert_eq!(discord.next(), Event::Closed(0));
+    presence.step();
+    discord.session(1);
+
+    discord.kick();
+    assert_eq!(discord.next(), Event::Closed(1));
     for _ in 0..3 {
         presence.step();
     }
     discord.quiet();
     assert_eq!(presence.showing(), None);
+}
+
+#[test]
+fn a_refused_game_does_not_hold_back_another() {
+    let dir = TestDir::new();
+    let proc = Proc::new(&dir);
+    let discord = FakeDiscord::start(dir.path(), 0, Mode::RefuseGameA);
+    let (fetch, _lists) = fetch(LIST);
+    let mut presence = Presence::new(config(&dir, &proc, fetch));
+    proc.game(50, GAME, 100);
+    settle(&mut presence);
+    assert!(matches!(discord.next(), Event::Frame(0, 0, _)));
+    assert_eq!(discord.next(), Event::Closed(0));
+    presence.step();
+    discord.quiet();
+
+    proc.game(51, OTHER, 50);
+    presence.step();
+    let (hello, _) = discord.session(1);
+    assert_eq!(hello["client_id"], OTHER_CLIENT);
+    assert_eq!(presence.showing(), Some(OTHER));
+}
+
+#[test]
+fn the_scan_keeps_at_most_64_games() {
+    let dir = TestDir::new();
+    let proc = Proc::new(&dir);
+    for pid in 100..200 {
+        proc.game(pid, GAME, u64::from(pid));
+    }
+    assert_eq!(
+        presence::running_games(&proc.0, my_uid()).len(),
+        64
+    );
 }
 
 #[test]
@@ -509,8 +553,7 @@ fn discord_is_found_late_and_again_after_a_restart() {
     let dir = TestDir::new();
     let proc = Proc::new(&dir);
     let (fetch, _lists) = fetch(LIST);
-    let mut presence =
-        Presence::new(Config { retry: Duration::ZERO, ..config(&dir, &proc, fetch) });
+    let mut presence = Presence::new(config(&dir, &proc, fetch));
     proc.game(50, GAME, 1);
     settle(&mut presence);
     assert_eq!(presence.showing(), None);
