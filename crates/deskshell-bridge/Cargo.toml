@@ -8,10 +8,13 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-rustix = { workspace = true, features = ["fs", "net", "pipe"] }
+rustix = { workspace = true, features = ["fs", "net", "param", "pipe"] }
+serde.workspace = true
+serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+ureq.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["staging"] }
 zbus.workspace = true

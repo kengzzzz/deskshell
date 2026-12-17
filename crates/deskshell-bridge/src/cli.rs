@@ -21,6 +21,8 @@ usage:
       add launcher entries for the second user's Steam games (desktop user)
   deskshell-bridge tray --uid <uid> --socket <path>
       tray item for the second user's Steam (desktop user)
+  deskshell-bridge presence --uid <uid> --ipc-dir <dir> --cache <file>
+      the second user's Steam game as Discord activity (desktop user)
 
 run passes every argument from the first one it does not know on as the command.
 ";
@@ -36,6 +38,7 @@ pub enum Command {
     NotifyRecv { socket: PathBuf, allow_uid: u32 },
     SyncShortcuts { src: PathBuf, apps: PathBuf, icons: PathBuf, home: PathBuf, socket: PathBuf },
     Tray { uid: u32, socket: PathBuf },
+    Presence { uid: u32, ipc_dir: PathBuf, cache: PathBuf },
 }
 
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
@@ -107,6 +110,20 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             let [id, socket] =
                 <[OsString; 2]>::try_from(values).map_err(|_| "tray needs --uid and --socket")?;
             Ok(Command::Tray { uid: uid("--uid", &id)?, socket: socket.into() })
+        }
+        "presence" => {
+            let Some(Taken { values, .. }) =
+                take(&name, rest, 0, &["--uid", "--ipc-dir", "--cache"])?
+            else {
+                return Ok(Command::Help);
+            };
+            let [id, ipc_dir, cache] = <[OsString; 3]>::try_from(values)
+                .map_err(|_| "presence needs --uid, --ipc-dir and --cache")?;
+            Ok(Command::Presence {
+                uid: uid("--uid", &id)?,
+                ipc_dir: ipc_dir.into(),
+                cache: cache.into(),
+            })
         }
         _ => Err(format!("unknown subcommand {name}")),
     }
@@ -286,6 +303,10 @@ mod tests {
             args(&["tray", "--socket", "/r/l", "--uid", "4101"]),
             Ok(Command::Tray { uid: 4101, socket: "/r/l".into() })
         );
+        assert_eq!(
+            args(&["presence", "--cache", "/c/l", "--uid", "4101", "--ipc-dir", "/r"]),
+            Ok(Command::Presence { uid: 4101, ipc_dir: "/r".into(), cache: "/c/l".into() })
+        );
     }
 
     #[test]
@@ -315,6 +336,11 @@ mod tests {
             &["tray", "--socket", "/r/l"],
             &["tray", "--uid", "x", "--socket", "/r/l"],
             &["tray", "--uid", "4101", "--socket", "/r/l", "--bogus"],
+            &["presence", "--uid", "4101", "--ipc-dir", "/r"],
+            &["presence", "--uid", "4101", "--cache", "/c/l"],
+            &["presence", "--ipc-dir", "/r", "--cache", "/c/l"],
+            &["presence", "--uid", "x", "--ipc-dir", "/r", "--cache", "/c/l"],
+            &["presence", "/x", "--uid", "4101", "--ipc-dir", "/r", "--cache", "/c/l"],
         ] {
             assert!(args(bad).is_err(), "{bad:?}");
         }

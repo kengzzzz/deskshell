@@ -745,9 +745,12 @@ name = "deskshell-bridge"
 version = "0.2.11"
 dependencies = [
  "rustix 1.1.6",
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "ureq",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",

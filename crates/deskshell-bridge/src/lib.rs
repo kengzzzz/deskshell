@@ -4,6 +4,7 @@ pub mod cli;
 pub mod frame;
 pub mod launch;
 pub mod notify;
+pub mod presence;
 pub mod shortcuts;
 pub mod tray;
 pub mod wayland;

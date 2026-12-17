@@ -264,7 +264,7 @@ async fn call<B>(
     body: &B,
 ) -> zbus::Message
 where
-    B: zbus::export::serde::Serialize + zbus::DynamicType,
+    B: serde::Serialize + zbus::DynamicType,
 {
     within(client.call_method(
         Some(item_name().as_str()),

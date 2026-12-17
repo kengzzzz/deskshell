@@ -5,8 +5,10 @@ use std::io::{self, Write};
 use std::panic;
 use std::path::Path;
 use std::process::{self, ExitCode};
+use std::sync::Arc;
 
 use deskshell_bridge::cli::{self, Command, USAGE};
+use deskshell_bridge::presence::{self, Config};
 use deskshell_bridge::shortcuts::{self, Shortcuts};
 use deskshell_bridge::tray::{self, Tray};
 use deskshell_bridge::{Bus, Result, launch, notify, wayland};
@@ -79,6 +81,18 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Tray { uid, socket } => {
             let tray = Tray { uid, socket: &socket, proc: Path::new(tray::PROC), poll: tray::POLL };
             block_on(tray::serve(&Bus::Session, tray))?;
+        }
+        Command::Presence { uid, ipc_dir, cache } => {
+            let config = Config {
+                uid,
+                proc: presence::PROC.into(),
+                ipc_dir,
+                cache,
+                fetch: Arc::new(presence::fetch_detectable),
+                retry: presence::RETRY,
+                refetch: presence::REFETCH,
+            };
+            presence::serve(config, presence::POLL);
         }
     }
     Ok(ExitCode::SUCCESS)

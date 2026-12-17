@@ -29,6 +29,7 @@ fn missing_arguments_exit_2_and_touch_nothing() {
     let socket = dir.join("sock");
     let s = socket.to_str().unwrap();
     let uid = my_uid().to_string();
+    let dir_s = dir.path().to_str().unwrap();
     let src = dir.join("src");
     std::fs::create_dir(&src).unwrap();
     let apps = dir.join("apps");
@@ -54,6 +55,9 @@ fn missing_arguments_exit_2_and_touch_nothing() {
         &["sync-shortcuts", src, apps, "--home", src, "--socket", s],
         &["tray", "--uid", &uid],
         &["tray", "--socket", s],
+        &["presence", "--uid", &uid, "--ipc-dir", dir_s],
+        &["presence", "--uid", &uid, "--cache", s],
+        &["presence", "--ipc-dir", dir_s, "--cache", s],
         &["bogus"],
     ];
     for args in cases {
