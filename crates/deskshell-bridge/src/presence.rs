@@ -4,19 +4,20 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
+use rustix::fs::{Mode, OFlags};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use tracing::{debug, info, warn};
 
-use crate::Result;
+use crate::{Result, frame};
 
 pub const POLL: Duration = Duration::from_secs(2);
 pub const PROC: &str = "/proc";
@@ -33,6 +34,7 @@ const FRAME_CAP: u32 = 64 * 1024;
 const LIST_CAP: u64 = 64 << 20;
 const CACHE_CAP: u64 = 16 << 20;
 const REPLY_FRAMES: usize = 8;
+const CHUNK: usize = 4096;
 
 const HANDSHAKE: u32 = 0;
 const FRAME: u32 = 1;
@@ -46,6 +48,7 @@ pub type Fetch = Arc<dyn Fn() -> Result<Vec<u8>> + Send + Sync>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Game {
     pub pid: u32,
+    pub start_ticks: u64,
     pub app_id: u32,
     pub start_ms: u64,
 }
@@ -57,16 +60,8 @@ pub fn running_games(proc: &Path, uid: u32) -> Vec<Game> {
         .flatten()
         .filter_map(|e| {
             let pid: u32 = e.file_name().to_str()?.parse().ok()?;
-            if !e
-                .metadata()
-                .is_ok_and(|m| m.uid() == uid)
-            {
-                return None;
-            }
-            let stat = read_capped(&e.path().join("stat"), STAT_CAP).ok()?;
-            let ticks = reaper_start(&stat)?;
-            let cmdline = read_capped(&e.path().join("cmdline"), CMDLINE_CAP).ok()?;
-            Some((ticks, pid, steam_app_id(&cmdline)?))
+            let (ticks, app_id) = reaper(&e.path(), uid)?;
+            Some((ticks, pid, app_id))
         })
         .collect();
     if found.is_empty() {
@@ -79,6 +74,7 @@ pub fn running_games(proc: &Path, uid: u32) -> Vec<Game> {
         .into_iter()
         .map(|(ticks, pid, app_id)| Game {
             pid,
+            start_ticks: ticks,
             app_id,
             start_ms: boot
                 .saturating_mul(1000)
@@ -87,12 +83,37 @@ pub fn running_games(proc: &Path, uid: u32) -> Vec<Game> {
         .collect()
 }
 
-fn read_capped(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+/// The dir is opened once and both files are read through it, so a reused pid can neither mix
+/// two processes nor pass the uid check for another user.
+fn reaper(dir: &Path, uid: u32) -> Option<(u64, u32)> {
+    let dir = rustix::fs::open(
+        dir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    if rustix::fs::fstat(&dir).ok()?.st_uid != uid {
+        return None;
+    }
+    let ticks = reaper_start(&read_at(&dir, "stat", STAT_CAP)?)?;
+    let app_id = steam_app_id(&read_at(&dir, "cmdline", CMDLINE_CAP)?)?;
+    Some((ticks, app_id))
+}
+
+fn read_at(dir: &OwnedFd, name: &str, cap: u64) -> Option<Vec<u8>> {
+    let fd = rustix::fs::openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
     let mut buf = Vec::new();
-    File::open(path)?
+    File::from(fd)
         .take(cap)
-        .read_to_end(&mut buf)?;
-    Ok(buf)
+        .read_to_end(&mut buf)
+        .ok()?;
+    Some(buf)
 }
 
 /// The start time in clock ticks, when the process is named `reaper`. The name sits between
@@ -111,14 +132,26 @@ pub fn reaper_start(stat: &[u8]) -> Option<u64> {
         .ok()
 }
 
+/// The `--` and the game after it must be there, so an AppId cut by the read cap is never read.
 pub fn steam_app_id(cmdline: &[u8]) -> Option<u32> {
     let mut args = cmdline.split(|&b| b == 0).skip(1);
     if args.next()? != b"SteamLaunch" {
         return None;
     }
-    let digits = args
-        .take_while(|&a| a != b"--")
-        .find_map(|a| a.strip_prefix(b"AppId="))?;
+    let mut digits = None;
+    loop {
+        let arg = args.next()?;
+        if arg == b"--" {
+            break;
+        }
+        if digits.is_none() {
+            digits = arg.strip_prefix(b"AppId=");
+        }
+    }
+    if args.next().is_none_or(<[u8]>::is_empty) {
+        return None;
+    }
+    let digits = digits?;
     if digits.is_empty() || digits.len() > 10 || !digits.iter().all(u8::is_ascii_digit) {
         return None;
     }
@@ -141,7 +174,7 @@ pub fn parse_detectable(json: &[u8]) -> Result<Map> {
     #[derive(Deserialize)]
     struct App {
         id: Option<String>,
-        third_party_skus: Option<Vec<Sku>>,
+        third_party_skus: Option<Vec<Lenient<Sku>>>,
     }
     #[derive(Deserialize)]
     struct Sku {
@@ -151,15 +184,15 @@ pub fn parse_detectable(json: &[u8]) -> Result<Map> {
     /// An entry of another shape is skipped, not the whole list.
     #[derive(Deserialize)]
     #[serde(untagged)]
-    enum Entry {
-        App(App),
-        Other(IgnoredAny),
+    enum Lenient<T> {
+        Ok(T),
+        Skip(IgnoredAny),
     }
 
-    let entries: Vec<Entry> = serde_json::from_slice(json)?;
+    let entries: Vec<Lenient<App>> = serde_json::from_slice(json)?;
     let mut map = Map::new();
     for entry in entries {
-        let Entry::App(app) = entry else { continue };
+        let Lenient::Ok(app) = entry else { continue };
         let Some(client) = app
             .id
             .and_then(|id| id.trim().parse::<u64>().ok())
@@ -171,6 +204,7 @@ pub fn parse_detectable(json: &[u8]) -> Result<Map> {
             .into_iter()
             .flatten()
         {
+            let Lenient::Ok(sku) = sku else { continue };
             if sku.distributor.as_deref() == Some("steam")
                 && let Some(app_id) = sku
                     .id
@@ -208,19 +242,23 @@ pub fn load_cache(path: &Path) -> Result<(Map, SystemTime)> {
     let file = File::open(path)?;
     let modified = file.metadata()?.modified()?;
     let mut text = String::new();
-    file.take(CACHE_CAP)
+    file.take(CACHE_CAP + 1)
         .read_to_string(&mut text)?;
-    let map: Map = text
+    let bad = || format!("{} is not a game list", path.display());
+    if text.len() as u64 > CACHE_CAP || !text.ends_with('\n') {
+        return Err(bad().into());
+    }
+    let map: Option<Map> = text
         .lines()
-        .filter_map(|l| {
+        .map(|l| {
             let (app, client) = l.split_once(' ')?;
             Some((app.parse().ok()?, client.parse().ok()?))
         })
         .collect();
-    if map.is_empty() {
-        return Err(format!("{} holds no games", path.display()).into());
+    match map {
+        Some(map) if !map.is_empty() => Ok((map, modified)),
+        _ => Err(bad().into()),
     }
-    Ok((map, modified))
 }
 
 pub fn store_cache(path: &Path, map: &Map) -> Result<()> {
@@ -231,8 +269,11 @@ pub fn store_cache(path: &Path, map: &Map) -> Result<()> {
     for (app, client) in map {
         let _ = writeln!(text, "{app} {client}");
     }
+    if text.len() as u64 > CACHE_CAP {
+        return Err("the game list is too large to cache".into());
+    }
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
+    tmp.push(format!(".{}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp);
     fs::write(&tmp, text)?;
     fs::rename(&tmp, path)?;
@@ -277,45 +318,56 @@ enum OpenError {
 struct Session {
     stream: UnixStream,
     game: Game,
+    opened: Instant,
     buf: Vec<u8>,
 }
 
 impl Session {
+    /// Frames are taken out after each read, so the buffer holds at most one partial frame.
     fn alive(&mut self) -> bool {
-        let mut chunk = [0; 4096];
+        let mut chunk = [0; CHUNK];
         loop {
             match self.stream.read(&mut chunk) {
                 Ok(0) => return false,
                 Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
-                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return true,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(_) => return false,
             }
-            if self.buf.len() > 8 + FRAME_CAP as usize {
-                return false;
+            while self.buf.len() >= 8 {
+                let Ok((op, len)) = frame_head(&self.buf) else { return false };
+                let end = 8 + len as usize;
+                if self.buf.len() < end {
+                    break;
+                }
+                match op {
+                    CLOSE => return false,
+                    PING if self.pong(end).is_err() => return false,
+                    _ => {}
+                }
+                self.buf.drain(..end);
             }
         }
-        while self.buf.len() >= 8 {
-            let Ok((op, len)) = frame_head(&self.buf) else { return false };
-            let end = 8 + len as usize;
-            if self.buf.len() < end {
-                break;
-            }
-            let body: Vec<u8> = self.buf.drain(..end).skip(8).collect();
-            match op {
-                CLOSE => return false,
-                PING if write_frame(&mut self.stream, PONG, &body).is_err() => return false,
-                _ => {}
-            }
-        }
-        true
+    }
+
+    /// Blocks up to the write timeout, so a full send buffer does not end the session.
+    fn pong(&mut self, end: usize) -> io::Result<()> {
+        self.stream.set_nonblocking(false)?;
+        let sent = write_frame(&mut self.stream, PONG, &self.buf[8..end]);
+        self.stream.set_nonblocking(true)?;
+        sent
     }
 }
 
 fn connect(dir: &Path) -> io::Result<UnixStream> {
+    let until = Instant::now() + IO_TIMEOUT;
     let mut last = io::Error::from(ErrorKind::NotFound);
     for n in 0..SOCKETS {
-        match UnixStream::connect(dir.join(format!("discord-ipc-{n}"))) {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match frame::connect(&dir.join(format!("discord-ipc-{n}")), left) {
             Ok(s) => return Ok(s),
             Err(e) => last = e,
         }
@@ -323,17 +375,24 @@ fn connect(dir: &Path) -> io::Result<UnixStream> {
     Err(last)
 }
 
-fn reply(stream: &mut UnixStream) -> std::result::Result<Value, String> {
-    let (op, body) = read_frame(stream).map_err(|e| format!("no reply from Discord: {e}"))?;
-    let value: Value =
-        serde_json::from_slice(&body).map_err(|e| format!("a reply that is not JSON: {e}"))?;
-    if op == CLOSE {
-        return Err(format!(
-            "Discord closed the session: {}",
-            value["message"]
-        ));
+fn reply(stream: &UnixStream, reader: &mut impl Read) -> std::result::Result<Value, String> {
+    loop {
+        let (op, body) = read_frame(reader).map_err(|e| format!("no reply from Discord: {e}"))?;
+        match op {
+            PING => write_frame(&mut &*stream, PONG, &body).map_err(|e| format!("pong: {e}"))?,
+            CLOSE => {
+                let value: Value = serde_json::from_slice(&body).unwrap_or_default();
+                return Err(format!(
+                    "Discord closed the session: {}",
+                    value["message"]
+                ));
+            }
+            _ => {
+                return serde_json::from_slice(&body)
+                    .map_err(|e| format!("a reply that is not JSON: {e}"));
+            }
+        }
     }
-    Ok(value)
 }
 
 fn open(
@@ -343,19 +402,19 @@ fn open(
     nonce: &str,
 ) -> std::result::Result<(UnixStream, String), OpenError> {
     let refused = OpenError::Refused;
-    let mut stream = connect(dir).map_err(OpenError::Absent)?;
+    let stream = connect(dir).map_err(OpenError::Absent)?;
     stream
-        .set_read_timeout(Some(IO_TIMEOUT))
-        .and_then(|()| stream.set_write_timeout(Some(IO_TIMEOUT)))
+        .set_write_timeout(Some(IO_TIMEOUT))
         .map_err(|e| refused(e.to_string()))?;
+    let mut reader = frame::Deadline::new(&stream, IO_TIMEOUT);
     let hello = json!({ "v": 1, "client_id": client.to_string() });
     write_frame(
-        &mut stream,
+        &mut &stream,
         HANDSHAKE,
         hello.to_string().as_bytes(),
     )
     .map_err(|e| refused(format!("handshake: {e}")))?;
-    let ready = reply(&mut stream).map_err(refused)?;
+    let ready = reply(&stream, &mut reader).map_err(refused)?;
     if ready["evt"] != "READY" {
         return Err(refused(format!("no READY but {}", ready["evt"])));
     }
@@ -368,13 +427,13 @@ fn open(
         },
     });
     write_frame(
-        &mut stream,
+        &mut &stream,
         FRAME,
         activity.to_string().as_bytes(),
     )
     .map_err(|e| refused(format!("SET_ACTIVITY: {e}")))?;
     for _ in 0..REPLY_FRAMES {
-        let answer = reply(&mut stream).map_err(refused)?;
+        let answer = reply(&stream, &mut reader).map_err(refused)?;
         if answer["nonce"] != nonce {
             continue;
         }
@@ -470,12 +529,20 @@ impl Presence {
             return;
         };
         if let Some(session) = self.session.as_mut()
-            && (session.game.pid, session.game.app_id) == (game.pid, game.app_id)
+            && (
+                session.game.pid,
+                session.game.start_ticks,
+                session.game.app_id,
+            ) == (game.pid, game.start_ticks, game.app_id)
         {
             if session.alive() {
                 return;
             }
+            let brief = session.opened.elapsed() < self.config.retry;
             self.close("Discord dropped the session");
+            if brief {
+                self.retry_at = Some(Instant::now() + self.config.retry);
+            }
         }
         self.close("the game changed");
         if self
@@ -496,7 +563,8 @@ impl Presence {
                     "Discord shows {name:?} for Steam app {}",
                     game.app_id
                 );
-                self.session = Some(Session { stream, game, buf: Vec::new() });
+                self.session =
+                    Some(Session { stream, game, opened: Instant::now(), buf: Vec::new() });
                 self.retry_at = None;
                 self.warned = None;
             }
@@ -544,13 +612,20 @@ impl Presence {
         );
         let fetch = Arc::clone(&self.config.fetch);
         let cache = self.config.cache.clone();
-        self.fetching = Some(thread::spawn(move || {
+        let spawned = thread::Builder::new().spawn(move || {
             let map = parse_detectable(&fetch()?)?;
             if let Err(e) = store_cache(&cache, &map) {
                 warn!("caching the game list failed: {e}");
             }
             Ok(map)
-        }));
+        });
+        match spawned {
+            Ok(handle) => self.fetching = Some(handle),
+            Err(e) => {
+                warn!("no thread for the game list fetch: {e}");
+                self.fetch_failed = Some(Instant::now());
+            }
+        }
     }
 
     fn collect_fetch(&mut self) {
@@ -635,8 +710,26 @@ mod tests {
             id("reaper SteamLaunch AppId=99999999999 -- g"),
             None
         );
+        assert_eq!(
+            id("reaper SteamLaunch AppId=4242 AppId=7 -- g"),
+            Some(4242)
+        );
+        assert_eq!(id("reaper SteamLaunch AppId=4242"), None);
+        assert_eq!(id("reaper SteamLaunch AppId=4242 --"), None);
+        assert_eq!(id("reaper SteamLaunch AppId=4242 -- "), None);
         assert_eq!(id("reaper"), None);
         assert_eq!(id(""), None);
+    }
+
+    #[test]
+    fn an_app_id_cut_by_the_cap_is_not_read() {
+        let mut cmdline = b"/x/reaper\0SteamLaunch\0".to_vec();
+        cmdline.resize(CMDLINE_CAP as usize - 8, b'x');
+        cmdline.extend_from_slice(b"\0AppId=4242\0--\0/x/game\0");
+        let cut = &cmdline[..CMDLINE_CAP as usize];
+        assert!(cut.ends_with(b"AppId=4"));
+        assert_eq!(steam_app_id(cut), None);
+        assert_eq!(steam_app_id(&cmdline), Some(4242));
     }
 
     #[test]
@@ -648,7 +741,7 @@ mod tests {
             {"id": "100000000000000002", "third_party_skus": null},
             {"id": "100000000000000003", "third_party_skus": [{"distributor": "steam", "id": "$6.99"}]},
             {"id": 5, "third_party_skus": [{"distributor": "steam", "id": "5"}]},
-            {"id": "100000000000000004", "third_party_skus": [{"distributor": "steam", "id": 6}]},
+            {"id": "100000000000000004", "third_party_skus": [{"distributor": "steam", "id": 6}, {"distributor": "steam", "id": "8"}]},
             "not an app",
             {"id": "100000000000000005", "third_party_skus": [{"distributor": "steam", "id": " 7 "}]},
             {"id": "100000000000000006", "third_party_skus": [{"distributor": "steam", "id": "7"}]}
@@ -656,7 +749,11 @@ mod tests {
         let map = parse_detectable(json).unwrap();
         assert_eq!(
             map,
-            Map::from([(4242, 100000000000000001), (7, 100000000000000005)])
+            Map::from([
+                (4242, 100000000000000001),
+                (8, 100000000000000004),
+                (7, 100000000000000005)
+            ])
         );
         assert!(parse_detectable(b"[]").is_err());
         assert!(parse_detectable(b"{}").is_err());
@@ -672,6 +769,30 @@ mod tests {
         fs::write(&path, "garbage\n").unwrap();
         assert!(load_cache(&path).is_err());
         assert!(load_cache(&dir.path().join("missing")).is_err());
+        let names: Vec<_> = fs::read_dir(dir.path().join("sub"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(names, ["list"], "no temp file is left");
+    }
+
+    #[test]
+    fn a_cut_or_mixed_cache_is_refused() {
+        let dir = TempDir::new("presence-cut");
+        let path = dir.path().join("list");
+        fs::write(&path, "4242 100000000000000001\n7 100000000").unwrap();
+        assert!(
+            load_cache(&path).is_err(),
+            "no newline at the end"
+        );
+        fs::write(&path, "4242 100000000000000001\n7 x\n").unwrap();
+        assert!(load_cache(&path).is_err(), "one bad line");
+        let mut big = "4242 100000000000000001\n".repeat(CACHE_CAP as usize / 24 + 1);
+        big.truncate(CACHE_CAP as usize + 24);
+        big.push('\n');
+        fs::write(&path, big).unwrap();
+        assert!(load_cache(&path).is_err(), "over the cap");
     }
 
     #[test]

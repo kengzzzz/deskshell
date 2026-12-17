@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -97,6 +98,8 @@ enum Event {
 enum Mode {
     Ready,
     Refuse,
+    PingFirst,
+    Silent,
 }
 
 struct FakeDiscord {
@@ -148,9 +151,9 @@ impl FakeDiscord {
         (hello, activity)
     }
 
-    fn to_all(&self, op: u32, body: &[u8]) {
+    fn to_all(&self, bytes: &[u8]) {
         for s in self.streams.lock().unwrap().iter_mut() {
-            let _ = presence::write_frame(s, op, body);
+            let _ = s.write_all(bytes);
         }
     }
 
@@ -173,6 +176,12 @@ fn serve(conn: usize, mut stream: UnixStream, tx: &Sender<Event>, mode: Mode) {
         let value: Value = serde_json::from_slice(&body).unwrap();
         let _ = tx.send(Event::Frame(conn, op, value.clone()));
         match (op, mode) {
+            (0, Mode::Silent) => {}
+            (0, Mode::PingFirst) => {
+                presence::write_frame(&mut stream, 3, br#"{"x":1}"#).unwrap();
+                let ready = json!({"cmd": "DISPATCH", "evt": "READY", "data": {"v": 1}});
+                presence::write_frame(&mut stream, 1, ready.to_string().as_bytes()).unwrap();
+            }
             (0, Mode::Ready) => {
                 let ready = json!({"cmd": "DISPATCH", "evt": "READY", "data": {"v": 1}});
                 presence::write_frame(&mut stream, 1, ready.to_string().as_bytes()).unwrap();
@@ -251,8 +260,8 @@ fn only_reapers_of_the_uid_count() {
     assert_eq!(
         presence::running_games(&proc.0, my_uid()),
         [
-            Game { pid: 51, app_id: OTHER, start_ms: start_ms(200) },
-            Game { pid: 50, app_id: GAME, start_ms: start_ms(300) },
+            Game { pid: 51, start_ticks: 200, app_id: OTHER, start_ms: start_ms(200) },
+            Game { pid: 50, start_ticks: 300, app_id: GAME, start_ms: start_ms(300) },
         ]
     );
     assert!(presence::running_games(&proc.0, my_uid().wrapping_add(1)).is_empty());
@@ -307,7 +316,7 @@ fn pings_get_a_pong() {
     settle(&mut presence);
     discord.session(0);
 
-    discord.to_all(3, br#"{"n":1}"#);
+    discord.to_all(&frame(3, br#"{"n":1}"#));
     std::thread::sleep(Duration::from_millis(50));
     presence.step();
     assert_eq!(
@@ -315,6 +324,110 @@ fn pings_get_a_pong() {
         Event::Frame(0, 4, json!({"n": 1}))
     );
     assert_eq!(presence.showing(), Some(GAME));
+}
+
+fn frame(op: u32, body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    presence::write_frame(&mut out, op, body).unwrap();
+    out
+}
+
+#[test]
+fn a_burst_and_a_split_frame_get_their_pongs() {
+    let dir = TestDir::new();
+    let proc = Proc::new(&dir);
+    let discord = FakeDiscord::start(dir.path(), 0, Mode::Ready);
+    let (fetch, _lists) = fetch(LIST);
+    let mut presence = Presence::new(config(&dir, &proc, fetch));
+    proc.game(50, GAME, 1);
+    settle(&mut presence);
+    discord.session(0);
+
+    let big = format!(r#"{{"pad":"{}"}}"#, "x".repeat(60_000));
+    let mut burst = frame(3, big.as_bytes());
+    burst.extend(frame(3, big.as_bytes()));
+    burst.extend(frame(1, br#"{"evt":"OTHER"}"#));
+    let last = frame(3, br#"{"n":3}"#);
+    burst.extend_from_slice(&last[..5]);
+    discord.to_all(&burst);
+    std::thread::sleep(Duration::from_millis(100));
+    presence.step();
+    for _ in 0..2 {
+        let Event::Frame(0, 4, body) = discord.next() else { panic!("no pong") };
+        assert_eq!(body["pad"].as_str().map(str::len), Some(60_000));
+    }
+    discord.quiet();
+
+    discord.to_all(&last[5..]);
+    std::thread::sleep(Duration::from_millis(50));
+    presence.step();
+    assert_eq!(
+        discord.next(),
+        Event::Frame(0, 4, json!({"n": 3}))
+    );
+    assert_eq!(presence.showing(), Some(GAME));
+}
+
+#[test]
+fn a_ping_before_ready_gets_a_pong() {
+    let dir = TestDir::new();
+    let proc = Proc::new(&dir);
+    let discord = FakeDiscord::start(dir.path(), 0, Mode::PingFirst);
+    let (fetch, _lists) = fetch(LIST);
+    let mut presence = Presence::new(config(&dir, &proc, fetch));
+    proc.game(50, GAME, 1);
+    settle(&mut presence);
+    assert!(matches!(discord.next(), Event::Frame(0, 0, _)));
+    assert_eq!(
+        discord.next(),
+        Event::Frame(0, 4, json!({"x": 1}))
+    );
+    assert!(matches!(discord.next(), Event::Frame(0, 1, _)));
+    assert_eq!(presence.showing(), Some(GAME));
+}
+
+#[test]
+fn a_silent_discord_is_given_up_within_the_deadline() {
+    let dir = TestDir::new();
+    let proc = Proc::new(&dir);
+    let discord = FakeDiscord::start(dir.path(), 0, Mode::Silent);
+    let (fetch, _lists) = fetch(LIST);
+    let mut presence = Presence::new(config(&dir, &proc, fetch));
+    proc.game(50, GAME, 1);
+    presence.step();
+    wait_fetch(&presence);
+    let start = Instant::now();
+    presence.step();
+    let took = start.elapsed();
+    assert!(
+        took >= Duration::from_secs(4) && took < Duration::from_secs(7),
+        "{took:?}"
+    );
+    assert!(matches!(discord.next(), Event::Frame(0, 0, _)));
+    assert_eq!(discord.next(), Event::Closed(0));
+    assert_eq!(presence.showing(), None);
+    presence.step();
+    discord.quiet();
+}
+
+#[test]
+fn a_session_dropped_at_once_waits_for_the_retry() {
+    let dir = TestDir::new();
+    let proc = Proc::new(&dir);
+    let discord = FakeDiscord::start(dir.path(), 0, Mode::Ready);
+    let (fetch, _lists) = fetch(LIST);
+    let mut presence = Presence::new(config(&dir, &proc, fetch));
+    proc.game(50, GAME, 1);
+    settle(&mut presence);
+    discord.session(0);
+
+    discord.kick();
+    assert_eq!(discord.next(), Event::Closed(0));
+    for _ in 0..3 {
+        presence.step();
+    }
+    discord.quiet();
+    assert_eq!(presence.showing(), None);
 }
 
 #[test]
@@ -363,7 +476,7 @@ fn a_restarted_game_takes_a_new_session() {
     discord.session(0);
 
     proc.exit(50);
-    proc.game(60, GAME, 900);
+    proc.game(50, GAME, 900);
     presence.step();
     let mut events: Vec<Event> = (0..3).map(|_| discord.next()).collect();
     events.retain(|e| *e != Event::Closed(0));
@@ -396,7 +509,8 @@ fn discord_is_found_late_and_again_after_a_restart() {
     let dir = TestDir::new();
     let proc = Proc::new(&dir);
     let (fetch, _lists) = fetch(LIST);
-    let mut presence = Presence::new(config(&dir, &proc, fetch));
+    let mut presence =
+        Presence::new(Config { retry: Duration::ZERO, ..config(&dir, &proc, fetch) });
     proc.game(50, GAME, 1);
     settle(&mut presence);
     assert_eq!(presence.showing(), None);
