@@ -459,6 +459,45 @@ fn a_refused_game_does_not_hold_back_another() {
     let (hello, _) = discord.session(1);
     assert_eq!(hello["client_id"], OTHER_CLIENT);
     assert_eq!(presence.showing(), Some(OTHER));
+
+    proc.exit(51);
+    presence.step();
+    assert_eq!(discord.next(), Event::Closed(1));
+    discord.quiet();
+    assert_eq!(
+        presence.showing(),
+        None,
+        "the first game still waits"
+    );
+}
+
+#[test]
+fn a_relaunched_game_starts_a_fresh_drop_count() {
+    let dir = TestDir::new();
+    let proc = Proc::new(&dir);
+    let discord = FakeDiscord::start(dir.path(), 0, Mode::Ready);
+    let (fetch, _lists) = fetch(LIST);
+    let mut presence = Presence::new(config(&dir, &proc, fetch));
+    proc.game(49, 5, 10);
+    proc.game(50, GAME, 100);
+    settle(&mut presence);
+    discord.session(0);
+    discord.kick();
+    assert_eq!(discord.next(), Event::Closed(0));
+    presence.step();
+    discord.session(1);
+
+    proc.exit(50);
+    presence.step();
+    assert_eq!(discord.next(), Event::Closed(1));
+    proc.game(60, GAME, 200);
+    presence.step();
+    discord.session(2);
+    discord.kick();
+    assert_eq!(discord.next(), Event::Closed(2));
+    presence.step();
+    discord.session(3);
+    assert_eq!(presence.showing(), Some(GAME));
 }
 
 #[test]

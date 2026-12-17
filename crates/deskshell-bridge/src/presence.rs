@@ -388,7 +388,9 @@ impl Session {
             match op {
                 CLOSE => return false,
                 PING => {
-                    if self.out.len() + end > OUT_CAP {
+                    if self.out.len() + end > OUT_CAP
+                        && (!self.flush() || self.out.len() + end > OUT_CAP)
+                    {
                         return false;
                     }
                     self.out
@@ -452,15 +454,29 @@ impl<'a> Setup<'a> {
     }
 
     fn send(&self, op: u32, body: &[u8]) -> io::Result<()> {
-        let left = self
-            .until
-            .saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(ErrorKind::TimedOut.into());
+        let mut frame = Vec::with_capacity(8 + body.len());
+        write_frame(&mut frame, op, body)?;
+        let mut rest = frame.as_slice();
+        let mut stream = self.stream;
+        while !rest.is_empty() {
+            let left = self
+                .until
+                .saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            stream.set_write_timeout(Some(left))?;
+            match stream.write(rest) {
+                Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                Ok(n) => rest = &rest[n..],
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                Err(e) => return Err(e),
+            }
         }
-        self.stream
-            .set_write_timeout(Some(left))?;
-        write_frame(&mut &*self.stream, op, body)
+        Ok(())
     }
 
     fn reply(&mut self) -> std::result::Result<Value, String> {
@@ -555,8 +571,8 @@ pub struct Presence {
     fetching: Option<JoinHandle<Result<Map>>>,
     fetch_failed: Option<Instant>,
     session: Option<Session>,
-    backoff: Option<(u32, Instant)>,
-    drops: Option<(u32, u32)>,
+    backoff: HashMap<u32, Instant>,
+    drops: Option<((u32, u64, u32), u32)>,
     nonce: u64,
     warned: Option<String>,
 }
@@ -569,7 +585,7 @@ impl Presence {
             fetching: None,
             fetch_failed: None,
             session: None,
-            backoff: None,
+            backoff: HashMap::new(),
             drops: None,
             nonce: 0,
             warned: None,
@@ -625,7 +641,8 @@ impl Presence {
         self.close("the game changed");
         if self
             .backoff
-            .is_some_and(|(app_id, until)| app_id == game.app_id && Instant::now() < until)
+            .get(&game.app_id)
+            .is_some_and(|&until| Instant::now() < until)
         {
             return;
         }
@@ -648,12 +665,12 @@ impl Presence {
                     buf: Vec::new(),
                     out: Vec::new(),
                 });
-                self.backoff = None;
+                self.backoff.remove(&game.app_id);
                 self.warned = None;
             }
             Err(OpenError::Absent(e)) => self.warn_once(format!("Discord is not running: {e}")),
             Err(OpenError::Refused(e)) => {
-                self.backoff = Some((game.app_id, Instant::now() + self.config.retry));
+                self.cool_down(game.app_id);
                 self.warn_once(e);
             }
         }
@@ -669,19 +686,27 @@ impl Presence {
         if session.alive() {
             return;
         }
-        let (app_id, brief) = (
-            session.game.app_id,
+        let (process, brief) = (
+            session.game.process(),
             session.opened.elapsed() < self.config.retry,
         );
         self.close("Discord dropped the session");
         self.drops = match self.drops {
-            Some((app, n)) if brief && app == app_id => Some((app, n + 1)),
-            _ if brief => Some((app_id, 1)),
+            Some((p, n)) if brief && p == process => Some((p, n + 1)),
+            _ if brief => Some((process, 1)),
             _ => None,
         };
         if self.drops.is_some_and(|(_, n)| n >= 2) {
-            self.backoff = Some((app_id, Instant::now() + self.config.retry));
+            self.cool_down(process.2);
         }
+    }
+
+    fn cool_down(&mut self, app_id: u32) {
+        let now = Instant::now();
+        self.backoff
+            .retain(|_, until| *until > now);
+        self.backoff
+            .insert(app_id, now + self.config.retry);
     }
 
     fn close(&mut self, why: &str) {
