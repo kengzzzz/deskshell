@@ -189,9 +189,8 @@ pub fn title_max_width(max_width: f32, tiled: usize, floating: usize) -> f32 {
 }
 
 pub fn known_app(class: &str) -> Option<&'static str> {
-    const KNOWN: [(&str, &str); 5] = [
+    const KNOWN: [(&str, &str); 4] = [
         ("brave-origin", "Brave Origin"),
-        ("vesktop", "Vesktop"),
         ("thunar", "Thunar"),
         ("kitty", "Kitty"),
         ("deskshell-floating", "Kitty"),
@@ -496,7 +495,7 @@ mod tests {
 
     #[test]
     fn app_names() {
-        assert_eq!(known_app("Vesktop"), Some("Vesktop"));
+        assert_eq!(known_app("Thunar"), Some("Thunar"));
         assert_eq!(known_app("deskshell-floating"), Some("Kitty"));
         assert_eq!(known_app("BRAVE-ORIGIN"), Some("Brave Origin"));
         assert_eq!(known_app("foot"), None);
