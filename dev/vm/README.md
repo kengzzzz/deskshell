@@ -140,4 +140,95 @@ Docker keeps the build cache, including the package cache mount `deskshell-vm-pa
 
 ## Probes
 
-`crates/hypr/examples/vm_probe.rs` drives the guest's Hyprland and checks the hypr client and store against it. It refuses to run outside a guest. The build and run commands are at the top of the file.
+Each probe refuses to run outside a guest. The commands below start from the repo root on the host.
+
+### Hyprland: `crates/hypr/examples/vm_probe.rs`
+
+It drives the guest's Hyprland and checks the hypr client and store against it.
+
+```sh
+cargo build --release -p deskshell-hypr --example vm_probe
+slot=$(dev/vm/vm up --share "$PWD/target/release/examples")
+dev/vm/vm ssh "$slot" as-tester /work/vm_probe
+```
+
+### Thumbnails: `crates/wl/examples/thumbs.rs`
+
+A live thumbnail of every window and output.
+
+```sh
+cargo build --release -p deskshell-wl --example thumbs
+slot=$(dev/vm/vm up --share "$PWD/target/release/examples")
+dev/vm/vm ssh "$slot" 'as-tester setsid -f /work/thumbs > /tmp/thumbs.log 2>&1 < /dev/null'
+```
+
+Options: `--shm`, `--headless-dmabuf [DIR]` (PNGs, no UI), `--poison SECONDS`, `--stop-after SECONDS`, `--stop-submitting SECONDS`, `--max-fps N`, `--log-every SECONDS`. `THUMBS_LOG=debug` logs more.
+
+### Clipboard: `crates/wl/examples/clipboard_probe.rs`
+
+```sh
+cargo build -p deskshell-wl --example clipboard_probe
+slot=$(dev/vm/vm up --share "$PWD/target")
+dev/vm/vm ssh "$slot" as-tester /work/debug/examples/clipboard_probe watch 30
+```
+
+Commands: `watch SECONDS`, `serve FILE TYPE...`, `stall [TYPES]`, `clear`. `PROBE_LOG=debug` logs more.
+
+### Layer shell over the bridge: `crates/deskshell-bridge/examples/layer_bind.rs`
+
+```sh
+cargo build --release -p deskshell-bridge --example layer_bind
+# as the desktop user: lists the global's name and binds it
+layer_bind
+# as the second user on the bridge socket, binding the name even when it is not listed
+WAYLAND_DISPLAY=/path/to/bridge-socket layer_bind <name>
+```
+
+### PAM: `crates/auth/examples/vm_pam_probe.rs`
+
+It runs real PAM through `deskshell-pam` against the tally. Build both binaries in release and run each case as `tester`. The key is plugged for every case except `no-key`. `kill-touch` needs `touch_delay_ms=5000` in the guest's `/etc/fakeu2f.conf`, set back to 0 after it. `expiry` needs `unlock_time = 5` and `fail_interval = 60` appended to `/etc/security/faillock.conf`. The probe checks both settings and reports a FAIL when they are missing.
+
+```sh
+cargo build --release -p deskshell-pam
+cargo build --release -p deskshell-auth --example vm_pam_probe
+slot=$(dev/vm/vm up --share "$PWD/target")
+trap 'dev/vm/vm down "$slot"' EXIT
+probe() { dev/vm/vm ssh "$slot" as-tester /work/release/examples/vm_pam_probe "$@"; }
+dev/vm/vm hid "$slot" plug
+probe right-pin
+probe wrong-pin
+dev/vm/vm hid "$slot" unplug
+probe no-key
+dev/vm/vm hid "$slot" plug
+probe abort
+probe kill-prompt
+probe kill-paused
+probe close-then-kill
+probe parent-dies
+dev/vm/vm ssh "$slot" sed -i s/touch_delay_ms=0/touch_delay_ms=5000/ /etc/fakeu2f.conf
+probe kill-touch
+dev/vm/vm ssh "$slot" sed -i s/touch_delay_ms=5000/touch_delay_ms=0/ /etc/fakeu2f.conf
+probe lockout
+dev/vm/vm ssh "$slot" "printf 'unlock_time = 5\nfail_interval = 60\n' >> /etc/security/faillock.conf"
+probe expiry
+```
+
+### polkit: `crates/polkit/examples/vm_polkit_probe.rs`
+
+It runs the agent against a real polkitd and answers prompts from its arguments. Run the probe and `pkcheck` as `tester`'s transient user units. From root's ssh session polkitd refuses the registration with "User of caller and user of subject differs". `/tmp/pk.sh` runs `pkcheck` with `--process $$`, so the subject is the unit's own shell.
+
+```sh
+cargo build -p deskshell-polkit --example vm_polkit_probe
+slot=$(dev/vm/vm up --share "$PWD/target/debug/examples")
+dev/vm/vm hid "$slot" plug
+dev/vm/vm ssh "$slot" 'printf "%s\n" "#!/bin/sh" \
+    "exec pkcheck --action-id org.deskshell.test.self --process \$\$ --allow-user-interaction" \
+    > /tmp/pk.sh && chmod 755 /tmp/pk.sh'
+dev/vm/vm ssh "$slot" as-tester systemd-run --user --unit=polkit-probe \
+    -p StandardOutput=truncate:/tmp/probe.log /work/vm_polkit_probe 123456
+dev/vm/vm ssh "$slot" as-tester systemd-run --user --wait --pipe --quiet /tmp/pk.sh
+dev/vm/vm ssh "$slot" cat /tmp/probe.log
+dev/vm/vm down "$slot"
+```
+
+The arguments are answers, one per prompt: a PIN, `cancel`, `wait` or `stale`. `stale` sends a wrong PIN for the previous prompt, then the next argument for the current one. Options: `--socket PATH`, `--program PATH`, `--user NAME`, `--requests N`, `--timeout SECS`.

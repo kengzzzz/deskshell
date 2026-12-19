@@ -1,5 +1,5 @@
 //! Runs real PAM through `deskshell-pam` against the tally, so only in a `dev/vm` guest.
-//! The guest runbook with every case and its setup is in `docs/specs/auth.md`, "Guest runbook".
+//! Some cases need guest config changes first. Runbook: `dev/vm/README.md`, Probes.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;

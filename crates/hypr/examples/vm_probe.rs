@@ -1,5 +1,5 @@
 //! Checks the client and the store against a real Hyprland in a `dev/vm` guest.
-//! Run after a release build: `dev/vm/vm ssh "$(dev/vm/vm up --share "$PWD/target/release/examples")" as-tester /work/vm_probe`.
+//! Runbook: `dev/vm/README.md`, Probes.
 
 use std::collections::BTreeSet;
 use std::process::ExitCode;

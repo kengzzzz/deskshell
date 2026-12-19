@@ -1,5 +1,5 @@
 //! Prints NetworkManager and BlueZ state from the bus at `--address` on every change.
-//! Run: `cargo run -p deskshell-net --example net -- --address ADDR [--act COMMAND]`
+//! Reads only, unless `--act`.
 
 use std::io::BufRead;
 use std::process::ExitCode;

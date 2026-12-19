@@ -1,5 +1,5 @@
 //! Prints the tray on the bus at `--address`: items, icons and menus, on every change.
-//! Run: `cargo run -p deskshell-tray --example tray -- --address ADDR [--host-only] [--act COMMAND]`
+//! Reads only unless `--act`. Without `--host-only` it takes the StatusNotifierWatcher name.
 
 use std::process::ExitCode;
 

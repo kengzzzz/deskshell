@@ -1,5 +1,5 @@
 //! Runs the agent against a real polkitd in a `dev/vm` guest only, answering prompts from argv.
-//! Run it and `pkcheck` as tester's user units, root is refused. Runbook: `docs/specs/polkit.md`.
+//! polkitd refuses it from root's ssh session. Runbook: `dev/vm/README.md`, Probes.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;

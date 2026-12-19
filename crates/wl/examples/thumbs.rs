@@ -1,5 +1,5 @@
 //! `deskshell-thumbs`: a live thumbnail of every window and output. Runs only in a `dev/vm` guest.
-//! Run after a release build: `dev/vm/vm ssh "$(dev/vm/vm up --share "$PWD/target/release/examples")" 'as-tester setsid -f /work/thumbs > /tmp/thumbs.log 2>&1 < /dev/null'`.
+//! Runbook and options: `dev/vm/README.md`, Probes.
 
 use std::fmt::Write as _;
 use std::io::{Read, Write};

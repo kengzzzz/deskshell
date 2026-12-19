@@ -1,5 +1,5 @@
 //! Drives `deskshell_wl::clipboard` against a compositor. Runs only in a `dev/vm` guest.
-//! Run after a debug build: `dev/vm/vm ssh "$(dev/vm/vm up --share "$PWD/target")" as-tester /work/debug/examples/clipboard_probe watch 30`.
+//! Runbook and commands: `dev/vm/README.md`, Probes.
 
 use std::os::fd::OwnedFd;
 use std::process::ExitCode;

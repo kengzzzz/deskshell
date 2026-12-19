@@ -1,5 +1,5 @@
 //! Tries to bind `zwlr_layer_shell_v1` on `$WAYLAND_DISPLAY`. It runs only in a `dev/vm` guest.
-//! Run `layer_bind` as the desktop user, then `WAYLAND_DISPLAY=<bridge socket> layer_bind <name>` as the second user.
+//! Runbook: `dev/vm/README.md`, Probes.
 
 use std::process::ExitCode;
 
