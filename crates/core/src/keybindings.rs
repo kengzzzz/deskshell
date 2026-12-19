@@ -58,6 +58,10 @@ pub struct Table<'a> {
     pub accented: &'a str,
 }
 
+/// The launcher's own keys. They are no Hyprland binds, so no pattern matches them and the
+/// panel files them here by title.
+pub const LAUNCHER: &str = "Launcher";
+
 pub const TABLE: Table<'static> = Table {
     categories: &[
         Category {
@@ -106,6 +110,7 @@ pub const TABLE: Table<'static> = Table {
             symbol: "select_window",
             pattern: Pattern::Contains(&["window", "fullscreen", "maximize", "floating"]),
         },
+        Category { title: LAUNCHER, symbol: "search", pattern: Pattern::Contains(&[]) },
         Category { title: "Other", symbol: "more_horiz", pattern: Pattern::Any },
     ],
     display_order: &[
@@ -114,6 +119,7 @@ pub const TABLE: Table<'static> = Table {
         "Focus & layout",
         "Workspaces",
         "Shell",
+        LAUNCHER,
         "Media",
         "Capture",
         "Display & system",
@@ -198,6 +204,12 @@ impl<'a> Table<'a> {
             .iter()
             .position(|category| category.pattern.test(description))
             .unwrap_or(self.categories.len().saturating_sub(1))
+    }
+
+    pub fn position(&self, title: &str) -> Option<usize> {
+        self.categories
+            .iter()
+            .position(|category| category.title == title)
     }
 
     pub fn display_ranks(&self) -> Vec<Option<usize>> {
@@ -360,6 +372,10 @@ pub struct Searchable {
 
 impl Searchable {
     pub fn new(table: &Table<'_>, row: &Row) -> Self {
+        Self::in_category(row, table.category(&row.description))
+    }
+
+    pub fn in_category(row: &Row, category: usize) -> Self {
         let mut text = String::with_capacity(
             row.description.len()
                 + row
@@ -373,7 +389,7 @@ impl Searchable {
             text.push(' ');
             text.push_str(key);
         }
-        Self { text: text.to_lowercase(), category: table.category(&row.description) }
+        Self { text: text.to_lowercase(), category }
     }
 
     pub fn matches(&self, query: &str) -> bool {
@@ -667,7 +683,7 @@ mod tests {
             ranks.iter().all(Option::is_some),
             "every category is shown"
         );
-        assert_eq!(ranks[0], Some(6), "Capture shows seventh");
+        assert_eq!(ranks[0], Some(7), "Capture shows eighth");
         assert_eq!(ranks[6], Some(0), "Apps shows first");
         assert_eq!(
             TABLE.displayed(1).map(|c| c.title),
@@ -677,7 +693,18 @@ mod tests {
             TABLE.displayed(1).map(|c| c.symbol),
             Some("select_window")
         );
-        assert_eq!(TABLE.displayed(9), None);
+        assert_eq!(TABLE.displayed(10), None);
+        let launcher = TABLE.position(LAUNCHER).unwrap();
+        assert_eq!(
+            ranks[launcher],
+            Some(5),
+            "the launcher's keys follow Shell"
+        );
+        assert_ne!(
+            TABLE.category("Launcher: move the selection"),
+            launcher,
+            "no bind description lands with the launcher's keys"
+        );
         for (long, short) in TABLE.short_labels {
             assert_ne!(long, short);
         }

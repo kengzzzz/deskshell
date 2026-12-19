@@ -413,6 +413,25 @@ fn symbol(launcher: &Launcher, env: &Env<'_>, item: &Item) -> &'static str {
     }
 }
 
+/// The launcher's own keys, for the keybindings cheat sheet. Esc is the shell's.
+pub const KEYS: &[(&str, &[&str])] = &[
+    ("Open, run or copy the selection", &["Enter"]),
+    (
+        "Float the app, or run in a terminal",
+        &["Shift", "Enter"],
+    ),
+    ("Move the selection", &["↑ / ↓"]),
+    ("Move the selection, Vim keys", &["Ctrl", "K / J"]),
+    ("Commands mode", &[">"]),
+    ("Filters mode", &["@"]),
+    ("Bangs mode", &["!"]),
+    (
+        "Leave the mode from an empty field",
+        &["Backspace"],
+    ),
+    ("Close the launcher", &["Esc"]),
+];
+
 /// Esc is left to the shell.
 pub(super) fn key_message(
     key: &Key,

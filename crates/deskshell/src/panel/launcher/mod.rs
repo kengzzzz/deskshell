@@ -30,6 +30,7 @@ use tracing::debug;
 pub use bangs::Bangs;
 pub use binds::BindKeys;
 pub use usage::Usage;
+pub use view::KEYS;
 
 use super::{Effect, Env};
 

@@ -5,7 +5,7 @@ mod view;
 use std::fmt::Write as _;
 use std::ops::Range;
 
-use deskshell_core::keybindings::{self, COLUMNS, Group, Row, Searchable, TABLE};
+use deskshell_core::keybindings::{self, COLUMNS, Group, LAUNCHER, Row, Searchable, TABLE};
 use deskshell_core::launcher::text::{normalize, trim};
 use deskshell_hypr::{Bind, Client, Error};
 use iced::Task;
@@ -13,6 +13,7 @@ use iced::widget::{Id, operation, scrollable};
 use tracing::debug;
 
 use super::Env;
+use super::launcher;
 
 pub const FLICK: f32 = 480.0;
 const BODY: Id = Id::new("keybindings-body");
@@ -43,6 +44,9 @@ pub struct Keybindings {
 impl Keybindings {
     pub fn open(&mut self, env: &Env<'_>) -> Task<Message> {
         self.query.clear();
+        if self.rows.is_empty() {
+            self.set_binds(&[]);
+        }
         self.regroup();
         match env.hypr {
             Some(client) => Task::perform(read(client.clone()), Message::Binds),
@@ -103,13 +107,27 @@ impl Keybindings {
                 key: &bind.key,
             })
             .collect();
-        self.described = described.len();
+        self.described = described.len() + launcher::KEYS.len();
         self.rows = keybindings::fold(&described);
         self.searchable = self
             .rows
             .iter()
             .map(|row| Searchable::new(&TABLE, row))
             .collect();
+        if let Some(category) = TABLE.position(LAUNCHER) {
+            for (description, keys) in launcher::KEYS {
+                let row = Row {
+                    description: (*description).to_owned(),
+                    keys: keys
+                        .iter()
+                        .map(|key| (*key).to_owned())
+                        .collect(),
+                };
+                self.searchable
+                    .push(Searchable::in_category(&row, category));
+                self.rows.push(row);
+            }
+        }
         self.regroup();
     }
 
