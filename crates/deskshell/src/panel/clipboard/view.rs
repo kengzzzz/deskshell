@@ -1,31 +1,42 @@
-//! The clipboard card.
+//! The clipboard card: a search field with kind filters, the history list and a preview.
+
+use std::sync::LazyLock;
 
 use deskshell_core::clipboard::{Details, Entry, KINDS, Kind};
 use deskshell_ui::image::Slot;
 use deskshell_ui::scroll::Current;
 use deskshell_ui::text::{self, Tone};
 use deskshell_ui::{
-    Picture, Theme, clip_x, icon, key_hint, panel_header, pill_button, scroll, search_field,
+    Picture, Theme, card, clip_x, divider, icon, inner_radius, pill_button, scroll, search_field,
+    tip,
 };
 use iced::font::Weight;
 use iced::keyboard::{Key, Modifiers, key};
 use iced::widget::text::Wrapping;
-use iced::widget::{Column, Row, Space, column, container, image, mouse_area, opaque, row, stack};
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Font, Length};
+use iced::widget::tooltip::Position;
+use iced::widget::{Column, Row, Space, button, column, container, image, responsive, row};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Font, Length, Padding};
 
 use super::row::{self as list_row, Row as ListRow};
-use super::{Clipboard, LIST, Message, ROW_HEIGHT, ROW_SPACING};
+use super::{Clipboard, LIST, LIST_HEIGHT, Message, ROW_HEIGHT, ROW_SPACING};
 use crate::panel::keybindings::Keys;
 use crate::panel::{self, Env};
 
-const CARD_WIDTH: f32 = 1280.0;
-const CARD_HEIGHT: f32 = 620.0;
-const CARD_MARGIN: f32 = 40.0;
-const LIST_WIDTH: f32 = 500.0;
-const FIELD_HEIGHT: f32 = 48.0;
-const BUTTON: f32 = 40.0;
+const CARD_WIDTH: f32 = 1040.0;
+const LIST_WIDTH: f32 = 400.0;
+const LIST_SHARE: f32 = 0.4;
+const ICON_SIZE: f32 = 36.0;
+const BUTTON: f32 = 32.0;
+const PRIMARY: f32 = 40.0;
 const SWATCH_BORDER: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0x26 as f32 / 255.0 };
 const URL_LINE: f32 = 13.0 * 1.3;
+static FILTER_TIPS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    KINDS
+        .iter()
+        .zip(1..)
+        .map(|(filter, digit)| format!("{}  Ctrl+{digit}", filter.label))
+        .collect()
+});
 
 fn msg(message: Message) -> panel::Message {
     panel::Message::Clipboard(message)
@@ -38,102 +49,101 @@ fn mono(theme: &Theme) -> Font {
 impl Clipboard {
     pub fn view<'a>(&'a self, env: &Env<'a>) -> Element<'a, panel::Message> {
         let theme = env.theme;
-        let colors = &theme.colors;
-
-        let kinds = Row::with_children(KINDS.iter().map(|filter| {
-            let current = self.kind == filter.kind;
-            pill_button(theme, filter.symbol, filter.label)
-                .base(if current { colors.accent } else { Color::TRANSPARENT })
-                .ink(if current { colors.accent_text } else { colors.text_secondary })
-                .on_press(msg(Message::SetKind(filter.kind)))
-                .into()
-        }))
-        .spacing(4);
-        let kind_background = colors.container;
-        let kinds = container(kinds)
-            .padding(4)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(kind_background)),
-                border: Border { radius: 20.0.into(), ..Border::default() },
-                ..container::Style::default()
-            });
-        let clear = pill_button(theme, "delete_sweep", "")
-            .base(colors.danger_container)
-            .ink(colors.danger)
-            .width(BUTTON)
-            .height(BUTTON)
-            .on_press(msg(Message::Clear));
-        let header = panel_header(theme, "content_paste", "Clipboard")
-            .badge(&self.badge)
-            .push(kinds)
-            .push(row![Space::new().width(4), clear]);
 
         let field = search_field(theme, &self.query)
-            .height(FIELD_HEIGHT)
-            .placeholder("Search history")
+            .placeholder("Search clipboard history")
+            .trailing(self.filters(theme))
             .on_input(|text| msg(Message::Input(text)))
             .on_key(key_message);
-        let list = column![Element::from(field), self.list(theme)]
-            .spacing(12)
-            .width(LIST_WIDTH)
-            .height(Length::Fill);
 
-        let preview_background = colors.container;
-        let preview = container(match self.selected() {
-            Some(entry) => self.preview(theme, entry),
-            None => Space::new().into(),
-        })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(preview_background)),
-            border: Border { radius: 20.0.into(), ..Border::default() },
-            ..container::Style::default()
-        });
+        let pad = theme.sizes.card_padding;
+        let (body, height): (Element<'a, panel::Message>, f32) = match self.selected() {
+            Some(entry) => (
+                responsive(move |size| {
+                    let list = (size.width * LIST_SHARE).min(LIST_WIDTH);
+                    row![
+                        container(self.list(theme))
+                            .padding(Padding { left: 0.0, ..Padding::new(pad) })
+                            .width(list),
+                        divider::vertical(theme),
+                        container(self.preview(theme, entry))
+                            .padding(Padding { right: 0.0, ..Padding::new(pad) })
+                            .width(Length::Fill),
+                    ]
+                    .into()
+                })
+                .into(),
+                LIST_HEIGHT,
+            ),
+            None => {
+                let empty = if self.entries.is_empty() {
+                    "Clipboard history is empty"
+                } else {
+                    "No matching items"
+                };
+                (
+                    container(text::label(theme, empty, Tone::Secondary, Weight::Normal).size(14))
+                        .padding([pad, 14.0])
+                        .center_y(Length::Fill)
+                        .into(),
+                    ROW_HEIGHT,
+                )
+            }
+        };
 
-        let hints = row![
-            key_hint(theme, "↑ ↓", "Navigate"),
-            key_hint(theme, "Ctrl 1–5", "Filter"),
-            key_hint(theme, "Enter", "Copy"),
-            key_hint(theme, "Del", "Remove"),
-        ]
-        .spacing(22);
-
-        let surface = colors.glass_dense;
-        let border = colors.container_high;
-        let card = container(
+        let content = column![
+            Element::from(field),
             column![
-                Element::from(header),
-                row![list, preview]
-                    .spacing(16)
-                    .height(Length::Fill),
-                container(hints).center_x(Length::Fill),
-            ]
-            .spacing(14),
-        )
-        .padding(18)
-        .width(Length::Fill)
-        .max_width(CARD_WIDTH)
-        .height(Length::Fill)
-        .max_height(CARD_HEIGHT)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(surface)),
-            border: Border { color: border, width: 1.0, radius: 28.0.into() },
-            ..container::Style::default()
-        });
+                divider::horizontal(theme),
+                container(body)
+                    .width(Length::Fill)
+                    .height(height + 2.0 * pad),
+            ],
+        ]
+        .spacing(pad);
 
-        let backdrop = colors.overlay_backdrop;
-        mouse_area(
-            container(opaque(card))
-                .padding(CARD_MARGIN)
-                .center(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(backdrop)),
-                    ..container::Style::default()
-                }),
+        panel::floating(
+            card(theme, content)
+                .padding(Padding { bottom: 0.0, ..Padding::new(pad) })
+                .max_width(CARD_WIDTH),
         )
-        .on_press(panel::Message::Backdrop)
-        .into()
+    }
+
+    fn filters<'a>(&self, theme: &'a Theme) -> Element<'a, panel::Message> {
+        let colors = &theme.colors;
+        let kinds = KINDS
+            .iter()
+            .zip(FILTER_TIPS.iter())
+            .map(|(filter, label)| {
+                let marked = self.kind == filter.kind && filter.kind.is_some();
+                let face = pill_button(theme, filter.symbol, "")
+                    .width(BUTTON)
+                    .height(BUTTON)
+                    .base(if marked { colors.container_high } else { Color::TRANSPARENT })
+                    .ink(if marked { colors.text_primary } else { colors.text_secondary })
+                    .on_press(msg(Message::SetKind(filter.kind)));
+                tip(theme, face, label, Position::Bottom)
+            });
+        let clear = pill_button(theme, "delete_sweep", "")
+            .width(BUTTON)
+            .height(BUTTON)
+            .base(colors.danger_container)
+            .ink(colors.danger)
+            .on_press(msg(Message::Clear));
+        Row::with_capacity(KINDS.len() + 4)
+            .extend(kinds)
+            .push(Space::new().width(6))
+            .push(divider::vertical(theme).height(20))
+            .push(Space::new().width(6))
+            .push(tip(
+                theme,
+                clear,
+                "Clear history  Ctrl+Delete",
+                Position::Bottom,
+            ))
+            .spacing(2)
+            .align_y(Alignment::Center)
+            .into()
     }
 
     fn list<'a>(&'a self, theme: &'a Theme) -> Element<'a, panel::Message> {
@@ -149,7 +159,7 @@ impl Clipboard {
             top: self.selected as f32 * (ROW_HEIGHT + ROW_SPACING),
             height: ROW_HEIGHT,
         });
-        let list = scroll(rows)
+        scroll(rows)
             .id(LIST)
             .current(current)
             .on_scroll(|viewport| {
@@ -159,21 +169,8 @@ impl Clipboard {
                 })
             })
             .width(Length::Fill)
-            .height(Length::Fill);
-        if !self.filtered.is_empty() {
-            return list.into();
-        }
-        let empty = if self.entries.is_empty() {
-            "Clipboard history is empty"
-        } else {
-            "No matching items"
-        };
-        stack![
-            list,
-            container(text::label(theme, empty, Tone::Secondary, Weight::Normal).size(15))
-                .center(Length::Fill),
-        ]
-        .into()
+            .height(Length::Fill)
+            .into()
     }
 
     fn row<'a>(
@@ -183,26 +180,7 @@ impl Clipboard {
         entry: &'a Entry,
     ) -> Element<'a, panel::Message> {
         let colors = &theme.colors;
-        let swatch = match &entry.details {
-            Details::Color { channels: [r, g, b], .. } => Some(Color::from_rgb8(*r, *g, *b)),
-            _ => None,
-        };
-        let circle_background = swatch.unwrap_or(colors.container_high);
-        let circle_border = if swatch.is_some() { 1.0 } else { 0.0 };
-        let glyph: Element<'a, panel::Message> = match swatch {
-            Some(_) => Space::new().into(),
-            None => icon(entry.kind.symbol())
-                .size(18.0)
-                .color(colors.text_secondary)
-                .into(),
-        };
-        let circle = container(glyph)
-            .center(34)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(circle_background)),
-                border: Border { color: SWATCH_BORDER, width: circle_border, radius: 17.0.into() },
-                ..container::Style::default()
-            });
+        let selected = position == self.selected;
         let mut texts = Column::with_capacity(2)
             .spacing(1)
             .width(Length::Fill)
@@ -214,7 +192,7 @@ impl Clipboard {
                         Tone::Primary,
                         Weight::Semibold,
                     )
-                    .size(13)
+                    .size(14)
                     .wrapping(Wrapping::None),
                 )
                 .width(Length::Fill),
@@ -225,7 +203,7 @@ impl Clipboard {
                     text::mixed(
                         theme,
                         entry.subtitle(),
-                        Tone::Muted,
+                        Tone::Secondary,
                         Weight::Normal,
                     )
                     .size(12)
@@ -234,42 +212,50 @@ impl Clipboard {
                 .width(Length::Fill),
             ));
         }
-        let line = row![circle, texts]
-            .spacing(12)
+        let mut line = Row::with_capacity(3)
+            .push(leading(theme, entry, selected))
+            .push(texts)
+            .spacing(14)
             .align_y(Alignment::Center);
+        if selected {
+            line = line.push(
+                icon("keyboard_return")
+                    .size(18.0)
+                    .color(colors.accent),
+            );
+        }
         ListRow::new(
             container(line)
-                .padding([0, 12])
+                .padding([0, 14])
                 .center_y(Length::Fill),
             ROW_HEIGHT,
-            18.0,
+            inner_radius(theme, theme.sizes.card_padding),
             list_row::Colors { selected: colors.accent_container, hovered: colors.container },
             msg(Message::Select(position)),
             msg(Message::CopyRow(position)),
         )
-        .selected(position == self.selected)
+        .selected(selected)
         .into()
     }
 
     fn preview<'a>(&'a self, theme: &'a Theme, entry: &'a Entry) -> Element<'a, panel::Message> {
         let colors = &theme.colors;
-        let chip_background = colors.tint_container;
+        let chip_background = colors.container_high;
         let chip = container(
             row![
                 icon(entry.kind.symbol())
                     .size(16.0)
-                    .fill(true)
-                    .color(colors.tint),
+                    .color(colors.text_secondary),
                 iced::widget::text(entry.chip())
                     .font(theme.font(Weight::Semibold))
                     .size(12)
-                    .color(colors.tint)
+                    .color(colors.text_secondary)
                     .wrapping(Wrapping::None),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
         )
-        .padding([0, 9])
+        .padding([0, 10])
         .height(28)
         .center_y(28)
         .style(move |_| container::Style {
@@ -289,52 +275,55 @@ impl Clipboard {
         )
         .width(Length::Fill)
         .clip(true);
-        let top = row![chip, meta]
-            .spacing(10)
-            .align_y(Alignment::Center);
+        let info = container(
+            row![chip, meta]
+                .spacing(8)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .clip(true);
+
+        let mut bar = Row::with_capacity(4)
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .push(info)
+            .push(tip(
+                theme,
+                remove_button(theme, msg(Message::Delete)),
+                "Remove  Delete",
+                Position::Top,
+            ));
+        if entry.kind == Kind::Link {
+            bar = bar.push(
+                pill_button(theme, "open_in_new", "Open")
+                    .height(PRIMARY)
+                    .on_press(msg(Message::OpenLink)),
+            );
+        }
+        bar = bar.push(
+            pill_button(theme, "content_copy", "Copy")
+                .base(colors.accent)
+                .ink(colors.accent_text)
+                .height(PRIMARY)
+                .on_press(msg(Message::Copy)),
+        );
 
         let well_background = colors.well;
+        let radius = inner_radius(theme, theme.sizes.card_padding);
         let well = container(self.well(theme, entry))
             .width(Length::Fill)
             .height(Length::Fill)
             .clip(true)
             .style(move |_| container::Style {
                 background: Some(Background::Color(well_background)),
-                border: Border { radius: 14.0.into(), ..Border::default() },
+                border: Border { radius: radius.into(), ..Border::default() },
                 ..container::Style::default()
             });
 
-        let mut buttons = Row::with_capacity(4)
-            .spacing(10)
-            .align_y(Alignment::Center)
-            .push(
-                pill_button(theme, "content_copy", "Copy")
-                    .base(colors.accent)
-                    .ink(colors.accent_text)
-                    .height(BUTTON)
-                    .on_press(msg(Message::Copy)),
-            );
-        if entry.kind == Kind::Link {
-            buttons = buttons.push(row![
-                Space::new().width(8),
-                pill_button(theme, "open_in_new", "Open in browser")
-                    .on_press(msg(Message::OpenLink)),
-            ]);
-        }
-        buttons = buttons
-            .push(Space::new().width(Length::Fill))
-            .push(
-                pill_button(theme, "delete", "")
-                    .base(colors.danger_container)
-                    .ink(colors.danger)
-                    .width(BUTTON)
-                    .height(BUTTON)
-                    .on_press(msg(Message::Delete)),
-            );
-
-        column![top, well, buttons]
-            .spacing(16)
-            .padding(20)
+        column![well, bar]
+            .spacing(theme.sizes.card_padding)
+            .width(Length::Fill)
+            .height(Length::Fill)
             .into()
     }
 
@@ -349,7 +338,7 @@ impl Clipboard {
                         .width(Length::Fill)
                         .height(Length::Fill),
                 ))
-                .padding(18)
+                .padding(16)
                 .into(),
                 Some(Slot::Failed(_)) => placeholder(theme, "draft", "No preview for this data"),
                 Some(Slot::Loading) | None => {
@@ -398,36 +387,38 @@ impl Clipboard {
                         .spacing(14)
                         .width(Length::Fill),
                 )
-                .padding([0, 28])
+                .padding([0, 24])
                 .center_y(Length::Fill)
                 .width(Length::Fill)
                 .into()
             }
             Details::Color { hex, rgb, hsl, channels: [r, g, b] } => {
                 let swatch = Color::from_rgb8(*r, *g, *b);
+                let inset = 12.0;
+                let radius = inner_radius(theme, theme.sizes.card_padding + inset);
                 let swatch = container(Space::new())
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .style(move |_| container::Style {
                         background: Some(Background::Color(swatch)),
-                        border: Border { color: SWATCH_BORDER, width: 1.0, radius: 14.0.into() },
+                        border: Border { color: SWATCH_BORDER, width: 1.0, radius: radius.into() },
                         ..container::Style::default()
                     });
                 let values = column![
-                    value_card(theme, "HEX", hex),
-                    value_card(theme, "RGB", rgb),
-                    value_card(theme, "HSL", hsl),
+                    value_card(theme, "HEX", hex, radius),
+                    value_card(theme, "RGB", rgb, radius),
+                    value_card(theme, "HSL", hsl, radius),
                 ]
                 .spacing(8);
                 row![
                     swatch,
                     container(values)
-                        .width(220)
+                        .width(200)
                         .height(Length::Fill)
                         .center_y(Length::Fill),
                 ]
-                .spacing(16)
-                .padding(18)
+                .spacing(inset)
+                .padding(inset)
                 .into()
             }
             Details::None if entry.kind == Kind::Binary => {
@@ -449,7 +440,7 @@ impl Clipboard {
                         .width(Length::Fill)
                         .height(Length::Fill),
                 )
-                .padding(18)
+                .padding(16)
                 .into()
             }
         }
@@ -462,6 +453,63 @@ impl Clipboard {
             entry.preview()
         }
     }
+}
+
+fn leading<'a>(theme: &Theme, entry: &Entry, selected: bool) -> Element<'a, panel::Message> {
+    let colors = &theme.colors;
+    let (background, edge, glyph): (Color, f32, Element<'a, panel::Message>) = match &entry.details
+    {
+        Details::Color { channels: [r, g, b], .. } => (
+            Color::from_rgb8(*r, *g, *b),
+            1.0,
+            Space::new().into(),
+        ),
+        _ => {
+            let (background, ink) = if selected {
+                (colors.accent, colors.accent_text)
+            } else {
+                (colors.container_high, colors.text_primary)
+            };
+            (
+                background,
+                0.0,
+                icon(entry.kind.symbol())
+                    .fill(selected)
+                    .color(ink)
+                    .into(),
+            )
+        }
+    };
+    container(glyph)
+        .center(ICON_SIZE)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(background)),
+            border: Border { color: SWATCH_BORDER, width: edge, radius: (ICON_SIZE / 2.0).into() },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn remove_button<'a>(theme: &Theme, message: panel::Message) -> Element<'a, panel::Message> {
+    let colors = theme.colors;
+    button(container(icon("delete")).center(Length::Fill))
+        .width(BUTTON)
+        .height(BUTTON)
+        .padding(0)
+        .on_press(message)
+        .style(move |_, status| {
+            let hot = matches!(
+                status,
+                button::Status::Hovered | button::Status::Pressed
+            );
+            button::Style {
+                background: hot.then_some(Background::Color(colors.danger_container)),
+                text_color: if hot { colors.danger } else { colors.text_secondary },
+                border: Border { radius: (BUTTON / 2.0).into(), ..Border::default() },
+                ..button::Style::default()
+            }
+        })
+        .into()
 }
 
 fn placeholder<'a>(theme: &Theme, symbol: &'a str, label: &'a str) -> Element<'a, panel::Message> {
@@ -479,7 +527,12 @@ fn placeholder<'a>(theme: &Theme, symbol: &'a str, label: &'a str) -> Element<'a
     .into()
 }
 
-fn value_card<'a>(theme: &Theme, label: &'a str, value: &'a str) -> Element<'a, panel::Message> {
+fn value_card<'a>(
+    theme: &Theme,
+    label: &'a str,
+    value: &'a str,
+    radius: f32,
+) -> Element<'a, panel::Message> {
     let background = theme.colors.container;
     container(
         column![
@@ -496,13 +549,13 @@ fn value_card<'a>(theme: &Theme, label: &'a str, value: &'a str) -> Element<'a, 
     .center_y(58)
     .style(move |_| container::Style {
         background: Some(Background::Color(background)),
-        border: Border { radius: 14.0.into(), ..Border::default() },
+        border: Border { radius: radius.into(), ..Border::default() },
         ..container::Style::default()
     })
     .into()
 }
 
-/// The clipboard's own keys, for the keybindings cheat sheet. Its hint row shows only some.
+/// The clipboard's own keys, for the keybindings cheat sheet.
 pub const KEYS: Keys = &[
     ("Copy", &["Enter"]),
     ("Open the link", &["Ctrl", "Enter"]),

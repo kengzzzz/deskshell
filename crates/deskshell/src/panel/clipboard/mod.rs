@@ -4,7 +4,6 @@ mod row;
 pub mod store;
 mod view;
 
-use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,9 +25,10 @@ pub const IMAGE_PX: u32 = 1600;
 pub const IMAGE_LIMIT: u64 = image::MAX_FILE;
 /// Decoded previews kept while the panel is open. A 1600 px square is 10 MB.
 const IMAGE_BUDGET: usize = 48 << 20;
-const ROW_HEIGHT: f32 = 54.0;
-const ROW_SPACING: f32 = 10.0;
-const LIST_HEIGHT: f32 = 432.0;
+const ROW_HEIGHT: f32 = 58.0;
+const ROW_SPACING: f32 = 2.0;
+const LIST_ROWS: f32 = 7.0;
+const LIST_HEIGHT: f32 = LIST_ROWS * (ROW_HEIGHT + ROW_SPACING) - ROW_SPACING;
 const LIST: Id = Id::new("clipboard-list");
 
 #[derive(Debug, Clone, Default)]
@@ -168,7 +168,6 @@ pub struct Clipboard {
     image_loading: bool,
     images: Cache,
     meta: String,
-    badge: String,
 }
 
 impl Default for Clipboard {
@@ -191,7 +190,6 @@ impl Default for Clipboard {
             image_loading: false,
             images: Cache::new(IMAGE_BUDGET),
             meta: String::new(),
-            badge: String::new(),
         }
     }
 }
@@ -396,8 +394,6 @@ impl Clipboard {
     }
 
     fn describe(&mut self) {
-        self.badge.clear();
-        let _ = write!(self.badge, "{}", self.entries.len());
         self.meta.clear();
         let Some(entry) = self
             .filtered

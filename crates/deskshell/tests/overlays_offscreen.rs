@@ -10,6 +10,7 @@ use deskshell::panel::clipboard::{self, Clipboard, Message as ClipMessage};
 use deskshell::panel::keybindings::{Keybindings, Message as KeyMessage};
 use deskshell::panel::power::{Message as PowerMessage, Power};
 use deskshell::panel::{Effect, Sources};
+use deskshell_core::clipboard::Kind;
 use deskshell_hypr::Bind;
 use deskshell_ui::{Theme, fonts};
 use iced::advanced::graphics::text::font_system;
@@ -81,6 +82,12 @@ fn main() {
     );
     send(&mut panel, ClipMessage::Move(1));
     render(&dir, "clipboard-link", small, panel.view(&env));
+    render(
+        &dir,
+        "clipboard-link-720",
+        (720.0, 720.0),
+        panel.view(&env),
+    );
     send(&mut panel, ClipMessage::Move(1));
     render(&dir, "clipboard-color", small, panel.view(&env));
     send(&mut panel, ClipMessage::Move(1));
@@ -100,6 +107,9 @@ fn main() {
     render(&dir, "clipboard-image", small, panel.view(&env));
     send(&mut panel, ClipMessage::Move(1));
     render(&dir, "clipboard-binary", small, panel.view(&env));
+    send(&mut panel, ClipMessage::SetKind(Some(Kind::Link)));
+    render(&dir, "clipboard-filter", small, panel.view(&env));
+    send(&mut panel, ClipMessage::SetKind(None));
     send(
         &mut panel,
         ClipMessage::Input(String::from("zzz")),
