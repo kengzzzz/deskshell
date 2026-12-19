@@ -361,45 +361,25 @@ impl Sheet {
             form = form.push(Measure::new(details, Message::DetailsHeight));
         }
         let focus = self.focus(&source, locked.is_some());
-        form.push(self.pin_field(
+        form = form.push(self.pin_field(
             theme,
             source,
             locked,
             alert,
             focus == Focus::Input,
-        ))
-        .push({
-            let hint = match (locked.is_some(), source.can_cancel) {
-                (true, true) => "Esc to cancel",
-                (true, false) => "",
-                (false, true) => "Enter to continue · Esc to cancel",
-                (false, false) => "Enter to continue",
-            };
-            let mut footer = Row::with_capacity(2)
-                .spacing(8)
-                .height(40)
-                .align_y(Alignment::Center)
-                .push(
-                    label(
-                        theme,
-                        hint,
-                        12.0,
-                        Weight::Normal,
-                        colors.text_muted,
-                    )
-                    .width(Length::Fill),
-                );
-            if source.can_cancel {
-                footer = footer.push(
+        ));
+        if source.can_cancel {
+            form = form.push(
+                container(
                     pill_button(theme, "", "Cancel")
                         .height(40.0)
                         .ink(colors.text_primary)
                         .on_press(Message::Cancel),
-                );
-            }
-            footer
-        })
-        .into()
+                )
+                .align_right(Length::Fill),
+            );
+        }
+        form.into()
     }
 
     fn pin_field<'a>(

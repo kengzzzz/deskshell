@@ -13,7 +13,6 @@ pub const SIDE: f32 = 28.0;
 pub const INDICATOR_CORE: f32 = 24.0;
 pub const INDICATOR: f32 = INDICATOR_CORE * 2.5;
 pub const LINE: f32 = 1.3;
-pub const RADIUS: f32 = 28.0;
 const BORDER: f32 = 1.0;
 
 pub fn label<'a>(
@@ -53,6 +52,7 @@ pub fn frame<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let colors = theme.colors;
+    let radius = theme.sizes.panel_radius;
     let fill = container(
         Space::new()
             .width(Length::Fill)
@@ -60,7 +60,7 @@ pub fn frame<'a, Message: 'a>(
     )
     .style(move |_| container::Style {
         background: Some(Background::Color(colors.glass_dense)),
-        border: Border { radius: (RADIUS - BORDER).into(), ..Border::default() },
+        border: Border { radius: (radius - BORDER).into(), ..Border::default() },
         ..container::Style::default()
     });
     let ring = container(fill)
@@ -68,7 +68,7 @@ pub fn frame<'a, Message: 'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| container::Style {
-            border: Border { color: colors.container_high, width: BORDER, radius: RADIUS.into() },
+            border: Border { color: colors.border, width: BORDER, radius: radius.into() },
             ..container::Style::default()
         });
     stack![ring, content.into()]

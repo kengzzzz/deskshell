@@ -356,18 +356,14 @@ impl KeyringPrompt {
         let colors = &theme.colors;
         let mismatch = self.mismatch(prompt);
         let yubikey = prompt.kind == Kind::Yubikey;
-        let hint = if yubikey {
-            if gpg {
-                "Touch your YubiKey now · Esc to cancel"
-            } else {
-                "Waiting for your YubiKey… · Esc to cancel"
-            }
+        let status = if yubikey {
+            if gpg { "Touch your YubiKey now" } else { "Waiting for your YubiKey…" }
         } else if mismatch {
             "Passwords don't match"
         } else if new_password(prompt) && self.password.is_empty() {
             "Leave empty for no password protection"
         } else {
-            "Enter to continue · Esc to cancel"
+            ""
         };
         let mut footer = Row::with_capacity(5)
             .spacing(8)
@@ -375,7 +371,7 @@ impl KeyringPrompt {
             .push(
                 label(
                     theme,
-                    hint,
+                    status,
                     12.0,
                     Weight::Normal,
                     if mismatch { colors.danger } else { colors.text_muted },
