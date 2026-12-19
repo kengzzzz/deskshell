@@ -8,14 +8,13 @@ use deskshell_apps::IconTheme;
 use deskshell_tray::{Command, Menu, MenuEntry, Toggle, ToggleState};
 use deskshell_ui::image::{self as ui_image, Kind};
 use deskshell_ui::text::{self, Tone};
-use deskshell_ui::{Picture, Theme, clip_x, icon};
+use deskshell_ui::{Picture, Theme, clip_x, icon, rounded_card};
 use iced::font::Weight;
 use iced::widget::image::Handle;
 use iced::widget::text::Wrapping;
 use iced::widget::{Space, column, container, image, row, scrollable};
 use iced::{Alignment, Background, ContentFit, Element, Length, Padding};
 
-use super::view::rounded_card;
 use super::widgets::{Button, spot};
 
 pub const NAMESPACE: &str = "deskshell-tray-menu";

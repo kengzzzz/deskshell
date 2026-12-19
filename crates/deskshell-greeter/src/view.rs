@@ -4,7 +4,7 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::font::Weight;
 use iced::widget::image::Handle;
 use iced::widget::text::LineHeight;
-use iced::widget::{Space, column, container, image, mouse_area, row, stack, text};
+use iced::widget::{Space, Stack, column, container, image, mouse_area, row, stack, text};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Pixels};
 
 use deskshell_auth::faillock::{Locked, Status};
@@ -13,7 +13,7 @@ use deskshell_ui::lock::{
     touch_ring,
 };
 use deskshell_ui::theme::dim;
-use deskshell_ui::{Picture, Theme, avatar, icon, key_hint, pin_field};
+use deskshell_ui::{Picture, Theme, avatar, card_edge, icon, pin_field};
 
 use crate::clock::{self, Clock};
 use crate::flow::{Flow, Power, View};
@@ -23,7 +23,6 @@ const SCRIM: Color = Color::from_rgba8(0x0d, 0x0e, 0x14, 0x59 as f32 / 255.0);
 const TOP: f32 = 0.21;
 const BOX_HEIGHT: f32 = 260.0;
 const EDGE: f32 = 64.0;
-const HINT_BOTTOM: f32 = 75.0;
 const AVATAR: f32 = 70.0;
 const SIDE_AVATAR: f32 = 52.0;
 const SIDE_GAP: f32 = 28.0;
@@ -154,7 +153,7 @@ pub fn field<'a>(theme: &Theme, flow: &Flow, texts: &'a Texts) -> (FieldLook<'a>
     let plain = FieldLook {
         icon: "passkey",
         icon_color: colors.text_muted,
-        border: colors.container_high,
+        border: card_edge(theme),
         placeholder: "",
         placeholder_color: colors.text_muted,
     };
@@ -285,65 +284,47 @@ pub fn line<'a>(theme: &Theme, flow: &'a Flow, texts: &'a Texts) -> Line<'a> {
 }
 
 pub fn view(scene: Scene<'_>) -> Element<'_, Ui> {
-    let mut layers: Vec<Element<'_, Ui>> = Vec::with_capacity(7);
+    let mut layers = Stack::with_capacity(5);
     if let Some(handle) = scene.wallpaper {
-        layers.push(
-            Picture::new(
-                handle,
-                image(handle)
-                    .content_fit(ContentFit::Cover)
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-            )
-            .into(),
-        );
+        layers = layers.push(Picture::new(
+            handle,
+            image(handle)
+                .content_fit(ContentFit::Cover)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        ));
     }
-    layers.push(
-        container(Space::new())
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(SCRIM)),
-                ..container::Style::default()
-            })
-            .into(),
-    );
-    layers.push(
-        offset_top(
+    let layers = layers
+        .push(
+            container(Space::new())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(SCRIM)),
+                    ..container::Style::default()
+                }),
+        )
+        .push(offset_top(
             container(center(scene))
                 .width(Length::Fill)
                 .align_x(Horizontal::Center),
             TOP,
-        )
-        .into(),
-    );
-    layers.push(corner(chips(scene), Horizontal::Left, EDGE));
-    if let Some(hint) = switch_hint(scene) {
-        layers.push(corner(hint, Horizontal::Center, HINT_BOTTOM));
-    }
-    layers.push(corner(
-        power_buttons(scene),
-        Horizontal::Right,
-        EDGE,
-    ));
+        ))
+        .push(corner(chips(scene), Horizontal::Left))
+        .push(corner(power_buttons(scene), Horizontal::Right));
     let leaving = matches!(scene.login, Login::Ready { flow, .. } if flow.leaving());
-    fade(stack(layers), BACKGROUND)
+    fade(layers, BACKGROUND)
         .shown(!leaving)
         .into()
 }
 
-fn corner<'a>(
-    content: impl Into<Element<'a, Ui>>,
-    side: Horizontal,
-    bottom: f32,
-) -> Element<'a, Ui> {
-    let inset = if side == Horizontal::Center { 0.0 } else { EDGE };
+fn corner<'a>(content: impl Into<Element<'a, Ui>>, side: Horizontal) -> Element<'a, Ui> {
     container(content)
         .width(Length::Fill)
         .height(Length::Fill)
         .align_x(side)
         .align_y(Vertical::Bottom)
-        .padding(iced::Padding { top: 0.0, right: inset, bottom, left: inset })
+        .padding(iced::Padding { top: 0.0, right: EDGE, bottom: EDGE, left: EDGE })
         .into()
 }
 
@@ -585,14 +566,6 @@ fn chips(scene: Scene<'_>) -> Element<'_, Ui> {
         chips = chips.push(lock_chip(scene.theme, &flow.session().name).symbol("view_quilt"));
     }
     chips.into()
-}
-
-fn switch_hint(scene: Scene<'_>) -> Option<Element<'_, Ui>> {
-    let Login::Ready { flow, .. } = scene.login else {
-        return None;
-    };
-    (flow.users().len() > 1 && !flow.busy())
-        .then(|| key_hint(scene.theme, "Tab", "Switch user").into())
 }
 
 fn power_buttons(scene: Scene<'_>) -> Element<'_, Ui> {

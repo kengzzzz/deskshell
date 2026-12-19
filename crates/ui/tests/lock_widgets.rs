@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use deskshell_ui::lock::{
     self, FieldLook, fade, lock_chip, round_button, spaced_text, status_line, touch_ring,
 };
-use deskshell_ui::{Theme, avatar, fonts, pin_field};
+use deskshell_ui::{Theme, avatar, card_edge, fonts, pin_field};
 use iced::advanced::graphics::text::font_system;
 use iced::advanced::renderer::{self, Headless};
 use iced::advanced::{clipboard, mouse};
@@ -125,7 +125,7 @@ fn idle(theme: &Theme) -> FieldLook<'static> {
     FieldLook {
         icon: "passkey",
         icon_color: theme.colors.text_muted,
-        border: theme.colors.container_high,
+        border: card_edge(theme),
         placeholder: "Type your PIN",
         placeholder_color: theme.colors.text_muted,
     }
@@ -451,7 +451,7 @@ fn lock_widgets_render() {
             FieldLook {
                 icon: "lock_clock",
                 icon_color: colors.danger,
-                border: colors.container_high,
+                border: card_edge(&theme),
                 placeholder: "Locked until 12:10",
                 placeholder_color: colors.text_muted,
             },
@@ -477,6 +477,22 @@ fn lock_widgets_render() {
         };
         render_at_rest(&mut surface, &view, start, &png(name));
     }
+
+    let mut surface = Surface::new(Size::new(140.0, 84.0));
+    let buttons = container(
+        row![
+            round_button(&theme, "bedtime", Some(Message::Power)),
+            round_button(&theme, "power_settings_new", Some(Message::Power)),
+        ]
+        .spacing(12),
+    )
+    .padding(20);
+    surface.update(
+        buttons.into(),
+        &[Event::Window(window::Event::RedrawRequested(start))],
+        mouse::Cursor::Available(Point::new(42.0, 42.0)),
+        Some(&png("buttons-hover")),
+    );
 
     let mut surface = Surface::new(Size::new(200.0, 200.0));
     let ring = || -> Element<'_, Message> {

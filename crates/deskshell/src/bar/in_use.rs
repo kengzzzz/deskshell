@@ -1,14 +1,13 @@
 //! The mic and camera dots left of the status cluster, with a tooltip of who uses them.
 
 use deskshell_ui::text::{self, Tone};
-use deskshell_ui::{Theme, icon};
+use deskshell_ui::{Theme, icon, rounded_card};
 use iced::font::Weight;
 use iced::widget::text::Wrapping;
 use iced::widget::{Column, Space, column, container, row};
 use iced::{Alignment, Background, Border, Color, Element, Length};
 
 use super::tabs;
-use super::view::rounded_card;
 
 pub const DOT: f32 = 8.0;
 pub const DOT_GAP: f32 = 6.0;

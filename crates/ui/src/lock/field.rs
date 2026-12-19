@@ -12,10 +12,10 @@ use iced::font::Weight;
 use iced::widget::text::{LineHeight, Shaping, Wrapping};
 use iced::{Border, Color, Element, Event, Font, Length, Point, Rectangle, Size, mouse, window};
 
-use crate::Theme;
 use crate::anim::{Easing, Tween};
 use crate::fonts;
 use crate::theme::dim;
+use crate::{Theme, card_fill};
 
 pub(super) const HEIGHT: f32 = 64.0;
 const ICON_SIZE: f32 = 24.0;
@@ -60,7 +60,7 @@ pub struct PinField<'a, Message> {
 
 #[derive(Debug, Clone, Copy)]
 struct Colors {
-    glass: Color,
+    fill: Color,
     text: Color,
     tint: Color,
     accent: Color,
@@ -84,7 +84,7 @@ pub fn pin_field<'a, Message>(
         hidden: false,
         width: Length::Fill,
         colors: Colors {
-            glass: colors.glass,
+            fill: card_fill(theme),
             text: colors.text_primary,
             tint: colors.tint,
             accent: colors.accent,
@@ -378,7 +378,7 @@ where
                     },
                     ..renderer::Quad::default()
                 },
-                dim(colors.glass, opacity),
+                dim(colors.fill, opacity),
             );
             renderer.fill_paragraph(
                 state.icon.raw(),

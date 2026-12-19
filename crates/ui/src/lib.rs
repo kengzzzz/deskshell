@@ -26,8 +26,8 @@ mod tip;
 pub mod zone;
 
 pub use app_icon::app_icon;
-pub use card::{card, card_style, inner_radius};
-pub use chip::{key_chip, key_hint};
+pub use card::{card, card_edge, card_fill, card_style, inner_radius, rounded_card};
+pub use chip::key_chip;
 pub use clip::{ClipX, clip_x};
 pub use frame::panel_frame;
 pub use header::{PanelHeader, panel_header};

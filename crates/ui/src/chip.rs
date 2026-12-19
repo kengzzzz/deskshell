@@ -1,8 +1,8 @@
-//! Key chips: a key name in a small rounded box, and a chip with a muted label after it.
+//! Key chips: a key name in a small rounded box.
 
 use iced::font::Weight;
 use iced::widget::text::Wrapping;
-use iced::widget::{Row, container, row, text};
+use iced::widget::{Row, container, text};
 use iced::{Alignment, Background, Border, Element};
 
 use crate::{Theme, icon};
@@ -10,7 +10,6 @@ use crate::{Theme, icon};
 const CHIP_HEIGHT: f32 = 22.0;
 const CHIP_RADIUS: f32 = 7.0;
 const CHIP_TEXT: f32 = 11.0;
-const HINT_TEXT: f32 = 12.0;
 // IBM Plex Sans has no `↵` and toolkits fall back to different system fonts for it, so
 // draw the Material Symbols glyph.
 const RETURN: char = '↵';
@@ -63,17 +62,4 @@ pub fn key_chip<'a, Message: 'a>(
             ..container::Style::default()
         })
         .into()
-}
-
-pub fn key_hint<'a, Message: 'a>(theme: &Theme, keys: &'a str, label: &'a str) -> Row<'a, Message> {
-    row![
-        key_chip(theme, keys, false),
-        text(label)
-            .font(theme.font(Weight::Normal))
-            .size(HINT_TEXT)
-            .color(theme.colors.text_muted)
-            .wrapping(Wrapping::None),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center)
 }

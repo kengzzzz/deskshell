@@ -6,7 +6,7 @@ use deskshell_ui::lock::{
     FieldLook, fade, lock_chip, offset_top, round_button, spaced_text, status_line, touch_ring,
 };
 use deskshell_ui::theme::dim;
-use deskshell_ui::{Picture, Theme, avatar, pin_field, primed};
+use deskshell_ui::{Picture, Theme, avatar, card_edge, pin_field, primed};
 use iced::alignment::{Horizontal, Vertical};
 use iced::font::Weight;
 use iced::widget::{Space, column, container, image, row, stack, text};
@@ -82,7 +82,7 @@ fn field_look<'a>(theme: &Theme, view: View, texts: &'a Texts) -> (FieldLook<'a>
     let plain = FieldLook {
         icon: "passkey",
         icon_color: colors.text_muted,
-        border: colors.container_high,
+        border: card_edge(theme),
         placeholder: "",
         placeholder_color: colors.text_muted,
     };

@@ -1,3 +1,11 @@
+//! The greeter view with fake flows: its texts, its looks and the presses it keeps.
+
+use iced::advanced::renderer::Headless;
+use iced::advanced::{clipboard, mouse};
+use iced::{Point, Size};
+use iced_test::futures::futures::executor::block_on;
+use iced_test::runtime::user_interface::{self, UserInterface};
+
 use super::*;
 use crate::flow::{Event, Session, Timer};
 use crate::greetd::{AuthMessageType, ErrorType, Kind, Reply, Response};
@@ -241,7 +249,7 @@ fn fields() {
             FieldLook {
                 icon: "passkey",
                 icon_color: colors.text_muted,
-                border: colors.container_high,
+                border: card_edge(&theme),
                 placeholder: "Type your PIN",
                 placeholder_color: colors.text_muted,
             },
@@ -286,5 +294,81 @@ fn fields() {
         field(&theme, &missing, &texts).1,
         0.0,
         "hidden while the key is missing"
+    );
+}
+
+#[test]
+fn a_power_press_does_not_outlive_a_sign_in() {
+    let theme = Theme::default();
+    let clock = Clock { date: String::from("Friday, 13 November"), time: String::from("07:05") };
+    let window = Size::new(1920.0, 1080.0);
+    let mut renderer = block_on(iced::Renderer::new(
+        deskshell_ui::fonts::PLEX,
+        Pixels(16.0),
+        Some("tiny-skia"),
+    ))
+    .expect("a tiny-skia renderer");
+    let mut cache = user_interface::Cache::new();
+    let mut feed = |flow: &Flow, events: &[iced::Event], at: Point| {
+        let texts = Texts::new(flow, UNLOCK, NOW);
+        let scene = Scene {
+            theme: &theme,
+            login: Login::Ready { flow, texts: &texts, avatars: &[] },
+            host: "deskshell-vm",
+            clock: &clock,
+            wallpaper: None,
+            hovered: None,
+        };
+        let taken = std::mem::replace(&mut cache, user_interface::Cache::new());
+        let mut ui = UserInterface::build(view(scene), window, taken, &mut renderer);
+        let mut messages = Vec::new();
+        let _ = ui.update(
+            events,
+            mouse::Cursor::Available(at),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        cache = ui.into_cache();
+        messages
+    };
+    let power = Point::new(
+        window.width - EDGE - size::BUTTON / 2.0,
+        window.height - EDGE - size::BUTTON / 2.0,
+    );
+    let elsewhere = Point::new(window.width / 2.0, window.height - EDGE);
+    let moved = |position| iced::Event::Mouse(mouse::Event::CursorMoved { position });
+    let press = || iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let release = || iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+
+    let mut flow = greeter();
+    flow.handle(Event::Type('1'));
+    let mut messages = feed(&flow, &[moved(power), press()], power);
+    flow.handle(Event::Submit);
+    let check = flow.pending_key_check().unwrap();
+    flow.handle(Event::KeyChecked { check, present: true });
+    assert!(!flow.can_power());
+    messages.extend(feed(&flow, &[release()], power));
+    flow.handle(reply(Response::Error {
+        error_type: ErrorType::AuthError,
+        description: String::from("Authentication failure"),
+    }));
+    assert!(flow.can_power());
+    messages.extend(feed(
+        &flow,
+        &[moved(elsewhere), press()],
+        elsewhere,
+    ));
+    messages.extend(feed(&flow, &[moved(power), release()], power));
+    assert!(
+        !messages
+            .iter()
+            .any(|message| matches!(message, Ui::Power(_))),
+        "a press from before the sign-in powered off: {messages:?}"
+    );
+    assert_eq!(
+        feed(&flow, &[press(), release()], power),
+        [Ui::Power(Power::Poweroff)],
+        "a fresh click still powers off"
     );
 }

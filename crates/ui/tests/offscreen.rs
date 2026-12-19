@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use cosmic_text::{Attrs, Buffer, Family, FeatureTag, FontFeatures, Metrics, Shaping, Weight};
 use deskshell_ui::text::{self, Tone};
 use deskshell_ui::text_input::{self, TextInput};
-use deskshell_ui::{Theme, clip_x, fonts, icon, key_hint, panel_frame, pill_button, search_field};
+use deskshell_ui::{Theme, clip_x, fonts, icon, key_chip, panel_frame, pill_button, search_field};
 use iced::advanced::graphics::text::{cosmic_text, font_system};
 use iced::widget::text::{Rich, Span};
 use iced::widget::{Space, column, container, row, text as plain};
@@ -124,9 +124,9 @@ fn main() {
 
     render(
         &dir,
-        "key-hint-return",
+        "key-chip-return",
         (160.0, 40.0),
-        centered(key_hint(&theme, "↵", "Focus")),
+        centered(key_chip(&theme, "↵", false)),
     );
 
     render(

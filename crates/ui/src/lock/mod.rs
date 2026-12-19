@@ -17,7 +17,8 @@ pub use field::{FieldLook, PinField, pin_field};
 pub use offset::{OffsetTop, offset_top};
 pub use pulse::{TouchRing, touch_ring};
 
-use crate::{Picture, Theme, icon};
+use crate::theme::tint;
+use crate::{Picture, Theme, card_fill, icon, rounded_card};
 
 const CHIP_HEIGHT: f32 = 44.0;
 const CHIP_PADDING: f32 = 16.0;
@@ -57,7 +58,6 @@ impl<'a> LockChip<'a> {
 
 impl<'a, Message: 'a> From<LockChip<'a>> for Element<'a, Message> {
     fn from(chip: LockChip<'a>) -> Self {
-        let colors = &chip.theme.colors;
         let mut content = Row::new()
             .spacing(CHIP_SPACING)
             .align_y(Alignment::Center);
@@ -84,16 +84,12 @@ impl<'a, Message: 'a> From<LockChip<'a>> for Element<'a, Message> {
                 .wrapping(Wrapping::None)
                 .into()
         });
-        let (background, border) = (colors.glass, colors.container_high);
+        let style = rounded_card(chip.theme, CHIP_HEIGHT / 2.0);
         container(content)
             .padding([0.0, CHIP_PADDING])
             .height(CHIP_HEIGHT)
             .center_y(CHIP_HEIGHT)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(background)),
-                border: Border { color: border, width: 1.0, radius: (CHIP_HEIGHT / 2.0).into() },
-                ..container::Style::default()
-            })
+            .style(move |_| style)
             .into()
     }
 }
@@ -273,35 +269,37 @@ pub fn round_button<'a, Message: Clone + 'a>(
     symbol: &'a str,
     on_press: Option<Message>,
 ) -> Element<'a, Message> {
-    let colors = theme.colors;
-    button(
-        container(
-            icon(symbol)
-                .size(BUTTON_ICON)
-                .color(colors.text_secondary),
-        )
-        .center(BUTTON_SIZE),
+    let style = rounded_card(theme, BUTTON_SIZE / 2.0);
+    let face = container(
+        icon(symbol)
+            .size(BUTTON_ICON)
+            .color(theme.colors.text_secondary),
     )
-    .width(BUTTON_SIZE)
-    .height(BUTTON_SIZE)
-    .padding(0)
-    .on_press_maybe(on_press)
-    .style(move |_, status| {
-        let background = match status {
-            button::Status::Hovered | button::Status::Pressed => colors.glass_dense,
-            button::Status::Active | button::Status::Disabled => colors.glass,
-        };
-        button::Style {
-            background: Some(Background::Color(background)),
-            border: Border {
-                color: colors.container_high,
-                width: 1.0,
-                radius: (BUTTON_SIZE / 2.0).into(),
-            },
-            ..button::Style::default()
-        }
-    })
-    .into()
+    .center(BUTTON_SIZE);
+    // A disabled iced 0.14 button keeps a press whose release it ignored, so a disabled one is
+    // a plain box and an enabled one always starts with fresh state.
+    let Some(on_press) = on_press else {
+        return face.style(move |_| style).into();
+    };
+    let fill = card_fill(theme);
+    let hover = tint(fill, theme.colors.container_high);
+    button(face)
+        .width(BUTTON_SIZE)
+        .height(BUTTON_SIZE)
+        .padding(0)
+        .on_press(on_press)
+        .style(move |_, status| {
+            let background = match status {
+                button::Status::Hovered | button::Status::Pressed => hover,
+                button::Status::Active | button::Status::Disabled => fill,
+            };
+            button::Style {
+                background: Some(Background::Color(background)),
+                border: style.border,
+                ..button::Style::default()
+            }
+        })
+        .into()
 }
 
 pub mod size {
@@ -309,6 +307,7 @@ pub mod size {
     pub const FIELD_HEIGHT: f32 = super::field::HEIGHT;
     pub const TOUCH_RING: f32 = super::pulse::OUTER;
     pub const CHIP_HEIGHT: f32 = super::CHIP_HEIGHT;
+    pub const BUTTON: f32 = super::BUTTON_SIZE;
 }
 
 #[cfg(test)]

@@ -24,18 +24,30 @@ pub fn card<'a, Message: 'a>(
 }
 
 pub fn card_style(theme: &Theme, shadow: bool) -> container::Style {
-    let colors = &theme.colors;
     container::Style {
-        text_color: Some(colors.text_primary),
-        background: Some(Background::Color(colors.glass_dense)),
+        text_color: Some(theme.colors.text_primary),
+        background: Some(Background::Color(card_fill(theme))),
         border: Border {
-            color: colors.border,
+            color: card_edge(theme),
             width: 1.0,
             radius: theme.sizes.panel_radius.into(),
         },
         shadow: if shadow { SHADOW } else { Shadow::default() },
         ..container::Style::default()
     }
+}
+
+pub fn rounded_card(theme: &Theme, radius: f32) -> container::Style {
+    let card = card_style(theme, false);
+    container::Style { border: Border { radius: radius.into(), ..card.border }, ..card }
+}
+
+pub fn card_fill(theme: &Theme) -> Color {
+    theme.colors.glass_dense
+}
+
+pub fn card_edge(theme: &Theme) -> Color {
+    theme.colors.border
 }
 
 pub fn inner_radius(theme: &Theme, inset: f32) -> f32 {

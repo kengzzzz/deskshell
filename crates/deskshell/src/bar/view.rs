@@ -1,7 +1,7 @@
 //! The bar's view: the left group, the tabs in the middle and the right group.
 
 use deskshell_ui::text::{self, Tone};
-use deskshell_ui::{Picture, Theme, card_style, icon};
+use deskshell_ui::{Picture, Theme, icon, rounded_card};
 use iced::font::Weight;
 use iced::widget::text::Wrapping;
 use iced::widget::{Row, Space, container, image, row};
@@ -37,11 +37,6 @@ pub fn capsule<'a>(
         .height(theme.sizes.bar_pill_height)
         .center_y(theme.sizes.bar_pill_height)
         .style(move |_| style)
-}
-
-pub fn rounded_card(theme: &Theme, radius: f32) -> container::Style {
-    let card = card_style(theme, false);
-    container::Style { border: Border { radius: radius.into(), ..card.border }, ..card }
 }
 
 fn rule<'a>(theme: &Theme, height: f32) -> Element<'a, Message> {

@@ -2,7 +2,7 @@
 
 use deskshell_core::bar::title_max_width;
 use deskshell_ui::text::{self, Tone};
-use deskshell_ui::{Picture, Theme, clip_x, icon};
+use deskshell_ui::{Picture, Theme, clip_x, icon, rounded_card};
 use iced::alignment::Horizontal;
 use iced::font::Weight;
 use iced::widget::text::Wrapping;
@@ -12,7 +12,7 @@ use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Pa
 use super::anim::{self, Anim, ChipKey};
 use super::hypr::Monitor;
 use super::osd::Osd;
-use super::view::{capsule, filled, rounded_card};
+use super::view::{capsule, filled};
 use super::widgets::{Button, Place, bracket, clip, spot};
 use super::{Bars, Hover, Message, Surface};
 

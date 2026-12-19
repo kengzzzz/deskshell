@@ -14,6 +14,7 @@ use deskshell_ui::{Theme, fonts};
 use iced::advanced::graphics::text::font_system;
 use iced::advanced::renderer::{self, Headless};
 use iced::advanced::{clipboard, mouse};
+use iced::widget::image::Handle;
 use iced::window::{self, RedrawRequest};
 use iced::{Color, Element, Event as IcedEvent, Pixels, Size};
 use iced_test::futures::futures::executor::block_on;
@@ -238,12 +239,63 @@ fn state(name: &str) -> State {
     State { flow: Ok(flow), texts, run }
 }
 
-fn scene<'a>(theme: &'a Theme, clock: &'a Clock, state: &'a State) -> Scene<'a> {
+fn scene<'a>(
+    theme: &'a Theme,
+    clock: &'a Clock,
+    state: &'a State,
+    wallpaper: Option<&'a Handle>,
+) -> Scene<'a> {
     let login = match &state.flow {
         Ok(flow) => Login::Ready { flow, texts: &state.texts, avatars: &[] },
         Err(reason) => Login::Broken(reason),
     };
-    Scene { theme, login, host: "deskshell-vm", clock, wallpaper: None, hovered: None }
+    Scene { theme, login, host: "deskshell-vm", clock, wallpaper, hovered: None }
+}
+
+fn wallpaper(top: [u8; 3], bottom: [u8; 3]) -> Handle {
+    let (width, height) = (SIZE.width as u32 / 4, SIZE.height as u32 / 4);
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let t = (y as f32 / height as f32 + x as f32 / width as f32 * 0.25).min(1.0);
+            for (a, b) in top.iter().zip(bottom) {
+                pixels.push((f32::from(*a) * (1.0 - t) + f32::from(b) * t).round() as u8);
+            }
+            pixels.push(255);
+        }
+    }
+    Handle::from_rgba(width, height, pixels)
+}
+
+fn render(
+    theme: &Theme,
+    clock: &Clock,
+    name: &str,
+    wallpaper: Option<&Handle>,
+    path: &Path,
+) -> RedrawRequest {
+    let state = state(name);
+    let mut surface = Surface::new();
+    let start = Instant::now();
+    let mut now = start;
+    while now - start < state.run {
+        surface.frame(
+            view::view(scene(theme, clock, &state, wallpaper)),
+            now,
+            None,
+        );
+        now += FRAME;
+    }
+    surface.frame(
+        view::view(scene(theme, clock, &state, wallpaper)),
+        now,
+        Some(path),
+    );
+    surface.frame(
+        view::view(scene(theme, clock, &state, wallpaper)),
+        now + FRAME,
+        None,
+    )
 }
 
 fn out_dir() -> PathBuf {
@@ -271,34 +323,35 @@ fn renders_every_view() {
         "starting",
         "broken",
     ] {
-        let state = state(name);
-        let mut surface = Surface::new();
-        let start = Instant::now();
-        let mut now = start;
-        while now - start < state.run {
-            surface.frame(
-                view::view(scene(&theme, &clock, &state)),
-                now,
-                None,
-            );
-            now += FRAME;
-        }
-        let path = dir.join(format!("{name}.png"));
-        surface.frame(
-            view::view(scene(&theme, &clock, &state)),
-            now,
-            Some(&path),
+        let rest = render(
+            &theme,
+            &clock,
+            name,
+            None,
+            &dir.join(format!("{name}.png")),
         );
         if name != "touch" {
             assert_eq!(
-                surface.frame(
-                    view::view(scene(&theme, &clock, &state)),
-                    now + FRAME,
-                    None
-                ),
+                rest,
                 RedrawRequest::Wait,
                 "{name} rests after the fade"
             );
+        }
+    }
+    let pictures = [
+        (
+            "bright",
+            wallpaper([0xf4, 0xf1, 0xea], [0xc4, 0xd9, 0xec]),
+        ),
+        (
+            "dark",
+            wallpaper([0x1e, 0x26, 0x38], [0x05, 0x06, 0x0a]),
+        ),
+    ];
+    for (picture, handle) in &pictures {
+        for name in ["typing", "wrong", "touch", "broken"] {
+            let path = dir.join(format!("{name}-{picture}.png"));
+            render(&theme, &clock, name, Some(handle), &path);
         }
     }
     println!("greeter renders in {}", dir.display());
