@@ -1,8 +1,5 @@
 //! Prints the apps that record the microphone, one line per change, with the Unix time.
-//!
-//! ```text
-//! cargo run -p deskshell-media --example mic -- --pulse PATH [--hold MS] [--spectrum]
-//! ```
+//! Run: `cargo run -p deskshell-media --example mic -- --pulse PATH [--hold MS] [--spectrum]`
 
 use std::path::PathBuf;
 use std::process::ExitCode;

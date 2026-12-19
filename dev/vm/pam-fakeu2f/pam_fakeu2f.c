@@ -1,13 +1,4 @@
 // Test stand-in for pam_u2f with a PIN. Never install it outside a test VM.
-//
-// The key counts as present when a hidraw device with USB vendor 1050 exists.
-// Without a key it fails at once and prompts for nothing, like pam_u2f.
-// With a key it asks for the PIN, sends the touch cue (with the `cue` option),
-// waits `touch_delay_ms` outside any conversation callback, and succeeds when
-// the PIN matches the `pin` line of the config file.
-//
-// Options: cue, conf=PATH (default /etc/fakeu2f.conf).
-// The prompt and cue strings are the ones pam_u2f uses.
 
 #define PAM_SM_AUTH
 #include <glob.h>
@@ -19,6 +10,7 @@
 #include <syslog.h>
 #include <time.h>
 
+// The strings pam_u2f uses.
 #define PIN_PROMPT "Please enter the PIN: "
 #define CUE_PROMPT "Please touch the FIDO authenticator."
 #define DEFAULT_CONF "/etc/fakeu2f.conf"
@@ -75,6 +67,8 @@ static void sleep_ms(long ms) {
         ;
 }
 
+// Like pam_u2f, it fails with no prompt when no key is present, and it waits for the touch
+// outside any conversation callback.
 PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char **argv) {
     const char *conf = DEFAULT_CONF;
     int cue = 0;

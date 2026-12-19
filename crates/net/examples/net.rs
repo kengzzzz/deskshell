@@ -1,15 +1,5 @@
 //! Prints NetworkManager and BlueZ state from the bus at `--address` on every change.
-//!
-//! ```text
-//! cargo run -p deskshell-net --example net -- --address ADDR [--act COMMAND]
-//! ```
-//!
-//! Without `--act` it only reads. With it, it sends one command after the start:
-//!
-//! - `wifi on|off`, `scan on|off`, `connect IFACE SSID`, `disconnect IFACE`
-//! - `psk IFACE SSID`, which reads the password from the first line of stdin
-//! - `bt-power on|off`, `discover on|off`, `bt-connect PATH`, `bt-disconnect PATH`,
-//!   `bt-pair PATH`, `bt-forget PATH`
+//! Run: `cargo run -p deskshell-net --example net -- --address ADDR [--act COMMAND]`
 
 use std::io::BufRead;
 use std::process::ExitCode;

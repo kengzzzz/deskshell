@@ -1,16 +1,5 @@
 //! Prints player, audio and OSD changes, and with `--spectrum` a text meter.
-//!
-//! ```text
-//! cargo run -p deskshell-media --example media -- --address ADDR --pulse PATH [--spectrum]
-//! ```
-//!
-//! Commands on stdin, for a private bus and a test server only:
-//!
-//! - audio: `volume V`, `step D`, `mute`, `mic-volume V`, `mic-mute`, `default SINK`,
-//!   `default-source SOURCE`
-//! - players: `play`, `pause`, `next`, `previous`, `select NAME`, `toggle NAME`,
-//!   `seek NAME SECONDS`, `refresh`
-//! - `spectrum on`, `spectrum off`, `quit`
+//! Run: `cargo run -p deskshell-media --example media -- --address ADDR --pulse PATH [--spectrum]`
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -161,6 +150,7 @@ enum Input {
     Quit,
 }
 
+// Stdin commands change real state, so send them only on a private bus and a test server.
 fn parse_input(line: &str) -> Option<Input> {
     let mut words = line.split_whitespace();
     let verb = words.next()?;

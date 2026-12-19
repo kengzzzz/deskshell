@@ -17,7 +17,6 @@ pub enum Row<'a> {
     Run(&'a str),
     Calculator {
         answer: Cow<'a, str>,
-        /// The expression the row's description shows.
         expression: &'a str,
     },
     Bang(&'a Bang),

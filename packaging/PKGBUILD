@@ -1,6 +1,5 @@
-# Builds the commit checked out in this repository. Uncommitted changes are not in the
-# package. Run makepkg from anywhere inside the repository, for example:
-#   cd packaging && makepkg
+# Builds the checked-out commit, so uncommitted changes are not in the package.
+# Run makepkg from anywhere inside the repository, such as `cd packaging && makepkg`.
 
 pkgname=deskshell
 pkgver=0.1.0.r606.g14b29a4

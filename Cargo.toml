@@ -93,8 +93,7 @@ strip = true
 [profile.dev]
 debug = "line-tables-only"
 
-# Dependencies are optimized in dev builds. Unoptimized image, SVG and GPU code made the
-# launcher's icons take seconds to load, which hid real costs in debug runs and guests.
+# Unoptimized image, SVG and GPU code makes launcher icons load for seconds in debug runs and guests.
 [profile.dev.package."*"]
 debug = 0
 opt-level = 2

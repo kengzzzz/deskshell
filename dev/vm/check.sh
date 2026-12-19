@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# check.sh: runs the self-checks of the VM tooling against fresh guests.
-# It needs a built base image and all slots free. It prints one line per check.
+# Runs the self-checks of the VM tooling against fresh guests.
+# It needs a built base image and all slots free.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 vm=$here/vm

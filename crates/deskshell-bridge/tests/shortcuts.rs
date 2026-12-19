@@ -277,7 +277,6 @@ fn a_source_outside_the_home_is_refused() {
     assert_eq!(s.listing(), before);
 }
 
-/// A link that stays inside the home is fine.
 #[test]
 fn a_link_inside_the_home_is_followed() {
     let s = Setup::new();

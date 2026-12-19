@@ -1,7 +1,4 @@
-// pam-try [-s SERVICE] [-u USER] [ANSWER...]
-// Runs pam_authenticate and prints every conversation message. Each prompt
-// takes the next ANSWER. A prompt with no answer left fails with PAM_CONV_ERR.
-// Exits 0 on PAM_SUCCESS and 1 otherwise.
+// Runs pam_authenticate, prints every conversation message and answers each prompt with the next ANSWER.
 
 #include <pwd.h>
 #include <security/pam_appl.h>

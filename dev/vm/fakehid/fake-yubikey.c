@@ -1,6 +1,5 @@
-// Creates a uhid device that looks like a YubiKey (USB 1050:0407, FIDO usage
-// page) and keeps it until SIGTERM or SIGINT. The kernel removes a uhid device
-// when its fd closes, so the device lives exactly as long as this process.
+// Creates a uhid device that looks like a YubiKey (USB 1050:0407, FIDO usage page) until SIGTERM
+// or SIGINT. The kernel removes it when its fd closes, so it lives exactly as long as this process.
 
 #include <errno.h>
 #include <fcntl.h>

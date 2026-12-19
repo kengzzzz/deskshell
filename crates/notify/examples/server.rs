@@ -1,14 +1,5 @@
 //! Serves `org.freedesktop.Notifications` on a private bus and prints state changes and effects.
-//!
-//! ```text
-//! cargo run -p deskshell-notify --example server -- --address ADDR [--state PATH]
-//! ```
-//!
-//! Use a private bus. The example never falls back to the session bus and never replaces a
-//! running notification server.
-//!
-//! Commands on stdin: `dismiss UID`, `clear`, `dnd`, `hide UID`, `popups`, `invoke UID KEY`,
-//! `reply UID TEXT`, `urgent ADDRESS CLASS` and `quit`.
+//! Run: `cargo run -p deskshell-notify --example server -- --address ADDR [--state PATH]`
 
 use std::io::BufRead;
 use std::path::PathBuf;

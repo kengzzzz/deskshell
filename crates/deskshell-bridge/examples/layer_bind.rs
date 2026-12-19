@@ -1,12 +1,5 @@
 //! Tries to bind `zwlr_layer_shell_v1` on `$WAYLAND_DISPLAY`. It runs only in a `dev/vm` guest.
-//!
-//! ```sh
-//! cargo build --release -p deskshell-bridge --example layer_bind
-//! # as the desktop user: lists the global's name and binds it
-//! layer_bind
-//! # as the second user on the bridge socket, binding the name even when it is not listed
-//! WAYLAND_DISPLAY=/path/to/bridge-socket layer_bind <name>
-//! ```
+//! Run `layer_bind` as the desktop user, then `WAYLAND_DISPLAY=<bridge socket> layer_bind <name>` as the second user.
 
 use std::process::ExitCode;
 

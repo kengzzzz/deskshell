@@ -10,7 +10,7 @@ pub struct Window {
     pub fullscreen: u8,
 }
 
-/// The bar's monitor. `width` is in device pixels, as Hyprland's `monitors -j` reports it.
+/// `width` is in device pixels, as Hyprland's `monitors -j` reports it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Screen {
     pub x: i32,

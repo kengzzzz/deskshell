@@ -1,7 +1,3 @@
-# A stop sends SIGTERM, which runs the exit path: the polkit agent unregisters, the
-# notification history is written, and the children the shell owns end. Apps the shell
-# launched stay alive across restarts (KillMode=process).
-#
 # No LimitCORE=0, unlike the lock and deskshell-gpg: resource limits pass to every app the
 # shell launches, and a hard limit of 0 cannot be raised again.
 
@@ -19,6 +15,8 @@ Restart=always
 RestartSec=1
 WatchdogSec=10s
 NotifyAccess=main
+# A stop's SIGTERM runs the exit path: the polkit agent unregisters, the notification history is
+# written and the shell's own children end. Apps it launched stay alive across restarts.
 KillMode=process
 Slice=session.slice
 

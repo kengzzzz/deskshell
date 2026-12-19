@@ -1,7 +1,6 @@
 #!/bin/sh
-# greetd's default_session command. It runs the greeter's own Hyprland, which runs
-# deskshell-greeter, and waits on the VT with a retry prompt when the greeter never came
-# up or exited without a login.
+# greetd's default_session command. It runs the greeter's own Hyprland, which runs deskshell-greeter,
+# and shows a retry prompt on the VT when the greeter never came up or exited without a login.
 greeter=${DESKSHELL_GREETER:-/usr/bin/deskshell-greeter}
 config=${DESKSHELL_GREETER_HYPRLAND:-/etc/greetd/deskshell-hyprland.lua}
 ready="$XDG_RUNTIME_DIR/deskshell-greeter-ready"
@@ -31,13 +30,8 @@ trap 'stopped=1; kill -TERM "$pid" 2>/dev/null; (sleep 3; kill -KILL "$pid" 2>/d
 # Ctrl+C or Ctrl+\ at the retry prompt must not end the greeter.
 trap '' INT QUIT TSTP
 
-# greetd keeps a half finished login when its greeter dies, and the next greeter would
-# read that login's replies as its own. A PAM call that still runs holds the cancel
-# back, and greetd cancels whatever login exists when it finally fails to answer a client
-# that gave up, so the next greeter starts only after a clean result. After such a wait
-# cancel-stale also gives greetd half a second to settle. It says on the VT when it has
-# to wait, and gives up after 10 min. It runs in the background so the TERM trap still
-# works.
+# greetd keeps a dead greeter's half finished login, and the next greeter would read its replies.
+# So a greeter starts only after a clean cancel-stale, which runs in the background for the TERM trap.
 cancel_stale() {
     "$greeter" cancel-stale &
     pid=$!
@@ -90,9 +84,8 @@ run_greeter() {
     kill "$guard" 2>/dev/null
 }
 
-# The greeter never came up, crashed or was closed with Ctrl+Alt+Backspace. Exiting here
-# would make greetd exit and restart until systemd gives up, so wait on the VT and try
-# again.
+# The greeter never came up, crashed or was closed with Ctrl+Alt+Backspace. Exiting would make
+# greetd exit and restart until systemd gives up, so wait on the VT and try again.
 while :; do
     if cancel_stale; then
         [ -n "${stopped:-}" ] && exit 0

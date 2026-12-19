@@ -1,20 +1,5 @@
 //! Prints the tray on the bus at `--address`: items, icons and menus, on every change.
-//!
-//! ```text
-//! cargo run -p deskshell-tray --example tray -- --address ADDR [--host-only] [--act COMMAND]
-//! ```
-//!
-//! - Without `--host-only` the example serves its own watcher and takes
-//!   `org.kde.StatusNotifierWatcher` when it is free. With it, it never asks for that name and
-//!   only registers a host with the watcher that is there.
-//! - Without `--act` it only reads item properties. It never calls an item or a menu.
-//! - With `--act` it sends one command once the item shows up. `ITEM` is an item's `Id` or
-//!   its key:
-//!   - `activate ITEM`, `secondary ITEM`, `context ITEM`
-//!   - `scroll ITEM DELTA` and `hscroll ITEM DELTA`
-//!   - `click ITEM left|middle|right`, with the bar's click rules
-//!   - `menu ITEM`, which opens the menu and prints it. Ctrl-C closes it.
-//!   - `menu-click ITEM ENTRY`, which opens the menu and clicks the entry with that id
+//! Run: `cargo run -p deskshell-tray --example tray -- --address ADDR [--host-only] [--act COMMAND]`
 
 use std::process::ExitCode;
 
