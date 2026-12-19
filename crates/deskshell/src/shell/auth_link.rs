@@ -531,7 +531,6 @@ mod tests {
     use crate::shell::tests::{Change, deliver};
     use crate::shell::{Boot, screenshot_link};
 
-    // No compositor and no services, so nothing in it reaches the session.
     fn shell() -> Shell {
         Shell::new(Boot::inert())
     }

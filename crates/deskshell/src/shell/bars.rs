@@ -1424,7 +1424,7 @@ impl Shell {
                 .min(output_width - width as i32 - edge)
                 .max(edge);
         }
-        // The tabs pill is 40 high in the middle of the 48 px bar.
+        // The tabs pill sits in the vertical middle of the bar.
         let pill_bottom = self.bar_top() as f32
             + (self.theme.sizes.bar_height + self.theme.sizes.bar_pill_height) / 2.0;
         let top = (pill_bottom + tabs::TIP_GAP).round() as i32;

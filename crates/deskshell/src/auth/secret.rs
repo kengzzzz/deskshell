@@ -1,3 +1,5 @@
+//! PIN and password buffers that hide from `Debug` and wipe on drop.
+
 use std::fmt;
 
 /// A PIN or password. `Debug` hides it and dropping it overwrites its bytes. Copies iced or the

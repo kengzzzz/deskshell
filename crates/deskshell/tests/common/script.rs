@@ -1,3 +1,5 @@
+//! Test scripts written so no process here holds a write fd to them.
+
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};

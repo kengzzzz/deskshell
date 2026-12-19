@@ -1332,8 +1332,7 @@ impl Shell {
             Subscription::run_with(self.hypr_feed.clone(), bars::units::<State>)
                 .map(|()| Message::Bars(bars::Event::Hypr)),
         );
-        // A selector surface takes the keyboard, and panel keys must not act under it.
-        // Neither may they under an auth surface.
+        // A selector or auth surface holds the keyboard, and panel keys must not act under it.
         if let Some(open) = self
             .panels
             .current()

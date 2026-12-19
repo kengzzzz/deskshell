@@ -493,7 +493,6 @@ mod tests {
         let listener = socket();
         rustix::net::bind(&listener, &address).unwrap();
         rustix::net::listen(&listener, 0).unwrap();
-        // Fill the backlog: nonblocking connects until the kernel says it is full.
         let mut pending = Vec::new();
         loop {
             let client = socket();

@@ -1,3 +1,5 @@
+//! The update pill's texts and its ring's sweep and spin.
+
 use deskshell_system::install::{self, Job, Phase};
 
 use super::*;

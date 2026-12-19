@@ -119,8 +119,6 @@ impl Flow {
         run == self.run && matches!(self.stage, Stage::Capturing(_))
     }
 
-    /// Whether the run under way shows a selector, or will once its lock read is back or its
-    /// capture is done.
     pub fn selects(&self) -> bool {
         match &self.stage {
             Stage::Pending(mode) | Stage::Capturing(mode) | Stage::Selecting(_, mode) => {

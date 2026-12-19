@@ -1,14 +1,5 @@
 //! A made-up MPRIS player for media panel checks in a `dev/vm` guest. It refuses to run elsewhere.
-//!
-//! ```sh
-//! cargo build -p deskshell --example media_guest_player
-//! slot=$(dev/vm/vm up --share "$PWD/target")
-//! dev/vm/vm ssh "$slot" 'as-tester setsid -f /work/debug/examples/media_guest_player \
-//!     --name One --art file > /tmp/one.log 2>&1 < /dev/null'
-//! ```
-//!
-//! Options: `--name NAME`, `--title TEXT`, `--artist TEXT`, `--paused`, `--live`, `--no-seek`
-//! and `--art none|file|http|broken`.
+//! Start `/work/debug/examples/media_guest_player` detached, as `dev/vm/README.md` shows.
 
 use std::collections::HashMap;
 use std::io::{Cursor, Read, Write};

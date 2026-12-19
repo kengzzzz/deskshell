@@ -1,3 +1,5 @@
+//! `deskshell` usage and the `ipc` client as a built binary against a fake IPC server.
+
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};

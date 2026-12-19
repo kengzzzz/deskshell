@@ -17,7 +17,6 @@ fn character(c: char) -> Key {
     )
 }
 
-/// The presses a row's chips stand for.
 fn presses(chips: &[&str]) -> Vec<Press> {
     let (last, modifiers) = chips
         .split_last()

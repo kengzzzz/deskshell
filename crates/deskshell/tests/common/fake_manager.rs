@@ -384,7 +384,6 @@ impl FakeManager {
                         .await
                 }
                 Start::Done | Start::Watch => {
-                    // Type=notify: the job ends when the watcher sends READY=1.
                     if let Start::Watch = start
                         && !shared.run_watcher(&name).await
                     {

@@ -15,7 +15,6 @@ const UNKNOWN: Duration = Duration::from_millis(850);
 /// A requested close that never reports back counts as done after this.
 const CLOSE_LIMIT: Duration = Duration::from_millis(500);
 
-/// How often a pending close is looked at again.
 const POLL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

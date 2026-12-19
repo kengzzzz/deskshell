@@ -1,3 +1,5 @@
+//! A one-shot value for an iced subscription, hashed by identity.
+
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
 

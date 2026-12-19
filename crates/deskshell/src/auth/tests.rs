@@ -1,3 +1,5 @@
+//! The auth surfaces with made-up polkit flows, keyring prompts and touch waits.
+
 use std::assert_matches;
 use std::time::{Duration, Instant};
 

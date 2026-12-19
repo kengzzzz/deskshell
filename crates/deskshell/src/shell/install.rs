@@ -358,7 +358,6 @@ mod tests {
         run(task).await;
         job.await.unwrap();
         assert_matches!(client.await.unwrap(), Ok(Reply::Unit));
-        // The install job's own bound stays within the server's deadline.
         let reply = install::Config::new(Vec::new(), PathBuf::new()).reply_timeout;
         assert!(2 * reply + Duration::from_secs(1) <= ipc::UPDATES_CANCEL_HANDLER_TIMEOUT);
     }

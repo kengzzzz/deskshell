@@ -1,3 +1,5 @@
+//! The update install's view, auth sheet, notifications and package list texts.
+
 use std::assert_matches;
 use std::ffi::OsStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
