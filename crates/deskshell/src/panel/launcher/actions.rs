@@ -198,11 +198,9 @@ pub fn run(action: &Action, effects: &mut Vec<Effect>) {
                 .collect(),
             cwd: None,
         },
-        Run::Snapshot(argv) => Effect::SpawnSettled(
-            argv.iter()
-                .map(|arg| (*arg).to_owned())
-                .collect(),
-        ),
+        Run::Snapshot(argv) => Effect::SpawnSettled(super::super::app_argv(
+            argv.iter().map(|arg| (*arg).to_owned()),
+        )),
         Run::Power(power) => Effect::Spawn { argv: power.command(), cwd: None },
     });
 }
@@ -237,15 +235,11 @@ mod tests {
             .unwrap();
         let mut effects = Vec::new();
         run(&picker, &mut effects);
+        let argv = ["deskshell", "launch", "--", "hyprpicker", "-a"].map(String::from);
         assert_eq!(
             effects,
-            [
-                Effect::Close,
-                Effect::SpawnSettled(vec![
-                    String::from("hyprpicker"),
-                    String::from("-a")
-                ])
-            ]
+            [Effect::Close, Effect::SpawnSettled(argv.to_vec())],
+            "it runs in an app scope, so its wl-copy leaves the shell's unit"
         );
     }
 
