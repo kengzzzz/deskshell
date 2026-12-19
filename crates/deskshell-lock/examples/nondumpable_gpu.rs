@@ -1,11 +1,5 @@
 //! Checks that a non-dumpable process like `deskshell-lock` still gets a working Vulkan device.
-//!
-//! ```sh
-//! cargo run --release -p deskshell-lock --example nondumpable_gpu
-//! cargo run --release -p deskshell-lock --example nondumpable_gpu -- --dumpable
-//! ```
-//!
-//! `--dumpable` skips the prctl, for comparison.
+//! Run: `cargo run --release -p deskshell-lock --example nondumpable_gpu [-- --dumpable]`.
 
 use std::borrow::Cow;
 use std::process::ExitCode;

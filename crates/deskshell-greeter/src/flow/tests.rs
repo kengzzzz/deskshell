@@ -1,3 +1,5 @@
+//! The greeter's login flow driven through events, with no I/O.
+
 use std::assert_matches;
 
 use deskshell_auth::faillock::Locked;
@@ -902,8 +904,7 @@ fn view_precedence() {
     );
 }
 
-// The table: every event in every stage, checked against the rules that must hold
-// whatever the order.
+// Every event in every stage, checked against rules that must hold whatever the order.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Named {

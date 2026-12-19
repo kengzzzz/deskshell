@@ -1,3 +1,5 @@
+//! The lock's PIN flow driven through events, with no I/O.
+
 use std::assert_matches;
 use std::collections::HashSet;
 

@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
-# The FIDO reader's guest check. Run it on the host from the repo root. It builds fake_fido
-# and touch_probe, boots one guest, prints one line per check and the raw logs, and stops
-# the guest.
-#
-# Every time it compares comes from the guest's clock: fake_fido logs when it sent a
-# frame, and touch_probe logs when the state changed. The signals go over ssh, whose
-# delay does not count.
+# The FIDO reader's guest check. Run it on the host from the repo root.
+# Every compared time comes from the guest's clock, so the ssh delay of the signals does not count.
 set -euo pipefail
 
 vm=dev/vm/vm

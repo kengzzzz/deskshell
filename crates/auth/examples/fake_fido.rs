@@ -1,16 +1,5 @@
 //! A uhid FIDO device with its own USB id (1209:0001), so `key_present` never counts it.
-//!
-//! It runs only in a `dev/vm` guest, as root. SIGUSR1 starts keepalive frames, SIGUSR2 ends
-//! them with the touch reply, SIGHUP drops them and SIGTERM removes the device.
-//!
-//! ```sh
-//! cargo build -p deskshell-auth --example fake_fido --example touch_probe
-//! slot=$(dev/vm/vm up --share "$PWD/target")
-//! dev/vm/vm ssh "$slot" 'setsid -f /work/debug/examples/fake_fido > /tmp/fido.log 2>&1 < /dev/null'
-//! dev/vm/vm ssh "$slot" pkill -USR1 -x fake_fido
-//! ```
-//!
-//! `crates/auth/examples/fido_guest.sh` runs the whole check.
+//! Runs as root in a `dev/vm` guest only, driven by `crates/auth/examples/fido_guest.sh`.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};

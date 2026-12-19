@@ -276,7 +276,6 @@ impl CallbackObject {
     }
 }
 
-/// A gcr client: its own connection, a callback object and an exchange.
 pub struct Client {
     pub conn: Connection,
     pub path: String,

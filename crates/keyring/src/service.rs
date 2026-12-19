@@ -538,7 +538,7 @@ impl Task<'_> {
         self.show_active(kind);
     }
 
-    /// Ends a client. `done` sends `PromptDone`, as `StopPrompting` does.
+    /// `done` sends `PromptDone`, as `StopPrompting` does.
     fn stop(&mut self, key: &Key, done: bool) {
         let Some(begin) = self.clients.remove(key) else {
             return;

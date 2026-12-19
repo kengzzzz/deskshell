@@ -371,8 +371,7 @@ pub enum Restored {
 }
 
 /// Restores the agent's socket and its ssh socket, and reports the agent's. Does nothing while
-/// another process holds the [`Lock`]. Any other lock error still restores, because it must fail
-/// open.
+/// another process holds the [`Lock`]. Any other lock error still restores, to fail open.
 pub async fn restore(agent_socket: &Path, probe: Duration) -> io::Result<Restored> {
     let _lock = match Lock::try_acquire(agent_socket) {
         Ok(lock) => Some(lock),

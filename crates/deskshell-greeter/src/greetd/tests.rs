@@ -1,3 +1,5 @@
+//! The greetd protocol encoding and the client against a fake greetd.
+
 use std::assert_matches;
 
 use super::*;

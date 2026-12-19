@@ -424,7 +424,6 @@ async fn a_second_instance_waits_for_the_lock() {
     watch.assert_agent_would_live();
 }
 
-/// A `--restore` between a start's probes and its rename does nothing while the lock is held.
 #[tokio::test(flavor = "current_thread")]
 async fn a_restore_between_the_probes_and_the_rename_finds_the_lock() {
     let s = Session::new("racelock");
@@ -695,7 +694,6 @@ async fn a_crash_before_the_backend_link_then_a_live_public_replacement() {
     watch.assert_agent_would_live();
 }
 
-/// The same crash, then a dead socket over the public path.
 #[tokio::test(flavor = "current_thread")]
 async fn a_crash_before_the_backend_link_then_a_dead_public_replacement() {
     let s = Session::new("crashdead");

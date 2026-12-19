@@ -1,14 +1,5 @@
 //! Prints the touch readers' state at start and on every change, with readers' logs on stderr.
-//!
 //! It opens the real hidraw nodes, so it runs only in a `dev/vm` guest unless `--host` is given.
-//!
-//! ```sh
-//! cargo build -p deskshell-auth --example fake_fido --example touch_probe
-//! slot=$(dev/vm/vm up --share "$PWD/target")
-//! dev/vm/vm ssh "$slot" as-tester /work/debug/examples/touch_probe
-//! ```
-//!
-//! `crates/auth/examples/fido_guest.sh` runs the whole guest check.
 
 use std::fmt;
 use std::process::ExitCode;

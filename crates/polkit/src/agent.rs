@@ -22,7 +22,7 @@ use crate::{Command, Config, Error, Event, Flow, Response, Stage, check_response
 // BeginAuthentication. Unknown cancelled cookies are remembered for that.
 const EARLY_CANCELS: usize = 16;
 
-/// The running agent. Dropping it stops the agent like [`Agent::shutdown`], in the background.
+/// Dropping it stops the agent like [`Agent::shutdown`], in the background.
 pub struct Agent {
     commands: mpsc::UnboundedSender<Command>,
     stop: Option<oneshot::Sender<()>>,

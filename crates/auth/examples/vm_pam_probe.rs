@@ -1,29 +1,5 @@
 //! Runs real PAM through `deskshell-pam` against the tally, so only in a `dev/vm` guest.
-//!
-//! ```sh
-//! cargo build --release -p deskshell-pam
-//! cargo build --release -p deskshell-auth --example vm_pam_probe
-//! slot=$(dev/vm/vm up --share "$PWD/target")
-//! trap 'dev/vm/vm down "$slot"' EXIT
-//! probe() { dev/vm/vm ssh "$slot" as-tester /work/release/examples/vm_pam_probe "$@"; }
-//! dev/vm/vm hid "$slot" plug
-//! probe right-pin
-//! probe wrong-pin
-//! dev/vm/vm hid "$slot" unplug
-//! probe no-key
-//! dev/vm/vm hid "$slot" plug
-//! probe abort
-//! probe kill-prompt
-//! probe kill-paused
-//! probe close-then-kill
-//! probe parent-dies
-//! dev/vm/vm ssh "$slot" sed -i s/touch_delay_ms=0/touch_delay_ms=5000/ /etc/fakeu2f.conf
-//! probe kill-touch
-//! dev/vm/vm ssh "$slot" sed -i s/touch_delay_ms=5000/touch_delay_ms=0/ /etc/fakeu2f.conf
-//! probe lockout
-//! dev/vm/vm ssh "$slot" "printf 'unlock_time = 5\nfail_interval = 60\n' >> /etc/security/faillock.conf"
-//! probe expiry
-//! ```
+//! The guest runbook with every case and its setup is in `docs/specs/auth.md`, "Guest runbook".
 
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;

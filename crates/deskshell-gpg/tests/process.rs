@@ -188,8 +188,7 @@ async fn a_restore_beside_a_running_instance_does_nothing() {
     watch.assert_agent_would_live();
 }
 
-/// A pinentry holds a card signature off until it exits. It runs here because the in-process
-/// tests never fork.
+/// It lives here because the in-process tests never fork.
 #[tokio::test(flavor = "current_thread")]
 async fn a_pinentry_holds_a_signature_off_until_it_exits() {
     let s = Session::new("pinentry");

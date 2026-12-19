@@ -245,7 +245,6 @@ fn run() -> ExitCode {
 }
 
 /// # Safety
-///
 /// No other thread may exist yet, because it writes the environment.
 unsafe fn force_vulkan() {
     for (key, value) in [("WGPU_BACKEND", "vulkan"), ("ICED_BACKEND", "wgpu")] {

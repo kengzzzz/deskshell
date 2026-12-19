@@ -409,7 +409,6 @@ mod tests {
         }
     }
 
-    /// gcr encrypted a secret to our public value, and we decrypt it.
     #[test]
     fn we_decrypt_what_gcr_sent() {
         for case in cases() {

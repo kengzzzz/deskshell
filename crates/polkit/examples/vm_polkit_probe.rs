@@ -1,24 +1,5 @@
 //! Runs the agent against a real polkitd in a `dev/vm` guest only, answering prompts from argv.
-//!
-//! Run both as transient user units. In root's ssh session polkitd refuses the registration
-//! ("User of caller and user of subject differs").
-//!
-//! ```sh
-//! cargo build -p deskshell-polkit --example vm_polkit_probe
-//! slot=$(dev/vm/vm up --share "$PWD/target/debug/examples")
-//! dev/vm/vm hid "$slot" plug
-//! dev/vm/vm ssh "$slot" 'printf "%s\n" "#!/bin/sh" \
-//!     "exec pkcheck --action-id org.deskshell.test.self --process \$\$ --allow-user-interaction" \
-//!     > /tmp/pk.sh && chmod 755 /tmp/pk.sh'
-//! dev/vm/vm ssh "$slot" as-tester systemd-run --user --unit=polkit-probe \
-//!     -p StandardOutput=truncate:/tmp/probe.log /work/vm_polkit_probe 123456
-//! dev/vm/vm ssh "$slot" as-tester systemd-run --user --wait --pipe --quiet /tmp/pk.sh
-//! dev/vm/vm ssh "$slot" cat /tmp/probe.log
-//! dev/vm/vm down "$slot"
-//! ```
-//!
-//! Answers, one per prompt: a PIN, `cancel`, `wait` or `stale` (wrong PIN on the old prompt).
-//! Options: `--socket PATH`, `--program PATH`, `--user NAME`, `--requests N`, `--timeout SECS`.
+//! Run it and `pkcheck` as tester's user units, root is refused. Runbook: `docs/specs/polkit.md`.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;

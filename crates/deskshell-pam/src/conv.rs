@@ -94,9 +94,7 @@ fn malloc_copy(bytes: &[u8]) -> *mut c_char {
 }
 
 /// # Safety
-///
-/// `replies` comes from `calloc(count, ..)` and every non-null `resp` from
-/// [`malloc_copy`].
+/// `replies` comes from `calloc(count, ..)` and every non-null `resp` from [`malloc_copy`].
 unsafe fn free_replies(replies: *mut PamResponse, count: usize) {
     // SAFETY: guaranteed by the caller.
     unsafe {

@@ -27,7 +27,6 @@ pub fn remember(marker: &Path) {
     }
 }
 
-/// Ok only when Hyprland answers `ok`.
 pub async fn switch(client: &Client, index: u32) -> Result<(), String> {
     let request = format!("/switchxkblayout all {index}");
     match tokio::time::timeout(TRY_TIMEOUT, client.request(&request)).await {
