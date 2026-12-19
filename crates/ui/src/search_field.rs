@@ -23,6 +23,9 @@ pub struct SearchField<'a, Message> {
     token: &'a str,
     esc_hint: bool,
     height: f32,
+    text_size: f32,
+    pill: bool,
+    trailing: Option<Element<'a, Message>>,
     id: Option<iced::widget::Id>,
     on_input: Option<Box<dyn Fn(String) -> Message + 'a>>,
     on_key: Option<OnKey<'a, Message>>,
@@ -36,6 +39,9 @@ pub fn search_field<'a, Message>(theme: &'a Theme, value: &'a str) -> SearchFiel
         token: "",
         esc_hint: true,
         height: HEIGHT,
+        text_size: INPUT_TEXT,
+        pill: true,
+        trailing: None,
         id: None,
         on_input: None,
         on_key: None,
@@ -60,6 +66,23 @@ impl<'a, Message: Clone + 'a> SearchField<'a, Message> {
 
     pub fn height(mut self, height: f32) -> Self {
         self.height = height;
+        self
+    }
+
+    pub fn text_size(mut self, size: f32) -> Self {
+        self.text_size = size;
+        self
+    }
+
+    /// Without the pill, for a field that is the top of its card.
+    pub fn pill(mut self, shown: bool) -> Self {
+        self.pill = shown;
+        self
+    }
+
+    /// Drawn at the right end, after the Esc chip.
+    pub fn trailing(mut self, content: impl Into<Element<'a, Message>>) -> Self {
+        self.trailing = Some(content.into());
         self
     }
 
@@ -92,12 +115,15 @@ impl<'a, Message: Clone + 'a> From<SearchField<'a, Message>> for Element<'a, Mes
             token,
             esc_hint,
             height,
+            text_size,
+            pill,
+            trailing,
             id,
             on_input,
             on_key,
         } = field;
         let colors = theme.colors;
-        let mut row = Row::with_capacity(4)
+        let mut row = Row::with_capacity(5)
             .spacing(10)
             .align_y(Alignment::Center)
             .push(
@@ -129,7 +155,7 @@ impl<'a, Message: Clone + 'a> From<SearchField<'a, Message>> for Element<'a, Mes
             .keep_focus(true)
             .font(theme.font(Weight::Normal))
             .thai_font(theme.thai_font(Weight::Normal))
-            .size(INPUT_TEXT)
+            .size(text_size)
             .placeholder_indent(PLACEHOLDER_INDENT)
             .width(Length::Fill)
             .style(move |_, _| text_input::Style {
@@ -153,7 +179,10 @@ impl<'a, Message: Clone + 'a> From<SearchField<'a, Message>> for Element<'a, Mes
         if esc_hint {
             row = row.push(key_chip(theme, "Esc", false));
         }
-        let background = colors.container_high;
+        if let Some(trailing) = trailing {
+            row = row.push(trailing);
+        }
+        let background = if pill { colors.container_high } else { Color::TRANSPARENT };
         container(row)
             .padding(Padding { top: 0.0, right: 12.0, bottom: 0.0, left: 16.0 })
             .height(height)

@@ -152,6 +152,16 @@ fn launcher_renders(dir: &Path, theme: &Theme) {
     );
     send(
         &mut launcher,
+        LauncherMessage::Input(String::from("o")),
+    );
+    render(
+        dir,
+        "launcher-search",
+        size,
+        on_wallpaper(launcher.view(&env).map(|_| ())),
+    );
+    send(
+        &mut launcher,
         LauncherMessage::Input(String::from("2+2")),
     );
     render(

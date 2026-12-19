@@ -89,6 +89,7 @@ impl Harness {
     }
 
     fn activate_app(&mut self, id: &str, alternate: bool) -> Vec<Effect> {
+        self.input(id);
         let index = self
             .launcher
             .items()
@@ -115,11 +116,17 @@ fn spawn(argv: &[&str], cwd: Option<&str>) -> Effect {
 fn modes_and_stepping_back() {
     let mut harness = Harness::new();
     assert_eq!(harness.launcher.mode(), Mode::Apps);
-    assert_eq!(
-        harness.app_ids().len(),
-        6,
+    assert!(harness.launcher.collapsed());
+    assert!(
+        harness.items().is_empty(),
+        "the empty query shows only the field"
+    );
+    harness.input("helper");
+    assert!(
+        harness.app_ids().is_empty(),
         "NoDisplay entries are not listed"
     );
+    harness.input("");
 
     harness.input(">");
     assert_eq!(harness.launcher.mode(), Mode::Commands);
@@ -341,9 +348,7 @@ fn desktop_entry_keys_shape_the_app_list() {
     ));
     let env = harness.sources.env(&harness.theme);
     let _ = harness.launcher.open(&env);
-    let ids = harness.app_ids();
-    assert_eq!(ids.len(), 6, "the list of the plain fixtures");
-    assert!(!ids.contains(&String::from("remote-desktop")));
+    assert!(harness.items().is_empty());
 
     harness.input("remote");
     assert_eq!(
@@ -504,14 +509,15 @@ fn usage_counts_rank_apps() {
     }
     usage.count_bang("gh");
     let mut harness = Harness::with_usage(usage);
+    harness.input("@");
+    harness.input("c ");
+    harness.input("system");
     assert_eq!(
-        harness
-            .app_ids()
-            .first()
-            .map(String::as_str),
-        Some("files"),
+        harness.app_ids(),
+        ["files", "foot", "htop"],
         "launch counts break ties after the score"
     );
+    let _ = harness.send(Message::SetMode(Mode::Apps));
     harness.input("!");
     assert_eq!(
         harness.items()[0],
@@ -523,6 +529,7 @@ fn usage_counts_rank_apps() {
 #[test]
 fn hover_selects_only_after_the_pointer_moves() {
     let mut harness = Harness::new();
+    harness.input(">");
     assert_eq!(harness.launcher.selected(), 0);
     let _ = harness.send(Message::Hover { index: 2, position: Point::new(100.0, 200.0) });
     assert_eq!(
@@ -554,6 +561,15 @@ fn hover_selects_only_after_the_pointer_moves() {
 #[test]
 fn moving_wraps_and_click_activates() {
     let mut harness = Harness::new();
+    let _ = harness.send(Message::Move(1));
+    assert_eq!(
+        harness.launcher.selected(),
+        0,
+        "nothing to move through"
+    );
+    harness.input("@");
+    harness.input("c ");
+    harness.input("system");
     let count = harness.items().len() as i32;
     let _ = harness.send(Message::Move(-1));
     assert_eq!(harness.launcher.selected(), count as usize - 1);

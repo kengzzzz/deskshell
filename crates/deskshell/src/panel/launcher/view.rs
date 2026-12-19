@@ -1,35 +1,40 @@
-//! The launcher card.
+//! The launcher card: a search bar near the top, with results under it once there is a query.
 
-use std::fmt::Write as _;
+use std::time::Duration;
 
 use deskshell_core::launcher::query::Mode;
 use deskshell_core::launcher::rank;
 use deskshell_ui::scroll::Current;
 use deskshell_ui::text::{self, Tone};
-use deskshell_ui::{
-    app_icon, clip_x, icon, key_chip, key_hint, panel_header, pill_button, scroll, search_field,
-};
+use deskshell_ui::{Theme, app_icon, clip_x, icon, key_chip, pill_button, scroll, search_field};
 use iced::font::Weight;
 use iced::keyboard::{Key, Modifiers, key};
 use iced::widget::text::Wrapping;
-use iced::widget::{Column, Row, Space, column, container, mouse_area, opaque, stack};
+use iced::widget::{Column, Row, Space, column, container, mouse_area, opaque, tooltip};
 use iced::{Alignment, Background, Border, Color, Element, Length};
 
 use super::row::{self, Row as ListRow};
 use super::{
-    FALLBACK_ICON, ICON_SIZE, Item, LIST, LIST_HEIGHT, Launcher, Message, ROW_HEIGHT, ROW_SPACING,
-    Shown, binds,
+    FALLBACK_ICON, ICON_SIZE, Item, LIST, Launcher, Message, ROW_HEIGHT, ROW_SPACING, Shown, binds,
+    list_height,
 };
 use crate::panel::{self, Env};
 
 const CARD_WIDTH: f32 = 680.0;
 const CARD_MARGIN: f32 = 40.0;
+const CARD_PADDING: f32 = 8.0;
+const CARD_RADIUS: f32 = 28.0;
+const ROW_RADIUS: f32 = CARD_RADIUS - CARD_PADDING;
+const FIELD_HEIGHT: f32 = 56.0;
+const FIELD_TEXT: f32 = 18.0;
+const MODE_SIZE: f32 = 32.0;
+const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
 
 const MODES: [(Mode, &str, &str); 4] = [
     (Mode::Apps, "Apps", "apps"),
-    (Mode::Commands, "Commands", "terminal"),
-    (Mode::Filters, "Filters", "filter_alt"),
-    (Mode::Bangs, "Bangs", "travel_explore"),
+    (Mode::Commands, "Commands  >", "terminal"),
+    (Mode::Filters, "Filters  @", "filter_alt"),
+    (Mode::Bangs, "Bangs  !", "travel_explore"),
 ];
 
 fn msg(message: Message) -> panel::Message {
@@ -38,84 +43,46 @@ fn msg(message: Message) -> panel::Message {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Info {
-    pub icon: &'static str,
     pub placeholder: String,
     pub token: String,
-    pub section: String,
-    pub count: String,
-    pub hints: &'static [(&'static str, &'static str)],
     pub empty: &'static str,
 }
 
 impl Launcher {
     pub(super) fn describe(&mut self, env: &Env<'_>) {
         let info = &mut self.info;
-        let typed = !deskshell_core::launcher::text::trim(self.input.text()).is_empty();
-        info.count.clear();
-        let _ = write!(info.count, "{}", self.rows.len());
         info.token.clear();
         info.placeholder.clear();
-        info.section.clear();
         match self.input.mode() {
             Mode::Apps => {
-                info.icon = "apps";
                 info.placeholder
                     .push_str("Search apps, web, or calculate");
-                info.section
-                    .push_str(if typed { "Results" } else { "Frequent" });
-                info.hints = &[
-                    ("↑ ↓", "Navigate"),
-                    ("Enter", "Open"),
-                    ("⇧ Enter", "Float"),
-                    ("> @ !", "Modes"),
-                ];
                 info.empty = "No matching applications";
             }
             Mode::Commands => {
-                info.icon = "terminal";
                 info.placeholder
                     .push_str("Filter commands, or type one to run…");
                 info.token.push_str(">  Commands");
-                info.section.push_str("Commands");
-                info.hints = &[
-                    ("↑ ↓", "Navigate"),
-                    ("Enter", "Run"),
-                    ("⇧ Enter", "In terminal"),
-                    ("⌫", "Back"),
-                ];
                 info.empty = "No matching commands";
             }
-            Mode::Filters => {
-                info.icon = "filter_alt";
-                match self.filter {
-                    Some(filter) => {
-                        info.placeholder
-                            .push_str(filter.description);
-                        info.token.push('@');
-                        info.token.push(filter.key);
-                        info.token.push_str("  ");
-                        info.token.push_str(filter.name);
-                        info.section.push_str(filter.name);
-                        info.hints = &[
-                            ("↑ ↓", "Navigate"),
-                            ("Enter", "Open"),
-                            ("⇧ Enter", "Float"),
-                            ("⌫", "Back"),
-                        ];
-                        info.empty = "No matching applications";
-                    }
-                    None => {
-                        info.placeholder
-                            .push_str("Pick a field…");
-                        info.token.push_str("@  Filters");
-                        info.section.push_str("Fields");
-                        info.hints = &[("↑ ↓", "Navigate"), ("Enter", "Use filter"), ("⌫", "Back")];
-                        info.empty = "No matching filters";
-                    }
+            Mode::Filters => match self.filter {
+                Some(filter) => {
+                    info.placeholder
+                        .push_str(filter.description);
+                    info.token.push('@');
+                    info.token.push(filter.key);
+                    info.token.push_str("  ");
+                    info.token.push_str(filter.name);
+                    info.empty = "No matching applications";
                 }
-            }
+                None => {
+                    info.placeholder
+                        .push_str("Pick a field…");
+                    info.token.push_str("@  Filters");
+                    info.empty = "No matching filters";
+                }
+            },
             Mode::Bangs => {
-                info.icon = "travel_explore";
                 let bang = self.input.bang().and_then(|trigger| {
                     deskshell_core::launcher::bangs::find(&env.bangs.list, trigger)
                 });
@@ -126,16 +93,11 @@ impl Launcher {
                         info.placeholder.push('…');
                         info.token.push('!');
                         info.token.push_str(&bang.trigger);
-                        info.section.push_str(&bang.site);
-                        info.hints = &[("↑ ↓", "Navigate"), ("Enter", "Search"), ("⌫", "Back")];
                     }
                     None => {
                         info.placeholder
                             .push_str("Find a site or bang…");
                         info.token.push_str("!  Bangs");
-                        info.section
-                            .push_str(if typed { "Bangs" } else { "Suggested" });
-                        info.hints = &[("↑ ↓", "Navigate"), ("Enter", "Use bang"), ("⌫", "Back")];
                     }
                 }
                 info.empty = if env.bangs.fetching {
@@ -152,62 +114,122 @@ impl Launcher {
         let colors = &theme.colors;
         let info = &self.info;
 
-        let modes = Row::with_children(
-            MODES
-                .iter()
-                .map(|&(mode, label, symbol)| {
-                    let current = self.input.mode() == mode;
-                    pill_button(theme, symbol, label)
-                        .base(if current { colors.accent } else { Color::TRANSPARENT })
-                        .ink(if current { colors.accent_text } else { colors.text_secondary })
-                        .on_press(msg(Message::SetMode(mode)))
-                        .into()
-                }),
-        )
-        .spacing(4);
-        let mode_background = colors.container;
-        let modes = container(modes)
-            .padding(4)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(mode_background)),
-                border: Border { radius: 20.0.into(), ..Border::default() },
-                ..container::Style::default()
-            });
-        let header = panel_header(theme, info.icon, "Launcher").push(modes);
-
         let can_step_back = self.input.text().is_empty() && self.input.mode() != Mode::Apps;
         let field = search_field(theme, self.input.text())
             .placeholder(&info.placeholder)
             .token(&info.token)
+            .esc_hint(false)
+            .pill(false)
+            .height(FIELD_HEIGHT)
+            .text_size(FIELD_TEXT)
+            .trailing(self.modes(theme))
             .on_input(|text| msg(Message::Input(text)))
             .on_key(move |key, modifiers| key_message(key, modifiers, can_step_back));
 
-        let section = Row::new()
-            .push(
-                container(
-                    text::label(
-                        theme,
-                        info.section.as_str(),
-                        Tone::Muted,
-                        Weight::Semibold,
-                    )
-                    .size(12)
-                    .wrapping(Wrapping::None),
+        let mut card = Column::with_capacity(3)
+            .push(field)
+            .spacing(8);
+        if !self.collapsed() {
+            let divider = colors.border_muted;
+            card = card
+                .push(
+                    container(Space::new())
+                        .width(Length::Fill)
+                        .height(1)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(divider)),
+                            ..container::Style::default()
+                        }),
                 )
-                .width(Length::Fill)
-                .clip(true),
-            )
-            .push(
+                .push(self.list(env));
+        }
+
+        let surface = colors.glass_dense;
+        let border = colors.container_high;
+        let card = container(card)
+            .padding(CARD_PADDING)
+            .max_width(CARD_WIDTH)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(surface)),
+                border: Border { color: border, width: 1.0, radius: CARD_RADIUS.into() },
+                ..container::Style::default()
+            });
+
+        mouse_area(
+            column![
+                Space::new().height(Length::FillPortion(1)),
+                container(opaque(card))
+                    .center_x(Length::Fill)
+                    .height(Length::FillPortion(4)),
+            ]
+            .padding([0.0, CARD_MARGIN])
+            .width(Length::Fill)
+            .height(Length::Fill),
+        )
+        .on_press(panel::Message::Backdrop)
+        .into()
+    }
+
+    fn modes<'a>(&self, theme: &'a Theme) -> Element<'a, panel::Message> {
+        let colors = &theme.colors;
+        let current = self.input.mode();
+        Row::with_children(
+            MODES
+                .iter()
+                .map(|&(mode, label, symbol)| {
+                    let face = pill_button(theme, symbol, "")
+                        .width(MODE_SIZE)
+                        .height(MODE_SIZE)
+                        .base(if mode == current {
+                            colors.container_highest
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .ink(if mode == current { colors.text_primary } else { colors.text_muted })
+                        .on_press(msg(Message::SetMode(mode)));
+                    let (surface, edge) = (colors.solid, colors.border);
+                    tooltip(
+                        face,
+                        container(
+                            text::label(theme, label, Tone::Primary, Weight::Normal)
+                                .size(12)
+                                .wrapping(Wrapping::None),
+                        )
+                        .padding([4, 8])
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(surface)),
+                            border: Border { color: edge, width: 1.0, radius: 6.0.into() },
+                            ..container::Style::default()
+                        }),
+                        tooltip::Position::Bottom,
+                    )
+                    .gap(6)
+                    .delay(TOOLTIP_DELAY)
+                    .into()
+                }),
+        )
+        .spacing(2)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    fn list<'a>(&'a self, env: &Env<'a>) -> Element<'a, panel::Message> {
+        let theme = env.theme;
+        if self.rows.is_empty() {
+            return container(
                 text::label(
                     theme,
-                    info.count.as_str(),
-                    Tone::Muted,
+                    self.info.empty,
+                    Tone::Secondary,
                     Weight::Normal,
                 )
-                .size(12),
+                .size(14),
             )
-            .padding([0, 6]);
-
+            .padding([0, 14])
+            .height(ROW_HEIGHT)
+            .center_y(ROW_HEIGHT)
+            .into();
+        }
         let armed = self.last_pointer.is_some();
         let rows = Column::with_children(
             self.rows
@@ -224,69 +246,15 @@ impl Launcher {
         let list = scroll(rows)
             .id(LIST)
             .current(current)
-            .on_scroll(|viewport| {
-                msg(Message::Scrolled {
-                    offset: viewport.absolute_offset().y,
-                    height: viewport.bounds().height,
-                })
-            })
+            .on_scroll(|viewport| msg(Message::Scrolled(viewport.absolute_offset().y)))
             .width(Length::Fill)
             .height(Length::Fill);
-        let list: Element<'a, panel::Message> = if self.rows.is_empty() {
-            stack![
-                list,
-                container(text::label(theme, info.empty, Tone::Secondary, Weight::Normal).size(15))
-                    .center(Length::Fill),
-            ]
-            .into()
-        } else {
-            list.into()
-        };
         // A fixed height. A `Fill` child of a column gets the leftover height as its minimum,
         // which `max_height` cannot lower.
-        let list = container(list)
+        container(list)
             .width(Length::Fill)
-            .height(LIST_HEIGHT);
-
-        let hints = Row::with_children(
-            info.hints
-                .iter()
-                .map(|(keys, label)| key_hint(theme, keys, label).into()),
-        )
-        .spacing(16);
-
-        let surface = colors.glass_dense;
-        let border = colors.container_high;
-        let card = container(
-            column![
-                Element::from(header),
-                Element::from(field),
-                section,
-                list,
-                container(hints).center_x(Length::Fill),
-            ]
-            .spacing(14),
-        )
-        .padding(18)
-        .max_width(CARD_WIDTH)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(surface)),
-            border: Border { color: border, width: 1.0, radius: 28.0.into() },
-            ..container::Style::default()
-        });
-
-        let backdrop = colors.overlay_backdrop;
-        mouse_area(
-            container(opaque(card))
-                .padding(CARD_MARGIN)
-                .center(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(backdrop)),
-                    ..container::Style::default()
-                }),
-        )
-        .on_press(panel::Message::Backdrop)
-        .into()
+            .height(list_height(self.rows.len()))
+            .into()
     }
 
     fn row<'a>(
@@ -408,7 +376,7 @@ impl Launcher {
                 .padding([0, 14])
                 .center_y(Length::Fill),
             ROW_HEIGHT,
-            18.0,
+            ROW_RADIUS,
             row::Colors { selected: colors.accent_container, hovered: colors.container },
             move |position| msg(Message::Hover { index, position }),
             move |alternate| msg(Message::Click { index, alternate }),

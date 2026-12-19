@@ -41,7 +41,7 @@ pub const FALLBACK_ICON: &str = rank::FALLBACK_ICON;
 pub const CALC_DEBOUNCE: Duration = Duration::from_millis(60);
 const ROW_HEIGHT: f32 = 58.0;
 const ROW_SPACING: f32 = 2.0;
-pub const LIST_HEIGHT: f32 = 7.0 * (ROW_HEIGHT + ROW_SPACING) - ROW_SPACING;
+const MAX_ROWS: usize = 7;
 const LIST: Id = Id::new("launcher-list");
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -92,10 +92,7 @@ pub enum Message {
         position: Point,
     },
     SetMode(Mode),
-    Scrolled {
-        offset: f32,
-        height: f32,
-    },
+    Scrolled(f32),
     CalcDue(u64),
     CalcDone {
         expression: String,
@@ -156,11 +153,12 @@ enum IconPath {
 pub struct Launcher {
     input: Input,
     rows: Vec<Shown>,
+    /// Apps whose icons load while the empty query hides them.
+    warm: Vec<usize>,
     filter: Option<&'static Filter>,
     selected: usize,
     last_pointer: Option<Point>,
     scroll: f32,
-    viewport: Option<f32>,
 
     index: Arc<Index>,
     apps: Vec<usize>,
@@ -240,12 +238,7 @@ impl Launcher {
 
     pub fn icon_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self
-            .rows
-            .iter()
-            .filter_map(|row| match row.item {
-                Item::App(index) => self.app(index),
-                _ => None,
-            })
+            .wanted_apps()
             .map(|entry| rank::icon(&entry.icon).to_owned())
             .chain([FALLBACK_ICON.to_owned()])
             .collect();
@@ -291,9 +284,8 @@ impl Launcher {
                 self.hover(index, position);
                 Task::none()
             }
-            Message::Scrolled { offset, height } => {
+            Message::Scrolled(offset) => {
                 self.scroll = offset;
-                self.viewport = Some(height);
                 Task::none()
             }
             Message::CalcDue(sequence) if sequence == self.calc_sequence => self.refresh_calc(env),
@@ -337,7 +329,7 @@ impl Launcher {
         self.selected = (self.selected as i64 + i64::from(offset)).rem_euclid(count) as usize;
         let top = self.selected as f32 * (ROW_HEIGHT + ROW_SPACING);
         let bottom = top + ROW_HEIGHT;
-        let height = self.viewport.unwrap_or(LIST_HEIGHT);
+        let height = list_height(self.rows.len());
         let target = if top < self.scroll {
             top
         } else if bottom > self.scroll + height {
@@ -368,10 +360,7 @@ impl Launcher {
 
     // iced applies a scroll operation without drawing it, so a message after it redraws.
     fn scrolled(&self) -> Task<Message> {
-        Task::done(Message::Scrolled {
-            offset: self.scroll,
-            height: self.viewport.unwrap_or(LIST_HEIGHT),
-        })
+        Task::done(Message::Scrolled(self.scroll))
     }
 
     fn rebuild(&mut self, env: &Env<'_>) -> Task<Message> {
@@ -394,23 +383,42 @@ impl Launcher {
             .filter
             .and_then(|filter| filter.field);
         self.rows.clear();
-        self.rows
-            .extend(built.rows.iter().map(|row| {
-                shown(
-                    row,
-                    field,
-                    &self.index,
-                    &self.apps,
-                    &self.actions,
-                    keep_awake,
-                )
-            }));
+        self.warm.clear();
+        if self.collapsed() {
+            self.warm.extend(
+                built
+                    .rows
+                    .iter()
+                    .take(MAX_ROWS)
+                    .filter_map(|row| match row {
+                        Row::App(app) => Some(*app),
+                        _ => None,
+                    }),
+            );
+        } else {
+            self.rows
+                .extend(built.rows.iter().map(|row| {
+                    shown(
+                        row,
+                        field,
+                        &self.index,
+                        &self.apps,
+                        &self.actions,
+                        keep_awake,
+                    )
+                }));
+        }
         self.filter = built.filter;
         self.selected = self
             .selected
             .min(self.rows.len().saturating_sub(1));
         self.describe(env);
         Task::batch([self.load_icons(), self.debounce_calc(env)])
+    }
+
+    /// An empty query in apps mode, which shows only the field.
+    pub fn collapsed(&self) -> bool {
+        self.input.mode() == Mode::Apps && text::trim(self.input.text()).is_empty()
     }
 
     fn sync(&mut self, env: &Env<'_>) {
@@ -463,18 +471,24 @@ impl Launcher {
         }
     }
 
+    fn wanted_apps(&self) -> impl Iterator<Item = &Entry> {
+        self.rows
+            .iter()
+            .filter_map(|row| match row.item {
+                Item::App(index) => Some(index),
+                _ => None,
+            })
+            .chain(self.warm.iter().copied())
+            .filter_map(|index| self.app(index))
+    }
+
     fn load_icons(&mut self) -> Task<Message> {
         let Some(theme) = &self.icons else {
             return Task::none();
         };
         let mut names = Vec::new();
         let wanted = self
-            .rows
-            .iter()
-            .filter_map(|row| match row.item {
-                Item::App(index) => self.app(index),
-                _ => None,
-            })
+            .wanted_apps()
             .map(|entry| rank::icon(&entry.icon))
             .chain([FALLBACK_ICON]);
         for name in wanted {
@@ -631,6 +645,11 @@ impl Launcher {
             }
         }
     }
+}
+
+fn list_height(rows: usize) -> f32 {
+    let shown = rows.min(MAX_ROWS) as f32;
+    (shown * (ROW_HEIGHT + ROW_SPACING) - ROW_SPACING).max(0.0)
 }
 
 fn calc_input(input: &Input) -> &str {
