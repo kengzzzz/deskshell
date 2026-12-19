@@ -132,7 +132,7 @@ fn main() {
     render(
         &dir,
         "keybindings-search",
-        small,
+        large,
         sheet.view(&env),
     );
     let _ = sheet.update(
@@ -142,7 +142,7 @@ fn main() {
     render(
         &dir,
         "keybindings-no-match",
-        small,
+        large,
         sheet.view(&env),
     );
     let mut power = Power::default();

@@ -24,6 +24,7 @@ use iced::{Color, Event, Subscription, Task, event, window};
 use tokio::sync::watch;
 use tracing::debug;
 
+use super::keybindings::Keys;
 use super::overview::{self, ICON_PX, LoadedIcon};
 use super::{Effect, Env};
 use layout::Geometry;
@@ -710,6 +711,15 @@ fn key(event: Event, _status: event::Status, _window: window::Id) -> Option<Mess
     key_message(&key, modifiers)
 }
 
+/// The share picker's own keys, for the keybindings cheat sheet.
+pub const KEYS: Keys = &[
+    ("Share or record the selection", &["Enter"]),
+    ("Move the selection", &["Arrows"]),
+    ("Next", &["Tab"]),
+    ("Previous", &["Shift", "Tab"]),
+    ("Remember the choice when sharing", &["Space"]),
+];
+
 pub fn key_message(key: &Key, modifiers: keyboard::Modifiers) -> Option<Message> {
     match key.as_ref() {
         Key::Named(key::Named::Enter) => Some(Message::Choose),
@@ -731,4 +741,15 @@ fn changes(source: &Source) -> impl Stream<Item = Message> + use<> {
             Some((Message::Changed, receiver))
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KEYS, key_message};
+    use crate::panel::keybindings::check;
+
+    #[test]
+    fn the_cheat_sheet_lists_every_key() {
+        check::assert_listed(KEYS, &[], key_message);
+    }
 }

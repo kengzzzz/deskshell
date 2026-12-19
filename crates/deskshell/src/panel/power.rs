@@ -2,13 +2,17 @@
 
 use std::fs;
 
-use deskshell_ui::{Theme, icon, key_chip, key_hint, panel_header};
+use deskshell_ui::{Theme, card, icon, inner_radius, panel_header};
 use iced::font::Weight;
-use iced::keyboard::{self, Key, key};
+use iced::keyboard::key::Physical;
+use iced::keyboard::{self, Key, Modifiers, key};
 use iced::widget::{Row, Space, button, column, container, row, stack, text};
 use iced::{Alignment, Background, Border, Color, Element, Event, Length, Subscription};
 
+use super::keybindings::Keys;
 use super::{Effect, Env};
+
+const PADDING: f32 = 12.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -157,38 +161,24 @@ impl Power {
         let header = panel_header(theme, "power_settings_new", "Power")
             .icon_color(colors.danger)
             .icon_background(colors.danger_container)
-            .note(&self.uptime)
-            .push(key_chip(theme, "Esc", false));
+            .note(&self.uptime);
+        let radius = inner_radius(theme, PADDING);
         let tiles = Row::with_children(
             Action::ALL
                 .iter()
                 .enumerate()
-                .map(|(index, &action)| tile(theme, action, index == self.selected)),
+                .map(|(index, &action)| tile(theme, action, index == self.selected, radius)),
         )
         .spacing(10)
         .height(Length::Fill);
-        let hints = row![key_hint(theme, "← →", "Navigate"), key_hint(theme, "Enter", "Select")]
-            .spacing(22);
-        let surface = colors.glass_dense;
-        let border = colors.container_high;
-        let card = container(
-            column![Element::from(header), tiles, container(hints).center_x(Length::Fill),]
-                .spacing(16),
-        )
-        .padding(18)
-        .max_width(760)
-        .height(268)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(surface)),
-            border: Border { color: border, width: 1.0, radius: 28.0.into() },
-            ..container::Style::default()
-        });
-        super::overlay(
+        let card = card(
             theme,
-            container(card)
-                .padding([0, 40])
-                .center_x(Length::Fill),
+            column![Element::from(header), tiles].spacing(16),
         )
+        .padding(PADDING)
+        .max_width(760)
+        .height(218);
+        super::overlay(theme, card)
     }
 }
 
@@ -197,7 +187,12 @@ fn run(action: Action, effects: &mut Vec<Effect>) {
     effects.push(Effect::Spawn { argv: action.command(), cwd: None });
 }
 
-fn tile<'a>(theme: &Theme, action: Action, selected: bool) -> Element<'a, super::Message> {
+fn tile<'a>(
+    theme: &Theme,
+    action: Action,
+    selected: bool,
+    radius: f32,
+) -> Element<'a, super::Message> {
     let colors = &theme.colors;
     let ink = match (selected, action.danger()) {
         (true, _) => colors.accent_text,
@@ -251,7 +246,7 @@ fn tile<'a>(theme: &Theme, action: Action, selected: bool) -> Element<'a, super:
                 _ => base,
             })),
             text_color: ink,
-            border: Border { radius: 22.0.into(), ..Border::default() },
+            border: Border { radius: radius.into(), ..Border::default() },
             ..button::Style::default()
         })
         .into()
@@ -288,26 +283,99 @@ pub fn subscription() -> Subscription<Message> {
         else {
             return None;
         };
-        match key {
-            Key::Named(key::Named::Enter) => Some(Message::Activate),
-            Key::Named(key::Named::ArrowRight | key::Named::ArrowDown) => Some(Message::Move(1)),
-            Key::Named(key::Named::ArrowLeft | key::Named::ArrowUp) => Some(Message::Move(-1)),
-            Key::Named(key::Named::Tab) => Some(Message::Move(if modifiers.shift() {
-                -1
-            } else {
-                1
-            })),
-            _ if modifiers.is_empty() => key
-                .to_latin(physical_key)
-                .map(|letter| Message::Jump(letter.to_ascii_lowercase())),
-            _ => None,
-        }
+        key_message(&key, physical_key, modifiers)
     })
+}
+
+/// The power menu's own keys, for the keybindings cheat sheet.
+pub const KEYS: Keys = &[
+    ("Run the selected action", &["Enter"]),
+    ("Previous / next", &["Arrows"]),
+    ("Next", &["Tab"]),
+    ("Previous", &["Shift", "Tab"]),
+    ("Select Lock", &["L"]),
+    ("Select Logout", &["O"]),
+    ("Select Suspend", &["S"]),
+    ("Select Reboot", &["R"]),
+    ("Select Power off", &["P"]),
+];
+
+/// Letters go by their Latin key, so they work on a Thai layout too.
+pub fn key_message(key: &Key, physical_key: Physical, modifiers: Modifiers) -> Option<Message> {
+    match key {
+        Key::Named(key::Named::Enter) => Some(Message::Activate),
+        Key::Named(key::Named::ArrowRight | key::Named::ArrowDown) => Some(Message::Move(1)),
+        Key::Named(key::Named::ArrowLeft | key::Named::ArrowUp) => Some(Message::Move(-1)),
+        Key::Named(key::Named::Tab) => Some(Message::Move(if modifiers.shift() {
+            -1
+        } else {
+            1
+        })),
+        _ if modifiers.is_empty() => key
+            .to_latin(physical_key)
+            .map(|letter| letter.to_ascii_lowercase())
+            .filter(|letter| {
+                Action::ALL
+                    .iter()
+                    .any(|action| action.key() == *letter)
+            })
+            .map(Message::Jump),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use iced::keyboard::key::NativeCode;
+
     use super::*;
+    use crate::panel::keybindings::check;
+
+    #[test]
+    fn the_cheat_sheet_lists_every_key() {
+        let physical = Physical::Unidentified(NativeCode::Unidentified);
+        check::assert_listed(KEYS, &[], |key, modifiers| {
+            key_message(key, physical, modifiers)
+        });
+    }
+
+    #[test]
+    fn each_letter_selects_the_action_it_names() {
+        let physical = Physical::Unidentified(NativeCode::Unidentified);
+        let mut effects = Vec::new();
+        let mut named = 0;
+        for (description, chips) in KEYS {
+            let Some(label) = description.strip_prefix("Select ") else {
+                continue;
+            };
+            let expected = Action::ALL
+                .iter()
+                .position(|action| action.label() == label)
+                .expect("the row names an action");
+            let key = Key::Character(chips[0].to_ascii_lowercase().into());
+            let message = key_message(&key, physical, Modifiers::empty()).expect("a letter");
+            let mut power =
+                Power { selected: (expected + 1) % Action::ALL.len(), ..Power::default() };
+            power.update(message, &mut effects);
+            assert_eq!(power.selected, expected, "{description:?}");
+            named += 1;
+        }
+        assert_eq!(named, Action::ALL.len());
+        assert!(effects.is_empty());
+    }
+
+    #[test]
+    fn letters_follow_the_latin_key_on_a_thai_layout() {
+        let key = Key::Character("พ".into());
+        assert_eq!(
+            key_message(
+                &key,
+                Physical::Code(key::Code::KeyR),
+                Modifiers::empty()
+            ),
+            Some(Message::Jump('r'))
+        );
+    }
 
     #[test]
     fn uptime_text() {

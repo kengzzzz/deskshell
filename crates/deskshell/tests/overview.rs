@@ -509,14 +509,14 @@ fn drops_move_next_to_windows_and_onto_lanes() {
         )
         .is_empty()
     );
-    let header = overview.layout().panel;
+    let panel = overview.layout().panel;
     assert!(
         drag(
             &desk,
             &mut overview,
             A1,
-            header.x + 200.0,
-            header.y + 30.0
+            panel.x + 200.0,
+            panel.y + 10.0
         )
         .is_empty()
     );

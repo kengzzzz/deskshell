@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use deskshell::panel::Sources;
 use deskshell::panel::keybindings::{Keybindings, Message};
-use deskshell::panel::{clipboard, launcher, overview};
+use deskshell::panel::{clipboard, launcher, overview, power, share};
 use deskshell_core::keybindings::TABLE;
 use deskshell_hypr::{Bind, Client, Paths};
 use deskshell_ui::Theme;
@@ -88,19 +88,17 @@ async fn binds_load_from_the_socket_and_search() {
             ("Toggle launcher", vec!["Super", "SPACE"]),
         ]
     );
-    let own = launcher::KEYS.len() + clipboard::KEYS.len() + overview::KEYS.len();
+    let own = launcher::KEYS.len()
+        + clipboard::KEYS.len()
+        + overview::KEYS.len()
+        + power::KEYS.len()
+        + share::KEYS.len();
     assert_eq!(
         panel.rows().len(),
         3 + own,
         "the panels' own keys follow the binds"
     );
     assert_eq!(panel.rows()[3].description, launcher::KEYS[0].0);
-    let total = (4 + own).to_string();
-    assert_eq!(
-        panel.badge(),
-        total,
-        "the badge counts described binds before folding, and the panels' own keys"
-    );
     let titles = |panel: &Keybindings| -> Vec<&str> {
         panel
             .groups()
@@ -115,7 +113,7 @@ async fn binds_load_from_the_socket_and_search() {
     };
     assert_eq!(
         titles(&panel),
-        ["Apps", "Workspaces", "Shell", "Launcher", "Clipboard", "Overview"]
+        ["Shell", "Apps", "Workspaces", "Launcher", "Clipboard", "Overview", "Power menu", "Share"]
     );
     assert_eq!(
         panel
@@ -123,21 +121,21 @@ async fn binds_load_from_the_socket_and_search() {
             .iter()
             .map(|range| range.end)
             .collect::<Vec<_>>(),
-        [3, 4, 5, 6],
-        "the one-row groups share a column, and each panel's keys get one"
+        [3, 4, 6, 8],
+        "the tallest column holds 20 lines, and ties go to the most even split"
+    );
+    assert_eq!(
+        panel.tallest(),
+        378 + 12 + 250,
+        "the clipboard's 10 rows and the overview's 6"
     );
 
     let _ = panel.update(Message::Input(String::from(" SUPER 1–2 ")), &env);
     assert_eq!(titles(&panel), ["Workspaces"]);
-    assert_eq!(
-        panel.badge(),
-        "1",
-        "a search counts the shown rows"
-    );
     let _ = panel.update(Message::Input(String::from("enter")), &env);
     assert_eq!(
         titles(&panel),
-        ["Apps", "Launcher", "Clipboard", "Overview"],
+        ["Apps", "Launcher", "Clipboard", "Overview", "Power menu", "Share"],
         "keys are searched by name"
     );
     let _ = panel.update(Message::Input(String::from("float")), &env);
@@ -148,13 +146,13 @@ async fn binds_load_from_the_socket_and_search() {
         ["Shell", "Launcher"],
         "a group's title finds all its rows"
     );
-    assert_eq!(
-        panel.badge(),
-        (1 + launcher::KEYS.len()).to_string()
-    );
     let _ = panel.update(Message::Input(String::from("zzz")), &env);
     assert!(panel.groups().is_empty());
-    assert_eq!(panel.badge(), "0");
+    assert_eq!(
+        panel.tallest(),
+        640,
+        "searching keeps the card's height"
+    );
     let _ = panel.update(Message::Binds(None), &env);
     assert_eq!(
         panel.rows().len(),
@@ -163,5 +161,13 @@ async fn binds_load_from_the_socket_and_search() {
     );
     let _ = panel.open(&env);
     assert_eq!(panel.query(), "");
-    assert_eq!(panel.badge(), total);
+
+    let _ = panel.update(Message::Input(String::from("zzz")), &env);
+    let _ = panel.update(Message::Binds(Some(Vec::new())), &env);
+    assert!(panel.groups().is_empty());
+    assert_eq!(
+        panel.tallest(),
+        346 + 12 + 218,
+        "binds that arrive during a search size the card by the whole sheet"
+    );
 }

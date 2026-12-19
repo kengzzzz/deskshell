@@ -57,6 +57,7 @@ fn presses(chips: &[&str]) -> Vec<Press> {
                 "Delete" => Key::Named(Named::Delete),
                 "Backspace" => Key::Named(Named::Backspace),
                 "Esc" => Key::Named(Named::Escape),
+                "Space" => Key::Named(Named::Space),
                 single => {
                     let mut chars = single.chars();
                     match (chars.next(), chars.next()) {

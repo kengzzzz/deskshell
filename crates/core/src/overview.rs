@@ -13,8 +13,6 @@ pub const FOOTER: f32 = 62.0;
 pub const CARD_MIN: f32 = 240.0;
 pub const DEFAULT_ASPECT: f32 = 1.6;
 pub const PADDING: f32 = 24.0;
-pub const HEADER: f32 = 48.0;
-pub const HEADER_GAP: f32 = 18.0;
 pub const PANEL_MAX: f32 = 3200.0;
 pub const PANEL_MIN: f32 = 1600.0;
 pub const EDGE: f32 = 96.0;
@@ -371,9 +369,7 @@ impl Layout {
         let shared = occupied.max(1) as f32;
         let available = height
             - 120.0
-            - HEADER
             - 66.0
-            - HEADER_GAP
             - empty as f32 * (EMPTY_LANE + SPACING)
             - (shared - 1.0) * SPACING;
         self.lane_height = (available / shared).clamp(LANE_MIN, LANE_MAX);
@@ -405,7 +401,7 @@ impl Layout {
             .min(PANEL_MAX)
             .min(fitted.max(PANEL_MIN))
             .max(0.0);
-        let chrome = HEADER + HEADER_GAP + 2.0 * PADDING;
+        let chrome = 2.0 * PADDING;
         let panel_height = (height - 120.0)
             .min(self.content + chrome)
             .max(0.0);
@@ -417,7 +413,7 @@ impl Layout {
         };
         self.list = Rect {
             x: self.panel.x + PADDING,
-            y: self.panel.y + PADDING + HEADER + HEADER_GAP,
+            y: self.panel.y + PADDING,
             width: (panel_width - 2.0 * PADDING).max(0.0),
             height: (panel_height - chrome).max(0.0),
         };
@@ -921,11 +917,11 @@ mod tests {
         assert_eq!(layout.content, 964.0);
         assert_eq!(
             layout.panel,
-            Rect { x: 465.5, y: 181.0, width: 1629.0, height: 1078.0 }
+            Rect { x: 465.5, y: 214.0, width: 1629.0, height: 1012.0 }
         );
         assert_eq!(
             layout.list,
-            Rect { x: 489.5, y: 271.0, width: 1581.0, height: 964.0 }
+            Rect { x: 489.5, y: 238.0, width: 1581.0, height: 964.0 }
         );
         assert_eq!(layout.area_width(), 1437.0);
 
@@ -940,7 +936,7 @@ mod tests {
             "width - 160 wins over the 1600 floor"
         );
         assert_eq!(layout.panel.height, 600.0, "height - 120");
-        assert_eq!(layout.list.height, 486.0);
+        assert_eq!(layout.list.height, 552.0);
         assert_eq!(layout.content, 260.0 + 64.0 + 260.0 + 64.0 + 36.0);
         assert_eq!(layout.cards[0].width, 261.0);
         let narrow = [Window { size: [500, 1000], ..window(1, 1, 0, 0) }];
@@ -998,9 +994,9 @@ mod tests {
 
         assert!(hit(10.0, 10.0, 0.0, &scrolls).backdrop);
         assert_eq!(
-            hit(500.0, 200.0, 0.0, &scrolls),
+            hit(500.0, 220.0, 0.0, &scrolls),
             Hit::default(),
-            "the header"
+            "the padding"
         );
         assert_eq!(
             hit(560.0, 300.0, 0.0, &scrolls),
@@ -1019,15 +1015,15 @@ mod tests {
         let end = hit(area + 1300.0, 300.0, 0.0, &scrolls);
         assert_eq!((end.card, end.drop), (None, Some(1)));
         assert_eq!(
-            hit(700.0, 271.0 + 412.0 + 30.0, 0.0, &scrolls),
+            hit(700.0, 238.0 + 412.0 + 30.0, 0.0, &scrolls),
             Hit { lane: Some(1), ..Hit::default() }
         );
         assert_eq!(
-            hit(700.0, 271.0 + 405.0, 0.0, &scrolls).lane,
+            hit(700.0, 238.0 + 405.0, 0.0, &scrolls).lane,
             None,
             "between lanes"
         );
-        let lane2 = 271.0 + 488.0 + 30.0;
+        let lane2 = 238.0 + 488.0 + 30.0;
         let scrolled = hit(area + 4.0, lane2, 0.0, &[0.0, 0.0, 600.0, 0.0]);
         assert_eq!((scrolled.card, scrolled.drop), (Some(3), Some(3)));
         let listed = hit(700.0, lane2 - 488.0, 488.0, &scrolls);
@@ -1036,7 +1032,7 @@ mod tests {
         assert_eq!(layout.lane_at_y(&lanes, 300.0, 0.0), Some(0));
         assert_eq!(layout.lane_at_y(&lanes, lane2, 0.0), Some(2));
         assert_eq!(
-            layout.lane_at_y(&lanes, 271.0 + 440.0, 0.0),
+            layout.lane_at_y(&lanes, 238.0 + 440.0, 0.0),
             None,
             "an empty lane"
         );
@@ -1045,7 +1041,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             card,
-            Rect { x: area + 483.0 - 600.0, y: 771.0, width: 471.0, height: 376.0 }
+            Rect { x: area + 483.0 - 600.0, y: 738.0, width: 471.0, height: 376.0 }
         );
     }
 

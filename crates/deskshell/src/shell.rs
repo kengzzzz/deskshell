@@ -217,8 +217,12 @@ pub fn run() -> ExitCode {
                 boot.take()
                     .expect("iced boots the shell once"),
             );
-            let prewarm =
-                Task::batch([shell.prewarm_launcher(), shell.bar_boot(), shell.layer_fade_query()]);
+            let prewarm = Task::batch([
+                shell.prewarm_launcher(),
+                shell.prewarm(Panel::Keybindings),
+                shell.bar_boot(),
+                shell.layer_fade_query(),
+            ]);
             (shell, prewarm)
         },
         "deskshell",
@@ -1143,6 +1147,10 @@ impl Shell {
         {
             return Task::none();
         }
+        self.prewarm(Panel::Launcher)
+    }
+
+    fn prewarm(&mut self, panel: Panel) -> Task<Message> {
         let env = Env {
             theme: &self.theme,
             apps: &self.apps,
@@ -1161,7 +1169,7 @@ impl Shell {
             updates: Some(&self.updates.view),
         };
         self.contents
-            .prewarm(Panel::Launcher, &env)
+            .prewarm(panel, &env)
             .map(Message::Prewarm)
     }
 

@@ -1,11 +1,15 @@
 //! The keybindings card.
 
-use deskshell_core::keybindings::{Group, TABLE};
+use deskshell_core::keybindings::{
+    GROUP_PADDING_Y, GROUP_SPACING, Group, HEADING, LINE, LINE_SPACING, TABLE,
+};
 use deskshell_ui::text::{self, Tone};
-use deskshell_ui::{Theme, clip_x, icon, key_chip, panel_header, scroll, search_field};
+use deskshell_ui::{
+    Theme, card, clip_x, divider, icon, inner_radius, key_chip, scroll, search_field,
+};
 use iced::font::Weight;
 use iced::keyboard::{Key, Modifiers, key};
-use iced::widget::text::Wrapping;
+use iced::widget::text::{Shaping, Wrapping};
 use iced::widget::{Column, Row, Space, column, container, mouse_area, opaque, row, stack};
 use iced::{Alignment, Background, Border, Element, Length, Padding};
 
@@ -13,11 +17,11 @@ use super::{BODY, Keybindings, Message};
 use crate::panel::{self, Env};
 
 const CARD_WIDTH: f32 = 1560.0;
-const CARD_HEIGHT: f32 = 780.0;
 const CARD_MARGIN: f32 = 40.0;
-const FIELD_WIDTH: f32 = 420.0;
-const FIELD_HEIGHT: f32 = 44.0;
-const COLUMN_SPACING: f32 = 12.0;
+const INSET: f32 = 12.0;
+const DIVIDER: f32 = 1.0;
+const GROUP_PADDING_X: f32 = 14.0;
+const CIRCLE: f32 = 28.0;
 
 fn msg(message: Message) -> panel::Message {
     panel::Message::Keybindings(message)
@@ -28,17 +32,17 @@ impl Keybindings {
         let theme = env.theme;
         let colors = &theme.colors;
 
+        let card_padding = theme.sizes.card_padding;
         let field = search_field(theme, &self.query)
-            .height(FIELD_HEIGHT)
             .placeholder("Search shortcuts or keys")
             .on_input(|text| msg(Message::Input(text)))
             .on_key(key_message);
-        let header = panel_header(theme, "keyboard", "Keybindings")
-            .badge(&self.badge)
-            .push(container(field).width(FIELD_WIDTH));
+        let inset = (INSET - card_padding).max(0.0);
+        let radius = inner_radius(theme, card_padding + inset);
+        let spacing = f32::from(GROUP_SPACING);
 
         // Filled columns come first and the empty ones keep their quarter of the width at the end.
-        let mut columns = Row::with_capacity(self.columns.len()).spacing(COLUMN_SPACING);
+        let mut columns = Row::with_capacity(self.columns.len()).spacing(spacing);
         for range in self
             .columns
             .iter()
@@ -49,9 +53,9 @@ impl Keybindings {
                     self.groups[range.clone()]
                         .iter()
                         .zip(&self.counts[range.clone()])
-                        .map(|(group, count)| self.card(theme, group, count)),
+                        .map(|(group, count)| self.group(theme, group, count, radius)),
                 )
-                .spacing(COLUMN_SPACING)
+                .spacing(spacing)
                 .width(Length::Fill),
             );
         }
@@ -62,9 +66,9 @@ impl Keybindings {
         {
             columns = columns.push(Space::new().width(Length::Fill));
         }
-        let body = scroll(columns)
+        let body = scroll(container(columns).padding(inset))
             .id(BODY)
-            .on_scroll(|_| msg(Message::Scrolled))
+            .on_scroll(|viewport| msg(Message::Viewport(viewport.bounds().height)))
             .width(Length::Fill)
             .height(Length::Fill);
         let body: Element<'a, panel::Message> = if self.groups.is_empty() {
@@ -86,19 +90,13 @@ impl Keybindings {
             body.into()
         };
 
-        let surface = colors.glass_dense;
-        let border = colors.container_high;
-        let card = container(column![Element::from(header), body].spacing(18))
-            .padding(18)
-            .width(Length::Fill)
-            .max_width(CARD_WIDTH)
-            .height(Length::Fill)
-            .max_height(CARD_HEIGHT)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(surface)),
-                border: Border { color: border, width: 1.0, radius: 24.0.into() },
-                ..container::Style::default()
-            });
+        let card = card(
+            theme,
+            column![field, divider::horizontal(theme).height(DIVIDER), body].spacing(card_padding),
+        )
+        .width(Length::Fill)
+        .max_width(CARD_WIDTH)
+        .height(card_height(card_padding, inset, self.tallest));
 
         let backdrop = colors.overlay_backdrop;
         mouse_area(
@@ -114,11 +112,12 @@ impl Keybindings {
         .into()
     }
 
-    fn card<'a>(
+    fn group<'a>(
         &'a self,
         theme: &'a Theme,
         group: &'a Group,
         count: &'a str,
+        radius: f32,
     ) -> Element<'a, panel::Message> {
         let colors = &theme.colors;
         let (title, symbol) = TABLE
@@ -133,10 +132,10 @@ impl Keybindings {
                 .fill(true)
                 .color(colors.tint),
         )
-        .center(28)
+        .center(CIRCLE)
         .style(move |_| container::Style {
             background: Some(Background::Color(circle_background)),
-            border: Border { radius: 14.0.into(), ..Border::default() },
+            border: Border { radius: (CIRCLE / 2.0).into(), ..Border::default() },
             ..container::Style::default()
         });
         let heading = row![
@@ -155,8 +154,8 @@ impl Keybindings {
         .spacing(10)
         .align_y(Alignment::Center);
         let mut lines = Column::with_capacity(group.rows.len() + 1)
-            .spacing(2)
-            .push(container(heading).padding(Padding { bottom: 4.0, ..Padding::ZERO }));
+            .spacing(f32::from(LINE_SPACING))
+            .push(container(heading).height(f32::from(HEADING)));
         for &index in &group.rows {
             let row = &self.rows[index];
             let chips = Row::with_children(
@@ -165,39 +164,46 @@ impl Keybindings {
                     .map(|key| key_chip(theme, TABLE.glyph(key), key == TABLE.accented)),
             )
             .spacing(3);
+            let description = TABLE.label(&row.description);
+            let description: Element<'a, panel::Message> = if text::has_thai(description) {
+                text::mixed(theme, description, Tone::Primary, Weight::Normal)
+                    .size(13)
+                    .wrapping(Wrapping::None)
+                    .into()
+            } else {
+                text::label(theme, description, Tone::Primary, Weight::Normal)
+                    .size(13)
+                    .shaping(Shaping::Advanced)
+                    .wrapping(Wrapping::None)
+                    .into()
+            };
             lines = lines.push(
-                row![
-                    clip_x(
-                        container(
-                            text::mixed(
-                                theme,
-                                TABLE.label(&row.description),
-                                Tone::Primary,
-                                Weight::Normal
-                            )
-                            .size(13)
-                            .wrapping(Wrapping::None),
-                        )
-                        .width(Length::Fill)
-                    ),
-                    chips,
-                ]
-                .spacing(10)
-                .height(30)
-                .align_y(Alignment::Center),
+                row![clip_x(container(description).width(Length::Fill)), chips]
+                    .spacing(10)
+                    .height(f32::from(LINE))
+                    .align_y(Alignment::Center),
             );
         }
         let background = colors.container;
         container(lines)
-            .padding(Padding { top: 13.0, right: 14.0, bottom: 13.0, left: 14.0 })
+            .padding(Padding {
+                top: f32::from(GROUP_PADDING_Y),
+                right: GROUP_PADDING_X,
+                bottom: f32::from(GROUP_PADDING_Y),
+                left: GROUP_PADDING_X,
+            })
             .width(Length::Fill)
             .style(move |_| container::Style {
                 background: Some(Background::Color(background)),
-                border: Border { radius: 22.0.into(), ..Border::default() },
+                border: Border { radius: radius.into(), ..Border::default() },
                 ..container::Style::default()
             })
             .into()
     }
+}
+
+fn card_height(card_padding: f32, inset: f32, tallest: usize) -> f32 {
+    4.0 * card_padding + search_field::HEIGHT + DIVIDER + 2.0 * inset + tallest as f32
 }
 
 pub(super) fn key_message(key: &Key, _modifiers: Modifiers) -> Option<panel::Message> {
@@ -207,4 +213,72 @@ pub(super) fn key_message(key: &Key, _modifiers: Modifiers) -> Option<panel::Mes
         _ => return None,
     };
     Some(msg(Message::Flick(direction)))
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::Operation as _;
+    use iced::advanced::widget::operation::{Outcome, black_box};
+    use iced::{Pixels, Size};
+    use iced_test::futures::futures::executor::block_on;
+    use iced_test::runtime::user_interface::{self, UserInterface};
+    use iced_test::selector::{Candidate, Selector};
+
+    use super::*;
+    use crate::panel::Sources;
+
+    fn find<T: Clone + Send>(
+        ui: &mut UserInterface<'_, panel::Message, iced::Theme, iced::Renderer>,
+        renderer: &iced::Renderer,
+        select: impl FnMut(Candidate<'_>) -> Option<T> + Send,
+    ) -> T {
+        let mut operation = select.find();
+        ui.operate(renderer, &mut black_box(&mut operation));
+        match operation.finish() {
+            Outcome::Some(Some(found)) => found,
+            _ => panic!("no such widget"),
+        }
+    }
+
+    #[test]
+    fn the_card_wraps_the_field_and_the_tallest_column() {
+        let theme = Theme::default();
+        let sources = Sources::default();
+        let env = sources.env(&theme);
+        let mut sheet = Keybindings::default();
+        let _ = sheet.open(&env);
+        let mut renderer = block_on(iced::Renderer::new(
+            iced::Font::DEFAULT,
+            Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("a tiny-skia renderer");
+        let mut ui = UserInterface::build(
+            sheet.view(&env),
+            Size::new(1920.0, 1600.0),
+            user_interface::Cache::new(),
+            &mut renderer,
+        );
+        let card = find(&mut ui, &renderer, |candidate| match candidate {
+            Candidate::Container { bounds, .. } if bounds.width == CARD_WIDTH => Some(bounds),
+            _ => None,
+        });
+        let (body, content) = find(&mut ui, &renderer, |candidate| match candidate {
+            Candidate::Scrollable { id: Some(id), bounds, content_bounds, .. } if *id == BODY => {
+                Some((bounds, content_bounds))
+            }
+            _ => None,
+        });
+        let padding = theme.sizes.card_padding;
+        let inset = INSET - padding;
+        let tallest = sheet.tallest();
+        assert!(tallest > 0);
+        assert_eq!(card.height, card_height(padding, inset, tallest));
+        assert_eq!(body.height, 2.0 * inset + tallest as f32);
+        assert_eq!(
+            content.height, body.height,
+            "the tallest column fills the body"
+        );
+    }
 }

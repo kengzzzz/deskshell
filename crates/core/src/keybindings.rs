@@ -63,6 +63,8 @@ pub struct Table<'a> {
 pub const LAUNCHER: &str = "Launcher";
 pub const CLIPBOARD: &str = "Clipboard";
 pub const OVERVIEW: &str = "Overview";
+pub const POWER: &str = "Power menu";
+pub const SHARE: &str = "Share";
 
 pub const TABLE: Table<'static> = Table {
     categories: &[
@@ -115,21 +117,25 @@ pub const TABLE: Table<'static> = Table {
         Category { title: LAUNCHER, symbol: "search", pattern: Pattern::Contains(&[]) },
         Category { title: CLIPBOARD, symbol: "content_paste", pattern: Pattern::Contains(&[]) },
         Category { title: OVERVIEW, symbol: "view_carousel", pattern: Pattern::Contains(&[]) },
+        Category { title: POWER, symbol: "power_settings_new", pattern: Pattern::Contains(&[]) },
+        Category { title: SHARE, symbol: "screen_share", pattern: Pattern::Contains(&[]) },
         Category { title: "Other", symbol: "more_horiz", pattern: Pattern::Any },
     ],
     display_order: &[
+        "Shell",
         "Apps",
         "Windows",
         "Focus & layout",
         "Workspaces",
-        "Shell",
-        LAUNCHER,
-        CLIPBOARD,
-        OVERVIEW,
         "Media",
         "Capture",
         "Display & system",
         "Other",
+        LAUNCHER,
+        CLIPBOARD,
+        OVERVIEW,
+        POWER,
+        SHARE,
     ],
     short_labels: &[
         (
@@ -460,12 +466,18 @@ pub fn group(rows: &[Searchable], ranks: &[Option<usize>], query: &str, out: &mu
 
 pub const COLUMNS: usize = 4;
 
-/// Ties go to the first split in search order, so with few groups the leading columns
-/// stay empty.
+pub const LINE: u16 = 30;
+pub const LINE_SPACING: u16 = 2;
+pub const HEADING: u16 = 32;
+pub const GROUP_PADDING_Y: u16 = 13;
+pub const GROUP_SPACING: u16 = 12;
+
+/// The shortest tallest column wins, then the smallest sum of squared heights. Remaining ties
+/// go to the first split in search order, so with few groups the leading columns stay empty.
 pub fn partition(weights: &[usize], count: usize) -> Vec<Range<usize>> {
     let count = count.max(1);
     let mut cuts = Vec::with_capacity(count);
-    let mut best: Option<(usize, Vec<usize>)> = None;
+    let mut best: Option<((usize, usize), Vec<usize>)> = None;
     split(weights, 0, count, &mut cuts, &mut best);
     let bounds = best.map_or_else(
         || vec![weights.len(); count],
@@ -487,24 +499,28 @@ fn split(
     start: usize,
     remaining: usize,
     cuts: &mut Vec<usize>,
-    best: &mut Option<(usize, Vec<usize>)>,
+    best: &mut Option<((usize, usize), Vec<usize>)>,
 ) {
     let len = weights.len();
     if remaining == 1 {
         let mut from = 0;
         let mut tallest = 0;
+        let mut squares = 0;
         for &to in cuts.iter().chain([&len]) {
-            tallest = tallest.max(weights[from..to].iter().sum());
+            let height: usize = weights[from..to].iter().sum();
+            tallest = tallest.max(height);
+            squares += height * height;
             from = to;
         }
+        let key = (tallest, squares);
         if best
             .as_ref()
-            .is_none_or(|(best, _)| tallest < *best)
+            .is_none_or(|(best, _)| key < *best)
         {
             let mut bounds = Vec::with_capacity(cuts.len() + 1);
             bounds.extend_from_slice(cuts);
             bounds.push(len);
-            *best = Some((tallest, bounds));
+            *best = Some((key, bounds));
         }
         return;
     }
@@ -515,8 +531,25 @@ fn split(
     }
 }
 
+pub fn group_height(rows: usize) -> usize {
+    usize::from(2 * GROUP_PADDING_Y + HEADING) + rows * usize::from(LINE_SPACING + LINE)
+}
+
 pub fn weight(group: &Group) -> usize {
-    group.rows.len() + 2
+    group_height(group.rows.len()) + usize::from(GROUP_SPACING)
+}
+
+pub fn tallest(weights: &[usize], columns: &[Range<usize>]) -> usize {
+    columns
+        .iter()
+        .map(|range| {
+            weights[range.clone()]
+                .iter()
+                .sum::<usize>()
+                .saturating_sub(usize::from(GROUP_SPACING))
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -718,32 +751,33 @@ mod tests {
             ranks.iter().all(Option::is_some),
             "every category is shown"
         );
-        assert_eq!(ranks[0], Some(9), "Capture shows tenth");
-        assert_eq!(ranks[6], Some(0), "Apps shows first");
+        assert_eq!(ranks[0], Some(6), "Capture shows seventh");
+        assert_eq!(ranks[3], Some(0), "Shell shows first");
+        assert_eq!(ranks[6], Some(1), "Apps shows second");
         assert_eq!(
-            TABLE.displayed(1).map(|c| c.title),
+            TABLE.displayed(2).map(|c| c.title),
             Some("Windows")
         );
         assert_eq!(
-            TABLE.displayed(1).map(|c| c.symbol),
+            TABLE.displayed(2).map(|c| c.symbol),
             Some("select_window")
         );
-        assert_eq!(TABLE.displayed(12), None);
+        assert_eq!(TABLE.displayed(14), None);
         let launcher = TABLE.position(LAUNCHER).unwrap();
         assert_eq!(
             ranks[launcher],
-            Some(5),
-            "the launcher's keys follow Shell"
+            Some(9),
+            "the launcher's keys follow Other"
         );
-        for (offset, title) in [LAUNCHER, CLIPBOARD, OVERVIEW]
+        for (offset, title) in [LAUNCHER, CLIPBOARD, OVERVIEW, POWER, SHARE]
             .into_iter()
             .enumerate()
         {
             let own = TABLE.position(title).unwrap();
             assert_eq!(
                 ranks[own],
-                Some(5 + offset),
-                "panels' own keys follow Shell"
+                Some(9 + offset),
+                "panels' own keys come last"
             );
             assert_ne!(
                 TABLE.category(&format!("{title}: copy the selection")),
@@ -793,16 +827,16 @@ mod tests {
         assert_eq!(
             summary(&groups),
             [
+                ("Shell", vec![3]),
                 ("Apps", vec![0, 4]),
                 ("Windows", vec![1]),
-                ("Workspaces", vec![2]),
-                ("Shell", vec![3])
+                ("Workspaces", vec![2])
             ]
         );
         group(&searchable, &ranks, "enter", &mut groups);
         assert_eq!(
             summary(&groups),
-            [("Apps", vec![0]), ("Shell", vec![3])]
+            [("Shell", vec![3]), ("Apps", vec![0])]
         );
         group(&searchable, &ranks, "shell", &mut groups);
         assert_eq!(
@@ -819,20 +853,20 @@ mod tests {
     }
 
     #[test]
-    fn partition_matches_qs() {
+    fn partition_balances_columns() {
         let cases: [(&[usize], [usize; 4]); 13] = [
             (&[], [0, 0, 0, 0]),
             (&[5], [0, 0, 0, 1]),
             (&[5, 5], [0, 0, 1, 2]),
             (&[3, 9, 4], [0, 1, 2, 3]),
             (&[4, 4, 4, 4], [1, 2, 3, 4]),
-            (&[10, 3, 3, 3, 3], [0, 1, 2, 5]),
-            (&[3, 3, 3, 3, 10], [0, 1, 4, 5]),
+            (&[10, 3, 3, 3, 3], [1, 2, 3, 5]),
+            (&[3, 3, 3, 3, 10], [1, 2, 4, 5]),
             (&[5, 7, 3, 8, 4, 6, 9, 3, 2], [2, 4, 6, 9]),
-            (&[2, 2, 2, 2, 2, 2, 2, 2, 2], [0, 3, 6, 9]),
+            (&[2, 2, 2, 2, 2, 2, 2, 2, 2], [2, 4, 6, 9]),
             (&[12, 4, 6, 3, 7, 5, 3, 4, 9], [1, 4, 7, 9]),
-            (&[20, 2, 2, 2, 2], [0, 0, 1, 5]),
-            (&[6, 6, 6, 6, 6, 6], [0, 2, 4, 6]),
+            (&[20, 2, 2, 2, 2], [1, 2, 3, 5]),
+            (&[6, 6, 6, 6, 6, 6], [1, 2, 4, 6]),
             (&[9, 3, 4, 2, 6, 5, 2, 8, 4], [2, 5, 7, 9]),
         ];
         for (weights, bounds) in cases {
@@ -847,6 +881,26 @@ mod tests {
                 assert_eq!(pair[0].end, pair[1].start);
             }
         }
-        assert_eq!(weight(&Group { rank: 0, rows: vec![1, 2, 3] }), 5);
+    }
+
+    #[test]
+    fn the_tallest_column_sums_its_cards_and_spacings() {
+        let groups = [3, 1, 5, 2].map(|rows| Group { rank: 0, rows: (0..rows).collect() });
+        assert_eq!(group_height(1), 13 + 32 + 2 + 30 + 13);
+        assert_eq!(group_height(3), 154);
+        assert_eq!(weight(&groups[0]), 154 + 12);
+        let weights: Vec<usize> = groups.iter().map(weight).collect();
+        let columns = [0..2, 2..3, 3..4, 4..4];
+        assert_eq!(
+            tallest(&weights, &columns),
+            154 + 12 + 90,
+            "two cards and the spacing between them"
+        );
+        assert_eq!(tallest(&weights, &[0..0, 0..0]), 0);
+        assert_eq!(tallest(&[], &[]), 0);
+        assert_eq!(
+            tallest(&weights, &partition(&weights, COLUMNS)),
+            218
+        );
     }
 }

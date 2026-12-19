@@ -24,7 +24,6 @@ pub struct SearchField<'a, Message> {
     value: &'a str,
     placeholder: &'a str,
     token: &'a str,
-    height: f32,
     trailing: Option<Element<'a, Message>>,
     id: Option<iced::widget::Id>,
     on_input: Option<Box<dyn Fn(String) -> Message + 'a>>,
@@ -37,7 +36,6 @@ pub fn search_field<'a, Message>(theme: &'a Theme, value: &'a str) -> SearchFiel
         value,
         placeholder: "",
         token: "",
-        height: HEIGHT,
         trailing: None,
         id: None,
         on_input: None,
@@ -53,11 +51,6 @@ impl<'a, Message: Clone + 'a> SearchField<'a, Message> {
 
     pub fn token(mut self, token: &'a str) -> Self {
         self.token = token;
-        self
-    }
-
-    pub fn height(mut self, height: f32) -> Self {
-        self.height = height;
         self
     }
 
@@ -89,17 +82,8 @@ impl<'a, Message: Clone + 'a> SearchField<'a, Message> {
 
 impl<'a, Message: Clone + 'a> From<SearchField<'a, Message>> for Element<'a, Message> {
     fn from(field: SearchField<'a, Message>) -> Self {
-        let SearchField {
-            theme,
-            value,
-            placeholder,
-            token,
-            height,
-            trailing,
-            id,
-            on_input,
-            on_key,
-        } = field;
+        let SearchField { theme, value, placeholder, token, trailing, id, on_input, on_key } =
+            field;
         let colors = theme.colors;
         let search = container(
             icon("search")
@@ -161,8 +145,8 @@ impl<'a, Message: Clone + 'a> From<SearchField<'a, Message>> for Element<'a, Mes
         }
         container(row)
             .padding(Padding { top: 0.0, right: RIGHT, bottom: 0.0, left: LEFT })
-            .height(height)
-            .center_y(height)
+            .height(HEIGHT)
+            .center_y(HEIGHT)
             .width(Length::Fill)
             .into()
     }

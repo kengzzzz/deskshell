@@ -1,11 +1,9 @@
 //! The overview card, its lanes and the window cards.
 
-use deskshell_core::overview::{
-    FOOTER, HEADER, HEADER_GAP, Hit, INSET, Lane, Layout, PADDING, RAIL, RAIL_GAP,
-};
+use deskshell_core::overview::{FOOTER, Hit, INSET, Lane, Layout, PADDING, RAIL, RAIL_GAP};
 use deskshell_ui::text::{self, Tone};
 use deskshell_ui::theme::{Colors, dim, tint};
-use deskshell_ui::{Theme, app_icon, clip_x, icon, key_hint, panel_header};
+use deskshell_ui::{Theme, app_icon, card_style, clip_x, icon};
 use iced::font::Weight;
 use iced::widget::image::Handle;
 use iced::widget::text::Wrapping;
@@ -18,22 +16,12 @@ use super::{Drag, Overview};
 use crate::panel::{self, Env};
 
 const HIGHLIGHT: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 13.0 / 255.0 };
-const CARD_RADIUS: f32 = 18.0;
-const LANE_RADIUS: f32 = 20.0;
-const PANEL_RADIUS: f32 = 24.0;
+const RADIUS: f32 = 12.0;
 const PREVIEW_ICON: f32 = 64.0;
 const PREVIEW_ICON_OPACITY: f32 = 0.6;
 const FOOTER_ICON: f32 = 26.0;
 const DRAGGED_OPACITY: f32 = 0.3;
 const FLOATING_OPACITY: f32 = 0.92;
-
-const HINTS: [(&str, &str); 5] = [
-    ("← →", "Window"),
-    ("↑ ↓", "Workspace"),
-    ("Alt ← →", "Reorder"),
-    ("1–0", "Move"),
-    ("↵", "Focus"),
-];
 
 #[derive(Debug, Clone, Copy)]
 struct Look {
@@ -83,16 +71,6 @@ impl Overview {
             )
         });
 
-        let hints = Row::with_children(
-            HINTS
-                .iter()
-                .map(|&(keys, label)| key_hint(theme, keys, label).into()),
-        )
-        .spacing(18);
-        let header = container(panel_header(theme, "view_carousel", "Overview").push(hints))
-            .height(HEADER)
-            .center_y(HEADER);
-
         let mut list = Strip::new(
             Axis::Vertical,
             self.list.position(),
@@ -115,17 +93,12 @@ impl Overview {
             .width(Length::Fill)
             .height(layout.list.height);
 
-        let surface_color = colors.glass_dense;
-        let edge = colors.container_high;
-        let card = container(column![header, list].spacing(HEADER_GAP))
+        let style = card_style(theme, true);
+        let card = container(list)
             .padding(PADDING)
             .width(layout.panel.width)
             .height(layout.panel.height)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(surface_color)),
-                border: Border { color: edge, width: 1.0, radius: PANEL_RADIUS.into() },
-                ..container::Style::default()
-            });
+            .style(move |_| style);
         let backdrop = colors.overlay_backdrop;
         let mut root = stack![
             container(card)
@@ -205,7 +178,7 @@ impl Overview {
                 colors,
             ),
             width: if drop_hovered { 2.0 } else { 1.0 },
-            radius: LANE_RADIUS.into(),
+            radius: RADIUS.into(),
         };
         let content: Element<'a, panel::Message> = if lane.is_empty() {
             self.empty_lane(theme, index, lane, drop_hovered)
@@ -297,13 +270,14 @@ impl Overview {
                         .color(colors.accent_text),
                 );
         }
+        let radius = RADIUS;
         container(content)
             .width(RAIL)
             .height(Length::Fill)
             .padding(14)
             .style(move |_| container::Style {
                 background: Some(Background::Color(background)),
-                border: Border { radius: CARD_RADIUS.into(), ..Border::default() },
+                border: Border { radius: radius.into(), ..Border::default() },
                 ..container::Style::default()
             })
             .into()
@@ -409,7 +383,8 @@ impl Overview {
             (None, None) => Space::new().into(),
         };
         let well = dim(colors.well, opacity);
-        let top = CARD_RADIUS - border_width;
+        let radius = RADIUS;
+        let top = radius - border_width;
         let preview = container(preview)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -486,7 +461,7 @@ impl Overview {
         .height(Length::Fill)
         .style(move |_| container::Style {
             background: Some(Background::Color(background)),
-            border: Border { color: border_color, width: border_width, radius: CARD_RADIUS.into() },
+            border: Border { color: border_color, width: border_width, radius: radius.into() },
             ..container::Style::default()
         })
         .into()

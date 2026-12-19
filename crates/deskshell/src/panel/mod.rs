@@ -179,6 +179,10 @@ impl Contents {
                 .media
                 .prewarm(env.players)
                 .map(Message::Media),
+            Panel::Keybindings => self
+                .keybindings
+                .fetch(env)
+                .map(Message::Keybindings),
             _ => Task::none(),
         }
     }

@@ -3,7 +3,7 @@
 use deskshell_ui::text::{self, Tone};
 use deskshell_ui::theme::{Colors, tint};
 use deskshell_ui::{
-    Theme, app_icon, clip_x, icon, key_hint, panel_header, pill_button, scroll, switch,
+    Theme, app_icon, card, clip_x, icon, key_chip, panel_header, pill_button, scroll, switch,
 };
 use iced::font::Weight;
 use iced::widget::image::Handle;
@@ -22,7 +22,6 @@ use crate::capture::Captures;
 use crate::panel::{self, Env};
 
 const HOVER: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 13.0 / 255.0 };
-const PANEL_RADIUS: f32 = 28.0;
 const CARD_RADIUS: f32 = 18.0;
 const PREVIEW_RADIUS: f32 = 12.0;
 const PREVIEW_INSET: f32 = 6.0;
@@ -62,7 +61,6 @@ impl SharePicker {
 
     fn sized<'a>(&'a self, env: &Env<'a>, surface: (f32, f32)) -> Element<'a, panel::Message> {
         let theme = env.theme;
-        let colors = &theme.colors;
         let fresh;
         let geometry = if self.geometry.surface == surface {
             &self.geometry
@@ -73,18 +71,14 @@ impl SharePicker {
         let sources = row![self.screens_column(env, geometry), self.windows_column(env, geometry)]
             .spacing(GAP)
             .height(geometry.row);
-        let surface_color = colors.glass_dense;
-        let edge = colors.container_high;
-        let card = container(column![self.header(theme), sources, self.footer(env)].spacing(GAP))
-            .padding(PADDING)
-            .width(geometry.card.0)
-            .height(geometry.card.1)
-            .clip(true)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(surface_color)),
-                border: Border { color: edge, width: 1.0, radius: PANEL_RADIUS.into() },
-                ..container::Style::default()
-            });
+        let card = card(
+            theme,
+            column![self.header(theme), sources, self.footer(env)].spacing(GAP),
+        )
+        .padding(PADDING)
+        .width(geometry.card.0)
+        .height(geometry.card.1)
+        .clip(true);
         panel::overlay(theme, card)
     }
 
@@ -126,6 +120,7 @@ impl SharePicker {
                 .size(13)
                 .color(colors.text_primary)
                 .wrapping(Wrapping::None),
+            key_chip(theme, "Space", false),
             switch(
                 theme,
                 self.remember,
@@ -511,14 +506,6 @@ impl SharePicker {
     fn footer<'a>(&'a self, env: &Env<'a>) -> Element<'a, panel::Message> {
         let theme = env.theme;
         let colors = &theme.colors;
-        let verb = if self.recording { "Record" } else { "Share" };
-        let mut hints = Row::with_capacity(3)
-            .spacing(22)
-            .push(key_hint(theme, "← ↑ ↓ →", "Navigate"))
-            .push(key_hint(theme, "↵", verb));
-        if !self.recording {
-            hints = hints.push(key_hint(theme, "Space", "Remember"));
-        }
         let grid = self.grid(env);
         let action = if self.selected == env.screens.len() {
             "crop_free"
@@ -528,7 +515,6 @@ impl SharePicker {
             "screen_share"
         };
         row![
-            hints,
             Space::new().width(Length::Fill),
             pill_button(theme, "", "Cancel")
                 .height(BUTTON)

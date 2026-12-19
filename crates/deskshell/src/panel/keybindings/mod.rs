@@ -8,22 +8,28 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use deskshell_core::keybindings::{
-    self, CLIPBOARD, COLUMNS, Group, LAUNCHER, OVERVIEW, Row, Searchable, TABLE,
+    self, CLIPBOARD, COLUMNS, Group, LAUNCHER, LINE, LINE_SPACING, OVERVIEW, POWER, Row, SHARE,
+    Searchable, TABLE,
 };
-use deskshell_core::launcher::text::{normalize, trim};
+use deskshell_core::launcher::text::normalize;
 use deskshell_hypr::{Bind, Client, Error};
 use iced::Task;
 use iced::widget::{Id, operation, scrollable};
 use tracing::debug;
 
-use super::{Env, clipboard, launcher, overview};
+use super::{Env, clipboard, launcher, overview, power, share};
 
 /// A panel's own keys: a description and its key chips per row.
 pub type Keys = &'static [(&'static str, &'static [&'static str])];
 
 /// Panels' own keys, which no Hyprland bind lists.
-const OWN_KEYS: [(&str, Keys); 3] =
-    [(LAUNCHER, launcher::KEYS), (CLIPBOARD, clipboard::KEYS), (OVERVIEW, overview::KEYS)];
+const OWN_KEYS: [(&str, Keys); 5] = [
+    (LAUNCHER, launcher::KEYS),
+    (CLIPBOARD, clipboard::KEYS),
+    (OVERVIEW, overview::KEYS),
+    (POWER, power::KEYS),
+    (SHARE, share::KEYS),
+];
 
 pub const FLICK: f32 = 480.0;
 const BODY: Id = Id::new("keybindings-body");
@@ -33,6 +39,7 @@ pub enum Message {
     Input(String),
     Flick(i32),
     Scrolled,
+    Viewport(f32),
     Binds(Option<Vec<Bind>>),
 }
 
@@ -40,7 +47,6 @@ pub enum Message {
 pub struct Keybindings {
     query: String,
     normalized: String,
-    described: usize,
     rows: Vec<Row>,
     searchable: Vec<Searchable>,
     ranks: Vec<Option<usize>>,
@@ -48,7 +54,8 @@ pub struct Keybindings {
     counts: Vec<String>,
     weights: Vec<usize>,
     columns: Vec<Range<usize>>,
-    badge: String,
+    tallest: usize,
+    viewport: Option<f32>,
 }
 
 impl Keybindings {
@@ -56,8 +63,13 @@ impl Keybindings {
         self.query.clear();
         if self.rows.is_empty() {
             self.set_binds(&[]);
+        } else if !self.normalized.is_empty() {
+            self.regroup();
         }
-        self.regroup();
+        self.fetch(env)
+    }
+
+    pub fn fetch(&self, env: &Env<'_>) -> Task<Message> {
         match env.hypr {
             Some(client) => Task::perform(read(client.clone()), Message::Binds),
             None => Task::none(),
@@ -80,8 +92,8 @@ impl Keybindings {
         &self.columns
     }
 
-    pub fn badge(&self) -> &str {
-        &self.badge
+    pub fn tallest(&self) -> usize {
+        self.tallest
     }
 
     pub fn update(&mut self, message: Message, _env: &Env<'_>) -> Task<Message> {
@@ -93,17 +105,31 @@ impl Keybindings {
             }
             Message::Flick(direction) => operation::scroll_by(
                 BODY,
-                scrollable::AbsoluteOffset { x: 0.0, y: FLICK * direction.signum() as f32 },
+                scrollable::AbsoluteOffset { x: 0.0, y: self.flick() * direction.signum() as f32 },
             )
             // iced applies a scroll operation without drawing it.
             .chain(Task::done(Message::Scrolled)),
             Message::Scrolled => Task::none(),
+            Message::Viewport(height) => {
+                self.viewport = Some(height);
+                Task::none()
+            }
             Message::Binds(Some(binds)) => {
                 self.set_binds(&binds);
                 Task::none()
             }
             Message::Binds(None) => Task::none(),
         }
+    }
+
+    fn flick(&self) -> f32 {
+        let line = f32::from(LINE + LINE_SPACING);
+        self.viewport.map_or(FLICK, |height| {
+            FLICK
+                .min(height - line)
+                .max(line)
+                .min(height)
+        })
     }
 
     pub fn set_binds(&mut self, binds: &[Bind]) {
@@ -117,11 +143,6 @@ impl Keybindings {
                 key: &bind.key,
             })
             .collect();
-        self.described = described.len()
-            + OWN_KEYS
-                .iter()
-                .map(|(_, keys)| keys.len())
-                .sum::<usize>();
         self.rows = keybindings::fold(&described);
         self.searchable = self
             .rows
@@ -145,28 +166,44 @@ impl Keybindings {
                 self.rows.push(row);
             }
         }
-        self.regroup();
+        self.normalized.clear();
+        self.split();
+        self.tallest = keybindings::tallest(&self.weights, &self.columns);
+        self.normalized
+            .push_str(&normalize(&self.query));
+        if !self.normalized.is_empty() {
+            self.split();
+        }
+        self.count();
     }
 
     fn regroup(&mut self) {
-        if self.ranks.is_empty() {
-            self.ranks = TABLE.display_ranks();
-        }
         self.normalized.clear();
         self.normalized
             .push_str(&normalize(&self.query));
-        keybindings::group(
-            &self.searchable,
-            &self.ranks,
-            &self.normalized,
-            &mut self.groups,
-        );
+        self.split();
+        self.count();
+    }
+
+    fn count(&mut self) {
         self.counts
             .resize_with(self.groups.len(), String::new);
         for (count, group) in self.counts.iter_mut().zip(&self.groups) {
             count.clear();
             let _ = write!(count, "{}", group.rows.len());
         }
+    }
+
+    fn split(&mut self) {
+        if self.ranks.is_empty() {
+            self.ranks = TABLE.display_ranks();
+        }
+        keybindings::group(
+            &self.searchable,
+            &self.ranks,
+            &self.normalized,
+            &mut self.groups,
+        );
         self.weights.clear();
         self.weights.extend(
             self.groups
@@ -174,16 +211,6 @@ impl Keybindings {
                 .map(keybindings::weight),
         );
         self.columns = keybindings::partition(&self.weights, COLUMNS);
-        let shown = if trim(&self.query).is_empty() {
-            self.described
-        } else {
-            self.groups
-                .iter()
-                .map(|group| group.rows.len())
-                .sum()
-        };
-        self.badge.clear();
-        let _ = write!(self.badge, "{shown}");
     }
 }
 
@@ -192,4 +219,27 @@ async fn read(client: Client) -> Option<Vec<Bind>> {
     binds
         .map_err(|err| debug!(%err, "cannot read Hyprland binds"))
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flick_never_skips_a_line() {
+        let mut sheet = Keybindings::default();
+        assert_eq!(
+            sheet.flick(),
+            FLICK,
+            "before the body is measured"
+        );
+        sheet.viewport = Some(451.0);
+        assert_eq!(sheet.flick(), 451.0 - 32.0);
+        sheet.viewport = Some(1200.0);
+        assert_eq!(sheet.flick(), FLICK);
+        sheet.viewport = Some(40.0);
+        assert_eq!(sheet.flick(), 32.0);
+        sheet.viewport = Some(23.0);
+        assert_eq!(sheet.flick(), 23.0, "never past the viewport");
+    }
 }
