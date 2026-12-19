@@ -248,6 +248,20 @@ fn launcher_renders(dir: &Path, theme: &Theme) {
         size,
         on_wallpaper(launcher.view(&env).map(|_| ())),
     );
+    send(
+        &mut launcher,
+        LauncherMessage::SetMode(deskshell_core::launcher::query::Mode::Filters),
+    );
+    send(
+        &mut launcher,
+        LauncherMessage::Input(String::from("zzzz")),
+    );
+    render(
+        dir,
+        "launcher-no-match",
+        size,
+        on_wallpaper(launcher.view(&env).map(|_| ())),
+    );
     assert!(effects.is_empty(), "rendering ran no effect");
     let _ = Panel::Launcher;
 }

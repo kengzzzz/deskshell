@@ -389,7 +389,6 @@ impl Launcher {
                 built
                     .rows
                     .iter()
-                    .take(MAX_ROWS)
                     .filter_map(|row| match row {
                         Row::App(app) => Some(*app),
                         _ => None,

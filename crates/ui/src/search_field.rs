@@ -1,4 +1,4 @@
-//! A search field pill with an icon, a mode chip, the input and an Esc chip.
+//! A search field: an icon, a mode chip and the input, with an optional pill, Esc chip and trailing content.
 
 use iced::font::Weight;
 use iced::keyboard;
@@ -15,6 +15,12 @@ const TOKEN_HEIGHT: f32 = 28.0;
 const TOKEN_TEXT: f32 = 12.0;
 const INPUT_TEXT: f32 = 15.0;
 const PLACEHOLDER_INDENT: f32 = 6.0;
+/// Without the pill the icon and the text line up with list rows that have 14 px padding
+/// and a 36 px icon.
+const BARE_ICON_BOX: f32 = 36.0;
+const BARE_SPACING: f32 = 14.0;
+const BARE_LEFT: f32 = 14.0;
+const BARE_RIGHT: f32 = 7.0;
 
 pub struct SearchField<'a, Message> {
     theme: &'a Theme,
@@ -123,14 +129,22 @@ impl<'a, Message: Clone + 'a> From<SearchField<'a, Message>> for Element<'a, Mes
             on_key,
         } = field;
         let colors = theme.colors;
+        let (spacing, left, right) =
+            if pill { (10.0, 16.0, 12.0) } else { (BARE_SPACING, BARE_LEFT, BARE_RIGHT) };
+        let search = icon("search")
+            .size(ICON)
+            .color(colors.text_muted);
+        let search: Element<'a, Message> = if pill {
+            search.into()
+        } else {
+            container(search)
+                .center_x(BARE_ICON_BOX)
+                .into()
+        };
         let mut row = Row::with_capacity(5)
-            .spacing(10)
+            .spacing(spacing)
             .align_y(Alignment::Center)
-            .push(
-                icon("search")
-                    .size(ICON)
-                    .color(colors.text_muted),
-            );
+            .push(search);
         if !token.is_empty() {
             let background = colors.accent_container;
             row = row.push(
@@ -184,7 +198,7 @@ impl<'a, Message: Clone + 'a> From<SearchField<'a, Message>> for Element<'a, Mes
         }
         let background = if pill { colors.container_high } else { Color::TRANSPARENT };
         container(row)
-            .padding(Padding { top: 0.0, right: 12.0, bottom: 0.0, left: 16.0 })
+            .padding(Padding { top: 0.0, right, bottom: 0.0, left })
             .height(height)
             .center_y(height)
             .width(Length::Fill)

@@ -623,3 +623,29 @@ fn icons_resolve_with_the_fallback() {
     let generation = harness.launcher.icon_generation();
     let _ = harness.send(Message::Icons { generation, loaded });
 }
+
+#[test]
+fn the_empty_query_warms_every_app_icon() {
+    let mut harness = Harness::new();
+    let locale = Locale::parse("en_US.UTF-8");
+    let texts: Vec<(String, String)> = (0..12)
+        .map(|n| {
+            (
+                format!("sample-{n}"),
+                format!("[Desktop Entry]\nType=Application\nName=Sample {n}\nExec=sample\nIcon=sample-icon-{n}\n"),
+            )
+        })
+        .collect();
+    let parsed = texts
+        .iter()
+        .map(|(id, text)| entry::parse(id, text, &locale));
+    harness.sources.apps.index = Arc::new(Index::from_parsed(parsed, &[]));
+    let env = harness.sources.env(&harness.theme);
+    let _ = harness.launcher.open(&env);
+    assert!(harness.items().is_empty());
+    let names = harness.launcher.icon_names();
+    for n in 0..12 {
+        let name = format!("sample-icon-{n}");
+        assert!(names.contains(&name), "{name} warms");
+    }
+}

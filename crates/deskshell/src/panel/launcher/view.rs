@@ -11,7 +11,7 @@ use iced::font::Weight;
 use iced::keyboard::{Key, Modifiers, key};
 use iced::widget::text::Wrapping;
 use iced::widget::{Column, Row, Space, column, container, mouse_area, opaque, tooltip};
-use iced::{Alignment, Background, Border, Color, Element, Length};
+use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Vector};
 
 use super::row::{self, Row as ListRow};
 use super::{
@@ -26,7 +26,8 @@ const CARD_PADDING: f32 = 8.0;
 const CARD_RADIUS: f32 = 28.0;
 const ROW_RADIUS: f32 = CARD_RADIUS - CARD_PADDING;
 const FIELD_HEIGHT: f32 = 56.0;
-const FIELD_TEXT: f32 = 18.0;
+const FIELD_TEXT: f32 = 20.0;
+const ANSWER_TEXT: f32 = 20.0;
 const MODE_SIZE: f32 = 32.0;
 const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
 
@@ -145,13 +146,20 @@ impl Launcher {
         }
 
         let surface = colors.glass_dense;
-        let border = colors.container_high;
+        let border = colors.border;
         let card = container(card)
             .padding(CARD_PADDING)
             .max_width(CARD_WIDTH)
             .style(move |_| container::Style {
                 background: Some(Background::Color(surface)),
                 border: Border { color: border, width: 1.0, radius: CARD_RADIUS.into() },
+                // The shader peaks at half this alpha, 0.18, under the glass rule's
+                // `ignore_alpha = 0.2`. More and Hyprland blurs a halo around the card.
+                shadow: Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.36),
+                    offset: Vector::new(0.0, 10.0),
+                    blur_radius: 30.0,
+                },
                 ..container::Style::default()
             });
 
@@ -172,20 +180,17 @@ impl Launcher {
 
     fn modes<'a>(&self, theme: &'a Theme) -> Element<'a, panel::Message> {
         let colors = &theme.colors;
-        let current = self.input.mode();
+        let active = self.input.mode();
         Row::with_children(
             MODES
                 .iter()
                 .map(|&(mode, label, symbol)| {
+                    let marked = mode == active && mode != Mode::Apps;
                     let face = pill_button(theme, symbol, "")
                         .width(MODE_SIZE)
                         .height(MODE_SIZE)
-                        .base(if mode == current {
-                            colors.container_highest
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .ink(if mode == current { colors.text_primary } else { colors.text_muted })
+                        .base(if marked { colors.container_high } else { Color::TRANSPARENT })
+                        .ink(if marked { colors.text_primary } else { colors.text_secondary })
                         .on_press(msg(Message::SetMode(mode)));
                     let (surface, edge) = (colors.solid, colors.border);
                     tooltip(
@@ -267,6 +272,7 @@ impl Launcher {
         let theme = env.theme;
         let colors = &theme.colors;
         let selected = index == self.selected;
+        let answer = matches!(shown.item, Item::Calculator { .. });
         let (title, detail, leading): (&str, &str, Element<'a, panel::Message>) = match &shown.item
         {
             Item::App(app) => match self.app(*app) {
@@ -322,7 +328,7 @@ impl Launcher {
             clip_x(
                 container(
                     text::mixed(theme, title, Tone::Primary, Weight::Semibold)
-                        .size(14)
+                        .size(if answer { ANSWER_TEXT } else { 14.0 })
                         .wrapping(Wrapping::None)
                 )
                 .width(Length::Fill)
