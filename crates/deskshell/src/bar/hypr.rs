@@ -344,11 +344,9 @@ impl Hypr {
 
     fn fill_chip(&mut self, chip: &mut Chip, window: &deskshell_hypr::Window, index: &Index) {
         chip.address = window.address.0;
-        let known = bar::known_app(&window.class).or_else(|| {
-            index
-                .by_id(&window.class)
-                .map(|entry| entry.name.as_str())
-        });
+        let known = index
+            .by_id(&window.class)
+            .map(|entry| entry.name.as_str());
         let app: &str = match known {
             Some(known) if !known.is_empty() => known,
             _ => {
@@ -368,7 +366,7 @@ impl Hypr {
         if let Some(known) = known {
             chip.tip_detail.push_str(known);
         }
-        let class = bar::icon_class(&window.class);
+        let class = window.class.as_str();
         let icon = index
             .heuristic_lookup(class)
             .map_or(class, |entry| entry.icon.as_str());
@@ -388,6 +386,10 @@ fn set(slot: &mut String, value: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use deskshell_apps::{Locale, entry};
+    use deskshell_core::terminal;
     use deskshell_hypr::{Monitor as HyprMonitor, Window, Workspace};
 
     use super::*;
@@ -481,17 +483,161 @@ mod tests {
         assert_eq!(foot.tip_detail, "on screen", "no known app");
         assert_eq!(foot.icon, "foot");
         let kitty = &first.chips[1];
-        assert_eq!(
-            kitty.label, "Kitty",
-            "a known app labels the chip"
-        );
+        assert_eq!(kitty.label, "build", "no entry, so the title");
         assert_eq!(kitty.tip_title, "build");
-        assert_eq!(kitty.tip_detail, "Kitty · on screen");
+        assert_eq!(kitty.tip_detail, "on screen");
+        assert_eq!(kitty.icon, "kitty");
 
         let second = hypr.monitor("Virtual-2").unwrap();
         assert_eq!(second.chips[0].label, "แผนที่");
         assert!(second.chips[0].label_thai);
         assert_eq!(second.last_focused, None);
+    }
+
+    fn index(entries: &[(&str, &str)]) -> Index {
+        Index::from_parsed(
+            entries
+                .iter()
+                .map(|(id, text)| entry::parse(id, text, &Locale::default())),
+            &[],
+        )
+    }
+
+    fn chips(windows: &[(&str, &str)], index: &Index) -> Vec<(String, String, String, String)> {
+        let mut state = state();
+        state.windows = windows
+            .iter()
+            .enumerate()
+            .map(|(n, (class, title))| window(n as u64 + 1, 1, 10 * n as i32, class, title))
+            .collect();
+        let mut hypr = Hypr::default();
+        hypr.sync(&state, index);
+        hypr.monitor("Virtual-1")
+            .unwrap()
+            .chips
+            .iter()
+            .map(|chip| {
+                (
+                    chip.label.clone(),
+                    chip.tip_title.clone(),
+                    chip.tip_detail.clone(),
+                    chip.icon.clone(),
+                )
+            })
+            .collect()
+    }
+
+    fn row(label: &str, title: &str, detail: &str, icon: &str) -> (String, String, String, String) {
+        (
+            label.to_owned(),
+            title.to_owned(),
+            detail.to_owned(),
+            icon.to_owned(),
+        )
+    }
+
+    #[test]
+    fn chips_take_names_from_desktop_entries() {
+        let index = index(&[
+            (
+                "viewer",
+                "[Desktop Entry]\nType=Application\nName=Viewer\nIcon=image-viewer\n",
+            ),
+            (
+                "example.notes",
+                "[Desktop Entry]\nType=Application\nName=Notes\nIcon=notes-icon\n",
+            ),
+            (
+                "org.example.Paint",
+                "[Desktop Entry]\nType=Application\nName=Paint\nIcon=paint-icon\n\
+                 StartupWMClass=paint-app\n",
+            ),
+            (
+                "files",
+                "[Desktop Entry]\nType=Application\nName=Example File Manager\nIcon=folder\n",
+            ),
+        ]);
+        let got = chips(
+            &[
+                ("viewer", "photo.png - Viewer"),
+                ("Example.Notes", "todo - Notes"),
+                ("paint-app", "canvas"),
+                ("files", "Documents - Files"),
+                ("viewer", ""),
+                ("unknown-tool", "job - Unknown Tool"),
+                ("unknown-tool", ""),
+            ],
+            &index,
+        );
+        assert_eq!(
+            got,
+            [
+                row(
+                    "Viewer",
+                    "photo.png",
+                    "Viewer · on screen",
+                    "image-viewer"
+                ),
+                row("Notes", "todo", "Notes · on screen", "notes-icon"),
+                row("canvas", "canvas", "on screen", "paint-icon"),
+                row(
+                    "Example File Manager",
+                    "Documents - Files",
+                    "Example File Manager · on screen",
+                    "folder"
+                ),
+                row(
+                    "Viewer",
+                    "Viewer",
+                    "Viewer · on screen",
+                    "image-viewer"
+                ),
+                row("job", "job", "on screen", "unknown-tool"),
+                row(
+                    "Unknown Tool",
+                    "Unknown Tool",
+                    "on screen",
+                    "unknown-tool"
+                ),
+            ],
+            "the entry's name, a mixed-case class, an icon by StartupWMClass alone, a suffix \
+             that is not the name, an empty title, and a class with no entry"
+        );
+    }
+
+    #[test]
+    fn the_packaged_entry_names_the_floating_terminal() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/applications");
+        let index = Index::scan(&[dir], &Locale::default(), &[]);
+        let [entry] = index.entries() else {
+            panic!("one packaged entry, not {}", index.len());
+        };
+        assert_eq!(entry.id, terminal::FLOATING_CLASS);
+        assert_eq!(entry.startup_class, terminal::FLOATING_CLASS);
+        assert_eq!(entry.icon, terminal::PROGRAM);
+        assert!(entry.no_display);
+        assert_eq!(
+            index.applications().len(),
+            0,
+            "the launcher never lists it"
+        );
+        assert_eq!(
+            chips(&[(terminal::FLOATING_CLASS, "~")], &index),
+            [row("kitty", "~", "kitty · on screen", "kitty")]
+        );
+        assert_eq!(
+            chips(
+                &[(terminal::FLOATING_CLASS, "")],
+                &Index::default()
+            ),
+            [row(
+                "Deskshell Floating",
+                "Deskshell Floating",
+                "on screen",
+                "deskshell-floating"
+            )],
+            "without the entry it falls back like any app"
+        );
     }
 
     #[test]

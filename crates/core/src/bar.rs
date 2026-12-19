@@ -188,19 +188,6 @@ pub fn title_max_width(max_width: f32, tiled: usize, floating: usize) -> f32 {
     (max_width - 33.0 * tiled as f32 - floats - 60.0).clamp(60.0, 320.0)
 }
 
-pub fn known_app(class: &str) -> Option<&'static str> {
-    const KNOWN: [(&str, &str); 4] = [
-        ("brave-origin", "Brave Origin"),
-        ("thunar", "Thunar"),
-        ("kitty", "Kitty"),
-        ("deskshell-floating", "Kitty"),
-    ];
-    KNOWN
-        .iter()
-        .find(|(known, _)| known.eq_ignore_ascii_case(class))
-        .map(|(_, name)| *name)
-}
-
 pub fn normalize_app(class: &str, out: &mut String) {
     out.clear();
     for part in class
@@ -234,10 +221,6 @@ pub fn window_title<'a>(title: &'a str, app: &'a str) -> &'a str {
         }
     }
     if title.is_empty() { app } else { title }
-}
-
-pub fn icon_class(class: &str) -> &str {
-    if class == "deskshell-floating" { "kitty" } else { class }
 }
 
 pub fn cycle_workspace(ids: &[i64], focused: Option<i64>, offset: i64) -> Option<usize> {
@@ -495,10 +478,6 @@ mod tests {
 
     #[test]
     fn app_names() {
-        assert_eq!(known_app("Thunar"), Some("Thunar"));
-        assert_eq!(known_app("deskshell-floating"), Some("Kitty"));
-        assert_eq!(known_app("BRAVE-ORIGIN"), Some("Brave Origin"));
-        assert_eq!(known_app("foot"), None);
         let mut out = String::from("stale");
         normalize_app("org.gnome-text--EDITOR", &mut out);
         assert_eq!(out, "Org.gnome Text Editor");
@@ -506,8 +485,6 @@ mod tests {
         assert_eq!(out, "");
         normalize_app("éclair-ünïcode", &mut out);
         assert_eq!(out, "Éclair Ünïcode");
-        assert_eq!(icon_class("deskshell-floating"), "kitty");
-        assert_eq!(icon_class("foot"), "foot");
     }
 
     #[test]

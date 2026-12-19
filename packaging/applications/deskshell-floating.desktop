@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=kitty
+Icon=kitty
+Exec=kitty --class deskshell-floating
+StartupWMClass=deskshell-floating
+NoDisplay=true
