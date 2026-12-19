@@ -1,4 +1,4 @@
-//! A search field: an icon, a mode chip and the input, with an optional pill, Esc chip and trailing content.
+//! A search field for the top of a card: an icon, a mode chip, the input and trailing content.
 
 use iced::font::Weight;
 use iced::keyboard;
@@ -7,30 +7,24 @@ use iced::widget::{Row, container, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::text_input::{self, OnKey, TextInput};
-use crate::{Theme, icon, key_chip};
+use crate::{Theme, icon};
 
-pub const HEIGHT: f32 = 52.0;
+pub const HEIGHT: f32 = 56.0;
 const ICON: f32 = 22.0;
+const ICON_BOX: f32 = 36.0;
 const TOKEN_HEIGHT: f32 = 28.0;
 const TOKEN_TEXT: f32 = 12.0;
-const INPUT_TEXT: f32 = 15.0;
 const PLACEHOLDER_INDENT: f32 = 6.0;
-/// Without the pill the icon and the text line up with list rows that have 14 px padding
-/// and a 36 px icon.
-const BARE_ICON_BOX: f32 = 36.0;
-const BARE_SPACING: f32 = 14.0;
-const BARE_LEFT: f32 = 14.0;
-const BARE_RIGHT: f32 = 7.0;
+const SPACING: f32 = 14.0;
+const LEFT: f32 = 14.0;
+const RIGHT: f32 = 7.0;
 
 pub struct SearchField<'a, Message> {
     theme: &'a Theme,
     value: &'a str,
     placeholder: &'a str,
     token: &'a str,
-    esc_hint: bool,
     height: f32,
-    text_size: f32,
-    pill: bool,
     trailing: Option<Element<'a, Message>>,
     id: Option<iced::widget::Id>,
     on_input: Option<Box<dyn Fn(String) -> Message + 'a>>,
@@ -43,10 +37,7 @@ pub fn search_field<'a, Message>(theme: &'a Theme, value: &'a str) -> SearchFiel
         value,
         placeholder: "",
         token: "",
-        esc_hint: true,
         height: HEIGHT,
-        text_size: INPUT_TEXT,
-        pill: true,
         trailing: None,
         id: None,
         on_input: None,
@@ -65,28 +56,12 @@ impl<'a, Message: Clone + 'a> SearchField<'a, Message> {
         self
     }
 
-    pub fn esc_hint(mut self, shown: bool) -> Self {
-        self.esc_hint = shown;
-        self
-    }
-
     pub fn height(mut self, height: f32) -> Self {
         self.height = height;
         self
     }
 
-    pub fn text_size(mut self, size: f32) -> Self {
-        self.text_size = size;
-        self
-    }
-
-    /// Without the pill, for a field that is the top of its card.
-    pub fn pill(mut self, shown: bool) -> Self {
-        self.pill = shown;
-        self
-    }
-
-    /// Drawn at the right end, after the Esc chip.
+    /// Drawn at the right end.
     pub fn trailing(mut self, content: impl Into<Element<'a, Message>>) -> Self {
         self.trailing = Some(content.into());
         self
@@ -119,30 +94,21 @@ impl<'a, Message: Clone + 'a> From<SearchField<'a, Message>> for Element<'a, Mes
             value,
             placeholder,
             token,
-            esc_hint,
             height,
-            text_size,
-            pill,
             trailing,
             id,
             on_input,
             on_key,
         } = field;
         let colors = theme.colors;
-        let (spacing, left, right) =
-            if pill { (10.0, 16.0, 12.0) } else { (BARE_SPACING, BARE_LEFT, BARE_RIGHT) };
-        let search = icon("search")
-            .size(ICON)
-            .color(colors.text_muted);
-        let search: Element<'a, Message> = if pill {
-            search.into()
-        } else {
-            container(search)
-                .center_x(BARE_ICON_BOX)
-                .into()
-        };
-        let mut row = Row::with_capacity(5)
-            .spacing(spacing)
+        let search = container(
+            icon("search")
+                .size(ICON)
+                .color(colors.text_muted),
+        )
+        .center_x(ICON_BOX);
+        let mut row = Row::with_capacity(4)
+            .spacing(SPACING)
             .align_y(Alignment::Center)
             .push(search);
         if !token.is_empty() {
@@ -169,7 +135,7 @@ impl<'a, Message: Clone + 'a> From<SearchField<'a, Message>> for Element<'a, Mes
             .keep_focus(true)
             .font(theme.font(Weight::Normal))
             .thai_font(theme.thai_font(Weight::Normal))
-            .size(text_size)
+            .size(theme.sizes.text_title)
             .placeholder_indent(PLACEHOLDER_INDENT)
             .width(Length::Fill)
             .style(move |_, _| text_input::Style {
@@ -190,23 +156,14 @@ impl<'a, Message: Clone + 'a> From<SearchField<'a, Message>> for Element<'a, Mes
             input = input.on_key(on_key);
         }
         row = row.push(input);
-        if esc_hint {
-            row = row.push(key_chip(theme, "Esc", false));
-        }
         if let Some(trailing) = trailing {
             row = row.push(trailing);
         }
-        let background = if pill { colors.container_high } else { Color::TRANSPARENT };
         container(row)
-            .padding(Padding { top: 0.0, right, bottom: 0.0, left })
+            .padding(Padding { top: 0.0, right: RIGHT, bottom: 0.0, left: LEFT })
             .height(height)
             .center_y(height)
             .width(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(background)),
-                border: Border { radius: (height / 2.0).into(), ..Border::default() },
-                ..container::Style::default()
-            })
             .into()
     }
 }

@@ -179,13 +179,13 @@ fn main() {
     render(
         &dir,
         "search-field-thai",
-        (680.0, 84.0),
+        (680.0, 88.0),
         field("สวัสดีครับ firefox น้ำใจ", ">  Commands"),
     );
     render(
         &dir,
         "search-field-placeholder",
-        (680.0, 84.0),
+        (680.0, 88.0),
         field("", ""),
     );
     let input = |focused: bool| {

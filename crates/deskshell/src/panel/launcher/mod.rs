@@ -93,7 +93,10 @@ pub enum Message {
         position: Point,
     },
     SetMode(Mode),
-    Scrolled(f32),
+    Scrolled {
+        offset: f32,
+        height: f32,
+    },
     CalcDue(u64),
     CalcDone {
         expression: String,
@@ -160,6 +163,7 @@ pub struct Launcher {
     selected: usize,
     last_pointer: Option<Point>,
     scroll: f32,
+    viewport: Option<f32>,
 
     index: Arc<Index>,
     apps: Vec<usize>,
@@ -220,6 +224,10 @@ impl Launcher {
 
     pub fn selected(&self) -> usize {
         self.selected
+    }
+
+    pub fn scroll(&self) -> f32 {
+        self.scroll
     }
 
     pub fn items(&self) -> impl ExactSizeIterator<Item = &Item> {
@@ -285,8 +293,9 @@ impl Launcher {
                 self.hover(index, position);
                 Task::none()
             }
-            Message::Scrolled(offset) => {
+            Message::Scrolled { offset, height } => {
                 self.scroll = offset;
+                self.viewport = Some(height);
                 Task::none()
             }
             Message::CalcDue(sequence) if sequence == self.calc_sequence => self.refresh_calc(env),
@@ -330,7 +339,7 @@ impl Launcher {
         self.selected = (self.selected as i64 + i64::from(offset)).rem_euclid(count) as usize;
         let top = self.selected as f32 * (ROW_HEIGHT + ROW_SPACING);
         let bottom = top + ROW_HEIGHT;
-        let height = list_height(self.rows.len());
+        let height = self.viewport_height();
         let target = if top < self.scroll {
             top
         } else if bottom > self.scroll + height {
@@ -359,9 +368,14 @@ impl Launcher {
         operation::snap_to(LIST, scrollable::RelativeOffset::START).chain(self.scrolled())
     }
 
+    fn viewport_height(&self) -> f32 {
+        self.viewport
+            .unwrap_or_else(|| list_height(self.rows.len()))
+    }
+
     // iced applies a scroll operation without drawing it, so a message after it redraws.
     fn scrolled(&self) -> Task<Message> {
-        Task::done(Message::Scrolled(self.scroll))
+        Task::done(Message::Scrolled { offset: self.scroll, height: self.viewport_height() })
     }
 
     fn rebuild(&mut self, env: &Env<'_>) -> Task<Message> {

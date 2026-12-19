@@ -2,8 +2,10 @@
 
 pub mod anim;
 mod app_icon;
+pub mod card;
 mod chip;
 mod clip;
+pub mod divider;
 pub mod focus_grab;
 pub mod fonts;
 mod frame;
@@ -20,9 +22,11 @@ mod switch;
 pub mod text;
 pub mod text_input;
 pub mod theme;
+mod tip;
 pub mod zone;
 
 pub use app_icon::app_icon;
+pub use card::{card, card_style, inner_radius};
 pub use chip::{key_chip, key_hint};
 pub use clip::{ClipX, clip_x};
 pub use frame::panel_frame;
@@ -37,5 +41,6 @@ pub use search_field::{SearchField, search_field};
 pub use switch::switch;
 pub use text_input::{TextInput, text_input};
 pub use theme::Theme;
+pub use tip::tip;
 pub mod touch_indicator;
 pub use touch_indicator::{TouchIndicator, touch_indicator};

@@ -1,17 +1,19 @@
 //! The launcher card: a search bar near the top, with results under it once there is a query.
 
-use std::time::Duration;
-
 use deskshell_core::launcher::query::Mode;
 use deskshell_core::launcher::rank;
 use deskshell_ui::scroll::Current;
 use deskshell_ui::text::{self, Tone};
-use deskshell_ui::{Theme, app_icon, clip_x, icon, key_chip, pill_button, scroll, search_field};
+use deskshell_ui::{
+    Theme, app_icon, card, clip_x, divider, icon, inner_radius, key_chip, pill_button, scroll,
+    search_field, tip,
+};
 use iced::font::Weight;
 use iced::keyboard::{Key, Modifiers, key};
 use iced::widget::text::Wrapping;
-use iced::widget::{Column, Row, Space, column, container, mouse_area, opaque, tooltip};
-use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Vector};
+use iced::widget::tooltip::Position;
+use iced::widget::{Column, Row, Space, column, container};
+use iced::{Alignment, Background, Border, Color, Element, Length};
 
 use super::row::{self, Row as ListRow};
 use super::{
@@ -22,15 +24,8 @@ use crate::panel::keybindings::Keys;
 use crate::panel::{self, Env};
 
 const CARD_WIDTH: f32 = 680.0;
-const CARD_MARGIN: f32 = 40.0;
-const CARD_PADDING: f32 = 8.0;
-const CARD_RADIUS: f32 = 28.0;
-const ROW_RADIUS: f32 = CARD_RADIUS - CARD_PADDING;
-const FIELD_HEIGHT: f32 = 56.0;
-const FIELD_TEXT: f32 = 20.0;
 const ANSWER_TEXT: f32 = 20.0;
 const MODE_SIZE: f32 = 32.0;
-const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
 
 const MODES: [(Mode, &str, &str); 4] = [
     (Mode::Apps, "Apps", "apps"),
@@ -113,70 +108,26 @@ impl Launcher {
 
     pub fn view<'a>(&'a self, env: &Env<'a>) -> Element<'a, panel::Message> {
         let theme = env.theme;
-        let colors = &theme.colors;
         let info = &self.info;
 
         let can_step_back = self.input.text().is_empty() && self.input.mode() != Mode::Apps;
         let field = search_field(theme, self.input.text())
             .placeholder(&info.placeholder)
             .token(&info.token)
-            .esc_hint(false)
-            .pill(false)
-            .height(FIELD_HEIGHT)
-            .text_size(FIELD_TEXT)
             .trailing(self.modes(theme))
             .on_input(|text| msg(Message::Input(text)))
             .on_key(move |key, modifiers| key_message(key, modifiers, can_step_back));
 
-        let mut card = Column::with_capacity(3)
+        let mut content = Column::with_capacity(3)
             .push(field)
             .spacing(8);
         if !self.collapsed() {
-            let divider = colors.border_muted;
-            card = card
-                .push(
-                    container(Space::new())
-                        .width(Length::Fill)
-                        .height(1)
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(divider)),
-                            ..container::Style::default()
-                        }),
-                )
+            content = content
+                .push(divider::horizontal(theme))
                 .push(self.list(env));
         }
 
-        let surface = colors.glass_dense;
-        let border = colors.border;
-        let card = container(card)
-            .padding(CARD_PADDING)
-            .max_width(CARD_WIDTH)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(surface)),
-                border: Border { color: border, width: 1.0, radius: CARD_RADIUS.into() },
-                // The shader peaks at half this alpha, 0.18, under the glass rule's
-                // `ignore_alpha = 0.2`. More and Hyprland blurs a halo around the card.
-                shadow: Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.36),
-                    offset: Vector::new(0.0, 10.0),
-                    blur_radius: 30.0,
-                },
-                ..container::Style::default()
-            });
-
-        mouse_area(
-            column![
-                Space::new().height(Length::FillPortion(1)),
-                container(opaque(card))
-                    .center_x(Length::Fill)
-                    .height(Length::FillPortion(4)),
-            ]
-            .padding([0.0, CARD_MARGIN])
-            .width(Length::Fill)
-            .height(Length::Fill),
-        )
-        .on_press(panel::Message::Backdrop)
-        .into()
+        panel::floating(card(theme, content).max_width(CARD_WIDTH))
     }
 
     fn modes<'a>(&self, theme: &'a Theme) -> Element<'a, panel::Message> {
@@ -193,25 +144,7 @@ impl Launcher {
                         .base(if marked { colors.container_high } else { Color::TRANSPARENT })
                         .ink(if marked { colors.text_primary } else { colors.text_secondary })
                         .on_press(msg(Message::SetMode(mode)));
-                    let (surface, edge) = (colors.solid, colors.border);
-                    tooltip(
-                        face,
-                        container(
-                            text::label(theme, label, Tone::Primary, Weight::Normal)
-                                .size(12)
-                                .wrapping(Wrapping::None),
-                        )
-                        .padding([4, 8])
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(surface)),
-                            border: Border { color: edge, width: 1.0, radius: 6.0.into() },
-                            ..container::Style::default()
-                        }),
-                        tooltip::Position::Bottom,
-                    )
-                    .gap(6)
-                    .delay(TOOLTIP_DELAY)
-                    .into()
+                    tip(theme, face, label, Position::Bottom)
                 }),
         )
         .spacing(2)
@@ -252,7 +185,12 @@ impl Launcher {
         let list = scroll(rows)
             .id(LIST)
             .current(current)
-            .on_scroll(|viewport| msg(Message::Scrolled(viewport.absolute_offset().y)))
+            .on_scroll(|viewport| {
+                msg(Message::Scrolled {
+                    offset: viewport.absolute_offset().y,
+                    height: viewport.bounds().height,
+                })
+            })
             .width(Length::Fill)
             .height(Length::Fill);
         // A fixed height. A `Fill` child of a column gets the leftover height as its minimum,
@@ -383,7 +321,7 @@ impl Launcher {
                 .padding([0, 14])
                 .center_y(Length::Fill),
             ROW_HEIGHT,
-            ROW_RADIUS,
+            inner_radius(env.theme, env.theme.sizes.card_padding),
             row::Colors { selected: colors.accent_container, hovered: colors.container },
             move |position| msg(Message::Hover { index, position }),
             move |alternate| msg(Message::Click { index, alternate }),

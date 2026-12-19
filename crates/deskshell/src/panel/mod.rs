@@ -18,12 +18,14 @@ use deskshell_apps::Snapshot;
 use deskshell_hypr::Client;
 use deskshell_hypr::State;
 use deskshell_ui::Theme;
-use iced::widget::{container, mouse_area, opaque};
+use iced::widget::{Space, column, container, mouse_area, opaque};
 use iced::{Background, Element, Length, Subscription, Task};
 use tokio::sync::watch;
 
 use crate::capture::Captures;
 use crate::panels::Panel;
+
+const FLOATING_MARGIN: f32 = 40.0;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -339,6 +341,22 @@ impl Contents {
             _ => Subscription::none(),
         }
     }
+}
+
+pub fn floating<'a>(card: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    mouse_area(
+        column![
+            Space::new().height(Length::FillPortion(1)),
+            container(opaque(card))
+                .center_x(Length::Fill)
+                .height(Length::FillPortion(4)),
+        ]
+        .padding([0.0, FLOATING_MARGIN])
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
+    .on_press(Message::Backdrop)
+    .into()
 }
 
 pub fn overlay<'a>(theme: &Theme, card: impl Into<Element<'a, Message>>) -> Element<'a, Message> {

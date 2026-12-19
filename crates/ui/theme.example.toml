@@ -54,6 +54,7 @@ bar_pill_height = 40
 bar_pill_radius = 20
 panel_radius = 28
 panel_padding = 16
+card_padding = 8
 spacing = 8
 text_title = 20
 text_body = 14

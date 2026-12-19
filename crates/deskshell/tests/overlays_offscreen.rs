@@ -8,6 +8,7 @@ use std::path::Path;
 
 use deskshell::panel::clipboard::{self, Clipboard, Message as ClipMessage};
 use deskshell::panel::keybindings::{Keybindings, Message as KeyMessage};
+use deskshell::panel::power::{Message as PowerMessage, Power};
 use deskshell::panel::{Effect, Sources};
 use deskshell_hypr::Bind;
 use deskshell_ui::{Theme, fonts};
@@ -134,6 +135,11 @@ fn main() {
         small,
         sheet.view(&env),
     );
+    let mut power = Power::default();
+    power.open(Some(200_000.0));
+    render(&dir, "power", small, power.view(&env));
+    power.update(PowerMessage::Move(4), &mut effects);
+    render(&dir, "power-danger", small, power.view(&env));
     assert!(
         effects
             .iter()

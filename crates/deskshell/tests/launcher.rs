@@ -559,6 +559,22 @@ fn hover_selects_only_after_the_pointer_moves() {
 }
 
 #[test]
+fn keys_scroll_within_the_measured_list() {
+    let mut harness = Harness::new();
+    harness.input(">");
+    assert!(harness.items().len() > 7);
+    let _ = harness.send(Message::Scrolled { offset: 0.0, height: 391.0 });
+    let _ = harness.send(Message::Move(6));
+    assert_eq!(
+        harness.launcher.scroll(),
+        6.0 * 60.0 + 58.0 - 391.0,
+        "the seventh row ends at the list's bottom"
+    );
+    let _ = harness.send(Message::Move(-6));
+    assert_eq!(harness.launcher.scroll(), 0.0);
+}
+
+#[test]
 fn moving_wraps_and_click_activates() {
     let mut harness = Harness::new();
     let _ = harness.send(Message::Move(1));
