@@ -21,9 +21,7 @@ pub const CELL_ASPECT: f32 = 0.66;
 pub const CELL_MARGIN: f32 = 6.0;
 pub const EMPTY: f32 = 19.0;
 
-// Counts the gap before the screen list too.
-const SOURCE_FIXED: f32 =
-    LABEL + COLUMN_GAP + COLUMN_GAP + LABEL + COLUMN_GAP + REGION + COLUMN_GAP;
+const SOURCE_FIXED: f32 = LABEL + LABEL + REGION + 3.0 * COLUMN_GAP;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Geometry {
@@ -59,8 +57,7 @@ impl Geometry {
         let screens: Vec<f32> = screens
             .map(|(w, h)| screen_card(w, h))
             .collect();
-        let list_content =
-            screens.iter().sum::<f32>() + COLUMN_GAP * screens.len().saturating_sub(1) as f32;
+        let list_content = stacked(&screens);
         let source = list_content + SOURCE_FIXED;
         let window_column = WINDOW_HEADER + COLUMN_GAP + if windows == 0 { EMPTY } else { content };
         let header = if recording { HEADER_RECORDING } else { HEADER };
@@ -101,6 +98,26 @@ impl Geometry {
     pub fn max_scroll(&self) -> f32 {
         (self.content - self.grid_height).max(0.0)
     }
+
+    pub fn reveal_screen(&self, index: usize, scroll: f32) -> f32 {
+        let Some(&height) = self.screens.get(index) else {
+            return scroll;
+        };
+        let top = stacked(&self.screens[..index]) + if index > 0 { COLUMN_GAP } else { 0.0 };
+        let bottom = top + height;
+        let target = if top < scroll {
+            top
+        } else if bottom > scroll + self.list {
+            (bottom - self.list).min(top)
+        } else {
+            scroll
+        };
+        target.clamp(0.0, (stacked(&self.screens) - self.list).max(0.0))
+    }
+}
+
+fn stacked(cards: &[f32]) -> f32 {
+    cards.iter().sum::<f32>() + COLUMN_GAP * cards.len().saturating_sub(1) as f32
 }
 
 fn screen_card(width: f32, height: f32) -> f32 {
@@ -134,7 +151,7 @@ mod tests {
         assert_eq!(geometry.cell.0, 230.0);
         assert_eq!(geometry.screens, [379.0]);
         assert_eq!(geometry.row, 560.0 - 40.0 - 44.0 - 40.0 - 40.0);
-        assert_eq!(geometry.list, geometry.row - 164.0);
+        assert_eq!(geometry.list, geometry.row - 152.0);
         assert_eq!(geometry.grid_height, geometry.row - 30.0);
     }
 
@@ -162,7 +179,7 @@ mod tests {
         let geometry = Geometry::new((2560.0, 1440.0), screens.into_iter(), 0, true);
         assert_eq!(geometry.screens, [379.0, 414.0]);
         assert_eq!(geometry.content, 0.0);
-        let implicit = 42.0 + 40.0 + 40.0 + 379.0 + 12.0 + 414.0 + 164.0;
+        let implicit = 42.0 + 40.0 + 40.0 + 379.0 + 12.0 + 414.0 + 152.0;
         assert_eq!(geometry.card.1, implicit + 48.0);
     }
 
@@ -185,5 +202,30 @@ mod tests {
         );
         assert_eq!(geometry.reveal(0, 200.0), 0.0, "back up to row 0");
         assert_eq!(geometry.reveal(8, 0.0), geometry.max_scroll());
+    }
+
+    #[test]
+    fn reveal_screen_keeps_the_selected_screen_in_view() {
+        let screens = [(2560.0, 1440.0), (2560.0, 1440.0), (1080.0, 1920.0)];
+        let geometry = Geometry::new((1280.0, 1000.0), screens.into_iter(), 3, false);
+        assert_eq!(geometry.screens, [379.0, 379.0, 624.0]);
+        assert_eq!(geometry.list, 524.0);
+        assert_eq!(geometry.reveal_screen(0, 0.0), 0.0);
+        assert_eq!(
+            geometry.reveal_screen(1, 0.0),
+            391.0 + 379.0 - 524.0,
+            "the second screen's bottom at the list's bottom"
+        );
+        assert_eq!(geometry.reveal_screen(0, 300.0), 0.0, "back up");
+        assert_eq!(
+            geometry.reveal_screen(2, 0.0),
+            782.0,
+            "a screen taller than the list shows its top"
+        );
+        assert_eq!(
+            geometry.reveal_screen(3, 120.0),
+            120.0,
+            "the region is no screen"
+        );
     }
 }

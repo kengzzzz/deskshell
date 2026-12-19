@@ -17,7 +17,7 @@ use super::layout::{
     CELL_MARGIN, COLUMN_GAP, GAP, Geometry, HEADER, HEADER_RECORDING, LABEL, PADDING, REGION,
     SOURCE_WIDTH, WINDOW_HEADER,
 };
-use super::{GRID, Message, Screen, SharePicker};
+use super::{GRID, Message, SCREENS, Screen, SharePicker};
 use crate::capture::Captures;
 use crate::panel::{self, Env};
 
@@ -164,7 +164,12 @@ impl SharePicker {
         }
         // Short space clips the cards in the scroll instead of shrinking them.
         let list = scroll(list)
-            .on_scroll(|_| msg(Message::ListScrolled))
+            .id(SCREENS)
+            .on_scroll(|viewport| {
+                msg(Message::ListScrolled(
+                    viewport.absolute_offset().y,
+                ))
+            })
             .width(Length::Fill)
             .height(geometry.list);
         column![

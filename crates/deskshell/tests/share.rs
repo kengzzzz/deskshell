@@ -363,6 +363,31 @@ fn a_window_that_closes_loses_its_preview() {
 }
 
 #[test]
+fn moving_to_a_screen_scrolls_it_into_view() {
+    use Press::{Down, Up};
+    let desk = Desk::new(state());
+    let mut picker = SharePicker::default();
+    let _ = desk.open(&mut picker, "share");
+    let _ = desk.send(&mut picker, Message::Resized(1280.0, 720.0));
+    let _ = desk.send(&mut picker, Message::Select(0));
+    assert_eq!(picker.list_scroll(), 0.0);
+    assert_eq!(desk.press(&mut picker, &[Down]), 1);
+    assert_eq!(
+        picker.list_scroll(),
+        379.0 + 12.0,
+        "the second screen's top at the list's top"
+    );
+    assert_eq!(desk.press(&mut picker, &[Down]), 2);
+    assert_eq!(
+        picker.list_scroll(),
+        391.0,
+        "the region is outside the list"
+    );
+    assert_eq!(desk.press(&mut picker, &[Up, Up]), 0);
+    assert_eq!(picker.list_scroll(), 0.0);
+}
+
+#[test]
 fn screens_that_go_away_clamp_the_selection() {
     let mut desk = Desk::new(state());
     let mut picker = SharePicker::default();

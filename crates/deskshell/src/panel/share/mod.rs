@@ -32,6 +32,7 @@ use layout::Geometry;
 pub const NAMESPACE: &str = "deskshell-share-picker";
 const ICON_BUDGET: usize = 4 << 20;
 const GRID: &str = "share-picker-grid";
+const SCREENS: &str = "share-picker-screens";
 const BORDER: Duration = Duration::from_millis(120);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +69,7 @@ pub enum Message {
     HoverRemember(bool),
     Resized(f32, f32),
     Scrolled(f32),
-    ListScrolled,
+    ListScrolled(f32),
     Animate(Instant),
 }
 
@@ -123,6 +124,7 @@ pub struct SharePicker {
     size: Option<(f32, f32)>,
     geometry: Geometry,
     scroll: f32,
+    list_scroll: f32,
     source: Option<Source>,
     opens: u64,
     captured: Vec<Target>,
@@ -153,6 +155,7 @@ impl Default for SharePicker {
             size: None,
             geometry: Geometry::default(),
             scroll: 0.0,
+            list_scroll: 0.0,
             source: None,
             opens: 0,
             captured: Vec::new(),
@@ -180,6 +183,7 @@ impl SharePicker {
         self.hovered = None;
         self.hover_remember = false;
         self.scroll = 0.0;
+        self.list_scroll = 0.0;
         self.captured.clear();
         self.icon_paths
             .retain(|_, path| !matches!(path, IconPath::Pending));
@@ -241,6 +245,10 @@ impl SharePicker {
 
     pub fn scroll(&self) -> f32 {
         self.scroll
+    }
+
+    pub fn list_scroll(&self) -> f32 {
+        self.list_scroll
     }
 
     pub fn border(&self, index: usize) -> Option<Color> {
@@ -359,7 +367,7 @@ impl SharePicker {
                 self.ask_captures(env, effects, false);
                 Task::none()
             }
-            Message::Frame | Message::ListScrolled => Task::none(),
+            Message::Frame => Task::none(),
             Message::Icons { generation, loaded } => {
                 self.icons_loaded(generation, loaded);
                 Task::none()
@@ -432,6 +440,10 @@ impl SharePicker {
                 self.scroll = offset;
                 Task::none()
             }
+            Message::ListScrolled(offset) => {
+                self.list_scroll = offset;
+                Task::none()
+            }
             Message::Animate(at) => {
                 self.borders.settle(at);
                 Task::none()
@@ -462,29 +474,29 @@ impl SharePicker {
         self.reveal(env)
     }
 
-    // The toolkit applies a scroll operation without drawing it, so a panel message
-    // follows.
     fn reveal(&mut self, env: &Env<'_>) -> Task<Message> {
-        let left = env.screens.len() + 1;
-        if self.selected < left || self.size.is_none() {
+        if self.size.is_none() {
+            return Task::none();
+        }
+        let screens = env.screens.len();
+        if self.selected < screens {
+            let target = self
+                .geometry
+                .reveal_screen(self.selected, self.list_scroll);
+            return scroll_to(
+                SCREENS,
+                &mut self.list_scroll,
+                target,
+                Message::ListScrolled,
+            );
+        }
+        if self.selected == screens {
             return Task::none();
         }
         let target = self
             .geometry
-            .reveal(self.selected - left, self.scroll);
-        if target == self.scroll {
-            // Scroll anyway to stop a wheel ease, even when the card shows already.
-            return operation::scroll_to(
-                Id::new(GRID),
-                scrollable::AbsoluteOffset { x: None, y: Some(target) },
-            );
-        }
-        self.scroll = target;
-        operation::scroll_to(
-            Id::new(GRID),
-            scrollable::AbsoluteOffset { x: None, y: Some(target) },
-        )
-        .chain(Task::done(Message::Scrolled(target)))
+            .reveal(self.selected - screens - 1, self.scroll);
+        scroll_to(GRID, &mut self.scroll, target, Message::Scrolled)
     }
 
     fn ask_captures(&mut self, env: &Env<'_>, effects: &mut Vec<Effect>, force: bool) {
@@ -702,6 +714,25 @@ fn logical_size(state: &State) -> Option<(f32, f32)> {
     );
     let rotated = monitor.transform % 2 == 1;
     (width > 0.0 && height > 0.0).then_some(if rotated { (height, width) } else { (width, height) })
+}
+
+// The toolkit applies a scroll operation without drawing it, so a panel message follows.
+fn scroll_to(
+    id: &'static str,
+    offset: &mut f32,
+    target: f32,
+    scrolled: fn(f32) -> Message,
+) -> Task<Message> {
+    let task = operation::scroll_to(
+        Id::new(id),
+        scrollable::AbsoluteOffset { x: None, y: Some(target) },
+    );
+    if target == *offset {
+        // Scroll anyway to stop a wheel ease, even when the card shows already.
+        return task;
+    }
+    *offset = target;
+    task.chain(Task::done(scrolled(target)))
 }
 
 fn key(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
