@@ -8,10 +8,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use deskshell_ui::lock::tone_down;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageReader, RgbaImage};
 
-const MAGIC: &[u8] = b"deskshell-lock wallpaper 1\n";
+const MAGIC: &[u8] = b"deskshell-lock wallpaper 2\n";
+// Crash markers keep the version 1 names, so a new rendering version does not clear them.
+const MARKER_MAGIC: &[u8] = b"deskshell-lock wallpaper 1\n";
 const PREFIX: &str = "lock-wallpaper-";
 const SUFFIX: &str = ".rgba";
 const MARKER: &str = "lock-wallpaper.building";
@@ -60,10 +63,18 @@ impl Key {
         })
     }
 
-    /// The hash is FNV-1a over the header, so it is the same in every build.
     pub fn file_name(&self) -> String {
+        self.name(MAGIC)
+    }
+
+    fn marker_name(&self) -> String {
+        self.name(MARKER_MAGIC)
+    }
+
+    /// The hash is FNV-1a over the header, so it is the same in every build.
+    fn name(&self, magic: &[u8]) -> String {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for byte in self.header() {
+        for byte in self.header_with(magic) {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
@@ -74,9 +85,13 @@ impl Key {
     }
 
     fn header(&self) -> Vec<u8> {
+        self.header_with(MAGIC)
+    }
+
+    fn header_with(&self, magic: &[u8]) -> Vec<u8> {
         let path = self.path.as_os_str().as_bytes();
-        let mut header = Vec::with_capacity(MAGIC.len() + path.len() + 36);
-        header.extend_from_slice(MAGIC);
+        let mut header = Vec::with_capacity(magic.len() + path.len() + 36);
+        header.extend_from_slice(magic);
         header.extend_from_slice(&(path.len() as u64).to_le_bytes());
         header.extend_from_slice(path);
         header.extend_from_slice(&self.len.to_le_bytes());
@@ -150,7 +165,8 @@ fn blur_to(source: &DynamicImage, width: u32, height: u32) -> RgbaImage {
         height.div_ceil(QUARTER),
         FilterType::Triangle,
     );
-    let blurred = image::imageops::blur(&small.to_rgba8(), SIGMA);
+    let mut blurred = image::imageops::blur(&small.to_rgba8(), SIGMA);
+    tone_down(&mut blurred);
     image::imageops::resize(&blurred, width, height, FilterType::Triangle)
 }
 
@@ -159,7 +175,7 @@ thread_local! {
 }
 
 pub fn poisoned(dir: &Path, key: &Key) -> bool {
-    fs::read(dir.join(MARKER)).is_ok_and(|marker| marker == key.file_name().as_bytes())
+    fs::read(dir.join(MARKER)).is_ok_and(|marker| marker == key.marker_name().as_bytes())
 }
 
 /// Called by the panic hook, which always aborts. A panic during a build writes a marker, so the
@@ -180,7 +196,7 @@ fn mark(dir: &Path, name: &str) -> io::Result<()> {
 }
 
 fn building<T>(dir: &Path, key: &Key, build: impl FnOnce() -> T) -> T {
-    BUILDING.with(|building| *building.borrow_mut() = Some((dir.to_owned(), key.file_name())));
+    BUILDING.with(|building| *building.borrow_mut() = Some((dir.to_owned(), key.marker_name())));
     let result = build();
     BUILDING.with(|building| *building.borrow_mut() = None);
     result
@@ -251,6 +267,20 @@ mod tests {
         for variant in variants {
             assert_ne!(variant.file_name(), name, "{variant:?}");
         }
+    }
+
+    #[test]
+    fn crash_markers_do_not_follow_the_rendering_version() {
+        assert_eq!(
+            key().marker_name(),
+            "lock-wallpaper-3440x1440-11fc22cf024f8fa4.rgba",
+            "the name a first version marker holds"
+        );
+        assert_ne!(key().marker_name(), key().file_name());
+        let dir = temp("marker");
+        fs::write(dir.join(MARKER), key().marker_name()).unwrap();
+        assert!(poisoned(&dir, &key()));
+        assert!(!poisoned(&dir, &Key { width: 1920, ..key() }));
     }
 
     #[test]

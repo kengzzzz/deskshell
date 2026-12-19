@@ -4,6 +4,7 @@ mod fade;
 mod field;
 mod offset;
 mod pulse;
+mod tone;
 
 use iced::alignment::Horizontal;
 use iced::font::Weight;
@@ -16,6 +17,7 @@ pub use fade::{Fade, fade};
 pub use field::{FieldLook, PinField, pin_field};
 pub use offset::{OffsetTop, offset_top};
 pub use pulse::{TouchRing, touch_ring};
+pub use tone::tone_down;
 
 use crate::theme::tint;
 use crate::{Picture, Theme, card_fill, icon, rounded_card};

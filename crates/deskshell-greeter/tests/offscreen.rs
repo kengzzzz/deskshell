@@ -10,6 +10,7 @@ use deskshell_greeter::clock::Clock;
 use deskshell_greeter::flow::{Event, Flow, Session, Timer};
 use deskshell_greeter::greetd::{AuthMessageType, ErrorType, Kind, Reply, Response};
 use deskshell_greeter::view::{self, Login, Scene, Texts, Ui};
+use deskshell_ui::lock::tone_down;
 use deskshell_ui::{Theme, fonts};
 use iced::advanced::graphics::text::font_system;
 use iced::advanced::renderer::{self, Headless};
@@ -264,6 +265,7 @@ fn wallpaper(top: [u8; 3], bottom: [u8; 3]) -> Handle {
             pixels.push(255);
         }
     }
+    tone_down(&mut pixels);
     Handle::from_rgba(width, height, pixels)
 }
 

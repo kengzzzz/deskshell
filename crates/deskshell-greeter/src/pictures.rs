@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use deskshell_ui::image::{self as ui_image, Kind};
+use deskshell_ui::lock::tone_down;
 use iced::widget::image::Handle;
 use image::imageops::{self, FilterType};
 use image::{ImageReader, Limits};
@@ -129,7 +130,8 @@ pub fn wallpaper(bytes: &[u8], width: u32, height: u32) -> Option<Handle> {
     let small = image
         .resize_to_fill(width, height, FilterType::Triangle)
         .to_rgba8();
-    let blurred = imageops::blur(&small, SIGMA);
+    let mut blurred = imageops::blur(&small, SIGMA);
+    tone_down(&mut blurred);
     Some(Handle::from_rgba(
         width,
         height,
