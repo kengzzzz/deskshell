@@ -1,4 +1,4 @@
-//! The watcher rescans after a change, and once for a burst. Runs in a temp directory.
+//! The watcher rescans after a change, and once for a burst.
 
 use std::fs;
 use std::path::{Path, PathBuf};

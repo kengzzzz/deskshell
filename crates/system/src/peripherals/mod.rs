@@ -1,4 +1,4 @@
-//! Device batteries from Keychron's vendor protocol over hidraw and the kernel's power_supply class.
+//! Device batteries from Keychron's hidraw protocol and the kernel's power_supply class.
 
 mod hid;
 mod keychron;
@@ -17,7 +17,7 @@ pub trait PeripheralSource: Send + Sync {
     fn scan(&self) -> Vec<Peripheral>;
 }
 
-/// Reads sysfs and writes status requests to Keychron hidraw nodes. Tests use a fake.
+/// Reads sysfs and writes status requests to Keychron hidraw nodes.
 #[derive(Debug)]
 pub struct SysPeripherals {
     sys_root: PathBuf,

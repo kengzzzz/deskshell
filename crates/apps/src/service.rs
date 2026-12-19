@@ -67,7 +67,7 @@ impl Control {
     }
 }
 
-/// The running watcher. Dropping it stops the thread.
+/// Dropping it stops the thread.
 #[derive(Debug)]
 pub struct Service {
     snapshots: watch::Receiver<Arc<Snapshot>>,

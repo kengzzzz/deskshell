@@ -1,4 +1,4 @@
-//! Parses one desktop entry file. Keys are not trimmed and only `Exec` is unescaped, on purpose.
+//! Parses one desktop entry file.
 
 use std::collections::HashMap;
 
@@ -57,6 +57,7 @@ pub struct Parsed {
 
 type Values<'a> = HashMap<&'a str, (LocaleRef<'a>, &'a str)>;
 
+/// Keys are not trimmed and only `Exec` is unescaped, on purpose.
 pub fn parse(id: &str, text: &str, system: &Locale) -> Parsed {
     let mut parsed =
         Parsed { entry: Entry { id: id.to_owned(), ..Entry::default() }, hidden: false };

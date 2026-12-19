@@ -30,7 +30,6 @@ pub trait UpsOpener: Send + Sync {
     fn open(&self) -> io::Result<Box<dyn UpsPort>>;
 }
 
-/// Opens a real serial port. Tests use a fake.
 #[derive(Debug, Clone)]
 pub struct SerialUps {
     path: PathBuf,

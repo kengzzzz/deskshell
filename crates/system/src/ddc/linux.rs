@@ -11,7 +11,6 @@ use super::{I2c, I2cBuses};
 
 const I2C_SLAVE: Opcode = 0x0703;
 
-/// Opens real i2c-dev nodes. Tests use a fake.
 #[derive(Debug, Clone)]
 pub struct LinuxI2c {
     dev: PathBuf,

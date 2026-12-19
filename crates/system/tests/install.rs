@@ -1703,8 +1703,7 @@ async fn a_service_started_while_the_unit_activates_adopts_it() {
     other.shutdown().await;
 }
 
-/// Without a test child, the runner runs the real script only inside
-/// `system-update.service`. A test process is not, so it ends before anything is made.
+/// The real script runs only inside `system-update.service`, which a test process is not.
 async fn a_runner_outside_its_unit_refuses_the_real_script() {
     let root = root();
     let config = runner::Config {
@@ -1722,7 +1721,6 @@ async fn a_runner_outside_its_unit_refuses_the_real_script() {
     assert!(!root.0.join("log").exists());
 }
 
-/// The fake child gets none of the runner's environment, and its `PATH` finds nothing.
 async fn the_fake_child_gets_a_cleared_environment() {
     let mut fake = fake(|_, _| {}).await;
     fake.service

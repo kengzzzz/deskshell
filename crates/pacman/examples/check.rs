@@ -1,7 +1,4 @@
 //! Runs the native update check by hand, to compare it with `checkupdates` and `paru -Qua`.
-//!
-//! `check CACHE_DIR [PACMAN_CONF]` prints `name old -> new`, official first, then the AUR
-//! after a `--- aur` line. `check servers [PACMAN_CONF]` prints each repo's expanded servers.
 
 use std::ffi::OsString;
 use std::path::PathBuf;

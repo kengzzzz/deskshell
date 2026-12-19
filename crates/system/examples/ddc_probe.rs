@@ -1,8 +1,4 @@
 //! Runs brightness detection once against the real monitor. Each read can stall a frame.
-//!
-//! ```text
-//! cargo run -p deskshell-system --example ddc_probe
-//! ```
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

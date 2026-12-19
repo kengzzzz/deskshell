@@ -307,7 +307,6 @@ fn an_unanswered_pin_counts_as_sent() {
     assert_eq!(model.state().pam_stage, PamStage::Touch);
 }
 
-/// A shell started while a PIN was out must not offer Stop.
 #[test]
 fn a_shell_that_starts_at_the_touch_step_offers_no_stop() {
     let mut model = Model::new();
@@ -339,7 +338,6 @@ fn a_running_unit_at_startup_is_adopted_at_its_prompt() {
     assert!(state.auth_failed() && state.can_stop());
 }
 
-/// A PIN queued for one run never reaches the next.
 #[test]
 fn a_queued_pin_dies_with_its_run() {
     let mut model = launched();

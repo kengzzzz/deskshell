@@ -530,7 +530,6 @@ impl Runner {
                 }
             }
             let _ = tokio::time::timeout(WRITE_LIMIT, write.shutdown()).await;
-            // Its lines went out or it stopped reading: the client goes.
             let _ = events.send(Event::Gone(id)).await;
         });
         let events = self.events_tx.clone();

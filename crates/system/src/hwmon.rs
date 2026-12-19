@@ -124,8 +124,7 @@ fn first_input(dir: &Path) -> Option<PathBuf> {
     Some(dir.join(format!("temp{channel}_input")))
 }
 
-/// Rounds as `sensors` (`%.1f`, ties to even) and then awk's `int(x + 0.5)` did, so 47.45
-/// becomes 48.
+/// Rounds as `sensors` (`%.1f`, ties to even) and then awk's `int(x + 0.5)`, so 47.45 becomes 48.
 pub fn round_like_script(millidegrees: i64) -> i32 {
     let tenths = tenths_like_printf(millidegrees);
     i32::try_from((tenths + 5) / 10).unwrap_or(if tenths < 0 { i32::MIN } else { i32::MAX })

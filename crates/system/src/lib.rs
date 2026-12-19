@@ -1,4 +1,4 @@
-//! CPU, memory, temperatures, power mode, updates, display controls, device batteries and the UPS, no UI.
+//! The system service: stats, power mode, updates, display, batteries and the UPS, no UI.
 
 mod brightness;
 pub mod camera;

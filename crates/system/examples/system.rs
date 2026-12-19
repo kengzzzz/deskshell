@@ -1,8 +1,4 @@
 //! Prints the system state on every change. `--ddc` reads the real monitor and stalls a frame.
-//!
-//! ```text
-//! cargo run -p deskshell-system --example system -- [--poll] [--ddc]
-//! ```
 
 use std::path::PathBuf;
 use std::process::ExitCode;

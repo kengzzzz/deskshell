@@ -1,10 +1,5 @@
-//! Read-only checks against the host, run by hand:
-//!
-//! ```text
-//! cargo test -p deskshell-system --test live -- --ignored --nocapture --test-threads=1
-//! ```
-//!
-//! They read `/proc`, hwmon and NVML only. Nothing here opens I2C or runs a script.
+//! Read-only checks of the host's `/proc`, hwmon and NVML. Never I2C or a script.
+//! Run with `cargo test -p deskshell-system --test live -- --ignored --nocapture --test-threads=1`.
 
 use std::fs;
 use std::path::Path;

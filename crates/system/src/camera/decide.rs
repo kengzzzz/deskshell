@@ -1,4 +1,4 @@
-//! The camera service's rules as pure functions. Nothing here touches the system.
+//! The camera service's rules as pure functions.
 
 use std::time::{Duration, Instant};
 

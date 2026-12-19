@@ -122,8 +122,7 @@ pub struct UnitState {
     pub sub: String,
     pub result: String,
     pub restarts: u32,
-    /// False when the unit kept changing while it was read, so the fields may come from
-    /// different moments.
+    /// False when the unit kept changing while it was read, so fields may mix moments.
     pub settled: bool,
 }
 

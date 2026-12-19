@@ -150,8 +150,7 @@ pub struct State {
     pub submitted_attempt: Option<i64>,
     pub queued: bool,
     pub furthest_step: i32,
-    /// Set when the unit reads `activating` with no run known, as during another shell's
-    /// launch.
+    /// Set when the unit reads `activating` with no run known, as during another shell's launch.
     pub unit_pending: bool,
     /// sudo may have taken the PIN and paru may be starting, so the run must not be stopped.
     pub pin_sent: bool,
@@ -552,8 +551,7 @@ impl Model {
         self.apply_auth(out);
     }
 
-    /// Another invocation means the current run is over, even if no inactive unit was seen
-    /// between.
+    /// Another invocation means the current run is over, even if no inactive unit was seen between.
     pub fn bind_invocation(&mut self, invocation: &str, out: &mut Vec<Action>) {
         match self.invocation.as_deref() {
             Some(current) if current == invocation => return,
@@ -760,8 +758,7 @@ impl Model {
         run_id == self.state.run_id && self.cancel_current(out)
     }
 
-    /// The runner alone decides. It refuses a cancel once a PIN was admitted through any
-    /// client.
+    /// The runner alone decides. It refuses a cancel once a PIN was admitted through any client.
     pub fn cancel_current(&mut self, out: &mut Vec<Action>) -> bool {
         if !self.state.can_stop() {
             return false;

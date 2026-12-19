@@ -257,9 +257,8 @@ struct Entry {
     direct: bool,
 }
 
-/// Every Keychron device that answers. A wired mouse hides the receiver rows of its model,
-/// since only the wired one shows charging. A receiver gives no serial for its mouse, so
-/// two mice of one model, one wired, cannot be told apart.
+/// A wired mouse hides its model's receiver rows, since only it shows charging. A receiver
+/// gives no serial for its mouse, so two mice of one model, one wired, cannot be told apart.
 pub fn scan(class: &Path, dev: &Path) -> Scan {
     let mut scan = Scan::default();
     let mut entries = Vec::new();

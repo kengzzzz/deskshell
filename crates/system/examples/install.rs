@@ -1,11 +1,4 @@
-//! Runs the install job against a user manager and prints its state.
-//!
-//! ```text
-//! install --guest --bus ADDRESS --deskshell PATH --dir DIR
-//! ```
-//!
-//! Stdin commands: `start N`, `pin TEXT`, `cancel`, `quit`.
-//! It runs the real sudo and paru, so it refuses to run outside a VM guest.
+//! Runs the install job in a VM guest, with the real sudo and paru, and prints its state.
 
 use std::io::BufRead as _;
 use std::path::PathBuf;

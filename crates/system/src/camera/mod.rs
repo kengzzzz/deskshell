@@ -315,8 +315,7 @@ impl Watcher {
             || self.sender.is_closed()
     }
 
-    /// Scans until the queue stays empty, so an open and the fd it made are seen in the same
-    /// wake.
+    /// Scans until the queue stays empty, so an open and the fd it made are seen in the same wake.
     fn cycle(&mut self, buf: &mut [MaybeUninit<u8>], force: bool) {
         if self.drain(buf) {
             self.recheck = Some(Instant::now() + self.config.hold);

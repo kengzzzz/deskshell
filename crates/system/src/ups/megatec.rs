@@ -16,7 +16,6 @@ impl Query {
         }
     }
 
-    /// The first byte of its reply.
     pub fn reply_start(self) -> u8 {
         match self {
             Self::Status => b'(',
@@ -140,8 +139,7 @@ const FULL_CELL: f32 = 2.07;
 /// Below this a reading is per cell.
 const PER_CELL_MAX: f32 = 3.0;
 
-/// A rough percent. Only meaningful on battery, since the float charge on mains reads above
-/// full.
+/// A rough percent. Only meaningful on battery, since the float charge on mains reads above full.
 pub fn charge(battery_volts: f32, rating: Option<&Rating>) -> Option<u8> {
     let cell = if battery_volts < PER_CELL_MAX {
         battery_volts

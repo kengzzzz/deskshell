@@ -1,10 +1,4 @@
 //! Watches the camera nodes, or scans once, and prints what it finds. It never opens a node.
-//!
-//! ```text
-//! cargo run -p deskshell-system --example camera_watch -- probe [--repeat N] [ROOTS]
-//! cargo run -p deskshell-system --example camera_watch -- watch [--seconds S] [ROOTS]
-//! ROOTS: [--proc DIR] [--sys DIR] [--dev DIR] [--hold-ms MS]
-//! ```
 
 use std::fs;
 use std::path::PathBuf;
