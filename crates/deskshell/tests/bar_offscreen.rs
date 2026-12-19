@@ -26,6 +26,7 @@ use iced_test::selector::Candidate;
 type Message = bar::Message;
 
 const BAR: (f32, f32) = (1260.0, 48.0);
+const BACKDROP: [u8; 3] = [0x3a, 0x4a, 0x6b];
 const WIDE: (f32, f32) = (1920.0, 48.0);
 
 fn main() {
@@ -50,6 +51,7 @@ fn main() {
         window::Id::unique(),
         1,
         Some(String::from("Virtual-1")),
+        48,
     );
 
     let mut busy = busy_bars();
@@ -59,7 +61,7 @@ fn main() {
         BAR,
         bar::view(&busy, &surface, &theme, Highlight::default()),
     );
-    render(
+    let messages = render(
         &dir,
         "bar-wide",
         (2540.0, 48.0),
@@ -70,6 +72,7 @@ fn main() {
             Highlight { hub: true, media: true, updates: true },
         ),
     );
+    pill_edges(&dir, "bar-wide", 2540.0, &messages);
 
     render_hovered(
         &dir,
@@ -219,6 +222,46 @@ fn update_pill_edges(surface: &Surface, bars: &Bars) {
     }
 }
 
+fn pill_edges(dir: &Path, name: &str, width: f32, messages: &[Message]) {
+    let image = image::open(dir.join(format!("{name}-tiny-skia.png")))
+        .unwrap()
+        .to_rgba8();
+    let scale = image.width() as f32 / width;
+    let row = image.height() / 2;
+    let [r, g, b] = BACKDROP;
+    let background = image::Rgba([r, g, b, 255]);
+    let mut ends = Vec::new();
+    let mut inside = false;
+    for x in 0..image.width() {
+        let on = *image.get_pixel(x, row) != background;
+        if inside && !on {
+            ends.push(x as f32 / scale);
+        }
+        inside = on;
+    }
+    if inside {
+        ends.push(width);
+    }
+    let [.., update_pill, right_pill] = ends[..] else {
+        panic!("{name}: pills end at {ends:?}");
+    };
+    assert!(
+        (right_pill - (width - bar::widgets::GROUP_MARGIN)).abs() <= 1.0 / scale,
+        "{name}: the right pill ends at {right_pill}"
+    );
+    let reported = messages
+        .iter()
+        .find_map(|message| match message {
+            Message::UpdatePill(edge) => Some(*edge),
+            _ => None,
+        })
+        .expect("the update pill reports its edge");
+    assert!(
+        (update_pill - reported).abs() <= 1.0 / scale,
+        "{name}: the update pill ends at {update_pill}, reported {reported}"
+    );
+}
+
 fn in_use(dir: &Path, theme: &Theme, surface: &Surface, busy: &mut Bars, idle: &mut Bars) {
     let names = |list: &[&str]| -> Vec<String> {
         list.iter()
@@ -327,6 +370,7 @@ fn transitions(dir: &Path, theme: &Theme) {
         window::Id::unique(),
         1,
         Some(String::from("Virtual-1")),
+        48,
     );
     let messages = render(
         dir,
@@ -357,6 +401,7 @@ fn transitions(dir: &Path, theme: &Theme) {
         window::Id::unique(),
         1,
         Some(String::from("Virtual-1")),
+        48,
     );
     let messages = render(
         dir,
@@ -414,6 +459,7 @@ fn transitions(dir: &Path, theme: &Theme) {
         window::Id::unique(),
         1,
         Some(String::from("Virtual-1")),
+        48,
     );
     render(
         dir,
@@ -791,7 +837,9 @@ fn render_hovered(
         .height(Length::Fill)
         .style(|_| container::Style {
             background: Some(Background::Color(iced::Color::from_rgb8(
-                0x3a, 0x4a, 0x6b,
+                BACKDROP[0],
+                BACKDROP[1],
+                BACKDROP[2],
             ))),
             ..container::Style::default()
         });

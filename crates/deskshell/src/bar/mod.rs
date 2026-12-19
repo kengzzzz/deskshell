@@ -68,6 +68,7 @@ pub enum Message {
     Clock,
     Frame(Instant),
     MaxWidth(f32),
+    UpdatePill(f32),
 }
 
 impl Message {
@@ -101,14 +102,25 @@ pub struct Surface {
     pub id: window::Id,
     pub output: u32,
     pub monitor: Option<String>,
+    pub height: u32,
     pub hovered: Option<Hover>,
     pub max_width: Option<f32>,
+    pub update_pill: Option<f32>,
     pub anim: anim::Anim,
 }
 
 impl Surface {
-    pub fn new(id: window::Id, output: u32, monitor: Option<String>) -> Self {
-        Self { id, output, monitor, hovered: None, max_width: None, anim: anim::Anim::default() }
+    pub fn new(id: window::Id, output: u32, monitor: Option<String>, height: u32) -> Self {
+        Self {
+            id,
+            output,
+            monitor,
+            height,
+            hovered: None,
+            max_width: None,
+            update_pill: None,
+            anim: anim::Anim::default(),
+        }
     }
 
     pub fn sync_anim(&mut self, bars: &Bars, place: &osd::Place, now: Instant) -> bool {
@@ -269,7 +281,11 @@ impl Bars {
     pub fn update(&self, monitor: Option<&str>, message: Message) -> Option<Request> {
         let tabs = monitor.and_then(|monitor| self.hypr.monitor(monitor));
         match message {
-            Message::Redraw | Message::Hover(..) | Message::Frame(_) | Message::MaxWidth(_) => None,
+            Message::Redraw
+            | Message::Hover(..)
+            | Message::Frame(_)
+            | Message::MaxWidth(_)
+            | Message::UpdatePill(_) => None,
             Message::Launcher(Button::Left) => Some(Request::Panel(Panel::Launcher)),
             Message::Launcher(Button::Right) => Some(Request::Panel(Panel::Keybindings)),
             Message::Launcher(Button::Middle) => None,

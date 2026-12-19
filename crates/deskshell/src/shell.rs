@@ -66,13 +66,13 @@ mod clearance_link;
 pub(crate) mod clipboard_link;
 mod hub;
 mod install;
+mod margins;
 mod media;
 mod screenshot_link;
 mod share_link;
 
 const LOG_FILTER: &str = "info,wgpu_core=warn,wgpu_hal=warn,naga=warn,usvg=error";
-// Popovers sit 6 px under the bar.
-const POPOVER_TOP: i32 = 60;
+const POPOVER_GAP: i32 = 6;
 const GPU_POLL: Duration = Duration::from_millis(100);
 const NOTIFY_SHUTDOWN: Duration = Duration::from_secs(3);
 const AUTH_SHUTDOWN: Duration = Duration::from_secs(3);
@@ -497,6 +497,7 @@ pub enum Message {
     Shell(ShellEvent),
     Opened(window::Id),
     Closed(window::Id),
+    MarginSent(window::Id),
     Ipc(Request),
     Minute,
     Theme(theme::Update),
@@ -594,6 +595,8 @@ struct Shell {
     outputs: Vec<Output>,
     bars: Vec<bar::Surface>,
     panels: Manager<window::Id>,
+    sent_margin: Option<(window::Id, Margin)>,
+    margins: margins::Margins,
     hypr_state: Option<watch::Receiver<State>>,
     hypr_feed: Feed<watch::Receiver<State>>,
     requests: Feed<mpsc::Receiver<Request>>,
@@ -696,6 +699,8 @@ impl Shell {
             shell_events: boot.shell_events,
             outputs: Vec::with_capacity(4),
             bars: Vec::with_capacity(4),
+            sent_margin: None,
+            margins: margins::Margins::default(),
             panels: Manager::default(),
             hypr_state: boot.hypr_state,
             hypr_feed: Feed::new(hypr_feed),
@@ -770,16 +775,24 @@ impl Shell {
                 self.closed(id);
                 self.screenshot_closed(id)
             }
+            Message::MarginSent(id) => self.margins.sent(id),
             Message::Ipc(request) => self.request(request),
             Message::Screenshot(event) => self.screenshot_event(event),
             Message::Minute => self.bar_minute(),
             Message::Theme(update) => {
                 let before = self.popover_layout();
+                let bar_before = bars::bar_margin(&self.theme);
                 if update.apply(&mut self.theme) {
                     info!("theme applied");
                 }
                 self.sync_icon_theme();
-                self.popover_relayout(before)
+                Task::batch([
+                    self.bar_margins_changed(bar_before),
+                    self.popover_relayout(before),
+                    self.sync_popover_margin(),
+                    self.auth_sync_margins(),
+                    self.bar_sync_menu_margin(),
+                ])
             }
             Message::Escape(id) if self.selector.is_surface(id) => {
                 self.shot_message(Some(id), screenshot::Message::Cancel)
@@ -1844,6 +1857,17 @@ impl Shell {
             "panel opens"
         );
         let logical = self.panel_logical(output);
+        let settings = panel_settings(
+            open.panel,
+            open.output,
+            logical,
+            &self.theme,
+            self.popover_top(open.output),
+            self.update_pill(open.output),
+        );
+        self.sent_margin = settings
+            .margin
+            .map(|margin| (open.id, margin));
         self.media_opening(open.panel, open.id, logical);
         if open.panel == Panel::Hub {
             self.hub_copy_all();
@@ -1874,10 +1898,10 @@ impl Shell {
             .map(move |message| Message::Panel(id, message));
         self.hub_effects();
         Task::batch([
-            Task::done(Message::NewLayerShell {
-                settings: panel_settings(open.panel, open.output, logical, &self.theme),
+            self.margins.hold(
                 id,
-            }),
+                Task::done(Message::NewLayerShell { settings, id }),
+            ),
             content,
             self.bar_highlights(),
             self.bar_dismiss_menu(),
@@ -1896,24 +1920,60 @@ impl Shell {
         }
     }
 
-    fn popover_layout(&self) -> Option<(window::Id, Anchor, LayerSize)> {
+    fn popover_top(&self, output: Option<u32>) -> i32 {
+        self.bar_bottom(output) + POPOVER_GAP
+    }
+
+    fn update_pill(&self, output: Option<u32>) -> Option<f32> {
+        let output = output.or(match self.outputs.as_slice() {
+            [only] => Some(only.id),
+            _ => None,
+        })?;
+        self.bars
+            .iter()
+            .find(|surface| surface.output == output)?
+            .update_pill
+    }
+
+    fn open_place(&self) -> Option<(window::Id, Panel, Place)> {
         let open = self.panels.current()?;
         let output = open.output.and_then(|id| {
             self.outputs
                 .iter()
                 .find(|output| output.id == id)
         });
-        let settings = panel_settings(
+        let place = panel_place(
             open.panel,
-            open.output,
             self.panel_logical(output),
             &self.theme,
+            self.popover_top(open.output),
+            self.update_pill(open.output),
         );
-        (open.panel != Panel::Media && settings.size != LayerSize::FILL).then_some((
-            open.id,
-            settings.anchor,
-            settings.size,
+        Some((open.id, open.panel, place))
+    }
+
+    fn popover_layout(&self) -> Option<(window::Id, Anchor, LayerSize)> {
+        let (id, panel, place) = self.open_place()?;
+        (panel != Panel::Media && place.size != LayerSize::FILL).then_some((
+            id,
+            place.anchor,
+            place.size,
         ))
+    }
+
+    fn popover_margin(&self) -> Option<(window::Id, Margin)> {
+        let (id, _, place) = self.open_place()?;
+        Some((id, place.margin?))
+    }
+
+    fn sync_popover_margin(&mut self) -> Task<Message> {
+        match self.popover_margin() {
+            Some(wanted @ (id, margin)) if self.sent_margin != Some(wanted) => {
+                self.sent_margin = Some(wanted);
+                self.margins.margin(id, margin)
+            }
+            _ => Task::none(),
+        }
     }
 
     fn popover_relayout(
@@ -1930,7 +1990,7 @@ impl Shell {
         }
         match self.popover_layout() {
             Some(after @ (id, anchor, size)) if before != Some(after) => {
-                Task::done(Message::LayoutChange { id, anchor, size })
+                self.margins.layout(id, anchor, size)
             }
             _ => Task::none(),
         }
@@ -1954,47 +2014,73 @@ impl Shell {
     fn shell_event(&mut self, event: ShellEvent) -> Task<Message> {
         match event {
             ShellEvent::OutputAdded(info) | ShellEvent::OutputUpdated(info) => {
-                let output = Output::from_info(&info);
-                info!(name = ?output.name, id = output.id, size = ?output.logical, "output");
-                match self
-                    .outputs
-                    .iter_mut()
-                    .find(|known| known.id == output.id)
-                {
-                    Some(known) => *known = output,
-                    None => self.outputs.push(output),
-                }
-                let renamed = self.bar_outputs_changed();
-                let has_bar = self
-                    .bars
-                    .iter()
-                    .any(|bar| bar.output == info.id);
-                if has_bar {
-                    return renamed;
-                }
-                Task::batch([renamed, self.open_bar(info.id)])
+                self.output_changed(Output::from_info(&info))
             }
             ShellEvent::OutputRemoved(info) => {
                 info!(name = ?info.name, id = info.id, "output removed");
-                self.outputs
-                    .retain(|output| output.id != info.id);
-                // The toolkit closes the surfaces that were only on this output, so they
-                // are forgotten here without a RemoveWindow.
-                self.bars
-                    .retain(|bar| bar.output != info.id);
-                let shot = self.screenshot_output_removed(info.id);
-                if let Some(id) = self.panels.output_removed(info.id) {
-                    info!(?id, "the open panel's output went away");
-                    self.release_grab();
-                    self.captures.stop_all();
-                    self.share_closed();
-                }
-                let bars = self.bar_output_removed(info.id);
-                let auth = self.auth_output_removed(info.id);
-                Task::batch([self.toasts_output_removed(info.id), bars, auth, shot])
+                self.output_removed(info.id)
             }
             _ => Task::none(),
         }
+    }
+
+    fn output_removed(&mut self, output: u32) -> Task<Message> {
+        let before = self.popover_layout();
+        self.outputs
+            .retain(|known| known.id != output);
+        // The toolkit closes the surfaces that were only on this output, so they
+        // are forgotten here without a RemoveWindow.
+        self.bars
+            .retain(|bar| bar.output != output);
+        let shot = self.screenshot_output_removed(output);
+        if let Some(id) = self.panels.output_removed(output) {
+            info!(?id, "the open panel's output went away");
+            self.release_grab();
+            self.captures.stop_all();
+            self.share_closed();
+        }
+        let bars = self.bar_output_removed(output);
+        let auth = self.auth_output_removed(output);
+        Task::batch([
+            self.toasts_output_removed(output),
+            bars,
+            auth,
+            shot,
+            self.popover_relayout(before),
+            self.sync_popover_margin(),
+            self.auth_sync_margins(),
+        ])
+    }
+
+    fn output_changed(&mut self, output: Output) -> Task<Message> {
+        info!(name = ?output.name, id = output.id, size = ?output.logical, "output");
+        let before = self.popover_layout();
+        let id = output.id;
+        match self
+            .outputs
+            .iter_mut()
+            .find(|known| known.id == id)
+        {
+            Some(known) => *known = output,
+            None => self.outputs.push(output),
+        }
+        let renamed = self.bar_outputs_changed();
+        let bar = if self
+            .bars
+            .iter()
+            .any(|bar| bar.output == id)
+        {
+            Task::none()
+        } else {
+            self.open_bar(id)
+        };
+        Task::batch([
+            renamed,
+            bar,
+            self.popover_relayout(before),
+            self.sync_popover_margin(),
+            self.auth_sync_margins(),
+        ])
     }
 
     fn opened(&mut self, id: window::Id) -> Task<Message> {
@@ -2008,6 +2094,7 @@ impl Shell {
     }
 
     fn closed(&mut self, id: window::Id) {
+        self.margins.forget(id);
         if self.panels.closed(id) {
             info!(?id, "the open panel was closed by the toolkit");
             self.release_grab();
@@ -2441,59 +2528,88 @@ fn framed(theme: &Theme, content: Size) -> (u32, u32) {
     (px(size.width), px(size.height))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Place {
+    size: LayerSize,
+    anchor: Anchor,
+    margin: Option<Margin>,
+}
+
 // Every panel ignores other exclusive zones, so popover margins count from the screen edge.
+fn panel_place(
+    panel: Panel,
+    logical: Option<(i32, i32)>,
+    theme: &Theme,
+    top: i32,
+    update_pill: Option<f32>,
+) -> Place {
+    let output_width = logical.map(|(width, _)| width);
+    let output_height = logical.map(|(_, height)| height);
+    let below_bar = |right: i32| Margin { top, right, bottom: 0, left: 0 };
+    let side = bars::bar_side(theme);
+    let right_pill = side + bar::widgets::GROUP_MARGIN.round() as i32;
+    let at_right = |(width, height): (u32, u32), right: i32| {
+        let width = clamp(
+            width,
+            output_width.map(|output| output - 2 * side),
+        );
+        let right = output_width.map_or(right, |output| {
+            right.clamp(0, (output - width as i32 - side).max(0))
+        });
+        Place {
+            size: LayerSize::px(width, height),
+            anchor: Anchor::Top | Anchor::Right,
+            margin: Some(below_bar(right)),
+        }
+    };
+    let fill = Place { size: LayerSize::FILL, anchor: Anchor::all(), margin: None };
+    match panel {
+        Panel::Overview
+        | Panel::Clipboard
+        | Panel::PowerMenu
+        | Panel::Keybindings
+        | Panel::Launcher
+        | Panel::SharePicker => fill,
+        Panel::Calendar => at_right(framed(theme, calendar::CONTENT), right_pill),
+        Panel::Media => Place {
+            size: LayerSize::px(
+                panel::media::surface_width(theme),
+                panel::media::max_height(output_height),
+            ),
+            anchor: Anchor::Top,
+            margin: Some(below_bar(0)),
+        },
+        Panel::Hub => {
+            let (hub_width, hub_height) = framed(theme, panel::hub::CONTENT);
+            Place {
+                size: LayerSize::px(
+                    clamp(hub_width, output_width.map(|w| w - 40)),
+                    hub_height,
+                ),
+                anchor: Anchor::Top,
+                margin: Some(below_bar(0)),
+            }
+        }
+        Panel::Updates => {
+            let right = output_width
+                .zip(update_pill)
+                .map_or(right_pill, |(output, edge)| {
+                    output - side - edge.round() as i32
+                });
+            at_right(framed(theme, panel::updates::CONTENT), right)
+        }
+    }
+}
+
 fn panel_settings(
     panel: Panel,
     output: Option<u32>,
     logical: Option<(i32, i32)>,
     theme: &Theme,
+    top: i32,
+    update_pill: Option<f32>,
 ) -> NewLayerShellSettings {
-    let width = logical.map(|(width, _)| width);
-    let height = logical.map(|(_, height)| height);
-    let below_bar = |right: i32| Margin { top: POPOVER_TOP, right, bottom: 0, left: 0 };
-    let (size, anchor, margin) = match panel {
-        Panel::Overview
-        | Panel::Clipboard
-        | Panel::PowerMenu
-        | Panel::Keybindings
-        | Panel::Launcher => (LayerSize::FILL, Anchor::all(), None),
-        Panel::Calendar => {
-            let (width, height) = framed(theme, calendar::CONTENT);
-            (
-                LayerSize::px(width, height),
-                Anchor::Top | Anchor::Right,
-                Some(below_bar(10)),
-            )
-        }
-        Panel::Media => (
-            LayerSize::px(
-                panel::media::surface_width(theme),
-                panel::media::max_height(height),
-            ),
-            Anchor::Top,
-            Some(below_bar(0)),
-        ),
-        Panel::Hub => {
-            let (hub_width, hub_height) = framed(theme, panel::hub::CONTENT);
-            (
-                LayerSize::px(
-                    clamp(hub_width, width.map(|w| w - 40)),
-                    hub_height,
-                ),
-                Anchor::Top,
-                Some(below_bar(0)),
-            )
-        }
-        Panel::Updates => {
-            let (width, height) = framed(theme, panel::updates::CONTENT);
-            (
-                LayerSize::px(width, height),
-                Anchor::Top | Anchor::Right,
-                Some(below_bar(12)),
-            )
-        }
-        Panel::SharePicker => (LayerSize::FILL, Anchor::all(), None),
-    };
+    let Place { size, anchor, margin } = panel_place(panel, logical, theme, top, update_pill);
     NewLayerShellSettings {
         size,
         layer: panel_layer(panel),
@@ -2533,6 +2649,10 @@ fn card_size(panel: Panel) -> (f32, f32) {
 
 #[cfg(test)]
 mod tests {
+    use iced_test::futures::futures::executor::block_on;
+    use iced_test::runtime::Action;
+    use iced_test::runtime::task::into_stream;
+
     use super::*;
 
     #[test]
@@ -2618,8 +2738,9 @@ mod tests {
 
     #[test]
     fn popover_surfaces_follow_the_theme_padding() {
-        let size =
-            |panel, logical, theme: &Theme| panel_settings(panel, None, Some(logical), theme).size;
+        let size = |panel, logical, theme: &Theme| {
+            panel_settings(panel, None, Some(logical), theme, 60, None).size
+        };
         let mut theme = Theme::default();
         let wide = (3440, 1440);
         assert_eq!(
@@ -2660,6 +2781,396 @@ mod tests {
             LayerSize::px(1240, 656),
             "a narrow output still caps the Hub's width"
         );
+    }
+
+    #[test]
+    fn popovers_line_up_with_their_pills() {
+        let height = 1440;
+        let mut theme = Theme::default();
+        for width in [3440, 960, 900] {
+            for side in [10.0, 24.0] {
+                theme.sizes.bar_margin_side = side;
+                let bar = bars::bar_margin(&theme);
+                let surface = width - bar.left - bar.right;
+                let right_pill = bar.left + surface - bar::widgets::GROUP_MARGIN as i32;
+                let update_pill = surface as f32 - 446.0;
+                let edges = |panel, update_pill| {
+                    let place = panel_place(
+                        panel,
+                        Some((width, height)),
+                        &theme,
+                        60,
+                        update_pill,
+                    );
+                    let right = width
+                        - place
+                            .margin
+                            .expect("popover margin")
+                            .right;
+                    let left = right - place.size.to_set().0 as i32;
+                    assert!(
+                        bar.left <= left && right <= width,
+                        "{panel:?} at {left}..{right} on {width} px, side {side}"
+                    );
+                    (left, right)
+                };
+                assert_eq!(
+                    edges(Panel::Calendar, None).1,
+                    right_pill,
+                    "calendar on {width} px, side {side}"
+                );
+                let (left, right) = edges(Panel::Updates, Some(update_pill));
+                assert_eq!(
+                    right,
+                    (bar.left + update_pill as i32).max(bar.left + right - left),
+                    "updates on {width} px, side {side}"
+                );
+                assert_eq!(
+                    edges(Panel::Updates, None).1,
+                    right_pill,
+                    "updates before the pill reports on {width} px, side {side}"
+                );
+            }
+        }
+    }
+
+    fn one_output() -> (Shell, window::Id) {
+        let mut shell = Shell::new(Boot::inert());
+        shell.outputs.push(Output {
+            id: 1,
+            name: Some(String::from("TEST-1")),
+            logical: Some((3440, 1440)),
+        });
+        let bar = window::Id::unique();
+        shell.bars.push(bar::Surface::new(
+            bar,
+            1,
+            Some(String::from("TEST-1")),
+            48,
+        ));
+        (shell, bar)
+    }
+
+    fn open_unseen(shell: &mut Shell, panel: Panel) -> window::Id {
+        let id = window::Id::unique();
+        let open = shell
+            .panels
+            .command(panel, Op::Show, Some(1), || id)
+            .open
+            .expect("the panel opens");
+        let _ = shell.open_panel(open);
+        id
+    }
+
+    fn open(shell: &mut Shell, panel: Panel) -> window::Id {
+        let id = open_unseen(shell, panel);
+        let landed = shell.update(Message::MarginSent(id));
+        assert_eq!(deliver(shell, landed), []);
+        id
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Change {
+        Margin(window::Id, Margin),
+        Size(window::Id, LayerSize),
+    }
+
+    pub(super) fn deliver(shell: &mut Shell, task: Task<Message>) -> Vec<Change> {
+        let Some(stream) = into_stream(task) else {
+            return Vec::new();
+        };
+        let mut changes = Vec::new();
+        for action in block_on(stream.collect::<Vec<_>>()) {
+            match action {
+                Action::Output(Message::MarginChange { id, margin }) => {
+                    changes.push(Change::Margin(id, margin));
+                }
+                Action::Output(Message::LayoutChange { id, size, .. }) => {
+                    changes.push(Change::Size(id, size));
+                }
+                Action::Output(Message::MarginSent(id)) => {
+                    let landed = shell.update(Message::MarginSent(id));
+                    changes.extend(deliver(shell, landed));
+                }
+                _ => {}
+            }
+        }
+        changes
+    }
+
+    fn below_bar(id: window::Id, right: i32) -> Change {
+        Change::Margin(id, Margin { top: 60, right, bottom: 0, left: 0 })
+    }
+
+    fn installing(shell: &mut Shell, active: bool) {
+        shell.updates.view.active = active;
+        let _ = shell.updates_changed();
+    }
+
+    #[test]
+    fn the_open_updates_popover_follows_its_pill() {
+        for output in [Some(1), None] {
+            let (mut shell, bar) = one_output();
+            installing(&mut shell, true);
+            let id = window::Id::unique();
+            let _ = shell
+                .panels
+                .command(Panel::Updates, Op::Show, output, || id);
+            let right = |shell: &Shell| {
+                shell
+                    .popover_margin()
+                    .map(|(open, margin)| (open, margin.right))
+            };
+            assert_eq!(right(&shell), Some((id, 18)), "{output:?}");
+            let _ = shell.bar_message(bar, bar::Message::UpdatePill(2974.0));
+            assert_eq!(right(&shell), Some((id, 456)), "{output:?}");
+            let _ = shell.bar_message(bar, bar::Message::UpdatePill(2880.0));
+            assert_eq!(right(&shell), Some((id, 550)), "{output:?}");
+            installing(&mut shell, false);
+            assert_eq!(
+                shell.update_pill(output),
+                None,
+                "the pill went away"
+            );
+            let _ = shell.bar_message(bar, bar::Message::UpdatePill(2974.0));
+            assert_eq!(
+                shell.update_pill(output),
+                None,
+                "a late report from the gone pill"
+            );
+        }
+    }
+
+    #[test]
+    fn a_theme_reload_moves_the_bars_and_the_open_popover() {
+        let (mut shell, bar) = one_output();
+        let id = open(&mut shell, Panel::Calendar);
+        assert_eq!(
+            shell
+                .sent_margin
+                .map(|(_, margin)| margin.right),
+            Some(18)
+        );
+        let mut theme = shell.theme.clone();
+        theme.sizes.bar_margin_side = 24.0;
+        let reload = |shell: &mut Shell, theme: &Theme| {
+            let task = shell.update(Message::Theme(theme::Update::Changed(Box::new(
+                theme.clone(),
+            ))));
+            deliver(shell, task)
+        };
+        let changes = reload(&mut shell, &theme);
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert!(changes.contains(&Change::Margin(
+            bar,
+            Margin { top: 6, right: 24, bottom: 0, left: 24 }
+        )));
+        assert!(changes.contains(&below_bar(id, 32)));
+        assert_eq!(
+            reload(&mut shell, &theme),
+            [],
+            "the same theme moves nothing"
+        );
+
+        theme.sizes.bar_margin_top = 24.0;
+        let changes = reload(&mut shell, &theme);
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert!(changes.contains(&Change::Margin(
+            bar,
+            Margin { top: 24, right: 24, bottom: 0, left: 24 }
+        )));
+        assert!(
+            changes.contains(&Change::Margin(
+                id,
+                Margin { top: 24 + 48 + 6, right: 32, bottom: 0, left: 0 }
+            )),
+            "the popover stays 6 px under the moved bar: {changes:?}"
+        );
+    }
+
+    fn output(width: i32, height: i32) -> Output {
+        Output { id: 1, name: Some(String::from("TEST-1")), logical: Some((width, height)) }
+    }
+
+    #[test]
+    fn an_output_change_corrects_the_popover() {
+        let (mut shell, bar) = one_output();
+        installing(&mut shell, true);
+        let id = open(&mut shell, Panel::Updates);
+        let task = shell.bar_message(bar, bar::Message::UpdatePill(2974.0));
+        assert_eq!(deliver(&mut shell, task), [below_bar(id, 456)]);
+        let task = shell.bar_message(bar, bar::Message::UpdatePill(1454.0));
+        assert_eq!(
+            deliver(&mut shell, task),
+            [below_bar(id, 1976)],
+            "the shrunk bar reports before its output"
+        );
+        let task = shell.output_changed(output(1920, 1080));
+        assert_eq!(deliver(&mut shell, task), [below_bar(id, 456)]);
+    }
+
+    #[test]
+    fn popover_margins_reach_the_toolkit_in_order() {
+        let (mut shell, bar) = one_output();
+        installing(&mut shell, true);
+        let id = open_unseen(&mut shell, Panel::Updates);
+        let task = shell.bar_message(bar, bar::Message::UpdatePill(2974.0));
+        assert_eq!(
+            deliver(&mut shell, task),
+            [],
+            "no margin before the popover exists"
+        );
+        let task = shell.bar_message(bar, bar::Message::UpdatePill(1454.0));
+        assert_eq!(deliver(&mut shell, task), []);
+        let landed = shell.update(Message::MarginSent(id));
+        assert_eq!(
+            deliver(&mut shell, landed),
+            [below_bar(id, 1976)],
+            "only the newest margin follows the popover"
+        );
+
+        let older = shell.bar_message(bar, bar::Message::UpdatePill(2974.0));
+        let newer = shell.bar_message(bar, bar::Message::UpdatePill(1454.0));
+        assert_eq!(
+            deliver(&mut shell, newer),
+            [],
+            "a newer margin waits for the older one"
+        );
+        assert_eq!(
+            deliver(&mut shell, older),
+            [below_bar(id, 456), below_bar(id, 1976)]
+        );
+        assert_eq!(
+            shell.sent_margin,
+            Some((
+                id,
+                Margin { top: 60, right: 1976, bottom: 0, left: 0 }
+            ))
+        );
+    }
+
+    #[test]
+    fn popover_sizes_reach_the_toolkit_in_order() {
+        let (mut shell, _) = one_output();
+        let id = open_unseen(&mut shell, Panel::Calendar);
+        let task = shell.output_changed(output(800, 600));
+        assert_eq!(
+            deliver(&mut shell, task),
+            [],
+            "no size before the popover exists"
+        );
+        let landed = shell.update(Message::MarginSent(id));
+        assert_eq!(
+            deliver(&mut shell, landed),
+            [below_bar(id, 10), Change::Size(id, LayerSize::px(780, 456))]
+        );
+
+        let wide = shell.output_changed(output(3440, 1440));
+        let narrow = shell.output_changed(output(800, 600));
+        assert_eq!(
+            deliver(&mut shell, narrow),
+            [],
+            "a newer size waits for the older one"
+        );
+        assert_eq!(
+            deliver(&mut shell, wide),
+            [
+                Change::Size(id, LayerSize::px(828, 456)),
+                below_bar(id, 10),
+                Change::Size(id, LayerSize::px(780, 456)),
+            ],
+            "the newest size lands last"
+        );
+    }
+
+    #[test]
+    fn popovers_sit_under_the_bars_on_screen() {
+        let (mut shell, _) = one_output();
+        let id = open(&mut shell, Panel::Calendar);
+        let mut theme = shell.theme.clone();
+        theme.sizes.bar_height = 32.0;
+        let task = shell.update(Message::Theme(theme::Update::Changed(Box::new(
+            theme,
+        ))));
+        assert_eq!(
+            deliver(&mut shell, task),
+            [],
+            "a reload does not resize the live bar, so the popover stays under it"
+        );
+        assert_eq!(
+            shell.popover_margin(),
+            Some((
+                id,
+                Margin { top: 60, right: 18, bottom: 0, left: 0 }
+            ))
+        );
+        let task = shell.output_changed(Output {
+            id: 2,
+            name: Some(String::from("TEST-2")),
+            logical: Some((1920, 1080)),
+        });
+        let _ = deliver(&mut shell, task);
+        assert_eq!(
+            shell.popover_top(Some(2)),
+            6 + 32 + 6,
+            "a new bar takes the new height"
+        );
+        assert_eq!(shell.popover_top(Some(1)), 60);
+        assert_eq!(
+            shell.popover_top(None),
+            60,
+            "an unknown output clears the tallest bar"
+        );
+    }
+
+    #[test]
+    fn a_popover_never_outgrows_its_output() {
+        let (mut shell, _) = one_output();
+        let id = open(&mut shell, Panel::Calendar);
+        let task = shell.output_changed(output(800, 600));
+        let changes = deliver(&mut shell, task);
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert!(changes.contains(&Change::Size(id, LayerSize::px(780, 456))));
+        assert!(changes.contains(&below_bar(id, 10)));
+        let task = shell.output_changed(output(3440, 1440));
+        let changes = deliver(&mut shell, task);
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert!(changes.contains(&Change::Size(id, LayerSize::px(828, 456))));
+        assert!(changes.contains(&below_bar(id, 18)));
+    }
+
+    #[test]
+    fn a_popover_on_the_last_output_follows_it() {
+        let (mut shell, bar) = one_output();
+        installing(&mut shell, true);
+        shell.outputs.push(Output {
+            id: 2,
+            name: Some(String::from("TEST-2")),
+            logical: Some((1280, 720)),
+        });
+        shell.bars.push(bar::Surface::new(
+            window::Id::unique(),
+            2,
+            Some(String::from("TEST-2")),
+            48,
+        ));
+        let id = window::Id::unique();
+        let open = shell
+            .panels
+            .command(Panel::Updates, Op::Show, None, || id)
+            .open
+            .expect("the panel opens");
+        let _ = shell.open_panel(open);
+        let landed = shell.update(Message::MarginSent(id));
+        assert_eq!(deliver(&mut shell, landed), []);
+        let task = shell.bar_message(bar, bar::Message::UpdatePill(2974.0));
+        assert_eq!(
+            deliver(&mut shell, task),
+            [],
+            "with two outputs the popover's pill is unknown"
+        );
+        let task = shell.output_removed(2);
+        assert_eq!(deliver(&mut shell, task), [below_bar(id, 456)]);
     }
 
     #[test]
@@ -2709,6 +3220,8 @@ mod tests {
             Some(7),
             Some((1280, 720)),
             &theme,
+            60,
+            None,
         );
         assert_eq!(share.layer, Layer::Overlay);
         assert_eq!(share.anchor, Anchor::all());
@@ -2721,7 +3234,7 @@ mod tests {
             KeyboardInteractivity::OnDemand
         );
         assert_eq!(
-            panel_settings(Panel::Overview, None, None, &theme).layer,
+            panel_settings(Panel::Overview, None, None, &theme, 60, None).layer,
             Layer::Top,
             "other panels stay on Top"
         );

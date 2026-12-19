@@ -104,7 +104,7 @@ fn main() {
             .parse()
             .unwrap();
         bars.set_time(&now);
-        let surface = Surface::new(window::Id::unique(), 1, None);
+        let surface = Surface::new(window::Id::unique(), 1, None, 48);
         render(
             &dir,
             name,

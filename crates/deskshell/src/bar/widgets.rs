@@ -35,6 +35,8 @@ pub fn angle(delta: mouse::ScrollDelta) -> f32 {
     }
 }
 
+pub const GROUP_MARGIN: f32 = 8.0;
+
 type OnPress<'a, Message> = Box<dyn Fn(Button, Rectangle) -> Option<Message> + 'a>;
 
 pub struct Spot<'a, Message> {
@@ -42,6 +44,7 @@ pub struct Spot<'a, Message> {
     on_press: Option<OnPress<'a, Message>>,
     on_scroll: Option<Box<dyn Fn(f32) -> Message + 'a>>,
     on_hover: Option<Box<dyn Fn(bool, Rectangle) -> Message + 'a>>,
+    on_bounds: Option<Box<dyn Fn(Rectangle) -> Message + 'a>>,
     base: Option<Color>,
     hover: Option<Color>,
     radius: f32,
@@ -53,6 +56,7 @@ pub struct Spot<'a, Message> {
 #[derive(Debug, Default)]
 struct SpotState {
     hovered: bool,
+    reported: Option<Rectangle>,
 }
 
 pub fn spot<'a, Message>(content: impl Into<Element<'a, Message>>) -> Spot<'a, Message> {
@@ -61,6 +65,7 @@ pub fn spot<'a, Message>(content: impl Into<Element<'a, Message>>) -> Spot<'a, M
         on_press: None,
         on_scroll: None,
         on_hover: None,
+        on_bounds: None,
         base: None,
         hover: None,
         radius: 0.0,
@@ -86,6 +91,11 @@ impl<'a, Message> Spot<'a, Message> {
 
     pub fn on_hover(mut self, on_hover: impl Fn(bool, Rectangle) -> Message + 'a) -> Self {
         self.on_hover = Some(Box::new(on_hover));
+        self
+    }
+
+    pub fn on_bounds(mut self, on_bounds: impl Fn(Rectangle) -> Message + 'a) -> Self {
+        self.on_bounds = Some(Box::new(on_bounds));
         self
     }
 
@@ -192,6 +202,13 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
         let bounds = layout.bounds();
         let hovered = cursor.is_over(bounds.expand(self.hit_margin));
         let state = tree.state.downcast_mut::<SpotState>();
+        if let (Event::Window(window::Event::RedrawRequested(_)), Some(on_bounds)) =
+            (event, &self.on_bounds)
+            && state.reported != Some(bounds)
+        {
+            state.reported = Some(bounds);
+            shell.publish(on_bounds(bounds));
+        }
         if state.hovered != hovered {
             state.hovered = hovered;
             if self.background(true) != self.background(false) {
@@ -442,7 +459,6 @@ pub struct Groups<'a, Message> {
     right: Element<'a, Message>,
     center: Box<dyn Fn(f32) -> Element<'a, Message> + 'a>,
     built: Element<'a, Message>,
-    margin: f32,
     gap: f32,
     on_max_width: Option<Box<dyn Fn(f32) -> Message + 'a>>,
     report_again: bool,
@@ -464,7 +480,6 @@ pub fn groups<'a, Message: 'a>(
         right: right.into(),
         center: Box::new(center),
         built: Element::new(iced::widget::Space::new()),
-        margin: 8.0,
         gap: 48.0,
         on_max_width: None,
         report_again: false,
@@ -562,9 +577,9 @@ impl<'a, Message: 'a> Widget<Message, Theme, iced::Renderer> for Groups<'a, Mess
             .as_widget_mut()
             .layout(center_tree, renderer, &loose);
         let middle = |node: &layout::Node| (size.height - node.size().height) / 2.0;
-        let left_at = Point::new(self.margin, middle(&left));
+        let left_at = Point::new(GROUP_MARGIN, middle(&left));
         let right_at = Point::new(
-            size.width - self.margin - right.size().width,
+            size.width - GROUP_MARGIN - right.size().width,
             middle(&right),
         );
         let center_at = Point::new(

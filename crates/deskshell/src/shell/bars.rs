@@ -76,6 +76,7 @@ struct MenuSurface {
     output: u32,
     view: menu::MenuView,
     size: (u32, u32),
+    top: i32,
     left: i32,
 }
 
@@ -413,6 +414,32 @@ impl Shell {
         } else {
             Task::none()
         }
+    }
+
+    fn bar_update_pill(&mut self, id: window::Id, edge: f32) -> Task<Message> {
+        if !self.bar.bars.update.active {
+            return Task::none();
+        }
+        if let Some(surface) = self
+            .bars
+            .iter_mut()
+            .find(|surface| surface.id == id)
+        {
+            surface.update_pill = Some(edge);
+        }
+        self.sync_popover_margin()
+    }
+
+    pub(super) fn bar_margins_changed(&mut self, before: Margin) -> Task<Message> {
+        let margin = bar_margin(&self.theme);
+        if margin == before {
+            return Task::none();
+        }
+        let mut tasks = Vec::with_capacity(self.bars.len());
+        for surface in &self.bars {
+            tasks.push(self.margins.margin(surface.id, margin));
+        }
+        Task::batch(tasks)
     }
 
     pub(super) fn bar_event(&mut self, event: Event) -> Task<Message> {
@@ -873,6 +900,18 @@ impl Shell {
         self.theme.sizes.bar_margin_top.round() as i32
     }
 
+    // A theme reload does not resize live bars, so this counts the height each was made with.
+    pub(super) fn bar_bottom(&self, output: Option<u32>) -> i32 {
+        let height = self
+            .bars
+            .iter()
+            .filter(|surface| output.is_none_or(|output| surface.output == output))
+            .map(|surface| surface.height)
+            .max()
+            .unwrap_or_else(|| super::px(self.theme.sizes.bar_height));
+        self.bar_top() + height as i32
+    }
+
     fn output_width(&self, output: u32) -> Option<i32> {
         self.outputs
             .iter()
@@ -904,7 +943,7 @@ impl Shell {
         if let Some(width) = self.output_width(output) {
             left = left.min(width - size.0 as i32).max(0);
         }
-        let top = self.bar_top() + self.theme.sizes.bar_height.round() as i32;
+        let top = self.bar_bottom(Some(output));
         let loads = view.icon_loads();
         let id = window::Id::unique();
         info!(item = view.menu.item, "tray menu opens");
@@ -919,26 +958,50 @@ impl Shell {
             },
             None => Task::none(),
         };
-        self.bar.menu = Some(MenuSurface { id, output, view, size, left });
+        self.bar.menu = Some(MenuSurface { id, output, view, size, top, left });
+        let settings = NewLayerShellSettings {
+            size: LayerSize::px(size.0, size.1),
+            layer: Layer::Top,
+            anchor: Anchor::Top | Anchor::Left,
+            exclusive_zone: Some(-1),
+            margin: Some(Margin { top, right: 0, bottom: 0, left }),
+            keyboard_interactivity: KeyboardInteractivity::OnDemand,
+            output_option: OutputOption::GlobalName(output),
+            namespace: Some(String::from(menu::NAMESPACE)),
+            blur_option: BlurOption::FullRegion,
+            ..NewLayerShellSettings::default()
+        };
         Task::batch([
             close_panel,
-            Task::done(Message::NewLayerShell {
-                settings: NewLayerShellSettings {
-                    size: LayerSize::px(size.0, size.1),
-                    layer: Layer::Top,
-                    anchor: Anchor::Top | Anchor::Left,
-                    exclusive_zone: Some(-1),
-                    margin: Some(Margin { top, right: 0, bottom: 0, left }),
-                    keyboard_interactivity: KeyboardInteractivity::OnDemand,
-                    output_option: OutputOption::GlobalName(output),
-                    namespace: Some(String::from(menu::NAMESPACE)),
-                    blur_option: BlurOption::FullRegion,
-                    ..NewLayerShellSettings::default()
-                },
+            self.margins.hold(
                 id,
-            }),
+                Task::done(Message::NewLayerShell { settings, id }),
+            ),
             self.bar_menu_icons(loads),
         ])
+    }
+
+    pub(super) fn bar_sync_menu_margin(&mut self) -> Task<Message> {
+        let Some(output) = self
+            .bar
+            .menu
+            .as_ref()
+            .map(|surface| surface.output)
+        else {
+            return Task::none();
+        };
+        let top = self.bar_bottom(Some(output));
+        let Some(surface) = self
+            .bar
+            .menu
+            .as_mut()
+            .filter(|surface| surface.top != top)
+        else {
+            return Task::none();
+        };
+        surface.top = top;
+        let margin = Margin { top, right: 0, bottom: 0, left: surface.left };
+        self.margins.margin(surface.id, margin)
     }
 
     fn bar_menu_icons(&self, loads: Vec<menu::IconLoad>) -> Task<Message> {
@@ -965,7 +1028,6 @@ impl Shell {
         };
         let size = self.menu_size(&surface.view);
         let output_width = self.output_width(surface.output);
-        let top = self.bar_top() + self.theme.sizes.bar_height.round() as i32;
         let Some(surface) = &mut self.bar.menu else {
             return Task::none();
         };
@@ -974,11 +1036,7 @@ impl Shell {
         let mut tasks = Vec::with_capacity(4);
         if size != surface.size {
             surface.size = size;
-            tasks.push(Task::done(Message::LayoutChange {
-                id,
-                anchor: Anchor::Top | Anchor::Left,
-                size: LayerSize::px(size.0, size.1),
-            }));
+            let mut margin = None;
             if let Some(width) = output_width {
                 let left = surface
                     .left
@@ -986,12 +1044,15 @@ impl Shell {
                     .max(0);
                 if left != surface.left {
                     surface.left = left;
-                    tasks.push(Task::done(Message::MarginChange {
-                        id,
-                        margin: Margin { top, right: 0, bottom: 0, left },
-                    }));
+                    margin = Some(Margin { top: surface.top, right: 0, bottom: 0, left });
                 }
             }
+            tasks.push(self.margins.place(
+                id,
+                Anchor::Top | Anchor::Left,
+                LayerSize::px(size.0, size.1),
+                margin,
+            ));
         }
         tasks.push(Self::redraw(id));
         tasks.push(self.bar_menu_icons(loads));
@@ -1074,6 +1135,7 @@ impl Shell {
             bar::Message::Redraw => return Task::none(),
             bar::Message::Frame(at) => return self.bar_frame(id, at),
             bar::Message::MaxWidth(width) => return self.bar_max_width(id, width),
+            bar::Message::UpdatePill(edge) => return self.bar_update_pill(id, edge),
             _ => {}
         }
         let Some(surface) = self
@@ -1588,12 +1650,20 @@ impl Shell {
             .find(|known| known.id == output)
             .and_then(|known| known.name.clone());
         info!(monitor, "bar opens");
-        let mut surface = Surface::new(id, output, monitor);
+        let mut surface = Surface::new(
+            id,
+            output,
+            monitor,
+            super::px(self.theme.sizes.bar_height),
+        );
         self.bar.bars.measure(&self.theme);
         let place = self.bar.bars.osd_place();
         surface.sync_anim(&self.bar.bars, &place, Instant::now());
         self.bars.push(surface);
-        Task::done(Message::NewLayerShell { settings: bar_settings(&self.theme, output), id })
+        self.margins.hold(
+            id,
+            Task::done(Message::NewLayerShell { settings: bar_settings(&self.theme, output), id }),
+        )
     }
 
     pub(super) fn bar_outputs_changed(&mut self) -> Task<Message> {
@@ -1616,20 +1686,23 @@ impl Shell {
 
 pub const TOOLTIP_NAMESPACE: &str = "deskshell-bar-tooltip";
 
+pub fn bar_side(theme: &deskshell_ui::Theme) -> i32 {
+    super::px(theme.sizes.bar_margin_side) as i32
+}
+
+pub fn bar_margin(theme: &deskshell_ui::Theme) -> Margin {
+    let side = bar_side(theme);
+    Margin { top: theme.sizes.bar_margin_top.round() as i32, right: side, bottom: 0, left: side }
+}
+
 pub fn bar_settings(theme: &deskshell_ui::Theme, output: u32) -> NewLayerShellSettings {
     let sizes = &theme.sizes;
-    let side = super::px(sizes.bar_margin_side) as i32;
     NewLayerShellSettings {
         size: LayerSize::fill_width(super::px(sizes.bar_height)),
         layer: Layer::Top,
         anchor: Anchor::Top | Anchor::Left | Anchor::Right,
         exclusive_zone: Some(sizes.bar_exclusive_zone.round() as i32),
-        margin: Some(Margin {
-            top: sizes.bar_margin_top.round() as i32,
-            right: side,
-            bottom: 0,
-            left: side,
-        }),
+        margin: Some(bar_margin(theme)),
         keyboard_interactivity: KeyboardInteractivity::None,
         output_option: OutputOption::GlobalName(output),
         namespace: Some(String::from(bar::NAMESPACE)),
@@ -1669,8 +1742,91 @@ fn system_post(summary: String, body: String, critical: bool) -> Post {
 
 #[cfg(test)]
 mod tests {
+    use deskshell_tray::{Menu, MenuEntry};
+    use deskshell_ui::theme;
+
     use super::*;
     use crate::bar::Hover;
+    use crate::shell::Boot;
+    use crate::shell::tests::{Change, deliver};
+
+    fn tray_menu() -> menu::MenuView {
+        menu::MenuView::new(Arc::new(Menu {
+            item: String::from(":1.5/StatusNotifierItem"),
+            icon_theme_path: Vec::new(),
+            root: MenuEntry::default(),
+        }))
+    }
+
+    #[test]
+    fn a_theme_reload_moves_the_open_tray_menu() {
+        let mut shell = Shell::new(Boot::inert());
+        let bar = window::Id::unique();
+        shell
+            .bars
+            .push(Surface::new(bar, 1, None, 48));
+        let id = window::Id::unique();
+        shell.bar.menu = Some(MenuSurface {
+            id,
+            output: 1,
+            view: tray_menu(),
+            size: (240, 120),
+            top: 54,
+            left: 300,
+        });
+        let mut reload = |change: fn(&mut deskshell_ui::Theme)| {
+            let mut theme = shell.theme.clone();
+            change(&mut theme);
+            let task = shell.update(Message::Theme(theme::Update::Changed(Box::new(
+                theme,
+            ))));
+            deliver(&mut shell, task)
+        };
+        assert_eq!(
+            reload(|theme| theme.sizes.bar_height = 32.0),
+            [],
+            "the live bar keeps its height"
+        );
+        let changes = reload(|theme| theme.sizes.bar_margin_top = 24.0);
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert!(changes.contains(&Change::Margin(
+            bar,
+            Margin { top: 24, right: 10, bottom: 0, left: 10 }
+        )));
+        assert!(
+            changes.contains(&Change::Margin(
+                id,
+                Margin { top: 24 + 48, right: 0, bottom: 0, left: 300 }
+            )),
+            "the menu stays flush under the moved bar: {changes:?}"
+        );
+    }
+
+    #[test]
+    fn a_wider_tray_menu_moves_left_with_its_resize() {
+        let mut shell = Shell::new(Boot::inert());
+        shell
+            .outputs
+            .push(crate::shell::Output { id: 1, name: None, logical: Some((1920, 1080)) });
+        let id = window::Id::unique();
+        let view = tray_menu();
+        let size = shell.menu_size(&view);
+        assert!(size.0 > 1, "{size:?}");
+        shell.bar.menu =
+            Some(MenuSurface { id, output: 1, view, size: (1, 1), top: 54, left: 1919 });
+        let task = shell.bar_menu_changed();
+        assert_eq!(
+            deliver(&mut shell, task),
+            [
+                Change::Margin(
+                    id,
+                    Margin { top: 54, right: 0, bottom: 0, left: 1920 - size.0 as i32 }
+                ),
+                Change::Size(id, LayerSize::px(size.0, size.1)),
+            ],
+            "the left correction goes out with the resize, not after it"
+        );
+    }
 
     #[test]
     fn bar_surfaces() {
@@ -1833,8 +1989,8 @@ mod tests {
         bars.hypr.sync(&hypr(2, 0xa1), &index);
         let (dp, hdmi) = (window::Id::unique(), window::Id::unique());
         let mut surfaces = vec![
-            Surface::new(dp, 1, Some(String::from("DP-1"))),
-            Surface::new(hdmi, 2, Some(String::from("HDMI-A-1"))),
+            Surface::new(dp, 1, Some(String::from("DP-1")), 48),
+            Surface::new(hdmi, 2, Some(String::from("HDMI-A-1")), 48),
         ];
         for surface in &mut surfaces {
             surface.max_width = Some(1200.0);

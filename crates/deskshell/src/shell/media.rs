@@ -145,11 +145,8 @@ impl Shell {
             return Task::none();
         }
         surface.size = size;
-        Task::done(Message::LayoutChange {
-            id,
-            anchor: Anchor::Top,
-            size: LayerSize::px(size.0, size.1),
-        })
+        self.margins
+            .layout(id, Anchor::Top, LayerSize::px(size.0, size.1))
     }
 
     pub(super) fn media_subscription(&self) -> Subscription<Message> {

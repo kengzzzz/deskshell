@@ -470,7 +470,8 @@ fn update_pill<'a>(
     .hover(if panel { colors.container_highest } else { colors.container_high })
     .radius(theme.sizes.bar_pill_radius - inset)
     .shrink(inset)
-    .on_press(|button, _| (button == Button::Left).then_some(Message::Updates));
+    .on_press(|button, _| (button == Button::Left).then_some(Message::Updates))
+    .on_bounds(|bounds| Message::UpdatePill(bounds.x + bounds.width));
     if panel {
         area = area.base(colors.container_highest);
     }
