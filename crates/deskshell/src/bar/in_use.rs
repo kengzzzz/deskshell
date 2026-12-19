@@ -8,6 +8,7 @@ use iced::widget::{Column, Space, column, container, row};
 use iced::{Alignment, Background, Border, Color, Element, Length};
 
 use super::tabs;
+use super::view::rounded_card;
 
 pub const DOT: f32 = 8.0;
 pub const DOT_GAP: f32 = 6.0;
@@ -141,18 +142,14 @@ pub fn tooltip<'a, M: 'a>(in_use: &'a InUse, theme: &'a Theme) -> Element<'a, M>
             in_use.camera_text(),
         ));
     }
-    let (background, border) = (colors.glass_dense, colors.container_high);
+    let style = rounded_card(theme, tabs::TIP_RADIUS);
     container(rows)
         .padding([0.0, CARD_PADDING])
         .width(Length::Fill)
         .height(Length::Fill)
         .center_y(Length::Fill)
         .clip(true)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(background)),
-            border: Border { color: border, width: 1.0, radius: 14.0.into() },
-            ..container::Style::default()
-        })
+        .style(move |_| style)
         .into()
 }
 

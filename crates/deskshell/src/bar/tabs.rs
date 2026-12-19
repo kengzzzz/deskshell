@@ -12,7 +12,7 @@ use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Pa
 use super::anim::{self, Anim, ChipKey};
 use super::hypr::Monitor;
 use super::osd::Osd;
-use super::view::{filled, glass};
+use super::view::{capsule, filled, rounded_card};
 use super::widgets::{Button, Place, bracket, clip, spot};
 use super::{Bars, Hover, Message, Surface};
 
@@ -59,7 +59,7 @@ pub fn view<'a>(
     let pill = clip(anim.pill(), theme.sizes.bar_pill_height)
         .push(chips, Place::Center { pad: anim::PILL_PAD })
         .push(level, Place::Center { pad: anim::OSD_PAD });
-    spot(glass(theme, pill, Padding::ZERO))
+    spot(capsule(theme, pill, Padding::ZERO))
         .on_scroll(Message::Tabs)
         .into()
 }
@@ -358,16 +358,17 @@ pub fn level<'a, M: 'a>(osd: &'a Osd, theme: &'a Theme, fill: f32, alpha: f32) -
 }
 
 pub fn popup<'a, M: 'a>(osd: &'a Osd, theme: &'a Theme, opacity: f32, fill: f32) -> Element<'a, M> {
-    let colors = &theme.colors;
-    let background = fade(Color { a: 0.92, ..colors.solid }, opacity);
-    let border = fade(colors.container_high, opacity);
+    let card = rounded_card(theme, theme.sizes.bar_pill_radius);
+    let style = container::Style {
+        background: card
+            .background
+            .map(|background| background.scale_alpha(opacity)),
+        border: Border { color: fade(card.border.color, opacity), ..card.border },
+        ..card
+    };
     container(level(osd, theme, fill, opacity))
         .center(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(background)),
-            border: Border { color: border, width: 1.0, radius: 20.0.into() },
-            ..container::Style::default()
-        })
+        .style(move |_| style)
         .into()
 }
 
@@ -377,7 +378,6 @@ pub fn tooltip<'a, M: 'a>(
     detail: &'a str,
     theme: &'a Theme,
 ) -> Element<'a, M> {
-    let colors = &theme.colors;
     let title: Element<'a, M> = if title_thai {
         text::mixed(theme, title, Tone::Primary, Weight::Medium)
             .size(13)
@@ -389,7 +389,7 @@ pub fn tooltip<'a, M: 'a>(
             .wrapping(Wrapping::None)
             .into()
     };
-    let (background, border) = (colors.glass_dense, colors.container_high);
+    let style = rounded_card(theme, TIP_RADIUS);
     container(
         column![
             clip_x(container(title).max_width(TIP_TITLE_MAX)),
@@ -403,14 +403,11 @@ pub fn tooltip<'a, M: 'a>(
     .width(Length::Fill)
     .height(Length::Fill)
     .center_y(Length::Fill)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(background)),
-        border: Border { color: border, width: 1.0, radius: 14.0.into() },
-        ..container::Style::default()
-    })
+    .style(move |_| style)
     .into()
 }
 
+pub const TIP_RADIUS: f32 = 14.0;
 pub const TIP_TITLE_MAX: f32 = 532.0;
 pub const TIP_MAX: f32 = 560.0;
 pub const TIP_HEIGHT: u32 = 52;

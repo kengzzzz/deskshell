@@ -19,8 +19,9 @@ use deskshell_ui::{Theme, fonts};
 use iced::advanced::graphics::text::font_system;
 use iced::widget::container;
 use iced::widget::image::Handle;
-use iced::{Background, Element, Length, Settings, Size, window};
+use iced::{Background, Element, Length, Point, Rectangle, Settings, Size, window};
 use iced_test::Simulator;
+use iced_test::selector::Candidate;
 
 type Message = bar::Message;
 
@@ -68,6 +69,14 @@ fn main() {
             &theme,
             Highlight { hub: true, media: true, updates: true },
         ),
+    );
+
+    render_hovered(
+        &dir,
+        "bar-hover-update",
+        WIDE,
+        bar::view(&busy, &surface, &theme, Highlight::default()),
+        Some("Updating"),
     );
 
     busy.osd
@@ -134,6 +143,13 @@ fn main() {
         size,
         bar::menu::view(&menu, &theme).map(|_| bar::Message::Redraw),
     );
+    render_hovered(
+        &dir,
+        "menu-hover",
+        size,
+        bar::menu::view(&menu, &theme).map(|_| bar::Message::Redraw),
+        Some("Open window"),
+    );
     menu.update(bar::menu::Message::Entry(3));
     let size = menu.size(|label| {
         bar::text_width(
@@ -166,9 +182,41 @@ fn main() {
 
     in_use(&dir, &theme, &surface, &mut busy, &mut idle);
 
+    update_pill_edges(&surface, &busy);
+
     transitions(&dir, &theme);
 
     println!("offscreen renders in {}", dir.display());
+}
+
+fn update_pill_edges(surface: &Surface, bars: &Bars) {
+    let height = 64.0;
+    for pill in [36.0, 48.0] {
+        let mut theme = Theme::default();
+        theme.sizes.bar_pill_height = pill;
+        theme.sizes.bar_pill_radius = pill / 2.0;
+        let view = || bar::view(bars, surface, &theme, Highlight::default());
+        let x = find_text(
+            &mut simulator((WIDE.0, height), view()),
+            "Updating",
+        )
+        .center_x();
+        let top = (height - pill) / 2.0;
+        for (y, hits) in [
+            (top - 0.5, false),
+            (top + 0.5, true),
+            (top + pill - 0.5, true),
+            (top + pill + 0.5, false),
+        ] {
+            let mut simulator = simulator((WIDE.0, height), view());
+            simulator.point_at(Point::new(x, y));
+            let _ = simulator.simulate(iced_test::simulator::click());
+            let clicked = simulator
+                .into_messages()
+                .any(|message| matches!(message, Message::Updates));
+            assert_eq!(clicked, hits, "pill {pill} at y {y}");
+        }
+    }
 }
 
 fn in_use(dir: &Path, theme: &Theme, surface: &Surface, busy: &mut Bars, idle: &mut Bars) {
@@ -728,6 +776,16 @@ fn idle_bars() -> Bars {
 }
 
 fn render(dir: &Path, name: &str, size: (f32, f32), element: Element<'_, Message>) -> Vec<Message> {
+    render_hovered(dir, name, size, element, None)
+}
+
+fn render_hovered(
+    dir: &Path,
+    name: &str,
+    size: (f32, f32),
+    element: Element<'_, Message>,
+    hover: Option<&str>,
+) -> Vec<Message> {
     let element = container(element)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -737,15 +795,13 @@ fn render(dir: &Path, name: &str, size: (f32, f32), element: Element<'_, Message
             ))),
             ..container::Style::default()
         });
-    let settings = Settings {
-        fonts: fonts::all()
-            .iter()
-            .map(|font| Cow::Borrowed(*font))
-            .collect(),
-        default_font: fonts::PLEX,
-        ..Settings::default()
-    };
-    let mut simulator = Simulator::with_size(settings, Size::new(size.0, size.1), element);
+    let mut simulator = simulator(size, element);
+    if let Some(wanted) = hover {
+        let at = find_text(&mut simulator, wanted).center();
+        simulator.point_at(at);
+        let _ = simulator
+            .simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: at })]);
+    }
     let snapshot = simulator
         .snapshot(&iced::Theme::Dark)
         .expect("snapshot");
@@ -755,4 +811,28 @@ fn render(dir: &Path, name: &str, size: (f32, f32), element: Element<'_, Message
             .expect("write PNG")
     );
     simulator.into_messages().collect()
+}
+
+fn simulator<'a>(
+    size: (f32, f32),
+    element: impl Into<Element<'a, Message>>,
+) -> Simulator<'a, Message> {
+    let settings = Settings {
+        fonts: fonts::all()
+            .iter()
+            .map(|font| Cow::Borrowed(*font))
+            .collect(),
+        default_font: fonts::PLEX,
+        ..Settings::default()
+    };
+    Simulator::with_size(settings, Size::new(size.0, size.1), element)
+}
+
+fn find_text(simulator: &mut Simulator<'_, Message>, wanted: &str) -> Rectangle {
+    simulator
+        .find(move |candidate: Candidate<'_>| match candidate {
+            Candidate::Text { content, visible_bounds, .. } if content == wanted => visible_bounds,
+            _ => None,
+        })
+        .unwrap_or_else(|err| panic!("text {wanted:?}: {err}"))
 }

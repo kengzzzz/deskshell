@@ -1,11 +1,11 @@
 //! The bar's view: the left group, the tabs in the middle and the right group.
 
 use deskshell_ui::text::{self, Tone};
-use deskshell_ui::{Picture, Theme, icon};
+use deskshell_ui::{Picture, Theme, card_style, icon};
 use iced::font::Weight;
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, container, image, row};
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Padding};
+use iced::widget::{Row, Space, container, image, row};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding};
 
 use super::widgets::{Button, groups, spot};
 use super::{Bars, Highlight, Hover, Message, Surface, in_use, media, tabs, tray};
@@ -26,23 +26,22 @@ pub fn view<'a>(
     .into()
 }
 
-pub fn glass<'a>(
+pub fn capsule<'a>(
     theme: &Theme,
     content: impl Into<Element<'a, Message>>,
     padding: Padding,
 ) -> container::Container<'a, Message> {
-    let background = theme.colors.glass;
-    let border = theme.colors.container_high;
-    let radius = theme.sizes.bar_pill_radius;
+    let style = rounded_card(theme, theme.sizes.bar_pill_radius);
     container(content)
         .padding(padding)
         .height(theme.sizes.bar_pill_height)
         .center_y(theme.sizes.bar_pill_height)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(background)),
-            border: Border { color: border, width: 1.0, radius: radius.into() },
-            ..container::Style::default()
-        })
+        .style(move |_| style)
+}
+
+pub fn rounded_card(theme: &Theme, radius: f32) -> container::Style {
+    let card = card_style(theme, false);
+    container::Style { border: Border { radius: radius.into(), ..card.border }, ..card }
 }
 
 fn rule<'a>(theme: &Theme, height: f32) -> Element<'a, Message> {
@@ -123,7 +122,7 @@ fn left<'a>(bars: &'a Bars, surface: &'a Surface, theme: &'a Theme) -> Element<'
     .spacing(8)
     .align_y(Alignment::Center);
     content = content.push(items);
-    glass(
+    capsule(
         theme,
         content,
         Padding { top: 0.0, right: 12.0, bottom: 0.0, left: 4.0 },
@@ -213,7 +212,7 @@ fn right<'a>(
         .radius(16.0)
         .on_press(|button, _| (button == Button::Left).then_some(Message::Clock)),
     );
-    let pill = glass(
+    let pill = capsule(
         theme,
         pill,
         Padding { top: 0.0, right: 4.0, bottom: 0.0, left: 4.0 },
@@ -441,14 +440,15 @@ fn update_pill<'a>(
         colors.container_highest,
         colors.accent,
     );
-    let mut content = row![
-        ring,
-        text::label(theme, update.label(), Tone::Primary, Weight::Bold)
-            .size(13)
-            .wrapping(Wrapping::None),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
+    let mut content = Row::with_capacity(3)
+        .push(ring)
+        .push(
+            text::label(theme, update.label(), Tone::Primary, Weight::Bold)
+                .size(13)
+                .wrapping(Wrapping::None),
+        )
+        .spacing(8)
+        .align_y(Alignment::Center);
     if update.shows_count() {
         content = content.push(
             text::label(
@@ -461,21 +461,20 @@ fn update_pill<'a>(
             .wrapping(Wrapping::None),
         );
     }
-    spot(
+    let inset = 4.0;
+    let mut area = spot(
         container(content)
-            .padding(Padding { top: 0.0, right: 14.0, bottom: 0.0, left: 6.0 })
-            .height(theme.sizes.bar_pill_height)
-            .center_y(theme.sizes.bar_pill_height),
+            .padding(Padding { top: 0.0, right: 10.0 + inset, bottom: 0.0, left: 2.0 + inset })
+            .center_y(Length::Fill),
     )
-    .base(if panel { colors.glass_dense } else { colors.glass })
-    .hover(colors.glass_dense)
-    .border(
-        if panel { colors.border } else { colors.container_high },
-        1.0,
-    )
-    .radius(theme.sizes.bar_pill_radius)
-    .on_press(|button, _| (button == Button::Left).then_some(Message::Updates))
-    .into()
+    .hover(if panel { colors.container_highest } else { colors.container_high })
+    .radius(theme.sizes.bar_pill_radius - inset)
+    .shrink(inset)
+    .on_press(|button, _| (button == Button::Left).then_some(Message::Updates));
+    if panel {
+        area = area.base(colors.container_highest);
+    }
+    capsule(theme, area, Padding::ZERO).into()
 }
 
 pub fn filled<'a>(

@@ -44,9 +44,9 @@ pub struct Spot<'a, Message> {
     on_hover: Option<Box<dyn Fn(bool, Rectangle) -> Message + 'a>>,
     base: Option<Color>,
     hover: Option<Color>,
-    border: Option<(Color, f32)>,
     radius: f32,
     inset: Option<Size>,
+    shrink: f32,
     hit_margin: f32,
 }
 
@@ -63,9 +63,9 @@ pub fn spot<'a, Message>(content: impl Into<Element<'a, Message>>) -> Spot<'a, M
         on_hover: None,
         base: None,
         hover: None,
-        border: None,
         radius: 0.0,
         inset: None,
+        shrink: 0.0,
         hit_margin: 0.0,
     }
 }
@@ -99,11 +99,6 @@ impl<'a, Message> Spot<'a, Message> {
         self
     }
 
-    pub fn border(mut self, color: Color, width: f32) -> Self {
-        self.border = Some((color, width));
-        self
-    }
-
     pub fn radius(mut self, radius: f32) -> Self {
         self.radius = radius;
         self
@@ -111,6 +106,11 @@ impl<'a, Message> Spot<'a, Message> {
 
     pub fn inset(mut self, width: f32, height: f32) -> Self {
         self.inset = Some(Size::new(width, height));
+        self
+    }
+
+    pub fn shrink(mut self, margin: f32) -> Self {
+        self.shrink = margin;
         self
     }
 
@@ -268,11 +268,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
             .state
             .downcast_ref::<SpotState>()
             .hovered;
-        let background = self.background(hovered);
-        if background.is_some() || self.border.is_some() {
-            let (border_color, border_width) = self
-                .border
-                .unwrap_or((Color::TRANSPARENT, 0.0));
+        if let Some(background) = self.background(hovered) {
             let outer = layout.bounds();
             let bounds = match self.inset {
                 Some(size) => Rectangle {
@@ -281,19 +277,15 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
                     width: size.width,
                     height: size.height,
                 },
-                None => outer,
+                None => outer.shrink(self.shrink),
             };
             renderer.fill_quad(
                 Quad {
                     bounds,
-                    border: Border {
-                        color: border_color,
-                        width: border_width,
-                        radius: self.radius.into(),
-                    },
+                    border: Border { radius: self.radius.into(), ..Border::default() },
                     ..Quad::default()
                 },
-                Background::Color(background.unwrap_or(Color::TRANSPARENT)),
+                Background::Color(background),
             );
         }
         self.content.as_widget().draw(

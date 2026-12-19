@@ -13,14 +13,16 @@ use iced::font::Weight;
 use iced::widget::image::Handle;
 use iced::widget::text::Wrapping;
 use iced::widget::{Space, column, container, image, row, scrollable};
-use iced::{Alignment, Background, Border, ContentFit, Element, Length, Padding};
+use iced::{Alignment, Background, ContentFit, Element, Length, Padding};
 
+use super::view::rounded_card;
 use super::widgets::{Button, spot};
 
 pub const NAMESPACE: &str = "deskshell-tray-menu";
 pub const ROW: f32 = 32.0;
 pub const SEPARATOR: f32 = 9.0;
 pub const PADDING: f32 = 6.0;
+const RADIUS: f32 = 14.0;
 pub const ROW_PADDING: f32 = 10.0;
 pub const ICON: f32 = 16.0;
 pub const GAP: f32 = 8.0;
@@ -331,7 +333,7 @@ pub fn view<'a>(view: &'a MenuView, theme: &'a Theme) -> Element<'a, Message> {
                     .center_y(ROW),
             )
             .hover(colors.container_high)
-            .radius(10.0)
+            .radius(RADIUS - PADDING)
             .on_press(|button, _| (button == Button::Left).then_some(Message::Back)),
         );
         rows = rows.push(separator(theme));
@@ -343,16 +345,12 @@ pub fn view<'a>(view: &'a MenuView, theme: &'a Theme) -> Element<'a, Message> {
             entry_row(view, entry, marks, icons, theme)
         });
     }
-    let (background, border) = (colors.glass_dense, colors.container_high);
+    let style = rounded_card(theme, RADIUS);
     container(scrollable(rows).height(Length::Fill))
         .padding(PADDING)
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(background)),
-            border: Border { color: border, width: 1.0, radius: 14.0.into() },
-            ..container::Style::default()
-        })
+        .style(move |_| style)
         .into()
 }
 
@@ -466,7 +464,7 @@ fn entry_row<'a>(
     if entry.enabled {
         spot(row)
             .hover(colors.container_high)
-            .radius(10.0)
+            .radius(RADIUS - PADDING)
             .on_press(move |button, _| (button == Button::Left).then_some(Message::Entry(id)))
             .into()
     } else {
