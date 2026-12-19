@@ -4,7 +4,7 @@ use deskshell_media::DeviceKind;
 use deskshell_media::audio::Command as AudioCommand;
 use deskshell_net::Command as NetCommand;
 use deskshell_notify::Command as NotifyCommand;
-use deskshell_system::{Command as SystemCommand, PowerMode, install_updates_argv};
+use deskshell_system::{Command as SystemCommand, PowerMode};
 use deskshell_ui::theme::dim;
 use deskshell_ui::{Theme, icon, pill_button};
 use iced::font::Weight;
@@ -174,10 +174,8 @@ pub fn update(
                 effects.push(Effect::System(SystemCommand::SetCpuMode(mode)));
             }
         }
-        Message::Terminal => panel.push(PanelEffect::Spawn {
-            argv: crate::panel::app_argv(install_updates_argv()),
-            cwd: None,
-        }),
+        Message::Terminal => panel
+            .push(PanelEffect::Spawn { argv: crate::updates::install_updates_argv(), cwd: None }),
         Message::Install => {
             panel.push(PanelEffect::Updates(Request::Start));
             panel.push(PanelEffect::Close);

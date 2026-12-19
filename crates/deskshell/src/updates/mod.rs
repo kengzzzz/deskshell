@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use deskshell_auth::touch::{TouchState, fido_waiting};
+use deskshell_core::terminal::{self, Exit, Window};
 use deskshell_notify::{Post, Urgency};
 use deskshell_system::install::{self, AuthStage, Notice, StepState};
 use deskshell_system::systemd::Systemd;
@@ -295,23 +296,26 @@ pub fn log_path() -> PathBuf {
 }
 
 pub fn log_argv(log: &Path) -> Vec<String> {
-    crate::panel::app_argv([
-        "kitty".to_owned(),
-        "--class".to_owned(),
-        "deskshell-floating".to_owned(),
-        "--hold".to_owned(),
-        "cat".to_owned(),
-        log.to_string_lossy().into_owned(),
-    ])
+    crate::panel::app_argv(terminal::argv(
+        Window::Floating,
+        Exit::Hold,
+        [String::from("cat"), log.to_string_lossy().into_owned()],
+    ))
+}
+
+pub fn install_updates_argv() -> Vec<String> {
+    crate::panel::app_argv(terminal::argv(
+        Window::Floating,
+        Exit::Close,
+        [crate::panel::binary().to_owned(), String::from("update-terminal")],
+    ))
 }
 
 pub fn action_argv(key: &str, log: &Path) -> Option<Vec<String>> {
     match key {
         "reboot" => Some(vec!["systemctl".to_owned(), "reboot".to_owned()]),
         "log" => Some(log_argv(log)),
-        "terminal" => Some(crate::panel::app_argv(
-            deskshell_system::install_updates_argv(),
-        )),
+        "terminal" => Some(install_updates_argv()),
         _ => None,
     }
 }

@@ -9,3 +9,4 @@ pub mod launcher;
 pub mod overview;
 pub mod screenshot;
 pub mod share;
+pub mod terminal;

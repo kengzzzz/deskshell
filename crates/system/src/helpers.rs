@@ -80,17 +80,6 @@ pub fn split_updates(packages: &[Package]) -> (Vec<&Package>, Vec<&Package>) {
         .partition(|package| !package.aur)
 }
 
-pub fn install_updates_argv() -> Vec<String> {
-    vec![
-        "kitty".to_owned(),
-        "--class".to_owned(),
-        "deskshell-floating".to_owned(),
-        "-e".to_owned(),
-        "deskshell".to_owned(),
-        "update-terminal".to_owned(),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,13 +180,5 @@ mod tests {
             ["glibc"]
         );
         assert_eq!(update_counts(&[]), UpdateCounts::default());
-    }
-
-    #[test]
-    fn install_argv() {
-        assert_eq!(
-            install_updates_argv(),
-            ["kitty", "--class", "deskshell-floating", "-e", "deskshell", "update-terminal"]
-        );
     }
 }

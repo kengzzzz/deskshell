@@ -20,8 +20,8 @@ pub mod ups;
 pub use camera::{Camera, CameraConfig, CameraService, CameraUser};
 pub use gpu::{GpuSensor, NoGpu};
 pub use helpers::{
-    FLAG_OTHER, FLAG_THAI, FLAG_US, UpdateCounts, hdr_enabled, install_updates_argv,
-    is_reboot_package, keyboard_flag, reboot_packages, split_updates, update_counts,
+    FLAG_OTHER, FLAG_THAI, FLAG_US, UpdateCounts, hdr_enabled, is_reboot_package, keyboard_flag,
+    reboot_packages, split_updates, update_counts,
 };
 pub use model::{
     Brightness, Charge, Command, CpuPower, Display, Effect, NightLight, Package, Peripheral,

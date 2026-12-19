@@ -286,6 +286,7 @@ fn notification_actions() {
             "--class",
             "deskshell-floating",
             "--hold",
+            "--",
             "cat",
             "/cache/desktop/system-update.log"
         ]
@@ -299,7 +300,7 @@ fn notification_actions() {
             "kitty",
             "--class",
             "deskshell-floating",
-            "-e",
+            "--",
             "deskshell",
             "update-terminal"
         ]

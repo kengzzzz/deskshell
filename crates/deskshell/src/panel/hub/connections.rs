@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use deskshell_core::terminal::{self, Exit, Window};
 use deskshell_media::DeviceKind;
 use deskshell_media::audio::Command as AudioCommand;
 use deskshell_net::view::{self as net_view, BtAction, Selection};
@@ -219,15 +220,13 @@ impl Connections {
                     kind, name,
                 )));
             }
-            Message::Nmtui => panel.push(launch(&[
-                "kitty",
-                "--class",
-                "deskshell-floating",
-                "-e",
-                "nmtui",
-            ])),
-            Message::Blueman => panel.push(launch(&["blueman-manager"])),
-            Message::Mixer => panel.push(launch(&["pavucontrol"])),
+            Message::Nmtui => panel.push(launch(terminal::argv(
+                Window::Floating,
+                Exit::Close,
+                [String::from("nmtui")],
+            ))),
+            Message::Blueman => panel.push(launch([String::from("blueman-manager")])),
+            Message::Mixer => panel.push(launch([String::from("pavucontrol")])),
         }
         Task::none()
     }
@@ -576,11 +575,8 @@ impl Connections {
     }
 }
 
-fn launch(argv: &[&str]) -> PanelEffect {
-    PanelEffect::Spawn {
-        argv: crate::panel::app_argv(argv.iter().map(|arg| (*arg).to_owned())),
-        cwd: None,
-    }
+fn launch(argv: impl IntoIterator<Item = String>) -> PanelEffect {
+    PanelEffect::Spawn { argv: crate::panel::app_argv(argv), cwd: None }
 }
 
 fn list_view<'a>(list: Column<'a, Message>) -> Element<'a, Message> {

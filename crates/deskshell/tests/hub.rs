@@ -396,7 +396,7 @@ fn the_update_row() {
         "kitty",
         "--class",
         "deskshell-floating",
-        "-e",
+        "--",
         "deskshell",
         "update-terminal",
     ]);
@@ -661,7 +661,7 @@ fn switches_bluetooth_rows_audio_rows_and_pills() {
             "kitty",
             "--class",
             "deskshell-floating",
-            "-e",
+            "--",
             "nmtui"
         ])]
     );

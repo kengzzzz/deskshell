@@ -380,7 +380,7 @@ fn app_effects() {
             Effect::CountLaunch(String::from("htop")),
             Effect::Close,
             spawn(
-                &["deskshell", "launch", "--", "kitty", "-e", "htop"],
+                &["deskshell", "launch", "--", "kitty", "--", "htop"],
                 Some("/srv/work")
             ),
         ],
@@ -389,7 +389,7 @@ fn app_effects() {
     assert_eq!(
         harness.activate_app("htop", true)[2],
         Effect::Dispatch(String::from(
-            "hl.dsp.exec_cmd([[cd '/srv/work' && 'deskshell' 'launch' '--' 'kitty' '-e' 'htop']], \
+            "hl.dsp.exec_cmd([[cd '/srv/work' && 'deskshell' 'launch' '--' 'kitty' '--' 'htop']], \
              { float = true, center = true, size = [[monitor_h*1.1 monitor_h*0.75]] })"
         )),
         "Shift+Enter floats"
@@ -471,7 +471,7 @@ fn action_run_and_web_effects() {
         [
             Effect::Close,
             spawn(
-                &["deskshell", "launch", "--", "kitty", "--hold", "/bin/zsh", "-c", "ls -la"],
+                &["deskshell", "launch", "--", "kitty", "--hold", "--", "/bin/zsh", "-c", "ls -la"],
                 Some("/home/tester")
             )
         ],

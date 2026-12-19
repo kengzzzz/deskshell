@@ -19,6 +19,7 @@ use deskshell_core::launcher::query::{self, Filter, Input, Mode};
 use deskshell_core::launcher::rank::{self, ActionText, AppFields, AppText, Field};
 use deskshell_core::launcher::results::{self, Row, Sources};
 use deskshell_core::launcher::{quote, text, web};
+use deskshell_core::terminal::{self, Exit, Window};
 use deskshell_ui::image::{self, Cache, Image};
 use iced::futures::{Stream, stream};
 use iced::widget::{Id, operation, scrollable};
@@ -776,13 +777,16 @@ pub fn launch_app(entry: &Entry, floating: bool, config: &Config, effects: &mut 
     if entry.command.is_empty() {
         return;
     }
-    let terminal: &[&str] = if entry.terminal { &["kitty", "-e"] } else { &[] };
-    let argv = super::app_argv(
-        terminal
-            .iter()
-            .map(|arg| (*arg).to_owned())
-            .chain(entry.command.iter().cloned()),
-    );
+    let command = entry.command.iter().cloned();
+    let argv = if entry.terminal {
+        super::app_argv(terminal::argv(
+            Window::Default,
+            Exit::Close,
+            command,
+        ))
+    } else {
+        super::app_argv(command)
+    };
     effects.push(Effect::CountLaunch(entry.id.clone()));
     effects.push(Effect::Close);
     if floating {
@@ -811,14 +815,12 @@ pub fn launch_app(entry: &Entry, floating: bool, config: &Config, effects: &mut 
 }
 
 pub fn run_command(command: &str, in_terminal: bool, config: &Config, effects: &mut Vec<Effect>) {
-    let terminal: &[&str] = if in_terminal { &["kitty", "--hold"] } else { &[] };
     let shell = [config.shell.clone(), String::from("-c"), command.to_owned()];
-    let argv = super::app_argv(
-        terminal
-            .iter()
-            .map(|arg| (*arg).to_owned())
-            .chain(shell),
-    );
+    let argv = if in_terminal {
+        super::app_argv(terminal::argv(Window::Default, Exit::Hold, shell))
+    } else {
+        super::app_argv(shell)
+    };
     effects.push(Effect::Close);
     effects.push(Effect::Spawn { argv, cwd: config.home.clone() });
 }
