@@ -15,6 +15,7 @@ use iced::{Alignment, Background, Border, Color, ContentFit, Element, Font, Leng
 
 use super::row::{self as list_row, Row as ListRow};
 use super::{Clipboard, LIST, Message, ROW_HEIGHT, ROW_SPACING};
+use crate::panel::keybindings::Keys;
 use crate::panel::{self, Env};
 
 const CARD_WIDTH: f32 = 1280.0;
@@ -501,6 +502,23 @@ fn value_card<'a>(theme: &Theme, label: &'a str, value: &'a str) -> Element<'a, 
     .into()
 }
 
+/// The clipboard's own keys, for the keybindings cheat sheet. Its hint row shows only some.
+pub const KEYS: Keys = &[
+    ("Copy", &["Enter"]),
+    ("Open the link", &["Ctrl", "Enter"]),
+    ("Remove the entry", &["Delete"]),
+    ("Clear the whole history", &["Ctrl", "Delete"]),
+    (
+        "All, text, images, links, colors",
+        &["Ctrl", "1–5"],
+    ),
+    ("Previous / next", &["↑ ↓"]),
+    ("Next", &["Tab"]),
+    ("Previous", &["Shift", "Tab"]),
+    ("Previous / next, Vim keys", &["Ctrl", "K / J"]),
+    ("Previous / next, Emacs keys", &["Ctrl", "P / N"]),
+];
+
 /// Esc is left to the shell.
 pub(super) fn key_message(key: &Key, modifiers: Modifiers) -> Option<panel::Message> {
     let shift = modifiers.shift();
@@ -534,4 +552,15 @@ pub(super) fn key_message(key: &Key, modifiers: Modifiers) -> Option<panel::Mess
         _ => return None,
     };
     Some(msg(message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KEYS, key_message};
+    use crate::panel::keybindings::check;
+
+    #[test]
+    fn the_cheat_sheet_lists_every_key() {
+        check::assert_listed(KEYS, &[], key_message);
+    }
 }

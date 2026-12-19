@@ -58,9 +58,11 @@ pub struct Table<'a> {
     pub accented: &'a str,
 }
 
-/// The launcher's own keys. They are no Hyprland binds, so no pattern matches them and the
-/// panel files them here by title.
+/// Panels' own keys. They are no Hyprland binds, so no pattern matches them and the panel
+/// files them by title.
 pub const LAUNCHER: &str = "Launcher";
+pub const CLIPBOARD: &str = "Clipboard";
+pub const OVERVIEW: &str = "Overview";
 
 pub const TABLE: Table<'static> = Table {
     categories: &[
@@ -111,6 +113,8 @@ pub const TABLE: Table<'static> = Table {
             pattern: Pattern::Contains(&["window", "fullscreen", "maximize", "floating"]),
         },
         Category { title: LAUNCHER, symbol: "search", pattern: Pattern::Contains(&[]) },
+        Category { title: CLIPBOARD, symbol: "content_paste", pattern: Pattern::Contains(&[]) },
+        Category { title: OVERVIEW, symbol: "view_carousel", pattern: Pattern::Contains(&[]) },
         Category { title: "Other", symbol: "more_horiz", pattern: Pattern::Any },
     ],
     display_order: &[
@@ -120,6 +124,8 @@ pub const TABLE: Table<'static> = Table {
         "Workspaces",
         "Shell",
         LAUNCHER,
+        CLIPBOARD,
+        OVERVIEW,
         "Media",
         "Capture",
         "Display & system",
@@ -230,14 +236,27 @@ impl<'a> Table<'a> {
             .find(|category| category.title == *title)
     }
 
+    /// A trailing note in parentheses does not stop a match, so a note added to a bind keeps
+    /// its short label.
     pub fn label<'d>(&self, description: &'d str) -> &'d str
     where
         'a: 'd,
     {
-        self.short_labels
-            .iter()
-            .find(|(long, _)| *long == description)
-            .map_or(description, |(_, short)| short)
+        let find = |text: &str| {
+            self.short_labels
+                .iter()
+                .find(|(long, _)| *long == text)
+                .map(|(_, short)| *short)
+        };
+        find(description)
+            .or_else(|| {
+                let stem = description
+                    .strip_suffix(')')?
+                    .rsplit_once(" (")?
+                    .0;
+                find(stem)
+            })
+            .unwrap_or(description)
     }
 
     pub fn glyph<'k>(&self, key: &'k str) -> &'k str
@@ -372,23 +391,32 @@ pub struct Searchable {
 
 impl Searchable {
     pub fn new(table: &Table<'_>, row: &Row) -> Self {
-        Self::in_category(row, table.category(&row.description))
+        Self::in_category(table, row, table.category(&row.description))
     }
 
-    pub fn in_category(row: &Row, category: usize) -> Self {
+    /// The group's title is searchable too, so "clipboard" finds the clipboard's own keys.
+    pub fn in_category(table: &Table<'_>, row: &Row, category: usize) -> Self {
+        let title = table
+            .categories
+            .get(category)
+            .map_or("", |category| category.title);
         let mut text = String::with_capacity(
             row.description.len()
                 + row
                     .keys
                     .iter()
                     .map(|key| key.len() + 1)
-                    .sum::<usize>(),
+                    .sum::<usize>()
+                + title.len()
+                + 1,
         );
         text.push_str(&row.description);
         for key in &row.keys {
             text.push(' ');
             text.push_str(key);
         }
+        text.push(' ');
+        text.push_str(title);
         Self { text: text.to_lowercase(), category }
     }
 
@@ -674,6 +702,13 @@ mod tests {
     fn table_lookups() {
         assert_eq!(TABLE.label("Toggle launcher"), "Launcher");
         assert_eq!(TABLE.label("Something else"), "Something else");
+        assert_eq!(
+            TABLE.label("Bring active floating window to top (a note)"),
+            "Bring floating window to top",
+            "a trailing note keeps the short label"
+        );
+        assert_eq!(TABLE.label("Other (a note)"), "Other (a note)");
+        assert_eq!(TABLE.label("Unbalanced )"), "Unbalanced )");
         assert_eq!(TABLE.glyph("Super"), "❖");
         assert_eq!(TABLE.glyph("Return"), "↵");
         assert_eq!(TABLE.glyph("Ctrl"), "Ctrl");
@@ -683,7 +718,7 @@ mod tests {
             ranks.iter().all(Option::is_some),
             "every category is shown"
         );
-        assert_eq!(ranks[0], Some(7), "Capture shows eighth");
+        assert_eq!(ranks[0], Some(9), "Capture shows tenth");
         assert_eq!(ranks[6], Some(0), "Apps shows first");
         assert_eq!(
             TABLE.displayed(1).map(|c| c.title),
@@ -693,18 +728,29 @@ mod tests {
             TABLE.displayed(1).map(|c| c.symbol),
             Some("select_window")
         );
-        assert_eq!(TABLE.displayed(10), None);
+        assert_eq!(TABLE.displayed(12), None);
         let launcher = TABLE.position(LAUNCHER).unwrap();
         assert_eq!(
             ranks[launcher],
             Some(5),
             "the launcher's keys follow Shell"
         );
-        assert_ne!(
-            TABLE.category("Launcher: move the selection"),
-            launcher,
-            "no bind description lands with the launcher's keys"
-        );
+        for (offset, title) in [LAUNCHER, CLIPBOARD, OVERVIEW]
+            .into_iter()
+            .enumerate()
+        {
+            let own = TABLE.position(title).unwrap();
+            assert_eq!(
+                ranks[own],
+                Some(5 + offset),
+                "panels' own keys follow Shell"
+            );
+            assert_ne!(
+                TABLE.category(&format!("{title}: copy the selection")),
+                own,
+                "no bind description lands with a panel's own keys"
+            );
+        }
         for (long, short) in TABLE.short_labels {
             assert_ne!(long, short);
         }
@@ -723,7 +769,10 @@ mod tests {
             .iter()
             .map(|row| Searchable::new(&TABLE, row))
             .collect();
-        assert_eq!(searchable[0].text, "open terminal super enter");
+        assert_eq!(
+            searchable[0].text,
+            "open terminal super enter apps"
+        );
         let ranks = TABLE.display_ranks();
         let mut groups = Vec::new();
         group(&searchable, &ranks, "", &mut groups);
@@ -754,6 +803,12 @@ mod tests {
         assert_eq!(
             summary(&groups),
             [("Apps", vec![0]), ("Shell", vec![3])]
+        );
+        group(&searchable, &ranks, "shell", &mut groups);
+        assert_eq!(
+            summary(&groups),
+            [("Shell", vec![3])],
+            "a group's title finds its rows"
         );
         group(&searchable, &ranks, "super  1–0", &mut groups);
         assert_eq!(summary(&groups), [("Workspaces", vec![2])]);

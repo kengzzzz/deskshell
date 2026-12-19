@@ -18,6 +18,7 @@ use super::{
     FALLBACK_ICON, ICON_SIZE, Item, LIST, Launcher, Message, ROW_HEIGHT, ROW_SPACING, Shown, binds,
     list_height,
 };
+use crate::panel::keybindings::Keys;
 use crate::panel::{self, Env};
 
 const CARD_WIDTH: f32 = 680.0;
@@ -413,15 +414,18 @@ fn symbol(launcher: &Launcher, env: &Env<'_>, item: &Item) -> &'static str {
     }
 }
 
-/// The launcher's own keys, for the keybindings cheat sheet. Esc is the shell's.
-pub const KEYS: &[(&str, &[&str])] = &[
-    ("Open, run or copy the selection", &["Enter"]),
+/// The launcher's own keys, for the keybindings cheat sheet.
+pub const KEYS: Keys = &[
+    ("Open, run or copy", &["Enter"]),
     (
         "Float the app, or run in a terminal",
         &["Shift", "Enter"],
     ),
-    ("Move the selection", &["↑ / ↓"]),
-    ("Move the selection, Vim keys", &["Ctrl", "K / J"]),
+    ("Previous / next", &["↑ ↓"]),
+    ("Next", &["Tab"]),
+    ("Previous", &["Shift", "Tab"]),
+    ("Previous / next, Vim keys", &["Ctrl", "K / J"]),
+    ("Previous / next, Emacs keys", &["Ctrl", "P / N"]),
     ("Commands mode", &[">"]),
     ("Filters mode", &["@"]),
     ("Bangs mode", &["!"]),
@@ -429,7 +433,7 @@ pub const KEYS: &[(&str, &[&str])] = &[
         "Leave the mode from an empty field",
         &["Backspace"],
     ),
-    ("Close the launcher", &["Esc"]),
+    ("Close", &["Esc"]),
 ];
 
 /// Esc is left to the shell.
@@ -459,4 +463,17 @@ pub(super) fn key_message(
         _ => return None,
     };
     Some(msg(message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KEYS, key_message};
+    use crate::panel::keybindings::check;
+
+    #[test]
+    fn the_cheat_sheet_lists_every_key() {
+        check::assert_listed(KEYS, &[">", "@", "!", "Esc"], |key, modifiers| {
+            key_message(key, modifiers, true)
+        });
+    }
 }

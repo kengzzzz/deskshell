@@ -17,6 +17,7 @@ use iced::widget::{Id, operation, scrollable};
 use tracing::debug;
 
 pub use self::store::StoreHandle;
+pub use self::view::KEYS;
 use super::{Effect, Env};
 
 pub const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(80);

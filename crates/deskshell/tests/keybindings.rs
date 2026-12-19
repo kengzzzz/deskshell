@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use deskshell::panel::Sources;
 use deskshell::panel::keybindings::{Keybindings, Message};
-use deskshell::panel::launcher;
+use deskshell::panel::{clipboard, launcher, overview};
 use deskshell_core::keybindings::TABLE;
 use deskshell_hypr::{Bind, Client, Paths};
 use deskshell_ui::Theme;
@@ -88,18 +88,18 @@ async fn binds_load_from_the_socket_and_search() {
             ("Toggle launcher", vec!["Super", "SPACE"]),
         ]
     );
-    let own = launcher::KEYS.len();
+    let own = launcher::KEYS.len() + clipboard::KEYS.len() + overview::KEYS.len();
     assert_eq!(
         panel.rows().len(),
         3 + own,
-        "the launcher's keys follow the binds"
+        "the panels' own keys follow the binds"
     );
     assert_eq!(panel.rows()[3].description, launcher::KEYS[0].0);
     let total = (4 + own).to_string();
     assert_eq!(
         panel.badge(),
         total,
-        "the badge counts described binds before folding, and the launcher's keys"
+        "the badge counts described binds before folding, and the panels' own keys"
     );
     let titles = |panel: &Keybindings| -> Vec<&str> {
         panel
@@ -115,7 +115,7 @@ async fn binds_load_from_the_socket_and_search() {
     };
     assert_eq!(
         titles(&panel),
-        ["Apps", "Workspaces", "Shell", "Launcher"]
+        ["Apps", "Workspaces", "Shell", "Launcher", "Clipboard", "Overview"]
     );
     assert_eq!(
         panel
@@ -123,8 +123,8 @@ async fn binds_load_from_the_socket_and_search() {
             .iter()
             .map(|range| range.end)
             .collect::<Vec<_>>(),
-        [0, 0, 3, 4],
-        "the launcher's 9 keys outweigh the 3 one-row groups"
+        [3, 4, 5, 6],
+        "the one-row groups share a column, and each panel's keys get one"
     );
 
     let _ = panel.update(Message::Input(String::from(" SUPER 1–2 ")), &env);
@@ -137,11 +137,21 @@ async fn binds_load_from_the_socket_and_search() {
     let _ = panel.update(Message::Input(String::from("enter")), &env);
     assert_eq!(
         titles(&panel),
-        ["Apps", "Launcher"],
+        ["Apps", "Launcher", "Clipboard", "Overview"],
         "keys are searched by name"
     );
     let _ = panel.update(Message::Input(String::from("float")), &env);
     assert_eq!(titles(&panel), ["Launcher"]);
+    let _ = panel.update(Message::Input(String::from("launcher")), &env);
+    assert_eq!(
+        titles(&panel),
+        ["Shell", "Launcher"],
+        "a group's title finds all its rows"
+    );
+    assert_eq!(
+        panel.badge(),
+        (1 + launcher::KEYS.len()).to_string()
+    );
     let _ = panel.update(Message::Input(String::from("zzz")), &env);
     assert!(panel.groups().is_empty());
     assert_eq!(panel.badge(), "0");

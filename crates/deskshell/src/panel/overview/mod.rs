@@ -26,6 +26,7 @@ use iced::{Color, Event, Subscription, Task, event, mouse, window};
 use tokio::sync::{mpsc, watch};
 use tracing::debug;
 
+use super::keybindings::Keys;
 use super::{Effect, Env};
 
 pub const ICON_PX: u32 = 64;
@@ -1147,6 +1148,16 @@ fn key(event: Event, _status: event::Status, _window: window::Id) -> Option<Mess
     key_message(&key, physical_key, modifiers)
 }
 
+/// The overview's own keys, for the keybindings cheat sheet.
+pub const KEYS: Keys = &[
+    ("Focus the window", &["Enter"]),
+    ("Window to the left / right", &["← →"]),
+    ("Workspace above / below", &["↑ ↓"]),
+    ("Next window", &["Tab"]),
+    ("Swap the window", &["Alt", "Arrows"]),
+    ("Move the window to a workspace", &["1–0"]),
+];
+
 /// Digits go by their Latin key, so they work on a Thai layout too.
 pub fn key_message(
     key: &Key,
@@ -1228,4 +1239,20 @@ fn icon_stream(
             Some((icon, (receiver, None)))
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::keyboard::key::{NativeCode, Physical};
+
+    use super::{KEYS, key_message};
+    use crate::panel::keybindings::check;
+
+    #[test]
+    fn the_cheat_sheet_lists_every_key() {
+        let physical = Physical::Unidentified(NativeCode::Unidentified);
+        check::assert_listed(KEYS, &[], |key, modifiers| {
+            key_message(key, physical, modifiers)
+        });
+    }
 }
