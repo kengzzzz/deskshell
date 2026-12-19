@@ -40,6 +40,7 @@ fn start(root: &Path) -> Service {
     Service::spawn(Config {
         dirs: Dirs::under(root),
         locale: Locale::default(),
+        desktops: Vec::new(),
         icon_theme: String::from("hicolor"),
     })
     .unwrap()

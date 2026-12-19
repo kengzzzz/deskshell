@@ -22,6 +22,9 @@ pub struct Entry {
     pub keywords: Vec<String>,
     pub startup_class: String,
     pub no_display: bool,
+    pub only_show_in: Vec<String>,
+    pub not_show_in: Vec<String>,
+    pub search_only: bool,
     pub actions: Vec<Action>,
 }
 
@@ -37,6 +40,12 @@ pub struct Action {
 impl Entry {
     pub fn is_valid(&self) -> bool {
         !self.name.is_empty()
+    }
+
+    pub fn shown_in(&self, desktops: &[String]) -> bool {
+        let current = |name: &String| desktops.contains(name);
+        (self.only_show_in.is_empty() || self.only_show_in.iter().any(current))
+            && !self.not_show_in.iter().any(current)
     }
 }
 
@@ -142,6 +151,9 @@ fn finish_group<'a>(
                 "GenericName" => value.clone_into(&mut entry.generic_name),
                 "StartupWMClass" => value.clone_into(&mut entry.startup_class),
                 "NoDisplay" => entry.no_display = value == "true",
+                "OnlyShowIn" => entry.only_show_in = split_list(value),
+                "NotShowIn" => entry.not_show_in = split_list(value),
+                "X-Deskshell-SearchOnly" => entry.search_only = value == "true",
                 "Hidden" => parsed.hidden = value == "true",
                 "Comment" => value.clone_into(&mut entry.comment),
                 "Icon" => value.clone_into(&mut entry.icon),
@@ -356,6 +368,29 @@ mod tests {
                 .entry
                 .is_valid()
         );
+        let lists = "[Desktop Entry]\nType=Application\nName=Lists\nOnlyShowIn=XFCE;;MATE;\n\
+                     NotShowIn=GNOME\nX-Deskshell-SearchOnly=true\n";
+        let entry = parse("lists", lists, &Locale::default()).entry;
+        assert_eq!(entry.only_show_in, ["XFCE", "MATE"]);
+        assert_eq!(entry.not_show_in, ["GNOME"]);
+        assert!(entry.search_only);
+        for value in ["false", "TRUE", "1", ""] {
+            let text = format!(
+                "[Desktop Entry]\nType=Application\nName=X\nX-Deskshell-SearchOnly={value}\n"
+            );
+            assert!(
+                !parse("x", &text, &Locale::default())
+                    .entry
+                    .search_only,
+                "only the exact value true counts, not {value:?}"
+            );
+        }
+        assert!(
+            !parse("site", link, &Locale::default())
+                .entry
+                .search_only
+        );
+
         let untyped = "[Desktop Entry]\nName=No type\n";
         assert!(
             !parse("x", untyped, &Locale::default())

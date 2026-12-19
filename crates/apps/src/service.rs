@@ -40,6 +40,7 @@ const PARENT_EVENTS: WatchFlags = WatchFlags::CREATE
 pub struct Config {
     pub dirs: Dirs,
     pub locale: Locale,
+    pub desktops: Vec<String>,
     pub icon_theme: String,
 }
 
@@ -292,6 +293,7 @@ impl Watcher {
             self.index = Arc::new(Index::scan(
                 &self.config.dirs.applications,
                 &self.config.locale,
+                &self.config.desktops,
             ));
             self.scans += 1;
             info!(

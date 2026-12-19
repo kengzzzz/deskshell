@@ -250,10 +250,13 @@ mod tests {
         let locale = Locale::parse("C");
         let desktop =
             |name: &str| format!("[Desktop Entry]\nType=Application\nName={name}\nExec=x\n");
-        let apps = Index::from_parsed([
-            entry::parse("brave-origin", &desktop("Brave Origin"), &locale),
-            entry::parse("broadcast-linux", &desktop("Broadcast"), &locale),
-        ]);
+        let apps = Index::from_parsed(
+            [
+                entry::parse("brave-origin", &desktop("Brave Origin"), &locale),
+                entry::parse("broadcast-linux", &desktop("Broadcast"), &locale),
+            ],
+            &[],
+        );
         let windows = [Window { pid: 30, class: "brave-origin".into(), ..Window::default() }];
         let mut namer = Namer::new(&root, &windows, &apps);
         assert_eq!(

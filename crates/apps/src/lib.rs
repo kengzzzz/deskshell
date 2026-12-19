@@ -10,6 +10,6 @@ mod service;
 pub use dirs::Dirs;
 pub use entry::{Action, Entry, parse_exec};
 pub use icons::IconTheme;
-pub use index::Index;
+pub use index::{Index, current_desktops};
 pub use locale::Locale;
 pub use service::{Config, Service, Snapshot};

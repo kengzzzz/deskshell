@@ -1,6 +1,7 @@
 //! Every desktop entry of the `applications` directories.
 
 use std::collections::HashMap;
+use std::env;
 use std::fs;
 use std::path::Path;
 
@@ -17,7 +18,7 @@ pub struct Index {
 }
 
 impl Index {
-    pub fn scan(dirs: &[impl AsRef<Path>], locale: &Locale) -> Self {
+    pub fn scan(dirs: &[impl AsRef<Path>], locale: &Locale, desktops: &[String]) -> Self {
         let mut parsed = Vec::with_capacity(256);
         for dir in dirs.iter().rev() {
             let dir = dir.as_ref();
@@ -25,11 +26,11 @@ impl Index {
                 scan_dir(dir, "", locale, &mut parsed);
             }
         }
-        Self::from_parsed(parsed)
+        Self::from_parsed(parsed, desktops)
     }
 
     /// Builds the index from parsed files in scan order, lowest priority first.
-    pub fn from_parsed(parsed: impl IntoIterator<Item = Parsed>) -> Self {
+    pub fn from_parsed(parsed: impl IntoIterator<Item = Parsed>, desktops: &[String]) -> Self {
         let mut by_id: HashMap<String, Entry> = HashMap::new();
         let mut lowercase_ids: HashMap<String, String> = HashMap::new();
         for Parsed { entry, hidden } in parsed {
@@ -53,7 +54,7 @@ impl Index {
         let applications = entries
             .iter()
             .enumerate()
-            .filter(|(_, entry)| !entry.no_display)
+            .filter(|(_, entry)| !entry.no_display && entry.shown_in(desktops))
             .map(|(index, _)| index)
             .collect();
         let lowercase = lowercase_ids
@@ -76,6 +77,10 @@ impl Index {
         self.applications
             .iter()
             .map(|&index| &self.entries[index])
+    }
+
+    pub fn application_indices(&self) -> &[usize] {
+        &self.applications
     }
 
     pub fn len(&self) -> usize {
@@ -116,6 +121,20 @@ impl Index {
             .iter()
             .find(|entry| eq_lowercase(&entry.startup_class, class))
     }
+}
+
+pub fn current_desktops() -> Vec<String> {
+    env::var("XDG_CURRENT_DESKTOP")
+        .map(|value| desktops(&value))
+        .unwrap_or_default()
+}
+
+fn desktops(value: &str) -> Vec<String> {
+    value
+        .split(':')
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// `text.to_lowercase() == text` without allocating. A text that passes holds no `Σ`, so the
@@ -182,14 +201,17 @@ mod tests {
 
     #[test]
     fn later_entries_win_and_hidden_masks() {
-        let index = Index::from_parsed([
-            parsed("a", "Low A", false),
-            parsed("b", "Low B", false),
-            parsed("c", "Low C", false),
-            parsed("a", "High A", false),
-            parsed("b", "", false),
-            parsed("c", "Hidden", true),
-        ]);
+        let index = Index::from_parsed(
+            [
+                parsed("a", "Low A", false),
+                parsed("b", "Low B", false),
+                parsed("c", "Low C", false),
+                parsed("a", "High A", false),
+                parsed("b", "", false),
+                parsed("c", "Hidden", true),
+            ],
+            &[],
+        );
         assert_eq!(
             index
                 .by_id("a")
@@ -214,10 +236,10 @@ mod tests {
 
     #[test]
     fn ids_ignoring_case() {
-        let index = Index::from_parsed([
-            parsed("Mixed.Case", "Mixed", false),
-            parsed("Σigma", "Sigma", false),
-        ]);
+        let index = Index::from_parsed(
+            [parsed("Mixed.Case", "Mixed", false), parsed("Σigma", "Sigma", false)],
+            &[],
+        );
         let name = |id| index.by_id(id).map(|e| e.name.as_str());
         assert_eq!(name("mixed.case"), Some("Mixed"));
         assert_eq!(name("MIXED.CASE"), Some("Mixed"));
@@ -227,5 +249,78 @@ mod tests {
         assert!(is_lowercase("mixed.case-1"));
         assert!(!is_lowercase("Mixed"));
         assert!(!is_lowercase("ǅ"));
+    }
+
+    #[test]
+    fn show_in_lists_filter_the_applications() {
+        let text = |id: &str, key: &str| {
+            let line = if key.is_empty() { String::new() } else { format!("{key}\n") };
+            entry::parse(
+                id,
+                &format!("[Desktop Entry]\nType=Application\nName={id}\n{line}"),
+                &Locale::default(),
+            )
+        };
+        let parsed = || {
+            [
+                text("plain", ""),
+                text("only-xfce", "OnlyShowIn=XFCE;"),
+                text("only-xfce-mate", "OnlyShowIn=XFCE;MATE;"),
+                text("only-hyprland", "OnlyShowIn=Hyprland;"),
+                text("not-hyprland", "NotShowIn=Hyprland;"),
+                text("not-gnome", "NotShowIn=GNOME;"),
+                text("only-lowercase", "OnlyShowIn=hyprland;"),
+            ]
+        };
+        let shown = |current: &str| -> Vec<String> {
+            Index::from_parsed(parsed(), &desktops(current))
+                .applications()
+                .map(|entry| entry.id.clone())
+                .collect()
+        };
+        assert_eq!(
+            shown("Hyprland"),
+            ["not-gnome", "only-hyprland", "plain"],
+            "names compare exactly"
+        );
+        assert_eq!(
+            shown("XFCE"),
+            ["not-gnome", "not-hyprland", "only-xfce", "only-xfce-mate", "plain"]
+        );
+        assert_eq!(
+            shown("GNOME:MATE"),
+            ["not-hyprland", "only-xfce-mate", "plain"],
+            "one current desktop is enough"
+        );
+        assert_eq!(
+            shown("Hyprland:GNOME"),
+            ["only-hyprland", "plain"],
+            "NotShowIn rules out every desktop it names"
+        );
+        assert_eq!(
+            shown(""),
+            ["not-gnome", "not-hyprland", "plain"],
+            "unset hides OnlyShowIn entries and ignores NotShowIn"
+        );
+
+        let index = Index::from_parsed(parsed(), &desktops("Hyprland"));
+        assert_eq!(index.len(), 7);
+        for id in ["only-xfce", "not-hyprland"] {
+            assert_eq!(
+                index
+                    .by_id(id)
+                    .map(|entry| entry.name.as_str()),
+                Some(id),
+                "a hidden entry still names its app"
+            );
+        }
+    }
+
+    #[test]
+    fn current_desktops_split_on_colons() {
+        assert_eq!(desktops("Hyprland"), ["Hyprland"]);
+        assert_eq!(desktops("GNOME:ubuntu:"), ["GNOME", "ubuntu"]);
+        assert!(desktops("").is_empty());
+        assert!(desktops(":").is_empty());
     }
 }

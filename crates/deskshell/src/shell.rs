@@ -326,6 +326,7 @@ fn start_apps(theme: &Theme) -> Option<deskshell_apps::Service> {
     let config = deskshell_apps::Config {
         dirs: Dirs::from_env(),
         locale: Locale::from_env(),
+        desktops: deskshell_apps::current_desktops(),
         icon_theme: theme.icons.theme.to_owned(),
     };
     match deskshell_apps::Service::spawn(config) {

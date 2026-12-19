@@ -10,6 +10,7 @@ use deskshell::panel::launcher::{self, Item, Launcher, Message, Usage, calc};
 use deskshell::panel::{Effect, Env};
 use deskshell::panels::Panel;
 use deskshell::screenshot;
+use deskshell_apps::{Index, Locale, entry};
 use deskshell_core::launcher::query::Mode;
 use deskshell_ui::Theme;
 use iced::Point;
@@ -308,6 +309,57 @@ fn calculator_row_with_a_fake_qalc() {
     assert!(
         !matches!(harness.items()[0], Item::Calculator { .. }),
         "a qalc result that repeats the expression is not shown"
+    );
+}
+
+#[test]
+fn desktop_entry_keys_shape_the_app_list() {
+    let mut harness = Harness::new();
+    let locale = Locale::parse("en_US.UTF-8");
+    let extra = [
+        (
+            "remote-desktop",
+            "[Desktop Entry]\nType=Application\nName=Remote Desktop\nExec=remote\n\
+             X-Deskshell-SearchOnly=true\n",
+        ),
+        (
+            "about-other",
+            "[Desktop Entry]\nType=Application\nName=About Other\nExec=about\nOnlyShowIn=OTHER;\n",
+        ),
+        (
+            "not-here",
+            "[Desktop Entry]\nType=Application\nName=Not Here\nExec=nothere\nNotShowIn=Hyprland;\n",
+        ),
+    ];
+    let parsed = common::ENTRIES
+        .iter()
+        .chain(&extra)
+        .map(|(id, text)| entry::parse(id, text, &locale));
+    harness.sources.apps.index = Arc::new(Index::from_parsed(
+        parsed,
+        &[String::from("Hyprland")],
+    ));
+    let env = harness.sources.env(&harness.theme);
+    let _ = harness.launcher.open(&env);
+    let ids = harness.app_ids();
+    assert_eq!(ids.len(), 6, "the list of the plain fixtures");
+    assert!(!ids.contains(&String::from("remote-desktop")));
+
+    harness.input("remote");
+    assert_eq!(
+        harness.app_ids(),
+        ["remote-desktop"],
+        "a search-only entry ranks for a query"
+    );
+    harness.input("about");
+    assert!(
+        harness.app_ids().is_empty(),
+        "OnlyShowIn for another desktop"
+    );
+    harness.input("not here");
+    assert!(
+        harness.app_ids().is_empty(),
+        "NotShowIn for this desktop"
     );
 }
 

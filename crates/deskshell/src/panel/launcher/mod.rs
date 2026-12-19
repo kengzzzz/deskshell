@@ -421,13 +421,8 @@ impl Launcher {
             self.index = Arc::clone(&env.apps.index);
             self.apps.clear();
             self.texts.clear();
-            for (number, entry) in self
-                .index
-                .entries()
-                .iter()
-                .enumerate()
-                .filter(|(_, entry)| !entry.no_display)
-            {
+            for &number in self.index.application_indices() {
+                let entry = &self.index.entries()[number];
                 let keywords: Vec<&str> = entry
                     .keywords
                     .iter()
@@ -450,6 +445,7 @@ impl Launcher {
                         keywords: &keywords,
                         categories: &categories,
                         terminal: entry.terminal,
+                        search_only: entry.search_only,
                     }));
             }
         }
@@ -847,11 +843,10 @@ mod tests {
         let text = "[Desktop Entry]\nType=Application\nName=Foot\nExec=foot\nIcon=foot\n";
         let sources = Sources {
             apps: Snapshot {
-                index: Arc::new(Index::from_parsed([entry::parse(
-                    "foot",
-                    text,
-                    &Locale::default(),
-                )])),
+                index: Arc::new(Index::from_parsed(
+                    [entry::parse("foot", text, &Locale::default())],
+                    &[],
+                )),
                 icons: Some(Arc::new(IconTheme::load(
                     "hicolor",
                     &Dirs::default(),

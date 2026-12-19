@@ -18,6 +18,7 @@ fn index(locale: &str) -> Index {
             root.join("low/applications"),
         ],
         &Locale::parse(locale),
+        &[],
     )
 }
 
@@ -243,7 +244,11 @@ fn icon_lookup() {
 fn host_scan_timing() {
     let dirs = Dirs::from_env();
     let started = Instant::now();
-    let index = Index::scan(&dirs.applications, &Locale::from_env());
+    let index = Index::scan(
+        &dirs.applications,
+        &Locale::from_env(),
+        &deskshell_apps::current_desktops(),
+    );
     let scanned = started.elapsed();
     let theme_name =
         std::env::var("DESKSHELL_ICON_THEME").unwrap_or_else(|_| String::from("hicolor"));

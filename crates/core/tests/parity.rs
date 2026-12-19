@@ -332,6 +332,7 @@ impl<'a> Fixture<'a> {
                     terminal: app["runInTerminal"]
                         .as_bool()
                         .unwrap_or(false),
+                    search_only: false,
                 })
             })
             .collect();

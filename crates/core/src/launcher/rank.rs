@@ -6,8 +6,6 @@ use super::collate;
 use super::fuzzy::Matcher;
 use super::text::is_js_space;
 
-pub const EXCLUDED_APP: &str = "xfce4-about";
-pub const HIDDEN_WITHOUT_QUERY: &str = "remote-work";
 pub const FALLBACK_ICON: &str = "application-x-executable";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -32,6 +30,7 @@ pub struct AppFields<'a> {
     pub keywords: &'a [&'a str],
     pub categories: &'a [&'a str],
     pub terminal: bool,
+    pub search_only: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -39,6 +38,7 @@ pub struct AppText {
     id: String,
     name: String,
     terminal: bool,
+    search_only: bool,
     name_lower: String,
     name_units: Vec<u16>,
     generic_name: String,
@@ -57,6 +57,7 @@ impl AppText {
             id: fields.id.to_owned(),
             name: fields.name.to_owned(),
             terminal: fields.terminal,
+            search_only: fields.search_only,
             name_units: name_lower.encode_utf16().collect(),
             name_lower,
             generic_name: fields.generic_name.to_lowercase(),
@@ -149,7 +150,7 @@ pub fn field_score(text: &str, query: &str) -> Option<u8> {
 pub fn app_score(app: &AppText, query: &mut AppQuery<'_>) -> Option<f64> {
     let text = query.text;
     if text.is_empty() {
-        return (app.id != HIDDEN_WITHOUT_QUERY).then_some(0.0);
+        return (!app.search_only).then_some(0.0);
     }
 
     let searchable = app.searchable();
@@ -208,7 +209,6 @@ pub fn rank_apps<T: Rankable>(
     let mut ranked: Vec<(usize, f64, u64)> = apps
         .iter()
         .enumerate()
-        .filter(|(_, app)| app.id() != EXCLUDED_APP)
         .filter_map(|(index, app)| {
             let score = score(app).filter(|score| *score >= 0.0)?;
             Some((index, score, launches(app.id())))
@@ -363,9 +363,15 @@ mod tests {
         assert_eq!(score(&calc, "libre calc"), Some(4.5));
         assert_eq!(score(&calc, "sheet"), Some(5.0));
 
-        let hidden = app(HIDDEN_WITHOUT_QUERY, "Remote", "", &[]);
-        assert_eq!(score(&hidden, ""), None);
-        assert_eq!(score(&hidden, "remote"), Some(0.0));
+        let search_only = AppText::new(&AppFields {
+            id: "remote-desktop",
+            name: "Remote",
+            search_only: true,
+            ..AppFields::default()
+        });
+        assert_eq!(score(&search_only, ""), None);
+        assert_eq!(score(&search_only, "remote"), Some(0.0));
+        assert_eq!(score(&search_only, "rem"), Some(1.0));
     }
 
     #[test]
@@ -396,7 +402,12 @@ mod tests {
         let apps = [
             app("zeta", "zeta", "", &[]),
             app("about", "About", "", &[]),
-            app(EXCLUDED_APP, "About Xfce", "", &[]),
+            AppText::new(&AppFields {
+                id: "search-only",
+                name: "Alphabet",
+                search_only: true,
+                ..AppFields::default()
+            }),
             app("alpha", "Alpha", "", &[]),
             app("beta", "beta", "", &[]),
             app("alpha2", "alpha", "", &[]),
@@ -404,11 +415,15 @@ mod tests {
         let launches = |id: &str| u64::from(id == "beta") * 2;
         let mut query = AppQuery::new("");
         let order = rank_apps(&apps, launches, |app| app_score(app, &mut query));
-        assert_eq!(order, [4, 1, 5, 3, 0]);
+        assert_eq!(
+            order,
+            [4, 1, 5, 3, 0],
+            "a search-only entry stays out of the empty list"
+        );
 
         let mut query = AppQuery::new("a");
         let order = rank_apps(&apps, launches, |app| app_score(app, &mut query));
-        assert_eq!(order, [1, 5, 3, 4, 0]);
+        assert_eq!(order, [1, 5, 3, 2, 4, 0], "and ranks for a query");
     }
 
     #[test]

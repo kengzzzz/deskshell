@@ -67,6 +67,7 @@ pub fn index() -> Index {
         ENTRIES
             .iter()
             .map(|(id, text)| -> Parsed { entry::parse(id, text, &locale) }),
+        &[],
     )
 }
 
