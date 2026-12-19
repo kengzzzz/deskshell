@@ -10,22 +10,28 @@ use std::time::{Duration, Instant};
 
 use deskshell_media::format_time;
 use deskshell_media::mpris::{Command, Player, Players};
-use deskshell_ui::image;
+use deskshell_ui::{Theme, image};
 use iced::keyboard::{self, Key, key};
-use iced::{Event, Subscription, Task, event, window};
+use iced::{Event, Size, Subscription, Task, event, window};
 
 pub use art::Art;
 
 use super::Effect;
 
-pub const WIDTH: u32 = 480;
+const CONTENT_WIDTH: f32 = 460.0;
 pub const MAX_HEIGHT: u32 = 680;
 const SCREEN_MARGIN: i32 = 88;
-const PADDING: f32 = 16.0;
 pub const TICK: Duration = Duration::from_secs(1);
 const KEY_STEP: f64 = 0.1;
 
 pub static NO_PLAYERS: Players = Players { list: Vec::new(), active: None, playing_count: 0 };
+
+pub fn surface_width(theme: &Theme) -> u32 {
+    let width = theme
+        .frame_size(Size::new(CONTENT_WIDTH, 0.0))
+        .width;
+    width.round().max(1.0) as u32
+}
 
 pub fn max_height(screen_height: Option<i32>) -> u32 {
     screen_height.map_or(MAX_HEIGHT, |height| {
@@ -266,11 +272,14 @@ impl Media {
         self.content_height
     }
 
-    pub fn surface_height(&self, screen_height: Option<i32>) -> u32 {
+    pub fn surface_height(&self, theme: &Theme, screen_height: Option<i32>) -> u32 {
         let content = self
             .content_height
             .map_or(MAX_HEIGHT, |height| {
-                (height + 2.0 * PADDING).ceil() as u32
+                theme
+                    .frame_size(Size::new(CONTENT_WIDTH, height))
+                    .height
+                    .ceil() as u32
             });
         max_height(screen_height)
             .min(content)

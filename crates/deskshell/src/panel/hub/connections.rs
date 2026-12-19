@@ -16,7 +16,7 @@ use iced::widget::{Column, Id, Row, Space, button, column, container, operation,
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Task};
 
 use super::model::{self, UNSUPPORTED_TEXT, percent};
-use super::widgets::{LINE, card, elided, label};
+use super::widgets::{LINE, card, elided, label, module_radius, nested_radius};
 use super::{Derived, Effect, Inputs};
 use crate::panel::Effect as PanelEffect;
 
@@ -370,7 +370,7 @@ impl Connections {
         card(
             column![tabs, page].spacing(10),
             colors.container,
-            22.0,
+            module_radius(theme),
         )
         .padding(12)
         .width(Length::Fill)
@@ -480,6 +480,7 @@ impl Connections {
         }
         let clickable = model::network_clickable(network);
         let hover = if connected || asks { Color::TRANSPARENT } else { colors.container_high };
+        let radius = nested_radius(theme, 18.0);
         let mut head = button(container(top).padding([8, 12]))
             .padding(0)
             .width(Length::Fill)
@@ -490,7 +491,7 @@ impl Connections {
                     }
                     _ => None,
                 },
-                border: Border { radius: 18.0.into(), ..Border::default() },
+                border: Border { radius: radius.into(), ..Border::default() },
                 ..button::Style::default()
             });
         if clickable {
@@ -517,7 +518,7 @@ impl Connections {
         } else {
             Color::TRANSPARENT
         };
-        card(content, background, 18.0)
+        card(content, background, nested_radius(theme, 18.0))
             .width(Length::Fill)
             .into()
     }
@@ -645,12 +646,16 @@ fn wired_row<'a>(
     if connected {
         content = content.push(dot(colors.success));
     }
-    card(content, colors.container_high, 18.0)
-        .padding(Padding { left: 12.0, right: 16.0, ..Padding::ZERO })
-        .width(Length::Fill)
-        .height(64)
-        .center_y(64)
-        .into()
+    card(
+        content,
+        colors.container_high,
+        nested_radius(theme, 18.0),
+    )
+    .padding(Padding { left: 12.0, right: 16.0, ..Padding::ZERO })
+    .width(Length::Fill)
+    .height(64)
+    .center_y(64)
+    .into()
 }
 
 fn wifi_header<'a>(theme: &'a Theme, network: &'a Network) -> Element<'a, Message> {
@@ -691,12 +696,16 @@ fn wifi_header<'a>(theme: &'a Theme, network: &'a Network) -> Element<'a, Messag
         on,
         model::wifi_switchable(network).then_some(Message::SetWifi),
     ));
-    card(content, colors.container, 18.0)
-        .padding([0, 12])
-        .width(Length::Fill)
-        .height(52)
-        .center_y(52)
-        .into()
+    card(
+        content,
+        colors.container,
+        nested_radius(theme, 18.0),
+    )
+    .padding([0, 12])
+    .width(Length::Fill)
+    .height(52)
+    .center_y(52)
+    .into()
 }
 
 fn bluetooth_page<'a>(
@@ -834,6 +843,7 @@ fn bluetooth_row<'a>(
     let background = if connected { colors.accent_container } else { Color::TRANSPARENT };
     let hover = if connected { background } else { colors.container_high };
     let right = if forget { 4.0 } else { 12.0 };
+    let radius = nested_radius(theme, 14.0);
     button(
         container(content)
             .padding(Padding { left: 12.0, right, ..Padding::ZERO })
@@ -848,7 +858,7 @@ fn bluetooth_row<'a>(
             button::Status::Hovered | button::Status::Pressed => hover,
             _ => background,
         })),
-        border: Border { radius: 14.0.into(), ..Border::default() },
+        border: Border { radius: radius.into(), ..Border::default() },
         ..button::Style::default()
     })
     .into()
@@ -930,7 +940,7 @@ fn peripheral_row<'a>(theme: &'a Theme, peripheral: &'a Peripheral) -> Element<'
         ));
     }
     let background = if connected { colors.accent_container } else { Color::TRANSPARENT };
-    card(content, background, 14.0)
+    card(content, background, nested_radius(theme, 14.0))
         .padding(Padding { left: 12.0, right: 12.0, ..Padding::ZERO })
         .width(Length::Fill)
         .height(50)
@@ -986,7 +996,7 @@ fn ups_row<'a>(theme: &'a Theme, ups: Ups, derived: &'a Derived) -> Element<'a, 
         ));
     }
     let background = if ready { colors.accent_container } else { Color::TRANSPARENT };
-    card(content, background, 14.0)
+    card(content, background, nested_radius(theme, 14.0))
         .padding(Padding { left: 12.0, right: 12.0, ..Padding::ZERO })
         .width(Length::Fill)
         .height(50)

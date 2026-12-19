@@ -24,7 +24,7 @@ use deskshell_ui::theme::{self, Theme};
 use iced::futures::{Stream, StreamExt, stream};
 use iced::keyboard::{self, key};
 use iced::widget::{Space, stack};
-use iced::{Color, Element, Event, Subscription, Task, window};
+use iced::{Color, Element, Event, Size, Subscription, Task, window};
 use iced_exwlshell::build_pattern::daemon;
 use iced_exwlshell::redraw::Scope;
 use iced_exwlshell::reexport::{
@@ -73,7 +73,6 @@ mod share_link;
 const LOG_FILTER: &str = "info,wgpu_core=warn,wgpu_hal=warn,naga=warn,usvg=error";
 // Popovers sit 6 px under the bar.
 const POPOVER_TOP: i32 = 60;
-const UPDATES_HEIGHT: u32 = panel::updates::HEIGHT;
 const GPU_POLL: Duration = Duration::from_millis(100);
 const NOTIFY_SHUTDOWN: Duration = Duration::from_secs(3);
 const AUTH_SHUTDOWN: Duration = Duration::from_secs(3);
@@ -775,11 +774,12 @@ impl Shell {
             Message::Screenshot(event) => self.screenshot_event(event),
             Message::Minute => self.bar_minute(),
             Message::Theme(update) => {
+                let before = self.popover_layout();
                 if update.apply(&mut self.theme) {
                     info!("theme applied");
                 }
                 self.sync_icon_theme();
-                Task::none()
+                self.popover_relayout(before)
             }
             Message::Escape(id) if self.selector.is_surface(id) => {
                 self.shot_message(Some(id), screenshot::Message::Cancel)
@@ -1843,15 +1843,7 @@ impl Shell {
             output = output.and_then(|output| output.name.as_deref()),
             "panel opens"
         );
-        // When the compositor picks the output, size for the smallest one it may pick.
-        let logical = match output {
-            Some(output) => output.logical,
-            None => self
-                .outputs
-                .iter()
-                .filter_map(|output| output.logical)
-                .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1))),
-        };
+        let logical = self.panel_logical(output);
         self.media_opening(open.panel, open.id, logical);
         if open.panel == Panel::Hub {
             self.hub_copy_all();
@@ -1883,13 +1875,65 @@ impl Shell {
         self.hub_effects();
         Task::batch([
             Task::done(Message::NewLayerShell {
-                settings: panel_settings(open.panel, open.output, logical),
+                settings: panel_settings(open.panel, open.output, logical, &self.theme),
                 id,
             }),
             content,
             self.bar_highlights(),
             self.bar_dismiss_menu(),
         ])
+    }
+
+    // When the compositor picks the output, size for the smallest one it may pick.
+    fn panel_logical(&self, output: Option<&Output>) -> Option<(i32, i32)> {
+        match output {
+            Some(output) => output.logical,
+            None => self
+                .outputs
+                .iter()
+                .filter_map(|output| output.logical)
+                .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1))),
+        }
+    }
+
+    fn popover_layout(&self) -> Option<(window::Id, Anchor, LayerSize)> {
+        let open = self.panels.current()?;
+        let output = open.output.and_then(|id| {
+            self.outputs
+                .iter()
+                .find(|output| output.id == id)
+        });
+        let settings = panel_settings(
+            open.panel,
+            open.output,
+            self.panel_logical(output),
+            &self.theme,
+        );
+        (open.panel != Panel::Media && settings.size != LayerSize::FILL).then_some((
+            open.id,
+            settings.anchor,
+            settings.size,
+        ))
+    }
+
+    fn popover_relayout(
+        &mut self,
+        before: Option<(window::Id, Anchor, LayerSize)>,
+    ) -> Task<Message> {
+        if let Some(open) = self
+            .panels
+            .current()
+            .copied()
+            .filter(|open| open.panel == Panel::Media)
+        {
+            return self.media_resize(open.id);
+        }
+        match self.popover_layout() {
+            Some(after @ (id, anchor, size)) if before != Some(after) => {
+                Task::done(Message::LayoutChange { id, anchor, size })
+            }
+            _ => Task::none(),
+        }
     }
 
     fn close_panel(&mut self, id: window::Id) -> Task<Message> {
@@ -2392,11 +2436,17 @@ fn px(size: f32) -> u32 {
     size.round().max(1.0) as u32
 }
 
+fn framed(theme: &Theme, content: Size) -> (u32, u32) {
+    let size = theme.frame_size(content);
+    (px(size.width), px(size.height))
+}
+
 // Every panel ignores other exclusive zones, so popover margins count from the screen edge.
 fn panel_settings(
     panel: Panel,
     output: Option<u32>,
     logical: Option<(i32, i32)>,
+    theme: &Theme,
 ) -> NewLayerShellSettings {
     let width = logical.map(|(width, _)| width);
     let height = logical.map(|(_, height)| height);
@@ -2407,26 +2457,41 @@ fn panel_settings(
         | Panel::PowerMenu
         | Panel::Keybindings
         | Panel::Launcher => (LayerSize::FILL, Anchor::all(), None),
-        Panel::Calendar => (
-            LayerSize::px(840, 468),
-            Anchor::Top | Anchor::Right,
-            Some(below_bar(10)),
-        ),
+        Panel::Calendar => {
+            let (width, height) = framed(theme, calendar::CONTENT);
+            (
+                LayerSize::px(width, height),
+                Anchor::Top | Anchor::Right,
+                Some(below_bar(10)),
+            )
+        }
         Panel::Media => (
-            LayerSize::px(480, clamp(680, height.map(|h| h - 88))),
+            LayerSize::px(
+                panel::media::surface_width(theme),
+                panel::media::max_height(height),
+            ),
             Anchor::Top,
             Some(below_bar(0)),
         ),
-        Panel::Hub => (
-            LayerSize::px(clamp(1560, width.map(|w| w - 40)), 640),
-            Anchor::Top,
-            Some(below_bar(0)),
-        ),
-        Panel::Updates => (
-            LayerSize::px(580, UPDATES_HEIGHT),
-            Anchor::Top | Anchor::Right,
-            Some(below_bar(12)),
-        ),
+        Panel::Hub => {
+            let (hub_width, hub_height) = framed(theme, panel::hub::CONTENT);
+            (
+                LayerSize::px(
+                    clamp(hub_width, width.map(|w| w - 40)),
+                    hub_height,
+                ),
+                Anchor::Top,
+                Some(below_bar(0)),
+            )
+        }
+        Panel::Updates => {
+            let (width, height) = framed(theme, panel::updates::CONTENT);
+            (
+                LayerSize::px(width, height),
+                Anchor::Top | Anchor::Right,
+                Some(below_bar(12)),
+            )
+        }
         Panel::SharePicker => (LayerSize::FILL, Anchor::all(), None),
     };
     NewLayerShellSettings {
@@ -2552,8 +2617,99 @@ mod tests {
     }
 
     #[test]
+    fn popover_surfaces_follow_the_theme_padding() {
+        let size =
+            |panel, logical, theme: &Theme| panel_settings(panel, None, Some(logical), theme).size;
+        let mut theme = Theme::default();
+        let wide = (3440, 1440);
+        assert_eq!(
+            size(Panel::Hub, wide, &theme),
+            LayerSize::px(1544, 628)
+        );
+        assert_eq!(
+            size(Panel::Calendar, wide, &theme),
+            LayerSize::px(828, 456)
+        );
+        assert_eq!(
+            size(Panel::Updates, wide, &theme),
+            LayerSize::px(560, 186)
+        );
+        assert_eq!(
+            size(Panel::Media, wide, &theme),
+            LayerSize::px(480, 680)
+        );
+        theme.sizes.panel_padding = 24.0;
+        assert_eq!(
+            size(Panel::Hub, wide, &theme),
+            LayerSize::px(1572, 656)
+        );
+        assert_eq!(
+            size(Panel::Calendar, wide, &theme),
+            LayerSize::px(856, 484)
+        );
+        assert_eq!(
+            size(Panel::Updates, wide, &theme),
+            LayerSize::px(588, 214)
+        );
+        assert_eq!(
+            size(Panel::Media, wide, &theme),
+            LayerSize::px(508, 680)
+        );
+        assert_eq!(
+            size(Panel::Hub, (1280, 720), &theme),
+            LayerSize::px(1240, 656),
+            "a narrow output still caps the Hub's width"
+        );
+    }
+
+    #[test]
+    fn a_theme_reload_resizes_the_open_popover() {
+        let mut shell = Shell::new(Boot::inert());
+        assert_eq!(shell.popover_layout(), None);
+        let id = window::Id::unique();
+        let _ = shell
+            .panels
+            .command(Panel::Calendar, Op::Show, None, || id);
+        let before = shell.popover_layout();
+        assert_eq!(
+            before,
+            Some((
+                id,
+                Anchor::Top | Anchor::Right,
+                LayerSize::px(828, 456)
+            ))
+        );
+        shell.theme.sizes.panel_padding = 24.0;
+        assert_eq!(
+            shell.popover_layout(),
+            Some((
+                id,
+                Anchor::Top | Anchor::Right,
+                LayerSize::px(856, 484)
+            ))
+        );
+        let _ = shell.panels.command(
+            Panel::Launcher,
+            Op::Show,
+            None,
+            window::Id::unique,
+        );
+        assert_eq!(
+            shell.popover_layout(),
+            None,
+            "full-output panels keep their surface"
+        );
+    }
+
+    #[test]
     fn the_picker_surfaces() {
-        let share = panel_settings(Panel::SharePicker, Some(7), Some((1280, 720)));
+        let theme = Theme::default();
+        let share = panel_settings(
+            Panel::SharePicker,
+            Some(7),
+            Some((1280, 720)),
+            &theme,
+        );
         assert_eq!(share.layer, Layer::Overlay);
         assert_eq!(share.anchor, Anchor::all());
         assert_eq!(
@@ -2565,7 +2721,7 @@ mod tests {
             KeyboardInteractivity::OnDemand
         );
         assert_eq!(
-            panel_settings(Panel::Overview, None, None).layer,
+            panel_settings(Panel::Overview, None, None, &theme).layer,
             Layer::Top,
             "other panels stay on Top"
         );

@@ -17,9 +17,9 @@ use deskshell_media::Audio;
 use deskshell_net::State as NetState;
 use deskshell_notify::State as NotifyState;
 use deskshell_system::State as SystemState;
-use deskshell_ui::Theme;
-use iced::widget::{column, container, row};
-use iced::{Background, Border, Element, Length, Subscription, Task};
+use deskshell_ui::{Theme, panel_frame};
+use iced::widget::{column, row};
+use iced::{Element, Length, Size, Subscription, Task};
 use jiff::Zoned;
 use tracing::debug;
 
@@ -30,6 +30,8 @@ pub use slider::Event as SliderEvent;
 
 use super::{Effect as PanelEffect, Env};
 use crate::clock;
+
+pub const CONTENT: Size = Size::new(1524.0, 608.0);
 
 #[derive(Debug, Clone, Copy)]
 pub struct Inputs<'a> {
@@ -299,7 +301,6 @@ impl Hub {
 
     pub fn view<'a>(&'a self, env: &Env<'a>, inputs: Inputs<'a>) -> Element<'a, Message> {
         let theme = env.theme;
-        let colors = &theme.colors;
         let notifications = self
             .notifications
             .view(theme, inputs.notify.dnd)
@@ -320,21 +321,12 @@ impl Hub {
         .spacing(10)
         .width(connections::WIDTH)
         .height(Length::Fill);
-        let glass = colors.glass;
-        let border = colors.container_high;
-        container(
+        panel_frame(
+            theme,
             row![notifications, controls, right]
-                .spacing(12)
+                .spacing(10)
                 .height(Length::Fill),
         )
-        .padding(16)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(glass)),
-            border: Border { color: border, width: 1.0, radius: 28.0.into() },
-            ..container::Style::default()
-        })
         .into()
     }
 

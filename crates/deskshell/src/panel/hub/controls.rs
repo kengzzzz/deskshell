@@ -16,7 +16,7 @@ use super::connections::{Connections, Tab};
 use super::model::{self, Tone};
 use super::slider::{self, Event};
 use super::tile::{Active, tile};
-use super::widgets::{DISABLED, LINE, Round, card, elided, label, round_button};
+use super::widgets::{DISABLED, LINE, Round, card, elided, label, module_radius, round_button};
 use super::{Derived, Effect, Inputs};
 use crate::bar::update;
 use crate::panel::Effect as PanelEffect;
@@ -255,7 +255,7 @@ fn clock_card<'a>(theme: &'a Theme, derived: &'a Derived) -> Element<'a, Message
             buttons,
         ],
         colors.container,
-        22.0,
+        module_radius(theme),
     )
     .padding(18)
     .width(Length::FillPortion(1))
@@ -454,7 +454,7 @@ fn sliders<'a>(theme: &'a Theme, inputs: Inputs<'a>) -> iced::widget::Container<
         ]
         .spacing(8),
         theme.colors.container,
-        22.0,
+        module_radius(theme),
     )
     .padding(12)
     .height(Length::Fill)
@@ -534,7 +534,7 @@ fn power_mode<'a>(theme: &'a Theme, inputs: Inputs<'a>) -> Element<'a, Message> 
                 .height(36),
         ],
         colors.container,
-        22.0,
+        module_radius(theme),
     )
     .padding(14)
     .width(Length::Fill)
@@ -628,7 +628,7 @@ fn updates<'a>(
                 .then_some(Message::RefreshUpdates),
         ));
     }
-    card(content, colors.container, 22.0)
+    card(content, colors.container, module_radius(theme))
         .padding(Padding { left: 12.0, right: 10.0, ..Padding::ZERO })
         .width(Length::Fill)
         .height(Length::Fill)

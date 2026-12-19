@@ -1,26 +1,25 @@
-//! The glass frame of the popover panels.
+//! The frame of the bar popovers: the card without its shadow, filling its surface.
 
 use iced::widget::{Container, container};
-use iced::{Background, Border, Element, Length};
+use iced::{Element, Length, Size};
 
-use crate::Theme;
+use crate::{Theme, card_style};
 
 pub fn panel_frame<'a, Message: 'a>(
     theme: &Theme,
     content: impl Into<Element<'a, Message>>,
 ) -> Container<'a, Message> {
-    let background = theme.colors.glass;
-    let border = theme.colors.container_high;
-    let text = theme.colors.text_primary;
-    let radius = theme.sizes.panel_radius;
+    let style = card_style(theme, false);
     container(content)
         .padding(theme.sizes.panel_padding)
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(move |_| container::Style {
-            text_color: Some(text),
-            background: Some(Background::Color(background)),
-            border: Border { color: border, width: 1.0, radius: radius.into() },
-            ..container::Style::default()
-        })
+        .style(move |_| style)
+}
+
+impl Theme {
+    pub fn frame_size(&self, content: Size) -> Size {
+        let padding = 2.0 * self.sizes.panel_padding;
+        content.expand(Size::new(padding, padding))
+    }
 }

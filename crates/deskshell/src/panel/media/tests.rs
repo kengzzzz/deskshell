@@ -496,9 +496,10 @@ fn keys_map_to_messages() {
 
 #[test]
 fn the_surface_takes_the_content_height() {
+    let theme = Theme::default();
     let mut media = Media::default();
-    assert_eq!(media.surface_height(None), 680);
-    assert_eq!(media.surface_height(Some(720)), 632);
+    assert_eq!(media.surface_height(&theme, None), 680);
+    assert_eq!(media.surface_height(&theme, Some(720)), 632);
     assert_eq!(
         max_height(Some(720)),
         632,
@@ -509,7 +510,17 @@ fn the_surface_takes_the_content_height() {
         send(&mut media, &NO_PLAYERS, Message::Measured(301.5)),
         [Effect::Resize]
     );
-    assert_eq!(media.surface_height(Some(1440)), 334);
+    assert_eq!(media.surface_height(&theme, Some(1440)), 322);
+    let mut roomy = Theme::default();
+    roomy.sizes.panel_padding = 24.0;
+    assert_eq!(
+        (
+            surface_width(&roomy),
+            media.surface_height(&roomy, Some(1440))
+        ),
+        (508, 350),
+        "the surface grows with the theme's padding"
+    );
     assert!(
         send(&mut media, &NO_PLAYERS, Message::Measured(301.5)).is_empty(),
         "the same height asks for nothing"
@@ -518,8 +529,8 @@ fn the_surface_takes_the_content_height() {
         send(&mut media, &NO_PLAYERS, Message::Measured(900.0)),
         [Effect::Resize]
     );
-    assert_eq!(media.surface_height(Some(1440)), 680);
-    assert_eq!(media.surface_height(Some(600)), 512);
+    assert_eq!(media.surface_height(&theme, Some(1440)), 680);
+    assert_eq!(media.surface_height(&theme, Some(600)), 512);
 
     let _ = media.open(&NO_PLAYERS);
     assert_eq!(

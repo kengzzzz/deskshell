@@ -17,7 +17,7 @@ use jiff::tz::TimeZone;
 use tracing::debug;
 
 use super::Effect;
-use super::widgets::{self, Round, card, label, round_button};
+use super::widgets::{self, Round, card, label, module_radius, nested_radius, round_button};
 use crate::notification::{self, Body, Content, Outcome, Settings, pixels};
 use crate::panel::Effect as PanelEffect;
 
@@ -712,7 +712,7 @@ impl Notifications {
         card(
             column![header, body].spacing(10),
             colors.container,
-            22.0,
+            module_radius(theme),
         )
         .padding(PADDING)
         .width(WIDTH)
@@ -844,7 +844,7 @@ impl Notifications {
                     card(
                         self.entry_view(theme, &self.entries[index], 0),
                         colors.container,
-                        14.0,
+                        nested_radius(theme, 14.0),
                     )
                     .padding(Padding { top: 12.0, right: 8.0, bottom: 12.0, left: 12.0 })
                     .width(Length::Fill),
@@ -859,16 +859,20 @@ impl Notifications {
             .spacing(12)
             .into()
         };
-        let group_card = card(content, color, 18.0)
+        let group_card = card(content, color, nested_radius(theme, 18.0))
             .padding(padding)
             .width(Length::Fill);
         if !stacked {
             return group_card.into();
         }
         let shadow = container(
-            card(Space::new(), colors.container, 14.0)
-                .width(Length::Fill)
-                .height(24),
+            card(
+                Space::new(),
+                colors.container,
+                nested_radius(theme, 14.0),
+            )
+            .width(Length::Fill)
+            .height(24),
         )
         .padding(Padding { left: 14.0, right: 14.0, ..Padding::ZERO })
         .height(Length::Fill)

@@ -20,7 +20,6 @@ use iced_test::selector::Candidate;
 use image::{ImageFormat, Rgba, RgbaImage};
 
 const SCREEN_HEIGHT: i32 = 1440;
-const WIDTH: f32 = 480.0;
 const PLAY: &str = "\u{f04b}";
 const PAUSE: &str = "\u{f04c}";
 const PREVIOUS: &str = "\u{f048}";
@@ -153,7 +152,7 @@ fn main() {
     open(&mut panel, &many, at(0));
     render(&dir, "many", &env, &mut panel, &many);
     assert_eq!(
-        panel.surface_height(Some(SCREEN_HEIGHT)),
+        panel.surface_height(&theme, Some(SCREEN_HEIGHT)),
         media::MAX_HEIGHT,
         "many players fill 680 px and scroll"
     );
@@ -230,7 +229,7 @@ fn open(panel: &mut Media, players: &Players, now: Instant) {
 
 fn render(dir: &Path, name: &str, env: &Env<'_>, panel: &mut Media, players: &Players) {
     let mut simulator = simulator(
-        Size::new(WIDTH, media::MAX_HEIGHT as f32),
+        Size::new(width(env), media::MAX_HEIGHT as f32),
         panel.view(env, players),
     );
     let _ = simulator.snapshot(&iced::Theme::Dark);
@@ -245,7 +244,7 @@ fn render(dir: &Path, name: &str, env: &Env<'_>, panel: &mut Media, players: &Pl
         panel.content_height().is_some(),
         "{name}: the content reports its height"
     );
-    let height = panel.surface_height(Some(SCREEN_HEIGHT)) as f32;
+    let height = panel.surface_height(env.theme, Some(SCREEN_HEIGHT)) as f32;
     let element = container(column![panel.view(env, players).map(|_| ())])
         .width(Length::Fill)
         .height(Length::Fill)
@@ -255,7 +254,7 @@ fn render(dir: &Path, name: &str, env: &Env<'_>, panel: &mut Media, players: &Pl
             ))),
             ..container::Style::default()
         });
-    let mut simulator = Simulator::with_size(settings(), Size::new(WIDTH, height), element);
+    let mut simulator = Simulator::with_size(settings(), Size::new(width(env), height), element);
     let snapshot = simulator
         .snapshot(&iced::Theme::Dark)
         .expect("snapshot");
@@ -264,7 +263,11 @@ fn render(dir: &Path, name: &str, env: &Env<'_>, panel: &mut Media, players: &Pl
             .matches_image(dir.join(name))
             .expect("write PNG")
     );
-    println!("{name}: {WIDTH} x {height}");
+    println!("{name}: {} x {height}", width(env));
+}
+
+fn width(env: &Env<'_>) -> f32 {
+    media::surface_width(env.theme) as f32
 }
 
 fn settings() -> Settings {
@@ -302,8 +305,11 @@ fn nth_text(simulator: &mut Simulator<'_, panel::Message>, content: &str, nth: u
 }
 
 fn tooltip(dir: &Path, env: &Env<'_>, panel: &Media, players: &Players) {
-    let height = panel.surface_height(Some(SCREEN_HEIGHT)) as f32;
-    let mut simulator = simulator(Size::new(WIDTH, height), panel.view(env, players));
+    let height = panel.surface_height(env.theme, Some(SCREEN_HEIGHT)) as f32;
+    let mut simulator = simulator(
+        Size::new(width(env), height),
+        panel.view(env, players),
+    );
     let next = nth_text(&mut simulator, NEXT, 1);
     let at = iced::Point::new(next.center_x(), next.center_y());
     let moved = || iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: at });
@@ -358,7 +364,7 @@ fn media_messages(simulator: Simulator<'_, panel::Message>) -> Vec<MediaMessage>
 
 fn clicks(env: &Env<'_>, panel: &mut Media, players: &Players) {
     let mut simulator = simulator(
-        Size::new(WIDTH, media::MAX_HEIGHT as f32),
+        Size::new(width(env), media::MAX_HEIGHT as f32),
         panel.view(env, players),
     );
     for (glyph, nth) in [(PREVIOUS, 1), (PAUSE, 1), (NEXT, 1)] {
@@ -370,7 +376,11 @@ fn clicks(env: &Env<'_>, panel: &mut Media, players: &Players) {
         );
     }
     let times = nth_text(&mut simulator, panel.position_text(), 1);
-    click_at(&mut simulator, WIDTH / 2.0, times.y - 2.0 - 6.0);
+    click_at(
+        &mut simulator,
+        width(env) / 2.0,
+        times.y - 2.0 - 6.0,
+    );
     let messages = media_messages(simulator);
     let mut effects = Vec::new();
     for message in messages {
@@ -395,7 +405,7 @@ fn clicks(env: &Env<'_>, panel: &mut Media, players: &Players) {
 
 fn row_clicks(env: &Env<'_>, panel: &mut Media, players: &Players) {
     let mut simulator = simulator(
-        Size::new(WIDTH, media::MAX_HEIGHT as f32),
+        Size::new(width(env), media::MAX_HEIGHT as f32),
         panel.view(env, players),
     );
     let first_row = nth_text(&mut simulator, PAUSE, 1);

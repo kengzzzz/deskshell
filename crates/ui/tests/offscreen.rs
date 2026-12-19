@@ -152,7 +152,7 @@ fn main() {
                     .spacing(12)
                     .align_y(iced::Alignment::Center),
                     Space::new().height(Length::Fill),
-                    text::muted(&theme, "Esc to close").size(theme.sizes.text_small),
+                    text::muted(&theme, "Nothing scheduled").size(theme.sizes.text_small),
                 ]
                 .spacing(theme.sizes.spacing),
             )

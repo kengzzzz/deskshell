@@ -1,11 +1,11 @@
 //! The updates popover layout.
 
 use deskshell_system::install::StepState;
-use deskshell_ui::{Theme, clip_x, icon, pill_button};
+use deskshell_ui::{Theme, clip_x, icon, panel_frame, pill_button};
 use iced::font::Weight;
 use iced::widget::text::{LineHeight, Span, Wrapping};
 use iced::widget::{Row, Space, column, container, mouse_area, rich_text, row, text};
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
+use iced::{Alignment, Background, Border, Color, Element, Length, padding};
 
 use super::Message;
 use super::progress::progress_bar;
@@ -13,7 +13,7 @@ use crate::updates::{STEP_CHIPS, View};
 
 /// Plex's line box is 1.3 em.
 const LINE: f32 = 1.3;
-const PADDING: f32 = 20.0;
+const TEXT_MARGIN: f32 = 16.0;
 const SPACING: f32 = 14.0;
 const BADGE: f32 = 44.0;
 const PERCENT: f32 = 24.0;
@@ -34,21 +34,8 @@ pub fn view<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
     ]
     .spacing(SPACING)
     .width(Length::Fill);
-    let glass = colors.glass;
-    let border = colors.container_high;
     // The card swallows its own clicks.
-    mouse_area(
-        container(body)
-            .padding(Padding { top: PADDING, right: PADDING, bottom: 0.0, left: PADDING })
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(glass)),
-                border: Border { color: border, width: 1.0, radius: 28.0.into() },
-                ..container::Style::default()
-            }),
-    )
-    .into()
+    mouse_area(panel_frame(theme, body)).into()
 }
 
 fn line<'a>(
@@ -116,11 +103,14 @@ fn header<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
                 .color(colors.text_muted),
         ];
         header = header.push(
-            rich_text(spans)
-                .font(theme.font(Weight::Semibold))
-                .size(PERCENT)
-                .line_height(LineHeight::Relative(LINE))
-                .wrapping(Wrapping::None),
+            container(
+                rich_text(spans)
+                    .font(theme.font(Weight::Semibold))
+                    .size(PERCENT)
+                    .line_height(LineHeight::Relative(LINE))
+                    .wrapping(Wrapping::None),
+            )
+            .padding(padding::right(text_inset(theme))),
         );
     }
     header.into()
@@ -216,4 +206,8 @@ fn buttons<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
                 .on_press(Message::Hide),
         )
         .into()
+}
+
+fn text_inset(theme: &Theme) -> f32 {
+    (TEXT_MARGIN - theme.sizes.panel_padding).max(0.0)
 }

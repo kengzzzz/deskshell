@@ -24,7 +24,7 @@ pub struct MediaLink {
 struct Surface {
     id: window::Id,
     screen_height: Option<i32>,
-    height: u32,
+    size: (u32, u32),
 }
 
 impl MediaLink {
@@ -69,8 +69,11 @@ impl Shell {
         }
         self.copy_players();
         let screen_height = logical.map(|(_, height)| height);
-        self.media.surface =
-            Some(Surface { id, screen_height, height: media::max_height(screen_height) });
+        let size = (
+            media::surface_width(&self.theme),
+            media::max_height(screen_height),
+        );
+        self.media.surface = Some(Surface { id, screen_height, size });
     }
 
     pub(super) fn media_players(&mut self) -> Task<Message> {
@@ -132,18 +135,20 @@ impl Shell {
         else {
             return Task::none();
         };
-        let height = self
-            .contents
-            .media
-            .surface_height(surface.screen_height);
-        if height == surface.height {
+        let size = (
+            media::surface_width(&self.theme),
+            self.contents
+                .media
+                .surface_height(&self.theme, surface.screen_height),
+        );
+        if size == surface.size {
             return Task::none();
         }
-        surface.height = height;
+        surface.size = size;
         Task::done(Message::LayoutChange {
             id,
             anchor: Anchor::Top,
-            size: LayerSize::px(media::WIDTH, height),
+            size: LayerSize::px(size.0, size.1),
         })
     }
 
@@ -158,5 +163,31 @@ impl Shell {
                 .players
                 .clone_from(&players.borrow());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::Boot;
+
+    #[test]
+    fn a_theme_reload_resizes_the_media_surface() {
+        let mut shell = Shell::new(Boot::inert());
+        let id = window::Id::unique();
+        shell.media_opening(Panel::Media, id, Some((3440, 1440)));
+        let size = |shell: &Shell| {
+            shell
+                .media
+                .surface
+                .as_ref()
+                .map(|surface| surface.size)
+        };
+        assert_eq!(size(&shell), Some((480, 680)));
+        let _ = shell.media_resize(id);
+        assert_eq!(size(&shell), Some((480, 680)), "nothing changed");
+        shell.theme.sizes.panel_padding = 24.0;
+        let _ = shell.media_resize(id);
+        assert_eq!(size(&shell), Some((508, 680)));
     }
 }

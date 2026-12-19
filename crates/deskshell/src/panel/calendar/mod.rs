@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use deskshell_core::calendar::{self as core, DAY_CELLS, Header, PICKER_CELLS, PickerCell, View};
 use iced::futures::{Stream, stream};
-use iced::{Element, Subscription};
+use iced::{Element, Size, Subscription};
 use jiff::Zoned;
 use jiff::civil::Date;
 
@@ -17,6 +17,8 @@ use super::Env;
 use crate::clock;
 
 pub use deskshell_core::calendar::Holidays;
+
+pub const CONTENT: Size = Size::new(808.0, 436.0);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Message {

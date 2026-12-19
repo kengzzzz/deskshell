@@ -5,15 +5,17 @@ use std::time::Duration;
 use deskshell_media::mpris::{Player, Players};
 use deskshell_ui::text::{self, Tone};
 use deskshell_ui::theme::dim;
-use deskshell_ui::{Picture, Theme, clip_x, icon, scroll};
+use deskshell_ui::{Picture, Theme, card_style, clip_x, icon, inner_radius, scroll};
 use iced::font::Weight;
 use iced::widget::text::{Rich, Wrapping};
 use iced::widget::{
     Column, Row, Space, Text, button, column, container, image, row, slider, tooltip,
 };
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Font, Length, padding};
+use iced::{
+    Alignment, Background, Border, Color, ContentFit, Element, Font, Length, Padding, padding,
+};
 
-use super::{Focus, Media, Message, PADDING};
+use super::{Focus, Media, Message};
 use crate::panel::{self, Env};
 use crate::toasts::measure::Measure;
 
@@ -29,6 +31,7 @@ const TITLE_HEIGHT: f32 = 3.0 * 17.0 * 1.3;
 const SLIDER: f32 = 12.0;
 const DISABLED: f32 = 0.4;
 const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
+const TEXT_MARGIN: f32 = 16.0;
 
 fn msg(message: Message) -> panel::Message {
     panel::Message::Media(message)
@@ -37,43 +40,47 @@ fn msg(message: Message) -> panel::Message {
 impl Media {
     pub fn view<'a>(&'a self, env: &Env<'a>, players: &'a Players) -> Element<'a, panel::Message> {
         let theme = env.theme;
-        let colors = &theme.colors;
         let player = players.active();
         let several = players.list.len() > 1;
 
-        let mut content = Column::with_capacity(5)
+        let mut player_view = Column::with_capacity(3)
             .spacing(16)
             .width(Length::Fill)
             .push(self.header(theme, player, several));
-        content = match player.filter(|player| player.has_progress()) {
+        player_view = match player.filter(|player| player.has_progress()) {
             // The slider's track sits on the top edge of the progress column, so the gap above
             // it shrinks by half the slider's height.
-            Some(progress) => content.push(
+            Some(progress) => player_view.push(
                 column![self.now_playing(theme, player), self.progress(theme, progress)]
                     .spacing(16.0 - SLIDER / 2.0),
             ),
-            None => content.push(self.now_playing(theme, player)),
+            None => player_view.push(self.now_playing(theme, player)),
         };
-        content = content.push(self.controls(theme, player));
+        player_view = player_view.push(self.controls(theme, player));
+        let inset = text_inset(theme);
+        let mut content = Column::with_capacity(2)
+            .spacing(16)
+            .width(Length::Fill)
+            .push(container(player_view).padding(Padding {
+                top: inset,
+                right: inset,
+                bottom: if several { 0.0 } else { inset },
+                left: inset,
+            }));
         if several {
             content = content.push(self.players(theme, players));
         }
 
-        let background = colors.glass;
-        let border = colors.container_high;
+        let style = card_style(theme, false);
         container(
             scroll(Measure::new(content, |height| {
                 msg(Message::Measured(height))
             }))
             .width(Length::Fill),
         )
-        .padding(PADDING)
+        .padding(theme.sizes.panel_padding)
         .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(background)),
-            border: Border { color: border, width: 1.0, radius: 28.0.into() },
-            ..container::Style::default()
-        })
+        .style(move |_| style)
         .into()
     }
 
@@ -395,7 +402,7 @@ impl Media {
                 .size(12)
                 .color(theme.colors.text_muted),
         )
-        .padding(padding::left(4));
+        .padding(padding::left(text_inset(theme)));
         players
             .list
             .iter()
@@ -464,6 +471,7 @@ impl Media {
             .spacing(10)
             .height(Length::Fill)
             .align_y(Alignment::Center);
+        let radius = inner_radius(theme, theme.sizes.panel_padding);
         let (high, highest, base) = (
             colors.container_high,
             colors.container_highest,
@@ -480,11 +488,15 @@ impl Media {
                     button::Status::Hovered | button::Status::Pressed => high,
                     button::Status::Active | button::Status::Disabled => base,
                 })),
-                border: Border { radius: 18.0.into(), ..Border::default() },
+                border: Border { radius: radius.into(), ..Border::default() },
                 ..button::Style::default()
             })
             .into()
     }
+}
+
+fn text_inset(theme: &Theme) -> f32 {
+    (TEXT_MARGIN - theme.sizes.panel_padding).max(0.0)
 }
 
 #[derive(Debug, Clone, Copy)]

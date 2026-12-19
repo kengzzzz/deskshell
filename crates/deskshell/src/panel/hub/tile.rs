@@ -9,7 +9,7 @@ use iced::widget::{button, container, mouse_area, stack};
 use iced::{Background, Border, Color, Element, Length, Padding};
 
 use super::model::Tile;
-use super::widgets::{DISABLED, LINE, label};
+use super::widgets::{DISABLED, LINE, label, module_radius};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Active {
@@ -86,6 +86,7 @@ pub fn tile<'a, M: Clone + 'a>(
     } else {
         (colors.container_high, colors.container_highest)
     };
+    let radius = module_radius(theme);
     let body = button(layers)
         .padding(0)
         .width(Length::Fill)
@@ -100,7 +101,7 @@ pub fn tile<'a, M: Clone + 'a>(
             button::Style {
                 background: Some(Background::Color(background)),
                 text_color: ink,
-                border: Border { radius: 20.0.into(), ..Border::default() },
+                border: Border { radius: radius.into(), ..Border::default() },
                 ..button::Style::default()
             }
         });

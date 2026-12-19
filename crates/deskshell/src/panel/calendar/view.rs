@@ -2,7 +2,7 @@
 
 use deskshell_core::calendar::{self as core, Holiday, PickerCell, View, WEEKDAYS_SHORT};
 use deskshell_ui::text::{self as ui_text, Tone};
-use deskshell_ui::{Theme, clip_x, icon, panel_frame};
+use deskshell_ui::{Theme, clip_x, icon, inner_radius, panel_frame};
 use iced::alignment::{Horizontal, Vertical};
 use iced::font::Weight;
 use iced::widget::text::{Rich, Wrapping};
@@ -326,7 +326,7 @@ fn side<'a>(calendar: &'a Calendar, theme: &Theme) -> Element<'a, Message> {
         .padding(18)
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(surface(colors.container, 20.0))
+        .style(surface(colors.container, pane_radius(theme)))
         .into()
 }
 
@@ -367,7 +367,7 @@ fn holiday_chip<'a>(theme: &Theme, holiday: &'a Holiday) -> Element<'a, Message>
     )
     .padding([10, 12])
     .width(Length::Fill)
-    .style(surface(background, 14.0))
+    .style(surface(background, pane_radius(theme).min(14.0)))
     .into()
 }
 
@@ -433,8 +433,12 @@ fn upcoming_row<'a>(
     .width(Length::Fill)
     .height(46)
     .on_press(Message::Select(holiday.date))
-    .style(tile(base, hover, 16.0))
+    .style(tile(base, hover, pane_radius(theme).min(16.0)))
     .into()
+}
+
+fn pane_radius(theme: &Theme) -> f32 {
+    inner_radius(theme, theme.sizes.panel_padding)
 }
 
 fn filled(color: Color, radius: f32) -> container::Style {

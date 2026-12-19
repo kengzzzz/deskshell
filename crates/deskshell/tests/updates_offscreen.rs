@@ -11,8 +11,8 @@ use std::time::{Duration, Instant, SystemTime};
 use deskshell::auth::{self, Auth, SheetKind, Surface as AuthSurface};
 use deskshell::bar::{self, Bars, Highlight, Surface};
 use deskshell::panel::Sources;
-use deskshell::panel::hub::Hub;
-use deskshell::panel::updates::Updates;
+use deskshell::panel::hub::{self, Hub};
+use deskshell::panel::updates::{self as updates_panel, Updates};
 use deskshell::updates::View;
 use deskshell::updates::list::List;
 use deskshell_system::install::{self, Job, PamStage, Phase};
@@ -89,7 +89,7 @@ fn main() {
         render(
             &dir,
             name,
-            Size::new(580.0, 206.0),
+            theme.frame_size(updates_panel::CONTENT),
             panel.view(&env).map(|_| ()),
         );
     }
@@ -125,18 +125,19 @@ fn main() {
     let _ = hub.open(&env, full.inputs(), &hub_common::now());
     hub.load_now(&theme);
     let _ = hub.drain_effects().count();
+    let hub_size = theme.frame_size(hub::CONTENT);
     render(
         &dir,
         "hub-install",
-        Size::new(1560.0, 640.0),
+        hub_size,
         hub.view(&env, full.inputs())
             .map(|_| ()),
     );
     crop(
         &dir.join("hub-install.png"),
         &dir.join("hub-install-row.png"),
-        1560.0,
-        (500, 530, 640, 110),
+        hub_size.width,
+        (492, hub_size.height as u32 - 104, 640, 104),
     );
 
     let mut list = List::default();

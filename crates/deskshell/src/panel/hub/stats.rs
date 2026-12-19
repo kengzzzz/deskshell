@@ -7,7 +7,7 @@ use iced::{Alignment, Element, Length};
 
 use super::Derived;
 use super::gauge::SIZE;
-use super::widgets::{card, elided, label};
+use super::widgets::{card, elided, label, module_radius};
 
 pub fn view<'a, M: 'a>(theme: &'a Theme, derived: &'a Derived) -> Element<'a, M> {
     let stats = &derived.stats;
@@ -30,11 +30,15 @@ pub fn view<'a, M: 'a>(theme: &'a Theme, derived: &'a Derived) -> Element<'a, M>
     .spacing(8)
     .align_y(Alignment::Center)
     .height(Length::Fill);
-    card(content, theme.colors.container, 22.0)
-        .padding([0, 14])
-        .width(Length::Fill)
-        .height(76)
-        .into()
+    card(
+        content,
+        theme.colors.container,
+        module_radius(theme),
+    )
+    .padding([0, 14])
+    .width(Length::Fill)
+    .height(76)
+    .into()
 }
 
 fn item<'a, M: 'a>(

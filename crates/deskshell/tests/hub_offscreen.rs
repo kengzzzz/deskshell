@@ -11,21 +11,20 @@ use std::time::{Duration, Instant};
 
 use deskshell::notification::Message as EntryMessage;
 use deskshell::panel::hub::{
-    ConnectionsMessage, ControlsMessage, Hub, Inputs, Message, NotificationsMessage, Secret,
-    Sources, Tab,
+    CONTENT, ConnectionsMessage, ControlsMessage, Hub, Inputs, Message, NotificationsMessage,
+    Secret, Sources, Tab,
 };
 use deskshell::panel::{Effect, Env};
 use deskshell_ui::{Theme, fonts};
 use iced::advanced::graphics::text::font_system;
 use iced::advanced::renderer::Headless;
 use iced::widget::container;
-use iced::{Background, Element, Length, Padding, Settings, Size};
+use iced::{Background, Element, Length, Padding, Rectangle, Settings, Size};
 use iced_test::Simulator;
 use iced_test::futures::futures::executor::block_on;
 use iced_test::runtime::user_interface::{self, UserInterface};
+use iced_test::selector::Candidate;
 
-const WIDTH: f32 = 1560.0;
-const HEIGHT: f32 = 640.0;
 const MARGIN: f32 = 20.0;
 
 fn main() {
@@ -63,7 +62,15 @@ fn main() {
 
     let mut hub = Hub::default();
     open(&mut hub, &env, full.inputs());
-    render(&dir, "full", &hub, &env, full.inputs(), WIDTH);
+    render(
+        &dir,
+        "full",
+        &hub,
+        &env,
+        full.inputs(),
+        surface().width,
+    );
+    roomy(&dir, &panel_sources, &hub, full.inputs());
     let messages = clicks(&hub, &env, full.inputs(), "Like");
     assert!(
         messages.iter().any(|message| matches!(
@@ -105,7 +112,14 @@ fn main() {
 
     let mut empty = Hub::default();
     open(&mut empty, &env, Inputs::idle());
-    render(&dir, "empty", &empty, &env, Inputs::idle(), WIDTH);
+    render(
+        &dir,
+        "empty",
+        &empty,
+        &env,
+        Inputs::idle(),
+        surface().width,
+    );
 
     let mut effects = Vec::new();
     let mut send = |hub: &mut Hub, inputs: Inputs<'_>, message: Message| {
@@ -127,7 +141,14 @@ fn main() {
         ))),
     );
     assert_eq!(hub.pending_network(), Some(("wlan0", "Library")));
-    render(&dir, "password", &hub, &env, full.inputs(), WIDTH);
+    render(
+        &dir,
+        "password",
+        &hub,
+        &env,
+        full.inputs(),
+        surface().width,
+    );
 
     send(
         &mut hub,
@@ -140,7 +161,7 @@ fn main() {
         &hub,
         &env,
         full.inputs(),
-        WIDTH,
+        surface().width,
     );
     let messages = clicks(&hub, &env, full.inputs(), "close");
     assert!(
@@ -162,7 +183,14 @@ fn main() {
         full.inputs(),
         Message::Connections(ConnectionsMessage::Tab(Tab::Audio)),
     );
-    render(&dir, "audio", &hub, &env, full.inputs(), WIDTH);
+    render(
+        &dir,
+        "audio",
+        &hub,
+        &env,
+        full.inputs(),
+        surface().width,
+    );
 
     let mut devices: Sources = full.clone();
     devices.system.peripherals = hub_common::peripherals();
@@ -177,7 +205,7 @@ fn main() {
         &hub,
         &env,
         devices.inputs(),
-        WIDTH,
+        surface().width,
     );
     send(
         &mut hub,
@@ -190,7 +218,7 @@ fn main() {
         &hub,
         &env,
         devices.inputs(),
-        WIDTH,
+        surface().width,
     );
     let mut ups = devices.clone();
     ups.system.ups = Some(hub_common::ups(false));
@@ -201,7 +229,7 @@ fn main() {
         &hub,
         &env,
         ups.inputs(),
-        WIDTH,
+        surface().width,
     );
     let mut battery = full.clone();
     battery.system.ups = Some(hub_common::ups(true));
@@ -222,7 +250,7 @@ fn main() {
         &hub,
         &env,
         battery.inputs(),
-        WIDTH,
+        surface().width,
     );
     let _ = hub.refresh(&theme, &panel_sources.apps, full.inputs(), &now);
     assert_eq!(hub.tab(), Tab::Network, "the fallback is kept");
@@ -232,7 +260,7 @@ fn main() {
         &hub,
         &env,
         full.inputs(),
-        WIDTH,
+        surface().width,
     );
     send(
         &mut hub,
@@ -283,7 +311,7 @@ fn main() {
         &hub,
         &env,
         muted.inputs(),
-        WIDTH,
+        surface().width,
     );
 
     let mut tight = full.clone();
@@ -321,7 +349,7 @@ fn main() {
         &boosted,
         &env,
         boost.inputs(),
-        WIDTH,
+        surface().width,
     );
     slide(&dir, &env, &full);
     println!("offscreen renders in {}", dir.display());
@@ -342,7 +370,7 @@ fn slide(dir: &Path, env: &Env<'_>, sources: &Sources) {
     if let Some(sink) = &mut quieter.audio.sink {
         sink.volume = 0.2;
     }
-    let size = Size::new(WIDTH + 2.0 * MARGIN, HEIGHT + 2.0 * MARGIN);
+    let size = surface().expand(Size::new(2.0 * MARGIN, 2.0 * MARGIN));
     let start = Instant::now();
     let change = start + Duration::from_millis(500);
     let frames = [
@@ -365,7 +393,7 @@ fn slide(dir: &Path, env: &Env<'_>, sources: &Sources) {
         let view = on_wallpaper(
             hub.view(env, sources.inputs())
                 .map(|_| ()),
-            WIDTH,
+            surface(),
         );
         let mut ui = UserInterface::build(view, size, cache, &mut renderer);
         let (state, _) = ui.update(
@@ -418,11 +446,49 @@ fn slide(dir: &Path, env: &Env<'_>, sources: &Sources) {
     assert!(pixels("slide-33ms") != pixels("slide-end"));
 }
 
-fn on_wallpaper<'a>(element: Element<'a, ()>, width: f32) -> Element<'a, ()> {
+fn surface() -> Size {
+    Theme::default().frame_size(CONTENT)
+}
+
+fn roomy(dir: &Path, panel_sources: &deskshell::panel::Sources, hub: &Hub, inputs: Inputs<'_>) {
+    let tight = Theme::default();
+    let mut theme = Theme::default();
+    theme.sizes.panel_padding = 24.0;
+    let env = panel_sources.env(&theme);
+    let mut roomy = Hub::default();
+    open(&mut roomy, &env, inputs);
+    let size = theme.frame_size(CONTENT);
+    let shift = theme.sizes.panel_padding - tight.sizes.panel_padding;
+    assert_eq!(
+        size,
+        surface().expand(Size::new(2.0 * shift, 2.0 * shift))
+    );
+    let expected = text_bounds(hub, &panel_sources.env(&tight), inputs, "Install");
+    assert_eq!(
+        text_bounds(&roomy, &env, inputs, "Install"),
+        Rectangle { x: expected.x + shift, y: expected.y + shift, ..expected },
+        "a roomier padding grows the surface, so the content keeps its layout"
+    );
+    render(dir, "roomy", &roomy, &env, inputs, size.width);
+}
+
+fn text_bounds(hub: &Hub, env: &Env<'_>, inputs: Inputs<'_>, content: &str) -> Rectangle {
+    let size = env.theme.frame_size(CONTENT);
+    let mut simulator = Simulator::with_size(settings(), size, hub.view(env, inputs));
+    let wanted = content.to_owned();
+    simulator
+        .find(move |candidate: Candidate<'_>| match candidate {
+            Candidate::Text { content, bounds, .. } if content == wanted => Some(bounds),
+            _ => None,
+        })
+        .unwrap_or_else(|err| panic!("text {content:?}: {err}"))
+}
+
+fn on_wallpaper<'a>(element: Element<'a, ()>, size: Size) -> Element<'a, ()> {
     container(
         container(element)
-            .width(width)
-            .height(HEIGHT),
+            .width(size.width)
+            .height(size.height),
     )
     .padding(Padding::new(MARGIN))
     .width(Length::Fill)
@@ -454,11 +520,7 @@ fn settings() -> Settings {
 }
 
 fn clicks(hub: &Hub, env: &Env<'_>, inputs: Inputs<'_>, target: &str) -> Vec<Message> {
-    let mut simulator = Simulator::with_size(
-        settings(),
-        Size::new(WIDTH, HEIGHT),
-        hub.view(env, inputs),
-    );
+    let mut simulator = Simulator::with_size(settings(), surface(), hub.view(env, inputs));
     simulator
         .click(target)
         .unwrap_or_else(|err| panic!("{target}: {err}"));
@@ -466,8 +528,12 @@ fn clicks(hub: &Hub, env: &Env<'_>, inputs: Inputs<'_>, target: &str) -> Vec<Mes
 }
 
 fn render(dir: &Path, name: &str, hub: &Hub, env: &Env<'_>, inputs: Inputs<'_>, width: f32) {
-    let placed = on_wallpaper(hub.view(env, inputs).map(|_| ()), width);
-    let size = Size::new(width + 2.0 * MARGIN, HEIGHT + 2.0 * MARGIN);
+    let height = env.theme.frame_size(CONTENT).height;
+    let placed = on_wallpaper(
+        hub.view(env, inputs).map(|_| ()),
+        Size::new(width, height),
+    );
+    let size = Size::new(width + 2.0 * MARGIN, height + 2.0 * MARGIN);
     let mut simulator = Simulator::with_size(settings(), size, placed);
     let snapshot = simulator
         .snapshot(&iced::Theme::Dark)

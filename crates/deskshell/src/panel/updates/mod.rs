@@ -5,11 +5,12 @@ mod view;
 
 use std::sync::LazyLock;
 
+use iced::Size;
+
 use super::{Effect, Env};
 use crate::updates::{self, Request, View};
 
-pub const WIDTH: u32 = 580;
-pub const HEIGHT: u32 = 206;
+pub const CONTENT: Size = Size::new(540.0, 166.0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Message {

@@ -2,7 +2,7 @@
 
 use deskshell_ui::text::{Tone, mixed};
 use deskshell_ui::theme::dim;
-use deskshell_ui::{Theme, clip_x, icon};
+use deskshell_ui::{Theme, clip_x, icon, inner_radius};
 use iced::font::Weight;
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{Container, Text, button, container, text};
@@ -11,6 +11,14 @@ use iced::{Background, Border, Color, Element, Length};
 /// Plex's line box is 1.3 em.
 pub const LINE: f32 = 1.3;
 pub const DISABLED: f32 = 0.45;
+
+pub fn module_radius(theme: &Theme) -> f32 {
+    inner_radius(theme, theme.sizes.panel_padding)
+}
+
+pub fn nested_radius(theme: &Theme, radius: f32) -> f32 {
+    radius.min(module_radius(theme))
+}
 
 pub fn card<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,

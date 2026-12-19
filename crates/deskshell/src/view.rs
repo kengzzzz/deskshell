@@ -3,7 +3,7 @@
 use deskshell_ui::text::{self, Tone};
 use deskshell_ui::{Theme, icon, panel_frame};
 use iced::font::Weight;
-use iced::widget::{Space, column, container, row};
+use iced::widget::{container, row};
 use iced::{Alignment, Background, Border, Element, Length};
 
 use crate::panels::Panel;
@@ -55,28 +55,7 @@ pub fn panel<'a, Message: 'a>(
     ]
     .spacing(12)
     .align_y(Alignment::Center);
-    let hint = row![
-        container(
-            text::label(theme, "Esc", Tone::Primary, Weight::Semibold).size(sizes.text_small)
-        )
-        .padding([2, 8])
-        .style({
-            let background = colors.container_highest;
-            let border = colors.border_muted;
-            move |_| container::Style {
-                background: Some(Background::Color(background)),
-                border: Border { color: border, width: 1.0, radius: 6.0.into() },
-                ..container::Style::default()
-            }
-        }),
-        text::muted(theme, "Close").size(sizes.text_small),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-    let frame = panel_frame(
-        theme,
-        column![header, Space::new().height(Length::Fill), hint].spacing(sizes.spacing),
-    );
+    let frame = panel_frame(theme, header);
     if !panel.fullscreen() {
         return frame.into();
     }

@@ -109,7 +109,7 @@ table! {
         bar_pill_height = 40.0,
         bar_pill_radius = 20.0,
         panel_radius = 28.0,
-        panel_padding = 16.0,
+        panel_padding = 10.0,
         card_padding = 8.0,
         spacing = 8.0,
         text_title = 20.0,
