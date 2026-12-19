@@ -1863,12 +1863,17 @@ impl Shell {
             logical,
             &self.theme,
             self.popover_top(open.output),
-            self.update_pill(open.output),
+            self.pill_inset(open.panel, open.output),
         );
         self.sent_margin = settings
             .margin
             .map(|margin| (open.id, margin));
-        self.media_opening(open.panel, open.id, logical);
+        self.media_opening(
+            open.panel,
+            open.id,
+            logical,
+            settings.size.to_set(),
+        );
         if open.panel == Panel::Hub {
             self.hub_copy_all();
         }
@@ -1924,7 +1929,12 @@ impl Shell {
         self.bar_bottom(output) + POPOVER_GAP
     }
 
-    fn update_pill(&self, output: Option<u32>) -> Option<f32> {
+    // A pill reports only a moved edge and may come back unmoved, so a hidden pill's edge is kept.
+    fn pill_inset(&self, panel: Panel, output: Option<u32>) -> Option<f32> {
+        let pill = panel_pill(panel)?;
+        if !self.bar.bars.shows(pill) {
+            return None;
+        }
         let output = output.or(match self.outputs.as_slice() {
             [only] => Some(only.id),
             _ => None,
@@ -1932,10 +1942,11 @@ impl Shell {
         self.bars
             .iter()
             .find(|surface| surface.output == output)?
-            .update_pill
+            .pill_insets
+            .get(pill)
     }
 
-    fn open_place(&self) -> Option<(window::Id, Panel, Place)> {
+    pub(super) fn open_place(&self) -> Option<(window::Id, Panel, Place)> {
         let open = self.panels.current()?;
         let output = open.output.and_then(|id| {
             self.outputs
@@ -1947,7 +1958,7 @@ impl Shell {
             self.panel_logical(output),
             &self.theme,
             self.popover_top(open.output),
-            self.update_pill(open.output),
+            self.pill_inset(open.panel, open.output),
         );
         Some((open.id, open.panel, place))
     }
@@ -2544,12 +2555,20 @@ struct Place {
 }
 
 // Every panel ignores other exclusive zones, so popover margins count from the screen edge.
+fn panel_pill(panel: Panel) -> Option<bar::Pill> {
+    match panel {
+        Panel::Updates => Some(bar::Pill::Updates),
+        Panel::Media => Some(bar::Pill::Media),
+        _ => None,
+    }
+}
+
 fn panel_place(
     panel: Panel,
     logical: Option<(i32, i32)>,
     theme: &Theme,
     top: i32,
-    update_pill: Option<f32>,
+    pill: Option<f32>,
 ) -> Place {
     let output_width = logical.map(|(width, _)| width);
     let output_height = logical.map(|(_, height)| height);
@@ -2570,6 +2589,7 @@ fn panel_place(
             margin: Some(below_bar(right)),
         }
     };
+    let under_pill = pill.map_or(right_pill, |inset| side + inset.round() as i32);
     let fill = Place { size: LayerSize::FILL, anchor: Anchor::all(), margin: None };
     match panel {
         Panel::Overview
@@ -2579,14 +2599,13 @@ fn panel_place(
         | Panel::Launcher
         | Panel::SharePicker => fill,
         Panel::Calendar => at_right(framed(theme, calendar::CONTENT), right_pill),
-        Panel::Media => Place {
-            size: LayerSize::px(
+        Panel::Media => at_right(
+            (
                 panel::media::surface_width(theme),
                 panel::media::max_height(output_height),
             ),
-            anchor: Anchor::Top,
-            margin: Some(below_bar(0)),
-        },
+            under_pill,
+        ),
         Panel::Hub => {
             let (hub_width, hub_height) = framed(theme, panel::hub::CONTENT);
             Place {
@@ -2598,14 +2617,7 @@ fn panel_place(
                 margin: Some(below_bar(0)),
             }
         }
-        Panel::Updates => {
-            let right = output_width
-                .zip(update_pill)
-                .map_or(right_pill, |(output, edge)| {
-                    output - side - edge.round() as i32
-                });
-            at_right(framed(theme, panel::updates::CONTENT), right)
-        }
+        Panel::Updates => at_right(framed(theme, panel::updates::CONTENT), under_pill),
     }
 }
 
@@ -2615,9 +2627,9 @@ fn panel_settings(
     logical: Option<(i32, i32)>,
     theme: &Theme,
     top: i32,
-    update_pill: Option<f32>,
+    pill: Option<f32>,
 ) -> NewLayerShellSettings {
-    let Place { size, anchor, margin } = panel_place(panel, logical, theme, top, update_pill);
+    let Place { size, anchor, margin } = panel_place(panel, logical, theme, top, pill);
     NewLayerShellSettings {
         size,
         layer: panel_layer(panel),
@@ -2801,15 +2813,9 @@ mod tests {
                 let bar = bars::bar_margin(&theme);
                 let surface = width - bar.left - bar.right;
                 let right_pill = bar.left + surface - bar::widgets::GROUP_MARGIN as i32;
-                let update_pill = surface as f32 - 446.0;
-                let edges = |panel, update_pill| {
-                    let place = panel_place(
-                        panel,
-                        Some((width, height)),
-                        &theme,
-                        60,
-                        update_pill,
-                    );
+
+                let edges = |panel, pill| {
+                    let place = panel_place(panel, Some((width, height)), &theme, 60, pill);
                     let right = width
                         - place
                             .margin
@@ -2827,23 +2833,64 @@ mod tests {
                     right_pill,
                     "calendar on {width} px, side {side}"
                 );
-                let (left, right) = edges(Panel::Updates, Some(update_pill));
-                assert_eq!(
-                    right,
-                    (bar.left + update_pill as i32).max(bar.left + right - left),
-                    "updates on {width} px, side {side}"
-                );
-                assert_eq!(
-                    edges(Panel::Updates, None).1,
-                    right_pill,
-                    "updates before the pill reports on {width} px, side {side}"
-                );
+                for (panel, inset) in [(Panel::Updates, 446), (Panel::Media, 330)] {
+                    let (left, right) = edges(panel, Some(inset as f32));
+                    assert_eq!(
+                        right,
+                        (bar.left + surface - inset).max(bar.left + right - left),
+                        "{panel:?} on {width} px, side {side}"
+                    );
+                    assert_eq!(
+                        edges(panel, None).1,
+                        right_pill,
+                        "{panel:?} before its pill reports on {width} px, side {side}"
+                    );
+                }
             }
+        }
+        theme.sizes.bar_margin_side = 10.0;
+        let place = panel_place(
+            Panel::Media,
+            Some((3440, height)),
+            &theme,
+            60,
+            Some(330.0),
+        );
+        assert_eq!(
+            (
+                place.anchor,
+                place.margin.map(|margin| margin.right)
+            ),
+            (Anchor::Top | Anchor::Right, Some(340)),
+            "the media pill ends at 3100 on the 3440 px output"
+        );
+        for side in [10.0, 24.0] {
+            theme.sizes.bar_margin_side = side;
+            let bar = bars::bar_margin(&theme);
+            let place = panel_place(
+                Panel::Media,
+                Some((440, 900)),
+                &theme,
+                60,
+                Some(90.0),
+            );
+            assert_eq!(
+                (
+                    place.size.to_set().0 as i32,
+                    place.margin.map(|margin| margin.right)
+                ),
+                (440 - bar.left - bar.right, Some(bar.right)),
+                "on a narrow output the media popover spans the bar, side {side}"
+            );
         }
     }
 
     fn one_output() -> (Shell, window::Id) {
-        let mut shell = Shell::new(Boot::inert());
+        one_output_with(Boot::inert())
+    }
+
+    fn one_output_with(boot: Boot) -> (Shell, window::Id) {
+        let mut shell = Shell::new(boot);
         shell.outputs.push(Output {
             id: 1,
             name: Some(String::from("TEST-1")),
@@ -2932,23 +2979,155 @@ mod tests {
                     .map(|(open, margin)| (open, margin.right))
             };
             assert_eq!(right(&shell), Some((id, 18)), "{output:?}");
-            let _ = shell.bar_message(bar, bar::Message::UpdatePill(2974.0));
+            let _ = shell.bar_message(
+                bar,
+                bar::Message::PillInset(bar::Pill::Updates, 446.0),
+            );
             assert_eq!(right(&shell), Some((id, 456)), "{output:?}");
-            let _ = shell.bar_message(bar, bar::Message::UpdatePill(2880.0));
+            let _ = shell.bar_message(
+                bar,
+                bar::Message::PillInset(bar::Pill::Updates, 540.0),
+            );
             assert_eq!(right(&shell), Some((id, 550)), "{output:?}");
             installing(&mut shell, false);
             assert_eq!(
-                shell.update_pill(output),
+                shell.pill_inset(Panel::Updates, output),
                 None,
                 "the pill went away"
             );
-            let _ = shell.bar_message(bar, bar::Message::UpdatePill(2974.0));
+            let _ = shell.bar_message(
+                bar,
+                bar::Message::PillInset(bar::Pill::Updates, 446.0),
+            );
             assert_eq!(
-                shell.update_pill(output),
+                shell.pill_inset(Panel::Updates, output),
                 None,
                 "a late report from the gone pill"
             );
         }
+    }
+
+    #[test]
+    fn the_open_media_popover_follows_its_pill() {
+        let (mut shell, bar) = one_output();
+        shell.bar.bars.media.active = true;
+        let id = open(&mut shell, Panel::Media);
+        assert_eq!(
+            shell
+                .sent_margin
+                .map(|(_, margin)| margin.right),
+            Some(18),
+            "before the pill reports, the popover lines up with the right pill"
+        );
+        let task = shell.bar_message(
+            bar,
+            bar::Message::PillInset(bar::Pill::Media, 330.0),
+        );
+        assert_eq!(deliver(&mut shell, task), [below_bar(id, 340)]);
+        let task = shell.bar_message(
+            bar,
+            bar::Message::PillInset(bar::Pill::Media, 420.0),
+        );
+        assert_eq!(deliver(&mut shell, task), [below_bar(id, 430)]);
+        let task = shell.bar_message(
+            bar,
+            bar::Message::PillInset(bar::Pill::Updates, 820.0),
+        );
+        assert_eq!(
+            deliver(&mut shell, task),
+            [],
+            "another pill moves nothing"
+        );
+        shell.bar.bars.media.active = false;
+        let task = shell.bar_message(
+            bar,
+            bar::Message::PillInset(bar::Pill::Updates, 920.0),
+        );
+        assert_eq!(
+            deliver(&mut shell, task),
+            [],
+            "another pill's report does not move it while its own pill hides"
+        );
+    }
+
+    #[test]
+    fn a_report_while_the_pill_hides_is_kept() {
+        let (mut shell, bar) = one_output();
+        shell.bar.bars.media.active = true;
+        let _ = shell.bar_message(
+            bar,
+            bar::Message::PillInset(bar::Pill::Media, 330.0),
+        );
+        shell.bar.bars.media.active = false;
+        let _ = shell.bar_message(
+            bar,
+            bar::Message::PillInset(bar::Pill::Media, 420.0),
+        );
+        assert_eq!(shell.pill_inset(Panel::Media, Some(1)), None);
+        shell.bar.bars.media.active = true;
+        assert_eq!(
+            shell.pill_inset(Panel::Media, Some(1)),
+            Some(420.0),
+            "the pill may come back without reporting again"
+        );
+    }
+
+    fn playing() -> deskshell_media::Players {
+        let player = deskshell_media::Player {
+            bus_name: String::from("org.mpris.MediaPlayer2.test"),
+            identity: String::from("Test"),
+            desktop_entry: String::new(),
+            status: deskshell_media::PlaybackStatus::Playing,
+            track: deskshell_media::mpris::Track::default(),
+            can: deskshell_media::mpris::Caps::default(),
+            position: deskshell_media::mpris::Position::default(),
+        };
+        deskshell_media::Players { list: vec![player], active: Some(0), playing_count: 1 }
+    }
+
+    #[test]
+    fn the_media_popover_falls_back_to_the_right_pill() {
+        let mut boot = Boot::inert();
+        let (players, receiver) = watch::channel(deskshell_media::Players::default());
+        boot.bar.mpris = Some((mpsc::unbounded_channel().0, receiver));
+        let (mut shell, bar) = one_output_with(boot);
+        let play = |shell: &mut Shell, list: deskshell_media::Players| {
+            players.send_replace(list);
+            let task = shell.bar_event(bars::Event::Players);
+            deliver(shell, task)
+        };
+        let _ = play(&mut shell, playing());
+        let _ = shell.bar_message(
+            bar,
+            bar::Message::PillInset(bar::Pill::Media, 330.0),
+        );
+        assert_eq!(
+            shell.pill_inset(Panel::Media, Some(1)),
+            Some(330.0)
+        );
+        let _ = play(&mut shell, deskshell_media::Players::default());
+        assert_eq!(
+            shell.pill_inset(Panel::Media, Some(1)),
+            None,
+            "no player hides the pill"
+        );
+        let id = open(&mut shell, Panel::Media);
+        assert_eq!(
+            shell
+                .sent_margin
+                .map(|(_, margin)| margin.right),
+            Some(18)
+        );
+        assert_eq!(
+            play(&mut shell, playing()),
+            [below_bar(id, 340)],
+            "the pill came back unmoved, so it does not report again"
+        );
+        assert_eq!(
+            play(&mut shell, deskshell_media::Players::default()),
+            [],
+            "the popover closes with its player, so it stays put"
+        );
     }
 
     #[test]
@@ -3003,20 +3182,30 @@ mod tests {
     }
 
     #[test]
-    fn an_output_change_corrects_the_popover() {
+    fn an_output_change_keeps_the_popover_under_its_pill() {
         let (mut shell, bar) = one_output();
         installing(&mut shell, true);
         let id = open(&mut shell, Panel::Updates);
-        let task = shell.bar_message(bar, bar::Message::UpdatePill(2974.0));
+        let task = shell.bar_message(
+            bar,
+            bar::Message::PillInset(bar::Pill::Updates, 446.0),
+        );
         assert_eq!(deliver(&mut shell, task), [below_bar(id, 456)]);
-        let task = shell.bar_message(bar, bar::Message::UpdatePill(1454.0));
+        let task = shell.output_changed(output(1920, 1080));
         assert_eq!(
             deliver(&mut shell, task),
-            [below_bar(id, 1976)],
-            "the shrunk bar reports before its output"
+            [],
+            "the pill keeps its distance from the bar's right edge"
         );
-        let task = shell.output_changed(output(1920, 1080));
-        assert_eq!(deliver(&mut shell, task), [below_bar(id, 456)]);
+        let task = shell.bar_message(
+            bar,
+            bar::Message::PillInset(bar::Pill::Updates, 446.0),
+        );
+        assert_eq!(
+            deliver(&mut shell, task),
+            [],
+            "the shrunk bar's report moves nothing"
+        );
     }
 
     #[test]
@@ -3044,13 +3233,19 @@ mod tests {
         let (mut shell, bar) = one_output();
         installing(&mut shell, true);
         let id = open_unseen(&mut shell, Panel::Updates);
-        let task = shell.bar_message(bar, bar::Message::UpdatePill(2974.0));
+        let task = shell.bar_message(
+            bar,
+            bar::Message::PillInset(bar::Pill::Updates, 446.0),
+        );
         assert_eq!(
             deliver(&mut shell, task),
             [],
             "no margin before the popover exists"
         );
-        let task = shell.bar_message(bar, bar::Message::UpdatePill(1454.0));
+        let task = shell.bar_message(
+            bar,
+            bar::Message::PillInset(bar::Pill::Updates, 1966.0),
+        );
         assert_eq!(deliver(&mut shell, task), []);
         let landed = shell.update(Message::MarginSent(id));
         assert_eq!(
@@ -3059,8 +3254,14 @@ mod tests {
             "only the newest margin follows the popover"
         );
 
-        let older = shell.bar_message(bar, bar::Message::UpdatePill(2974.0));
-        let newer = shell.bar_message(bar, bar::Message::UpdatePill(1454.0));
+        let older = shell.bar_message(
+            bar,
+            bar::Message::PillInset(bar::Pill::Updates, 446.0),
+        );
+        let newer = shell.bar_message(
+            bar,
+            bar::Message::PillInset(bar::Pill::Updates, 1966.0),
+        );
         assert_eq!(
             deliver(&mut shell, newer),
             [],
@@ -3194,7 +3395,10 @@ mod tests {
         let _ = shell.open_panel(open);
         let landed = shell.update(Message::MarginSent(id));
         assert_eq!(deliver(&mut shell, landed), []);
-        let task = shell.bar_message(bar, bar::Message::UpdatePill(2974.0));
+        let task = shell.bar_message(
+            bar,
+            bar::Message::PillInset(bar::Pill::Updates, 446.0),
+        );
         assert_eq!(
             deliver(&mut shell, task),
             [],

@@ -5,10 +5,10 @@ use deskshell_ui::{Picture, Theme, icon, rounded_card};
 use iced::font::Weight;
 use iced::widget::text::Wrapping;
 use iced::widget::{Row, Space, container, image, row};
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Rectangle};
 
 use super::widgets::{Button, groups, spot};
-use super::{Bars, Highlight, Hover, Message, Surface, in_use, media, tabs, tray};
+use super::{Bars, Highlight, Hover, Message, Pill, Surface, in_use, media, tabs, tray};
 
 pub fn view<'a>(
     bars: &'a Bars,
@@ -412,7 +412,8 @@ pub fn media_pill<'a>(
     .on_press(|button, _| match button {
         Button::Left | Button::Right => Some(Message::Media(button)),
         Button::Middle => None,
-    });
+    })
+    .on_bounds(|bounds, bar| Message::PillInset(Pill::Media, right_inset(bounds, bar)));
     if panel {
         pill = pill.base(colors.container_highest);
     }
@@ -466,7 +467,7 @@ fn update_pill<'a>(
     .radius(theme.sizes.bar_pill_radius - inset)
     .shrink(inset)
     .on_press(|button, _| (button == Button::Left).then_some(Message::Updates))
-    .on_bounds(|bounds| Message::UpdatePill(bounds.x + bounds.width));
+    .on_bounds(|bounds, bar| Message::PillInset(Pill::Updates, right_inset(bounds, bar)));
     if panel {
         area = area.base(colors.container_highest);
     }
@@ -483,4 +484,8 @@ pub fn filled<'a>(
         border: Border { radius: radius.into(), ..Border::default() },
         ..container::Style::default()
     })
+}
+
+fn right_inset(bounds: Rectangle, bar: Rectangle) -> f32 {
+    bar.x + bar.width - bounds.x - bounds.width
 }

@@ -416,16 +416,20 @@ impl Shell {
         }
     }
 
-    fn bar_update_pill(&mut self, id: window::Id, edge: f32) -> Task<Message> {
-        if !self.bar.bars.update.active {
-            return Task::none();
-        }
+    fn bar_pill_inset(&mut self, id: window::Id, pill: bar::Pill, edge: f32) -> Task<Message> {
         if let Some(surface) = self
             .bars
             .iter_mut()
             .find(|surface| surface.id == id)
         {
-            surface.update_pill = Some(edge);
+            surface.pill_insets.set(pill, edge);
+        }
+        let open = self
+            .panels
+            .current()
+            .and_then(|open| super::panel_pill(open.panel));
+        if open != Some(pill) {
+            return Task::none();
         }
         self.sync_popover_margin()
     }
@@ -450,9 +454,10 @@ impl Shell {
                 let Some((_, receiver)) = &self.bar.links.mpris else {
                     return Task::none();
                 };
-                let (changed, load, wants, flash) = {
+                let (changed, load, wants, flash, appeared) = {
                     let players = receiver.borrow();
                     let media = &mut self.bar.bars.media;
+                    let shown = media.active;
                     let (changed, load) = media.sync_players(&players);
                     let flash = media.sync_title(&players);
                     (
@@ -460,6 +465,7 @@ impl Shell {
                         load,
                         bar::media::Media::wants_spectrum(&players),
                         flash,
+                        !shown && media.active,
                     )
                 };
                 if wants != self.bar.spectrum_on
@@ -491,7 +497,8 @@ impl Shell {
                 }
                 let redraw = if changed || flash { self.redraw_bars() } else { Task::none() };
                 let anims = if changed { self.bar_sync_anims() } else { Task::none() };
-                Task::batch([art, redraw, anims])
+                let margin = if appeared { self.sync_popover_margin() } else { Task::none() };
+                Task::batch([art, redraw, anims, margin])
             }
             Event::Audio => {
                 let changed = match &self.bar.links.audio {
@@ -1135,7 +1142,7 @@ impl Shell {
             bar::Message::Redraw => return Task::none(),
             bar::Message::Frame(at) => return self.bar_frame(id, at),
             bar::Message::MaxWidth(width) => return self.bar_max_width(id, width),
-            bar::Message::UpdatePill(edge) => return self.bar_update_pill(id, edge),
+            bar::Message::PillInset(pill, edge) => return self.bar_pill_inset(id, pill, edge),
             _ => {}
         }
         let Some(surface) = self

@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use deskshell::bar::{self, Bars, Highlight, Surface};
+use deskshell::bar::{self, Bars, Highlight, Pill, Surface};
 use deskshell_apps::Index;
 use deskshell_hypr::{Address, State, Window, Workspace, WorkspaceRef};
 use deskshell_media::{Audio, Device, DeviceKind, OsdEvent};
@@ -72,7 +72,7 @@ fn main() {
             Highlight { hub: true, media: true, updates: true },
         ),
     );
-    pill_edges(&dir, "bar-wide", 2540.0, &messages);
+    pill_insets(&dir, "bar-wide", 2540.0, &messages);
 
     render_hovered(
         &dir,
@@ -185,14 +185,14 @@ fn main() {
 
     in_use(&dir, &theme, &surface, &mut busy, &mut idle);
 
-    update_pill_edges(&surface, &busy);
+    update_pill_insets(&surface, &busy);
 
     transitions(&dir, &theme);
 
     println!("offscreen renders in {}", dir.display());
 }
 
-fn update_pill_edges(surface: &Surface, bars: &Bars) {
+fn update_pill_insets(surface: &Surface, bars: &Bars) {
     let height = 64.0;
     for pill in [36.0, 48.0] {
         let mut theme = Theme::default();
@@ -222,7 +222,7 @@ fn update_pill_edges(surface: &Surface, bars: &Bars) {
     }
 }
 
-fn pill_edges(dir: &Path, name: &str, width: f32, messages: &[Message]) {
+fn pill_insets(dir: &Path, name: &str, width: f32, messages: &[Message]) {
     let image = image::open(dir.join(format!("{name}-tiny-skia.png")))
         .unwrap()
         .to_rgba8();
@@ -249,16 +249,29 @@ fn pill_edges(dir: &Path, name: &str, width: f32, messages: &[Message]) {
         (right_pill - (width - bar::widgets::GROUP_MARGIN)).abs() <= 1.0 / scale,
         "{name}: the right pill ends at {right_pill}"
     );
-    let reported = messages
-        .iter()
-        .find_map(|message| match message {
-            Message::UpdatePill(edge) => Some(*edge),
-            _ => None,
-        })
-        .expect("the update pill reports its edge");
+    let reported = |pill| {
+        messages
+            .iter()
+            .find_map(|message| match message {
+                Message::PillInset(reported, inset) if *reported == pill => Some(width - *inset),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{name}: the {pill:?} pill reports its edge"))
+    };
+    let update = reported(Pill::Updates);
     assert!(
-        (update_pill - reported).abs() <= 1.0 / scale,
-        "{name}: the update pill ends at {update_pill}, reported {reported}"
+        (update_pill - update).abs() <= 1.0 / scale,
+        "{name}: the update pill ends at {update_pill}, reported {update}"
+    );
+    let media = reported(Pill::Media);
+    let inside = ((media - 10.0) * scale) as u32;
+    let fill = *image.get_pixel(inside, row);
+    let media_pill = (inside..image.width())
+        .find(|&x| *image.get_pixel(x, row) != fill)
+        .map_or(width, |x| x as f32 / scale);
+    assert!(
+        (media_pill - media).abs() <= 1.0 / scale,
+        "{name}: the highlighted media pill ends at {media_pill}, reported {media}"
     );
 }
 

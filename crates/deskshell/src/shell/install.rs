@@ -155,11 +155,6 @@ impl Shell {
     pub(super) fn updates_changed(&mut self) -> Task<Message> {
         let view = &self.updates.view;
         let mut tasks = Vec::with_capacity(4);
-        if !view.active {
-            for surface in &mut self.bars {
-                surface.update_pill = None;
-            }
-        }
         if self.bar.bars.update.set(view) {
             tasks.extend(
                 self.bars

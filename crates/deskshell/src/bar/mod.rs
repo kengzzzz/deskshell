@@ -47,6 +47,35 @@ pub enum Hover {
     InUse,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pill {
+    Updates,
+    Media,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PillInsets {
+    updates: Option<f32>,
+    media: Option<f32>,
+}
+
+impl PillInsets {
+    pub fn get(&self, pill: Pill) -> Option<f32> {
+        match pill {
+            Pill::Updates => self.updates,
+            Pill::Media => self.media,
+        }
+    }
+
+    pub fn set(&mut self, pill: Pill, edge: f32) {
+        let slot = match pill {
+            Pill::Updates => &mut self.updates,
+            Pill::Media => &mut self.media,
+        };
+        *slot = Some(edge);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     Redraw,
@@ -68,7 +97,7 @@ pub enum Message {
     Clock,
     Frame(Instant),
     MaxWidth(f32),
-    UpdatePill(f32),
+    PillInset(Pill, f32),
 }
 
 impl Message {
@@ -105,7 +134,7 @@ pub struct Surface {
     pub height: u32,
     pub hovered: Option<Hover>,
     pub max_width: Option<f32>,
-    pub update_pill: Option<f32>,
+    pub pill_insets: PillInsets,
     pub anim: anim::Anim,
 }
 
@@ -118,7 +147,7 @@ impl Surface {
             height,
             hovered: None,
             max_width: None,
-            update_pill: None,
+            pill_insets: PillInsets::default(),
             anim: anim::Anim::default(),
         }
     }
@@ -268,6 +297,13 @@ impl Bars {
         self.widths.measure(&self.hypr, theme);
     }
 
+    pub fn shows(&self, pill: Pill) -> bool {
+        match pill {
+            Pill::Updates => self.update.active,
+            Pill::Media => self.media.active,
+        }
+    }
+
     pub fn icon_loads(&mut self) -> Vec<String> {
         let names = self
             .hypr
@@ -285,7 +321,7 @@ impl Bars {
             | Message::Hover(..)
             | Message::Frame(_)
             | Message::MaxWidth(_)
-            | Message::UpdatePill(_) => None,
+            | Message::PillInset(..) => None,
             Message::Launcher(Button::Left) => Some(Request::Panel(Panel::Launcher)),
             Message::Launcher(Button::Right) => Some(Request::Panel(Panel::Keybindings)),
             Message::Launcher(Button::Middle) => None,

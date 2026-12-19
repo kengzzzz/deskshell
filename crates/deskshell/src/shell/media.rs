@@ -3,7 +3,7 @@
 use deskshell_media::Players;
 use deskshell_media::mpris::Command;
 use iced::{Subscription, Task, window};
-use iced_exwlshell::reexport::{Anchor, LayerSize};
+use iced_exwlshell::reexport::LayerSize;
 use tokio::sync::watch;
 use tracing::debug;
 
@@ -63,16 +63,13 @@ impl Shell {
         panel: Panel,
         id: window::Id,
         logical: Option<(i32, i32)>,
+        size: (u32, u32),
     ) {
         if panel != Panel::Media {
             return;
         }
         self.copy_players();
         let screen_height = logical.map(|(_, height)| height);
-        let size = (
-            media::surface_width(&self.theme),
-            media::max_height(screen_height),
-        );
         self.media.surface = Some(Surface { id, screen_height, size });
     }
 
@@ -127,6 +124,12 @@ impl Shell {
     }
 
     pub(super) fn media_resize(&mut self, id: window::Id) -> Task<Message> {
+        let Some((_, Panel::Media, place)) = self
+            .open_place()
+            .filter(|(open, ..)| *open == id)
+        else {
+            return Task::none();
+        };
         let Some(surface) = self
             .media
             .surface
@@ -136,7 +139,7 @@ impl Shell {
             return Task::none();
         };
         let size = (
-            media::surface_width(&self.theme),
+            place.size.to_set().0,
             self.contents
                 .media
                 .surface_height(&self.theme, surface.screen_height),
@@ -146,7 +149,7 @@ impl Shell {
         }
         surface.size = size;
         self.margins
-            .layout(id, Anchor::Top, LayerSize::px(size.0, size.1))
+            .layout(id, place.anchor, LayerSize::px(size.0, size.1))
     }
 
     pub(super) fn media_subscription(&self) -> Subscription<Message> {
@@ -165,14 +168,37 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use iced::futures::StreamExt;
+    use iced_exwlshell::reexport::Anchor;
+    use iced_test::futures::futures::executor::block_on;
+    use iced_test::runtime::Action;
+    use iced_test::runtime::task::into_stream;
+
     use super::*;
+    use crate::panels::Op;
     use crate::shell::Boot;
+
+    fn layouts(task: Task<Message>) -> Vec<(Anchor, LayerSize)> {
+        let Some(stream) = into_stream(task) else {
+            return Vec::new();
+        };
+        block_on(stream.collect::<Vec<_>>())
+            .into_iter()
+            .filter_map(|action| match action {
+                Action::Output(Message::LayoutChange { anchor, size, .. }) => Some((anchor, size)),
+                _ => None,
+            })
+            .collect()
+    }
 
     #[test]
     fn a_theme_reload_resizes_the_media_surface() {
         let mut shell = Shell::new(Boot::inert());
         let id = window::Id::unique();
-        shell.media_opening(Panel::Media, id, Some((3440, 1440)));
+        let _ = shell
+            .panels
+            .command(Panel::Media, Op::Show, None, || id);
+        shell.media_opening(Panel::Media, id, Some((3440, 1440)), (480, 680));
         let size = |shell: &Shell| {
             shell
                 .media
@@ -180,11 +206,29 @@ mod tests {
                 .as_ref()
                 .map(|surface| surface.size)
         };
-        assert_eq!(size(&shell), Some((480, 680)));
-        let _ = shell.media_resize(id);
-        assert_eq!(size(&shell), Some((480, 680)), "nothing changed");
+        assert_eq!(
+            layouts(shell.media_resize(id)),
+            [],
+            "nothing changed"
+        );
         shell.theme.sizes.panel_padding = 24.0;
-        let _ = shell.media_resize(id);
+        assert_eq!(
+            layouts(shell.media_resize(id)),
+            [(
+                Anchor::Top | Anchor::Right,
+                LayerSize::px(508, 680)
+            )],
+            "it stays anchored under its pill"
+        );
         assert_eq!(size(&shell), Some((508, 680)));
+        let _ = shell
+            .panels
+            .command(Panel::Media, Op::Hide, None, window::Id::unique);
+        shell.theme.sizes.panel_padding = 10.0;
+        assert_eq!(
+            layouts(shell.media_resize(id)),
+            [],
+            "a closed popover is not resized"
+        );
     }
 }

@@ -44,7 +44,7 @@ pub struct Spot<'a, Message> {
     on_press: Option<OnPress<'a, Message>>,
     on_scroll: Option<Box<dyn Fn(f32) -> Message + 'a>>,
     on_hover: Option<Box<dyn Fn(bool, Rectangle) -> Message + 'a>>,
-    on_bounds: Option<Box<dyn Fn(Rectangle) -> Message + 'a>>,
+    on_bounds: Option<Box<dyn Fn(Rectangle, Rectangle) -> Message + 'a>>,
     base: Option<Color>,
     hover: Option<Color>,
     radius: f32,
@@ -56,7 +56,7 @@ pub struct Spot<'a, Message> {
 #[derive(Debug, Default)]
 struct SpotState {
     hovered: bool,
-    reported: Option<Rectangle>,
+    reported: Option<(Rectangle, Rectangle)>,
 }
 
 pub fn spot<'a, Message>(content: impl Into<Element<'a, Message>>) -> Spot<'a, Message> {
@@ -94,7 +94,7 @@ impl<'a, Message> Spot<'a, Message> {
         self
     }
 
-    pub fn on_bounds(mut self, on_bounds: impl Fn(Rectangle) -> Message + 'a) -> Self {
+    pub fn on_bounds(mut self, on_bounds: impl Fn(Rectangle, Rectangle) -> Message + 'a) -> Self {
         self.on_bounds = Some(Box::new(on_bounds));
         self
     }
@@ -204,10 +204,10 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
         let state = tree.state.downcast_mut::<SpotState>();
         if let (Event::Window(window::Event::RedrawRequested(_)), Some(on_bounds)) =
             (event, &self.on_bounds)
-            && state.reported != Some(bounds)
+            && state.reported != Some((bounds, *viewport))
         {
-            state.reported = Some(bounds);
-            shell.publish(on_bounds(bounds));
+            state.reported = Some((bounds, *viewport));
+            shell.publish(on_bounds(bounds, *viewport));
         }
         if state.hovered != hovered {
             state.hovered = hovered;
