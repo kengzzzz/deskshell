@@ -744,7 +744,14 @@ impl Greeter {
                 self.hovered = index;
                 Task::none()
             }
-            Ui::Submit => self.feed(Event::Submit),
+            Ui::Submit(revision)
+                if self
+                    .flow()
+                    .is_some_and(|flow| flow.pin_revision() == revision) =>
+            {
+                self.feed(Event::Submit)
+            }
+            Ui::Submit(_) => Task::none(),
             Ui::Power(power) => match &mut self.login {
                 Ok(_) => self.feed(Event::Power(power)),
                 Err(_) => self.run(vec![Action::Power(power)]),
@@ -968,6 +975,7 @@ impl<T> Hash for Feed<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flow::Session;
     use std::assert_matches;
 
     #[test]
@@ -1026,5 +1034,78 @@ mod tests {
         assert_eq!(flow.user(), "bob");
         assert!(flow.registered());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn greeter() -> Greeter {
+        let dir = env::temp_dir().join(format!(
+            "deskshell-greeter-app-none-{}",
+            process::id()
+        ));
+        let paths = Paths {
+            config: dir.join("greeter.toml"),
+            mappings: dir.join("u2f_mappings"),
+            hostname: dir.join("hostname"),
+            avatars: dir.join("avatars"),
+            cache: dir.clone(),
+            markers: None,
+            hidraw: dir.join("hidraw"),
+            faillock_config: dir.join("faillock.conf"),
+        };
+        let users = vec![String::from("alice")];
+        let session = Session {
+            name: String::from("Hyprland"),
+            command: vec![String::from("Hyprland")],
+            env: Vec::new(),
+        };
+        let (requests, _) = mpsc::unbounded_channel();
+        let (_, replies) = mpsc::unbounded_channel();
+        let boot = Boot {
+            login: Ok(Flow::new(
+                users.clone(),
+                Some(users),
+                session,
+                None,
+            )),
+            wallpaper: None,
+            host: String::from("deskshell-vm"),
+            faillock: Arc::default(),
+            paths,
+            idle: idle::TIMEOUT,
+            requests,
+            replies,
+            hypr: None,
+        };
+        let (_, shell_events) = wl_shell::channel();
+        Greeter::new(boot, shell_events).0
+    }
+
+    #[test]
+    fn a_click_queued_behind_a_retype_does_not_submit_it() {
+        let mut greeter = greeter();
+        let pin_len = |greeter: &Greeter| greeter.flow().map(Flow::pin_len);
+        let click = |greeter: &Greeter| {
+            Message::Ui(Ui::Submit(
+                greeter
+                    .flow()
+                    .map_or(0, Flow::pin_revision),
+            ))
+        };
+        let _ = greeter.update(Message::Flow(Event::Type('1')));
+        let queued =
+            [Message::Flow(Event::Clear), Message::Flow(Event::Type('2')), click(&greeter)];
+        for message in queued {
+            let _ = greeter.update(message);
+        }
+        assert_eq!(
+            pin_len(&greeter),
+            Some(1),
+            "the click submitted the retyped PIN"
+        );
+        let _ = greeter.update(click(&greeter));
+        assert_eq!(
+            pin_len(&greeter),
+            Some(0),
+            "a fresh click still submits"
+        );
     }
 }

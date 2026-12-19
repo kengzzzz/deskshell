@@ -68,7 +68,7 @@ pub enum Message {
     Shell(ShellEvent),
     Opened(window::Id),
     Key(KeyInput),
-    Submit,
+    Submit(u64),
     KeyChecked(bool),
     Faillock(Status),
     Touch(TouchState),
@@ -188,7 +188,10 @@ impl Lock {
                 };
                 self.input(Input::Flow(event))
             }
-            Message::Submit => self.input(Input::Flow(FlowEvent::Submit)),
+            Message::Submit(revision) if revision == self.driver.flow().pin_revision() => {
+                self.input(Input::Flow(FlowEvent::Submit))
+            }
+            Message::Submit(_) => Task::none(),
             Message::KeyChecked(present) => self.input(Input::Flow(FlowEvent::KeyChecked(present))),
             Message::Faillock(status) => {
                 self.status = status.clone();

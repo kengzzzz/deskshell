@@ -265,6 +265,10 @@ impl Flow {
         self.pin.len()
     }
 
+    pub fn pin_revision(&self) -> u64 {
+        self.pin.revision()
+    }
+
     pub fn failed(&self) -> bool {
         self.failed
     }

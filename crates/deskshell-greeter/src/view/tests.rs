@@ -297,69 +297,121 @@ fn fields() {
     );
 }
 
-#[test]
-fn a_power_press_does_not_outlive_a_sign_in() {
-    let theme = Theme::default();
-    let clock = Clock { date: String::from("Friday, 13 November"), time: String::from("07:05") };
-    let window = Size::new(1920.0, 1080.0);
-    let mut renderer = block_on(iced::Renderer::new(
-        deskshell_ui::fonts::PLEX,
-        Pixels(16.0),
-        Some("tiny-skia"),
-    ))
-    .expect("a tiny-skia renderer");
-    let mut cache = user_interface::Cache::new();
-    let mut feed = |flow: &Flow, events: &[iced::Event], at: Point| {
+const WINDOW: Size = Size::new(1920.0, 1080.0);
+
+struct Screen {
+    theme: Theme,
+    clock: Clock,
+    renderer: iced::Renderer,
+    cache: user_interface::Cache,
+}
+
+impl Screen {
+    fn new() -> Self {
+        let renderer = block_on(iced::Renderer::new(
+            deskshell_ui::fonts::PLEX,
+            Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("a tiny-skia renderer");
+        Self {
+            theme: Theme::default(),
+            clock: Clock { date: String::from("Friday, 13 November"), time: String::from("07:05") },
+            renderer,
+            cache: user_interface::Cache::new(),
+        }
+    }
+
+    fn update(
+        &mut self,
+        flow: &Flow,
+        events: &[iced::Event],
+        at: Point,
+    ) -> (Vec<Ui>, mouse::Interaction) {
         let texts = Texts::new(flow, UNLOCK, NOW);
         let scene = Scene {
-            theme: &theme,
+            theme: &self.theme,
             login: Login::Ready { flow, texts: &texts, avatars: &[] },
             host: "deskshell-vm",
-            clock: &clock,
+            clock: &self.clock,
             wallpaper: None,
             hovered: None,
         };
-        let taken = std::mem::replace(&mut cache, user_interface::Cache::new());
-        let mut ui = UserInterface::build(view(scene), window, taken, &mut renderer);
+        let cache = std::mem::take(&mut self.cache);
+        let mut ui = UserInterface::build(view(scene), WINDOW, cache, &mut self.renderer);
         let mut messages = Vec::new();
-        let _ = ui.update(
+        let (state, _) = ui.update(
             events,
             mouse::Cursor::Available(at),
-            &mut renderer,
+            &mut self.renderer,
             &mut clipboard::Null,
             &mut messages,
         );
-        cache = ui.into_cache();
-        messages
-    };
+        self.cache = ui.into_cache();
+        let interaction = match state {
+            user_interface::State::Updated { mouse_interaction, .. } => mouse_interaction,
+            user_interface::State::Outdated => mouse::Interaction::None,
+        };
+        (messages, interaction)
+    }
+
+    fn feed(&mut self, flow: &Flow, events: &[iced::Event], at: Point) -> Vec<Ui> {
+        self.update(flow, events, at).0
+    }
+
+    /// The middle of the submit arrow, found by its pointer cursor along its column.
+    fn arrow(&mut self, flow: &Flow) -> Point {
+        let x = WINDOW.width / 2.0 + size::FIELD_WIDTH / 2.0 - size::FIELD_HEIGHT / 2.0;
+        let rows: Vec<f32> = (0..WINDOW.height as u32)
+            .map(|y| y as f32 + 0.5)
+            .filter(|&y| {
+                let at = Point::new(x, y);
+                self.update(flow, &[moved(at)], at).1 == mouse::Interaction::Pointer
+            })
+            .collect();
+        let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+            panic!("no submit arrow at x = {x}");
+        };
+        Point::new(x, (first + last) / 2.0)
+    }
+}
+
+fn moved(position: Point) -> iced::Event {
+    iced::Event::Mouse(mouse::Event::CursorMoved { position })
+}
+
+fn press() -> iced::Event {
+    iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+}
+
+fn release() -> iced::Event {
+    iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+}
+
+#[test]
+fn a_power_press_does_not_outlive_a_sign_in() {
+    let mut screen = Screen::new();
     let power = Point::new(
-        window.width - EDGE - size::BUTTON / 2.0,
-        window.height - EDGE - size::BUTTON / 2.0,
+        WINDOW.width - EDGE - size::BUTTON / 2.0,
+        WINDOW.height - EDGE - size::BUTTON / 2.0,
     );
-    let elsewhere = Point::new(window.width / 2.0, window.height - EDGE);
-    let moved = |position| iced::Event::Mouse(mouse::Event::CursorMoved { position });
-    let press = || iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
-    let release = || iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    let elsewhere = Point::new(WINDOW.width / 2.0, WINDOW.height - EDGE);
 
     let mut flow = greeter();
     flow.handle(Event::Type('1'));
-    let mut messages = feed(&flow, &[moved(power), press()], power);
+    let mut messages = screen.feed(&flow, &[moved(power), press()], power);
     flow.handle(Event::Submit);
     let check = flow.pending_key_check().unwrap();
     flow.handle(Event::KeyChecked { check, present: true });
     assert!(!flow.can_power());
-    messages.extend(feed(&flow, &[release()], power));
+    messages.extend(screen.feed(&flow, &[release()], power));
     flow.handle(reply(Response::Error {
         error_type: ErrorType::AuthError,
         description: String::from("Authentication failure"),
     }));
     assert!(flow.can_power());
-    messages.extend(feed(
-        &flow,
-        &[moved(elsewhere), press()],
-        elsewhere,
-    ));
-    messages.extend(feed(&flow, &[moved(power), release()], power));
+    messages.extend(screen.feed(&flow, &[moved(elsewhere), press()], elsewhere));
+    messages.extend(screen.feed(&flow, &[moved(power), release()], power));
     assert!(
         !messages
             .iter()
@@ -367,8 +419,132 @@ fn a_power_press_does_not_outlive_a_sign_in() {
         "a press from before the sign-in powered off: {messages:?}"
     );
     assert_eq!(
-        feed(&flow, &[press(), release()], power),
+        screen.feed(&flow, &[press(), release()], power),
         [Ui::Power(Power::Poweroff)],
         "a fresh click still powers off"
+    );
+}
+
+#[test]
+fn a_submit_press_does_not_outlive_its_pin() {
+    let mut screen = Screen::new();
+    let mut flow = greeter();
+    flow.handle(Event::Type('1'));
+    let arrow = screen.arrow(&flow);
+    let elsewhere = Point::new(WINDOW.width / 2.0, WINDOW.height - EDGE);
+
+    let mut messages = screen.feed(&flow, &[moved(arrow), press()], arrow);
+    flow.handle(Event::Clear);
+    messages.extend(screen.feed(&flow, &[], arrow));
+    flow.handle(Event::Type('2'));
+    messages.extend(screen.feed(&flow, &[release()], arrow));
+    assert_eq!(
+        messages,
+        [],
+        "a press from before a clear submitted"
+    );
+
+    flow.handle(Event::Type('2'));
+    let mut messages = screen.feed(&flow, &[moved(arrow), press()], arrow);
+    flow.handle(Event::Backspace);
+    messages.extend(screen.feed(&flow, &[], arrow));
+    flow.handle(Event::Type('3'));
+    messages.extend(screen.feed(&flow, &[release()], arrow));
+    assert_eq!(
+        messages,
+        [],
+        "a press from before a backspace submitted"
+    );
+
+    let mut messages = screen.feed(&flow, &[moved(arrow), press()], arrow);
+    flow.handle(Event::Submit);
+    messages.extend(screen.feed(&flow, &[], arrow));
+    let check = flow.pending_key_check().unwrap();
+    flow.handle(Event::KeyChecked { check, present: true });
+    flow.handle(Event::Greetd(Reply {
+        attempt: 1,
+        kind: Kind::CreateSession,
+        result: Ok(Response::AuthMessage {
+            auth_message_type: AuthMessageType::Secret,
+            auth_message: String::from("Please enter the PIN: "),
+        }),
+    }));
+    flow.handle(reply(Response::AuthMessage {
+        auth_message_type: AuthMessageType::Info,
+        auth_message: String::from("Please touch the FIDO authenticator."),
+    }));
+    assert_eq!(flow.view(), View::Touch);
+    messages.extend(screen.feed(&flow, &[release()], arrow));
+    flow.handle(reply(Response::Error {
+        error_type: ErrorType::AuthError,
+        description: String::from("Authentication failure"),
+    }));
+    flow.handle(Event::Type('3'));
+    messages.extend(screen.feed(&flow, &[moved(elsewhere), press()], elsewhere));
+    messages.extend(screen.feed(&flow, &[moved(arrow), release()], arrow));
+    assert_eq!(
+        messages,
+        [],
+        "a press from before a sign-in submitted"
+    );
+    assert_eq!(
+        screen.feed(&flow, &[press(), release()], arrow),
+        [Ui::Submit(flow.pin_revision())],
+        "a fresh click still submits"
+    );
+}
+
+#[test]
+fn a_submit_press_does_not_outlive_its_pin_in_one_batch() {
+    let mut screen = Screen::new();
+    let mut flow = greeter();
+    flow.handle(Event::Type('1'));
+    let arrow = screen.arrow(&flow);
+
+    let mut messages = screen.feed(&flow, &[moved(arrow), press()], arrow);
+    flow.handle(Event::Clear);
+    flow.handle(Event::Type('2'));
+    messages.extend(screen.feed(&flow, &[release()], arrow));
+    assert_eq!(
+        messages,
+        [],
+        "a press from before a clear submitted"
+    );
+
+    flow.handle(Event::Type('2'));
+    let mut messages = screen.feed(&flow, &[moved(arrow), press()], arrow);
+    flow.handle(Event::Backspace);
+    flow.handle(Event::Type('3'));
+    messages.extend(screen.feed(&flow, &[release()], arrow));
+    assert_eq!(
+        messages,
+        [],
+        "a press from before a backspace submitted"
+    );
+
+    let mut messages = screen.feed(&flow, &[moved(arrow), press()], arrow);
+    flow.handle(Event::Submit);
+    let check = flow.pending_key_check().unwrap();
+    flow.handle(Event::KeyChecked { check, present: true });
+    flow.handle(Event::Greetd(Reply {
+        attempt: 1,
+        kind: Kind::CreateSession,
+        result: Ok(Response::Error {
+            error_type: ErrorType::AuthError,
+            description: String::from("Authentication failure"),
+        }),
+    }));
+    flow.handle(Event::Type('3'));
+    assert_eq!(flow.view(), View::Typing);
+    messages.extend(screen.feed(&flow, &[release()], arrow));
+    assert_eq!(
+        messages,
+        [],
+        "a press from before a sign-in submitted"
+    );
+    assert_eq!(
+        screen.feed(&flow, &[press(), release()], arrow),
+        [Ui::Submit(flow.pin_revision())],
+        "a fresh click still submits"
     );
 }

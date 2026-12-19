@@ -14,11 +14,12 @@ pub struct PinBuffer {
     bytes: Zeroizing<Vec<u8>>,
     chars: usize,
     max_chars: usize,
+    revision: u64,
 }
 
 impl PinBuffer {
     pub fn new(max_chars: usize) -> Self {
-        Self { bytes: Self::storage(max_chars), chars: 0, max_chars }
+        Self { bytes: Self::storage(max_chars), chars: 0, max_chars, revision: 0 }
     }
 
     fn storage(max_chars: usize) -> Zeroizing<Vec<u8>> {
@@ -34,6 +35,7 @@ impl PinBuffer {
             .extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
         utf8.zeroize();
         self.chars += 1;
+        self.revision += 1;
         true
     }
 
@@ -44,15 +46,18 @@ impl PinBuffer {
         self.bytes[start..].zeroize();
         self.bytes.truncate(start);
         self.chars -= 1;
+        self.revision += 1;
         true
     }
 
     pub fn clear(&mut self) {
+        self.revision += u64::from(self.chars > 0);
         self.bytes.zeroize();
         self.chars = 0;
     }
 
     pub fn take(&mut self) -> Secret {
+        self.revision += u64::from(self.chars > 0);
         self.chars = 0;
         Secret::from(std::mem::replace(
             &mut self.bytes,
@@ -66,6 +71,11 @@ impl PinBuffer {
 
     pub fn is_empty(&self) -> bool {
         self.chars == 0
+    }
+
+    /// Moves on with every edit, so a held press can tell its PIN changed.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn max_chars(&self) -> usize {
@@ -112,6 +122,7 @@ impl Clone for PinBuffer {
         copy.bytes
             .extend_from_slice(&self.bytes);
         copy.chars = self.chars;
+        copy.revision = self.revision;
         copy
     }
 }
@@ -166,6 +177,33 @@ mod tests {
         pin.clear();
         assert!(pin.is_empty());
         assert_eq!(pin.as_str(), "");
+    }
+
+    #[test]
+    fn the_revision_moves_with_every_edit() {
+        let mut pin = PinBuffer::new(2);
+        pin.clear();
+        assert!(!pin.pop());
+        assert_eq!(
+            pin.revision(),
+            0,
+            "an empty PIN has nothing to edit"
+        );
+        pin.push('1');
+        assert_eq!(pin.revision(), 1);
+        pin.push('2');
+        assert!(!pin.push('3'));
+        assert_eq!(pin.revision(), 2, "a full PIN takes nothing");
+        pin.pop();
+        assert_eq!(pin.revision(), 3, "a backspace");
+        pin.push('3');
+        assert_eq!(pin.revision(), 4, "a retype after a backspace");
+        pin.clear();
+        assert_eq!(pin.revision(), 5, "a clear");
+        pin.push('1');
+        let _ = pin.take();
+        assert_eq!(pin.revision(), 7, "a submit");
+        assert_eq!(pin.clone().revision(), 7);
     }
 
     fn locked_kb() -> u64 {

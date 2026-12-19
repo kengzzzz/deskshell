@@ -49,6 +49,7 @@ pub struct PinField<'a, Message> {
     dots: usize,
     caret: bool,
     on_submit: Option<Message>,
+    revision: u64,
     opacity: f32,
     key_missing: bool,
     hidden: bool,
@@ -79,6 +80,7 @@ pub fn pin_field<'a, Message>(
         dots,
         caret: false,
         on_submit: None,
+        revision: 0,
         opacity: 1.0,
         key_missing: false,
         hidden: false,
@@ -104,6 +106,12 @@ impl<Message> PinField<'_, Message> {
 
     pub fn on_submit(mut self, message: Option<Message>) -> Self {
         self.on_submit = message;
+        self
+    }
+
+    /// Moves on with each edit of the PIN, which drops a press held across it.
+    pub fn revision(mut self, revision: u64) -> Self {
+        self.revision = revision;
         self
     }
 
@@ -146,7 +154,7 @@ struct State<P: text::Paragraph> {
     /// Made at the first frame, once the dots are measured.
     caret_x: Option<Tween<f32>>,
     hovered: bool,
-    pressed: bool,
+    pressed: Option<u64>,
 }
 
 impl<P: text::Paragraph> State<P> {
@@ -250,8 +258,18 @@ where
             missing: Tween::new(self.missing_target(), FADE, Easing::Linear),
             caret_x: None,
             hovered: false,
-            pressed: false,
+            pressed: None,
         })
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        if self.hidden || self.on_submit.is_none() {
+            let state = tree
+                .state
+                .downcast_mut::<State<R::Paragraph>>();
+            state.hovered = false;
+            state.pressed = None;
+        }
     }
 
     fn size(&self) -> Size<Length> {
@@ -330,12 +348,14 @@ where
                 }
                 match mouse_event {
                     mouse::Event::ButtonPressed(mouse::Button::Left) if over => {
-                        state.pressed = true;
+                        state.pressed = Some(self.revision);
                         shell.capture_event();
                     }
-                    mouse::Event::ButtonReleased(mouse::Button::Left) if state.pressed => {
-                        state.pressed = false;
-                        if let (true, Some(message)) = (over, &self.on_submit) {
+                    mouse::Event::ButtonReleased(mouse::Button::Left)
+                        if state.pressed.is_some() =>
+                    {
+                        let held = state.pressed.take() == Some(self.revision);
+                        if let (true, true, Some(message)) = (held, over, &self.on_submit) {
                             shell.publish(message.clone());
                             shell.capture_event();
                         }

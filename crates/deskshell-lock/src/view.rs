@@ -253,7 +253,8 @@ fn center(lock: &Lock) -> Element<'_, Message> {
     let (look, opacity) = field_look(theme, view, &lock.texts);
     let field = pin_field(theme, look, flow.pin_len())
         .caret(flow.can_type() && flow.pin_len() > 0)
-        .on_submit((view == View::Typing).then_some(Message::Submit))
+        .on_submit((view == View::Typing).then_some(Message::Submit(flow.pin_revision())))
+        .revision(flow.pin_revision())
         .opacity(opacity)
         .key_missing(view == View::NoKey)
         .hidden(touching)
@@ -350,7 +351,23 @@ fn corner<'a>(content: impl Into<Element<'a, Message>>, side: Horizontal) -> Ele
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
+    use deskshell_auth::flow::Event as FlowEvent;
+    use deskshell_auth::touch::TouchState;
+    use deskshell_auth::worker::{Outcome, ToParent};
+    use deskshell_ui::lock::size;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::Tree;
+    use iced::advanced::{Layout, Shell, clipboard, layout, mouse};
+    use iced::{Pixels, Point, Rectangle, Size};
+    use tokio::sync::{mpsc, watch};
+
     use super::*;
+    use crate::app::{Boot, KeyInput};
+    use crate::attempt::Attempts;
+    use crate::driver::{Effect, Input};
+    use crate::polls::Feed;
 
     fn faillock_status(attempts_left: Option<u32>, locked: Option<Locked>) -> Status {
         Status { known: true, failures: 0, attempts_left, locked }
@@ -474,6 +491,267 @@ mod tests {
                 colors.success,
                 "YubiKey connected"
             )
+        );
+    }
+
+    const WINDOW: Size = Size::new(1920.0, 1080.0);
+
+    struct Screen {
+        lock: Lock,
+        renderer: iced::Renderer,
+        tree: Tree,
+        _runtime: tokio::runtime::Runtime,
+    }
+
+    impl Screen {
+        fn new() -> Self {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a runtime");
+            let renderer = runtime
+                .block_on(iced::Renderer::new(
+                    deskshell_ui::fonts::PLEX,
+                    Pixels(16.0),
+                    Some("tiny-skia"),
+                ))
+                .expect("a tiny-skia renderer");
+            let (_, shell_events) = iced_exwlshell::shell::channel();
+            let (reports_sender, reports) = mpsc::unbounded_channel();
+            let user = String::from("alice");
+            let lock = Lock::new(Boot {
+                theme: Theme::default(),
+                shell_events,
+                faillock: polls::Faillock { config: Config::default(), user: user.clone() },
+                touch: Feed::new(watch::channel(TouchState::default()).1),
+                hypr: None,
+                attempts: Attempts::new(runtime.handle().clone(), None, reports_sender),
+                reports: Feed::new(reports),
+                user,
+                started: Instant::now(),
+            });
+            Self { lock, renderer, tree: Tree::empty(), _runtime: runtime }
+        }
+
+        fn flow(&mut self, event: FlowEvent) -> Vec<Effect> {
+            self.lock
+                .driver
+                .handle(Input::Flow(event))
+        }
+
+        fn update(
+            &mut self,
+            events: &[iced::Event],
+            at: Point,
+        ) -> (Vec<Message>, mouse::Interaction) {
+            let mut root = view(&self.lock);
+            self.tree.diff(root.as_widget());
+            let node = root.as_widget_mut().layout(
+                &mut self.tree,
+                &self.renderer,
+                &layout::Limits::new(Size::ZERO, WINDOW),
+            );
+            let cursor = mouse::Cursor::Available(at);
+            let viewport = Rectangle::with_size(WINDOW);
+            let mut messages = Vec::new();
+            for event in events {
+                let mut shell = Shell::new(&mut messages);
+                root.as_widget_mut().update(
+                    &mut self.tree,
+                    event,
+                    Layout::new(&node),
+                    cursor,
+                    &self.renderer,
+                    &mut clipboard::Null,
+                    &mut shell,
+                    &viewport,
+                );
+            }
+            let interaction = root.as_widget().mouse_interaction(
+                &self.tree,
+                Layout::new(&node),
+                cursor,
+                &viewport,
+                &self.renderer,
+            );
+            (messages, interaction)
+        }
+
+        fn feed(&mut self, events: &[iced::Event], at: Point) -> Vec<Message> {
+            self.update(events, at).0
+        }
+
+        /// The middle of the submit arrow, found by its pointer cursor along its column.
+        fn arrow(&mut self) -> Point {
+            let x = WINDOW.width / 2.0 + CONTENT_WIDTH / 2.0 - size::FIELD_HEIGHT / 2.0;
+            let rows: Vec<f32> = (0..WINDOW.height as u32)
+                .map(|y| y as f32 + 0.5)
+                .filter(|&y| {
+                    let at = Point::new(x, y);
+                    self.update(&[moved(at)], at).1 == mouse::Interaction::Pointer
+                })
+                .collect();
+            let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+                panic!("no submit arrow at x = {x}");
+            };
+            Point::new(x, (first + last) / 2.0)
+        }
+    }
+
+    fn moved(position: Point) -> iced::Event {
+        iced::Event::Mouse(mouse::Event::CursorMoved { position })
+    }
+
+    fn press() -> iced::Event {
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+    }
+
+    fn release() -> iced::Event {
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+    }
+
+    fn submits(messages: &[Message]) -> bool {
+        messages
+            .iter()
+            .any(|message| matches!(message, Message::Submit(_)))
+    }
+
+    #[test]
+    fn a_submit_press_does_not_outlive_its_pin() {
+        let mut screen = Screen::new();
+        screen.flow(FlowEvent::Type('1'));
+        let arrow = screen.arrow();
+        let elsewhere = Point::new(WINDOW.width / 2.0, WINDOW.height - MARGIN);
+
+        let mut messages = screen.feed(&[moved(arrow), press()], arrow);
+        screen.flow(FlowEvent::Clear);
+        messages.extend(screen.feed(&[], arrow));
+        screen.flow(FlowEvent::Type('2'));
+        messages.extend(screen.feed(&[release()], arrow));
+        assert!(
+            !submits(&messages),
+            "a press from before a clear submitted: {messages:?}"
+        );
+
+        screen.flow(FlowEvent::Type('2'));
+        let mut messages = screen.feed(&[moved(arrow), press()], arrow);
+        screen.flow(FlowEvent::Backspace);
+        messages.extend(screen.feed(&[], arrow));
+        screen.flow(FlowEvent::Type('3'));
+        messages.extend(screen.feed(&[release()], arrow));
+        assert!(
+            !submits(&messages),
+            "a press from before a backspace submitted: {messages:?}"
+        );
+
+        let mut messages = screen.feed(&[moved(arrow), press()], arrow);
+        screen.flow(FlowEvent::Submit);
+        messages.extend(screen.feed(&[], arrow));
+        let effects = screen.flow(FlowEvent::KeyChecked(true));
+        let [Effect::StartPam { attempt }] = effects[..] else {
+            panic!("expected StartPam, got {effects:?}");
+        };
+        let worker = |message| FlowEvent::Worker { attempt, message };
+        screen.flow(worker(ToParent::Prompt {
+            echo: false,
+            text: String::from("Please enter the PIN: "),
+        }));
+        screen.flow(worker(ToParent::Info(String::from(
+            "Please touch the FIDO authenticator.",
+        ))));
+        assert_eq!(screen.lock.driver.flow().view(), View::Touch);
+        messages.extend(screen.feed(&[release()], arrow));
+        screen.flow(worker(ToParent::Done(Outcome::Failure {
+            code: 7,
+            message: String::from("Authentication failure"),
+        })));
+        screen.flow(FlowEvent::Type('3'));
+        messages.extend(screen.feed(&[moved(elsewhere), press()], elsewhere));
+        messages.extend(screen.feed(&[moved(arrow), release()], arrow));
+        assert!(
+            !submits(&messages),
+            "a press from before a sign-in submitted: {messages:?}"
+        );
+        assert!(
+            submits(&screen.feed(&[press(), release()], arrow)),
+            "a fresh click still submits"
+        );
+    }
+
+    #[test]
+    fn a_submit_press_does_not_outlive_its_pin_in_one_batch() {
+        let mut screen = Screen::new();
+        screen.flow(FlowEvent::Type('1'));
+        let arrow = screen.arrow();
+
+        let mut messages = screen.feed(&[moved(arrow), press()], arrow);
+        screen.flow(FlowEvent::Clear);
+        screen.flow(FlowEvent::Type('2'));
+        messages.extend(screen.feed(&[release()], arrow));
+        assert!(
+            !submits(&messages),
+            "a press from before a clear submitted: {messages:?}"
+        );
+
+        screen.flow(FlowEvent::Type('2'));
+        let mut messages = screen.feed(&[moved(arrow), press()], arrow);
+        screen.flow(FlowEvent::Backspace);
+        screen.flow(FlowEvent::Type('3'));
+        messages.extend(screen.feed(&[release()], arrow));
+        assert!(
+            !submits(&messages),
+            "a press from before a backspace submitted: {messages:?}"
+        );
+
+        let mut messages = screen.feed(&[moved(arrow), press()], arrow);
+        screen.flow(FlowEvent::Submit);
+        let effects = screen.flow(FlowEvent::KeyChecked(true));
+        let [Effect::StartPam { attempt }] = effects[..] else {
+            panic!("expected StartPam, got {effects:?}");
+        };
+        screen.flow(FlowEvent::Worker {
+            attempt,
+            message: ToParent::Done(Outcome::Failure {
+                code: 7,
+                message: String::from("Authentication failure"),
+            }),
+        });
+        screen.flow(FlowEvent::Type('3'));
+        messages.extend(screen.feed(&[release()], arrow));
+        assert!(
+            !submits(&messages),
+            "a press from before a sign-in submitted: {messages:?}"
+        );
+        assert!(
+            submits(&screen.feed(&[press(), release()], arrow)),
+            "a fresh click still submits"
+        );
+    }
+
+    #[test]
+    fn a_click_queued_behind_a_retype_does_not_submit_it() {
+        let mut screen = Screen::new();
+        let _ = screen
+            .lock
+            .update(Message::Key(KeyInput::Char('1')));
+        let arrow = screen.arrow();
+        let clicked = screen.feed(&[moved(arrow), press(), release()], arrow);
+        assert!(submits(&clicked));
+        let queued = [Message::Key(KeyInput::Clear), Message::Key(KeyInput::Char('2'))];
+        for message in queued.into_iter().chain(clicked) {
+            let _ = screen.lock.update(message);
+        }
+        assert_eq!(
+            screen.lock.driver.flow().pin_len(),
+            1,
+            "the click submitted the retyped PIN"
+        );
+        for message in screen.feed(&[press(), release()], arrow) {
+            let _ = screen.lock.update(message);
+        }
+        assert_eq!(
+            screen.lock.driver.flow().pin_len(),
+            0,
+            "a fresh click still submits"
         );
     }
 }

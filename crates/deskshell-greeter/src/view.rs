@@ -36,7 +36,7 @@ const QT_LINE_NAME: LineHeight = LineHeight::Absolute(Pixels(29.0));
 pub enum Ui {
     SelectUser(usize),
     Hover(Option<usize>),
-    Submit,
+    Submit(u64),
     Power(Power),
 }
 
@@ -371,7 +371,8 @@ fn sign_in<'a>(
     let (look, opacity) = field(theme, flow, texts);
     let pin = pin_field(theme, look, flow.pin_len())
         .caret(flow.can_type() && flow.pin_len() > 0)
-        .on_submit((view == View::Typing).then_some(Ui::Submit))
+        .on_submit((view == View::Typing).then_some(Ui::Submit(flow.pin_revision())))
+        .revision(flow.pin_revision())
         .opacity(opacity)
         .key_missing(view == View::NoKey)
         .hidden(touching)
