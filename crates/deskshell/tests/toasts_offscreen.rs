@@ -72,6 +72,24 @@ fn main() {
         toasts::view(&toasts, &theme),
     );
 
+    let mut entering = Toasts::default();
+    let _ = entering.sync(&popups[..2], &theme, &apps, start);
+    entering.load_now(&theme);
+    let midway = start + Duration::from_millis(60);
+    entering.update(
+        Message::Frame(midway),
+        &theme,
+        midway,
+        &mut requests,
+    );
+    assert!(entering.animating());
+    render(
+        &dir,
+        "toasts-entering",
+        (470.0, 340.0),
+        toasts::view(&entering, &theme),
+    );
+
     let first = toasts.toasts()[0].key();
     for message in [notification::Message::ToggleExpand, notification::Message::ShowAllActions] {
         toasts.update(

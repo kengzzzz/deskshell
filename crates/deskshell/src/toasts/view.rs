@@ -1,7 +1,7 @@
 //! The toast column: each card with its icon box and the shared entry, then the "+N more" pill.
 
-use deskshell_ui::theme::dim;
-use deskshell_ui::{Picture, Theme, icon};
+use deskshell_ui::theme::{dim, tint};
+use deskshell_ui::{Picture, Theme, card_style, icon};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::{Tree, Widget};
@@ -21,8 +21,9 @@ use super::{
 };
 use crate::notification::{self, Content, Settings};
 
-const CRITICAL_CARD: Color = color!(0x3a1f2e, 0x8c as f32 / 255.0);
+const CRITICAL_CARD: Color = color!(0x3a1f2e, 0xa3 as f32 / 255.0);
 const MORE_HEIGHT: f32 = 30.0;
+const RADIUS: f32 = 22.0;
 
 pub fn view<'a>(toasts: &'a Toasts, theme: &'a Theme) -> Element<'a, Message> {
     let mut column = keyed::Column::with_capacity(toasts.toasts().len() + 1)
@@ -65,14 +66,19 @@ fn card<'a>(toasts: &'a Toasts, toast: &'a Toast, theme: &'a Theme) -> Element<'
     )
     .map(move |message| Message::Entry(key, message));
 
-    let background = dim(
-        if critical { CRITICAL_CARD } else { colors.glass },
-        alpha,
-    );
-    let border = dim(
-        if critical { dim(colors.danger, 0.5) } else { colors.container_high },
-        alpha,
-    );
+    let mut style = card_style(theme, false);
+    style.border.radius = RADIUS.into();
+    if critical {
+        style.background = Some(Background::Color(CRITICAL_CARD));
+        style.border.color = dim(colors.danger, 0.5);
+    }
+    if let Some(Background::Color(fill)) = &mut style.background {
+        *fill = dim(*fill, alpha);
+    }
+    style.border.color = dim(style.border.color, alpha);
+    style.text_color = style
+        .text_color
+        .map(|ink| dim(ink, alpha));
     let content = container(
         row![icon_box(toasts, toast, theme), entry]
             .spacing(ICON_GAP)
@@ -81,11 +87,7 @@ fn card<'a>(toasts: &'a Toasts, toast: &'a Toast, theme: &'a Theme) -> Element<'
     .padding(Padding { top: 14.0, right: PAD_RIGHT, bottom: 16.0, left: PAD_LEFT })
     .width(WIDTH)
     .clip(true)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(background)),
-        border: Border { radius: 22.0.into(), width: 1.0, color: border },
-        ..container::Style::default()
-    });
+    .style(move |_| style);
     Card::new(
         content,
         toast.x(),
@@ -100,6 +102,7 @@ fn icon_box<'a>(toasts: &'a Toasts, toast: &'a Toast, theme: &'a Theme) -> Eleme
     let colors = &theme.colors;
     let alpha = toast.alpha();
     let critical = toast.critical();
+    let radius = RADIUS - PAD_LEFT;
     let avatar = toasts.avatar(toast);
     let app = (!critical && avatar.is_none())
         .then(|| toasts.app_icon(toast, ICON_PX))
@@ -109,7 +112,7 @@ fn icon_box<'a>(toasts: &'a Toasts, toast: &'a Toast, theme: &'a Theme) -> Eleme
             .width(ICON_BOX)
             .height(ICON_BOX)
             .content_fit(ContentFit::Cover)
-            .border_radius(12)
+            .border_radius(radius)
             .opacity(alpha);
         Picture::new(handle, avatar).into()
     } else if let Some(handle) = app {
@@ -143,7 +146,7 @@ fn icon_box<'a>(toasts: &'a Toasts, toast: &'a Toast, theme: &'a Theme) -> Eleme
         .height(ICON_BOX)
         .style(move |_| container::Style {
             background: Some(Background::Color(base)),
-            border: Border { radius: 12.0.into(), ..Border::default() },
+            border: Border { radius: radius.into(), ..Border::default() },
             ..container::Style::default()
         });
     let badge = avatar
@@ -245,6 +248,8 @@ fn more<'a>(toasts: &'a Toasts, theme: &'a Theme) -> Element<'a, Message> {
     ]
     .spacing(6)
     .align_y(Alignment::Center);
+    let style = card_style(theme, false);
+    let hover = Background::Color(tint(colors.glass_dense, colors.container_high));
     let pill = button(container(label).center_y(Length::Fill))
         .padding(Padding { top: 0.0, right: 12.0, bottom: 0.0, left: 12.0 })
         .height(MORE_HEIGHT)
@@ -255,16 +260,8 @@ fn more<'a>(toasts: &'a Toasts, theme: &'a Theme) -> Element<'a, Message> {
                 button::Status::Hovered | button::Status::Pressed
             );
             button::Style {
-                background: Some(Background::Color(if hovered {
-                    colors.glass_dense
-                } else {
-                    colors.glass
-                })),
-                border: Border {
-                    radius: (MORE_HEIGHT / 2.0).into(),
-                    width: 1.0,
-                    color: colors.container_high,
-                },
+                background: if hovered { Some(hover) } else { style.background },
+                border: Border { radius: (MORE_HEIGHT / 2.0).into(), ..style.border },
                 ..button::Style::default()
             }
         });
