@@ -40,6 +40,18 @@ Each `v*` tag builds the same package in an Arch container and attaches it to a 
 
 Copy `crates/ui/theme.example.toml` to `~/.config/deskshell/theme.toml` and keep only the keys you change. The shell reloads it on save.
 
+The Hub's Terminal and nmtui buttons and the update log open kitty windows of class `deskshell-floating`. They float only with a Hyprland window rule, for example:
+
+```lua
+hl.window_rule({
+    name   = "deskshell-floating",
+    match  = { class = "^deskshell-floating$" },
+    float  = true,
+    center = true,
+    size   = "1100 720",
+})
+```
+
 ## Test
 
 ```sh

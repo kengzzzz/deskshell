@@ -19,7 +19,17 @@ optdepends=('greetd: the greeter, installed by hand from /usr/share/deskshell/gr
             'gnome-keyring: the keyring prompt'
             'gnupg: unlock the keyring with a YubiKey'
             "paru: the Hub's Terminal button and the update runner"
-            "kitty: the Hub's Terminal button")
+            "kitty: the terminal the shell opens: the Hub's Terminal and nmtui buttons, the update log, terminal apps and commands from the launcher"
+            "networkmanager: Wi-Fi in the Hub and its nmtui button"
+            'bluez: Bluetooth in the Hub'
+            "blueman: the Hub's Bluetooth manager button"
+            "pavucontrol: the Hub's mixer button"
+            "hyprpicker: the launcher's color picker"
+            'satty: the Edit action of screenshot notifications'
+            'gpu-screen-recorder: screen recording'
+            'xdg-utils: opening links and saved recordings'
+            'xdg-desktop-portal-hyprland: screen sharing and its fallback picker'
+            'sudo: the update runner')
 options=(!lto debug)
 install=deskshell.install
 
@@ -98,6 +108,7 @@ package() {
         -t "$pkgdir/usr/share/deskshell/greetd/"
     install -Dm755 packaging/greetd/deskshell-greeter.sh -t "$pkgdir/usr/share/deskshell/greetd/"
     install -Dm755 packaging/update-askpass "$pkgdir/usr/lib/deskshell/update-askpass"
+    install -Dm644 packaging/applications/deskshell-floating.desktop -t "$pkgdir/usr/share/applications/"
     install -Dm644 LICENSE-MIT LICENSE-APACHE crates/ui/assets/fonts/OFL-1.1.txt \
         -t "$pkgdir/usr/share/licenses/$pkgname/"
     install -Dm644 packaging/udev/70-deskshell-cpu-power.rules -t "$pkgdir/usr/lib/udev/rules.d/"
