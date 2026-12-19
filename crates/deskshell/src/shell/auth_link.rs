@@ -252,7 +252,7 @@ impl Shell {
                 if surface == Surface::Keyring {
                     self.auth.focus = None;
                 }
-                Some(Task::done(Message::RemoveWindow(open.id)))
+                Some(self.margins.close(open.id))
             }
             Some(open) if open.height != height => {
                 self.auth.surfaces[slot] = Some(Open { height, ..open });
@@ -384,12 +384,15 @@ impl Shell {
     }
 
     pub(super) fn auth_output_removed(&mut self, output: u32) -> Task<Message> {
+        let mut closes = Vec::new();
         for slot in &mut self.auth.surfaces {
-            if slot.is_some_and(|open| open.output == Some(output)) {
+            if let Some(open) = slot.filter(|open| open.output == Some(output)) {
+                closes.push(self.margins.close(open.id));
                 *slot = None;
             }
         }
-        self.auth_apply()
+        closes.push(self.auth_apply());
+        Task::batch(closes)
     }
 
     pub(super) fn auth_subscriptions(&self) -> Vec<Subscription<Message>> {
@@ -861,6 +864,40 @@ mod tests {
         assert_eq!(
             deliver(&mut shell, task),
             [Change::Margin(id, below_bar(60))]
+        );
+    }
+
+    #[test]
+    fn an_auth_surface_closed_right_after_it_opens_still_goes_away() {
+        let mut shell = shell();
+        let waiting = TouchState { u2f: Some(true), ..TouchState::default() };
+        let _ = shell.update(Message::AuthEvent(Event::Touch(waiting)));
+        let created = shell.update(Message::AuthEvent(Event::SessionLocked {
+            generation: 1,
+            locked: false,
+        }));
+        let id = shell.auth.surfaces[Surface::Touch.index()]
+            .expect("the touch surface opens")
+            .id;
+        let closed = shell.update(Message::AuthEvent(Event::Touch(
+            TouchState::default(),
+        )));
+        assert!(!shell.auth_owns(id));
+        assert_eq!(
+            deliver(&mut shell, closed),
+            [],
+            "no removal before the surface exists"
+        );
+        assert_eq!(
+            deliver(&mut shell, created),
+            [Change::Remove(id)],
+            "the removal follows the creation"
+        );
+        let landed = shell.update(Message::MarginSent(id));
+        assert_eq!(
+            deliver(&mut shell, landed),
+            [],
+            "nothing else is held"
         );
     }
 

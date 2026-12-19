@@ -1,4 +1,4 @@
-//! Margin and size changes, one in flight per surface, so older ones never land after newer ones.
+//! Margin, size and close requests, one in flight per surface, so none overtakes an older one.
 
 use iced::{Task, window};
 use iced_exwlshell::reexport::{Anchor, LayerSize, Margin};
@@ -16,6 +16,7 @@ struct Held {
     id: window::Id,
     in_flight: Pending,
     pending: Pending,
+    closing: bool,
 }
 
 // iced runs every task on its own executor task, so two tasks can reach the toolkit out of order.
@@ -29,7 +30,7 @@ impl Margins {
 
     fn track(&mut self, id: window::Id, in_flight: Pending, task: Task<Message>) -> Task<Message> {
         self.0
-            .push(Held { id, in_flight, pending: Pending::default() });
+            .push(Held { id, in_flight, pending: Pending::default(), closing: false });
         task.chain(Task::done(Message::MarginSent(id)))
     }
 
@@ -65,6 +66,7 @@ impl Margins {
             .iter_mut()
             .find(|held| held.id == id)
         {
+            Some(Held { closing: true, .. }) => Task::none(),
             Some(Held { pending, .. }) => {
                 pending.margin = change.margin.or(pending.margin);
                 pending.layout = change.layout.or(pending.layout);
@@ -95,7 +97,10 @@ impl Margins {
         else {
             return Task::none();
         };
-        let Held { in_flight, pending, .. } = self.0.swap_remove(index);
+        let Held { in_flight, pending, closing, .. } = self.0.swap_remove(index);
+        if closing {
+            return Task::done(Message::RemoveWindow(id));
+        }
         let next = Pending {
             margin: pending
                 .margin
@@ -108,6 +113,22 @@ impl Margins {
             return Task::none();
         }
         self.change(id, next)
+    }
+
+    // The toolkit drops a close that overtakes its surface's creation, so a close waits too.
+    pub(super) fn close(&mut self, id: window::Id) -> Task<Message> {
+        match self
+            .0
+            .iter_mut()
+            .find(|held| held.id == id)
+        {
+            Some(held) => {
+                held.pending = Pending::default();
+                held.closing = true;
+                Task::none()
+            }
+            None => Task::done(Message::RemoveWindow(id)),
+        }
     }
 
     pub(super) fn forget(&mut self, id: window::Id) {
@@ -129,6 +150,7 @@ mod tests {
         Margin(window::Id, i32),
         Height(window::Id, u32),
         Sent(window::Id),
+        Removed(window::Id),
     }
 
     fn outputs(task: Task<Message>) -> Vec<Out> {
@@ -145,6 +167,7 @@ mod tests {
                     Some(Out::Height(id, size.to_set().1))
                 }
                 Action::Output(Message::MarginSent(id)) => Some(Out::Sent(id)),
+                Action::Output(Message::RemoveWindow(id)) => Some(Out::Removed(id)),
                 _ => None,
             })
             .collect()
@@ -241,6 +264,37 @@ mod tests {
             )),
             [Out::Margin(id, 10), Out::Height(id, 456), Out::Sent(id)],
             "a size and margin placed together go out together"
+        );
+    }
+
+    #[test]
+    fn a_close_waits_for_the_creation() {
+        let mut margins = Margins::default();
+        let id = window::Id::unique();
+        let created = margins.hold(id, Task::none());
+        assert_eq!(outputs(height(&mut margins, id, 456)), []);
+        assert_eq!(
+            outputs(margins.close(id)),
+            [],
+            "the close waits for the creation"
+        );
+        assert_eq!(outputs(margins.margin(id, right(18))), []);
+        assert_eq!(outputs(created), [Out::Sent(id)]);
+        assert_eq!(
+            outputs(margins.sent(id)),
+            [Out::Removed(id)],
+            "the close follows without the held size and margin"
+        );
+        assert_eq!(
+            outputs(margins.sent(id)),
+            [],
+            "nothing stays held"
+        );
+        let open = window::Id::unique();
+        assert_eq!(
+            outputs(margins.close(open)),
+            [Out::Removed(open)],
+            "a surface with nothing in flight closes at once"
         );
     }
 }

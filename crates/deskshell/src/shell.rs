@@ -2008,7 +2008,7 @@ impl Shell {
         );
         self.hub_effects();
         self.share_closed();
-        Task::batch([Task::done(Message::RemoveWindow(id)), self.bar_highlights()])
+        Task::batch([self.margins.close(id), self.bar_highlights()])
     }
 
     fn shell_event(&mut self, event: ShellEvent) -> Task<Message> {
@@ -2028,13 +2028,20 @@ impl Shell {
         let before = self.popover_layout();
         self.outputs
             .retain(|known| known.id != output);
-        // The toolkit closes the surfaces that were only on this output, so they
-        // are forgotten here without a RemoveWindow.
-        self.bars
-            .retain(|bar| bar.output != output);
+        // A surface still being created when its output goes away lands on another
+        // output, so each one is closed. The toolkit ignores a close for one it closed.
+        let mut closes = Vec::new();
+        let margins = &mut self.margins;
+        self.bars.retain(|bar| {
+            if bar.output == output {
+                closes.push(margins.close(bar.id));
+            }
+            bar.output != output
+        });
         let shot = self.screenshot_output_removed(output);
         if let Some(id) = self.panels.output_removed(output) {
             info!(?id, "the open panel's output went away");
+            closes.push(self.margins.close(id));
             self.release_grab();
             self.captures.stop_all();
             self.share_closed();
@@ -2042,6 +2049,7 @@ impl Shell {
         let bars = self.bar_output_removed(output);
         let auth = self.auth_output_removed(output);
         Task::batch([
+            Task::batch(closes),
             self.toasts_output_removed(output),
             bars,
             auth,
@@ -2873,6 +2881,7 @@ mod tests {
     pub(super) enum Change {
         Margin(window::Id, Margin),
         Size(window::Id, LayerSize),
+        Remove(window::Id),
     }
 
     pub(super) fn deliver(shell: &mut Shell, task: Task<Message>) -> Vec<Change> {
@@ -2888,6 +2897,7 @@ mod tests {
                 Action::Output(Message::LayoutChange { id, size, .. }) => {
                     changes.push(Change::Size(id, size));
                 }
+                Action::Output(Message::RemoveWindow(id)) => changes.push(Change::Remove(id)),
                 Action::Output(Message::MarginSent(id)) => {
                     let landed = shell.update(Message::MarginSent(id));
                     changes.extend(deliver(shell, landed));
@@ -3007,6 +3017,26 @@ mod tests {
         );
         let task = shell.output_changed(output(1920, 1080));
         assert_eq!(deliver(&mut shell, task), [below_bar(id, 456)]);
+    }
+
+    #[test]
+    fn a_popover_closed_before_it_exists_still_goes_away() {
+        let (mut shell, _) = one_output();
+        let id = open_unseen(&mut shell, Panel::Calendar);
+        let task = shell.output_changed(output(800, 600));
+        assert_eq!(deliver(&mut shell, task), []);
+        let closed = shell.panel_command(Panel::Calendar, Op::Hide);
+        assert_eq!(
+            deliver(&mut shell, closed),
+            [],
+            "no removal before the popover exists"
+        );
+        let landed = shell.update(Message::MarginSent(id));
+        assert_eq!(
+            deliver(&mut shell, landed),
+            [Change::Remove(id)],
+            "the removal follows the creation, without the held size and margin"
+        );
     }
 
     #[test]
@@ -3148,8 +3178,9 @@ mod tests {
             name: Some(String::from("TEST-2")),
             logical: Some((1280, 720)),
         });
+        let second = window::Id::unique();
         shell.bars.push(bar::Surface::new(
-            window::Id::unique(),
+            second,
             2,
             Some(String::from("TEST-2")),
             48,
@@ -3170,7 +3201,10 @@ mod tests {
             "with two outputs the popover's pill is unknown"
         );
         let task = shell.output_removed(2);
-        assert_eq!(deliver(&mut shell, task), [below_bar(id, 456)]);
+        let changes = deliver(&mut shell, task);
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert!(changes.contains(&Change::Remove(second)));
+        assert!(changes.contains(&below_bar(id, 456)));
     }
 
     #[test]

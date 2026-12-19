@@ -1066,7 +1066,7 @@ impl Shell {
         info!("tray menu closes");
         // The menu and a popover never show together, so a grab held now is the menu's.
         self.release_grab();
-        Task::done(Message::RemoveWindow(surface.id))
+        self.margins.close(surface.id)
     }
 
     pub(super) fn bar_dismiss_menu(&mut self) -> Task<Message> {
@@ -1603,13 +1603,13 @@ impl Shell {
         self.bar
             .osd_popups
             .retain(|popup| popup.output != Some(output));
-        if self
+        let mut close = Task::none();
+        if let Some(menu) = self
             .bar
             .menu
-            .as_ref()
-            .is_some_and(|surface| surface.output == output)
+            .take_if(|surface| surface.output == output)
         {
-            self.bar.menu = None;
+            close = self.margins.close(menu.id);
             self.send_tray(deskshell_tray::Command::CloseMenu);
         }
         self.bar.highlights.retain(|(id, _)| {
@@ -1617,7 +1617,7 @@ impl Shell {
                 .iter()
                 .any(|surface| surface.id == *id)
         });
-        Task::none()
+        close
     }
 
     pub(super) fn bar_closed(&mut self, id: window::Id) {
@@ -1825,6 +1825,41 @@ mod tests {
                 Change::Size(id, LayerSize::px(size.0, size.1)),
             ],
             "the left correction goes out with the resize, not after it"
+        );
+    }
+
+    #[test]
+    fn a_tray_menu_closed_before_it_exists_still_goes_away() {
+        let mut shell = Shell::new(Boot::inert());
+        let bar = window::Id::unique();
+        shell
+            .bars
+            .push(Surface::new(bar, 1, None, 48));
+        let anchor = MenuAnchor {
+            bar,
+            item: String::from(":1.5/StatusNotifierItem"),
+            bounds: Rectangle::new(
+                iced::Point::new(300.0, 0.0),
+                iced::Size::new(32.0, 32.0),
+            ),
+        };
+        let created = shell.bar_open_menu(tray_menu().menu, &anchor);
+        let id = shell
+            .bar
+            .menu
+            .as_ref()
+            .expect("the menu opens")
+            .id;
+        let closed = shell.bar_dismiss_menu();
+        assert_eq!(
+            deliver(&mut shell, closed),
+            [],
+            "no removal before the menu exists"
+        );
+        assert_eq!(
+            deliver(&mut shell, created),
+            [Change::Remove(id)],
+            "the removal follows the creation"
         );
     }
 
