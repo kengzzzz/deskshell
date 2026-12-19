@@ -80,7 +80,7 @@ pub(crate) struct Context {
     pub shared: Arc<Shared>,
 }
 
-/// A started target. It outlives connections.
+/// It outlives connections.
 struct Entry {
     id: TargetId,
     target: Target,

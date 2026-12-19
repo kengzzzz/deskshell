@@ -87,7 +87,6 @@ impl Device {
         }
     }
 
-    /// A clear needs no source.
     pub fn clear(&self) {
         match self {
             Self::Ext(device) => {

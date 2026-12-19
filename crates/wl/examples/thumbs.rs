@@ -1,14 +1,5 @@
 //! `deskshell-thumbs`: a live thumbnail of every window and output. Runs only in a `dev/vm` guest.
-//!
-//! ```sh
-//! cargo build --release -p deskshell-wl --example thumbs
-//! slot=$(dev/vm/vm up --share "$PWD/target/release/examples")
-//! dev/vm/vm ssh "$slot" 'as-tester setsid -f /work/thumbs > /tmp/thumbs.log 2>&1 < /dev/null'
-//! ```
-//!
-//! Options: `--shm`, `--headless-dmabuf [DIR]` (PNGs, no UI), `--poison SECONDS`,
-//! `--stop-after SECONDS`, `--stop-submitting SECONDS`, `--max-fps N`, `--log-every SECONDS`.
-//! `THUMBS_LOG=debug` logs more.
+//! Run after a release build: `dev/vm/vm ssh "$(dev/vm/vm up --share "$PWD/target/release/examples")" 'as-tester setsid -f /work/thumbs > /tmp/thumbs.log 2>&1 < /dev/null'`.
 
 use std::fmt::Write as _;
 use std::io::{Read, Write};

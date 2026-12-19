@@ -1,13 +1,5 @@
 //! Drives `deskshell_wl::clipboard` against a compositor. Runs only in a `dev/vm` guest.
-//!
-//! ```sh
-//! cargo build -p deskshell-wl --example clipboard_probe
-//! slot=$(dev/vm/vm up --share "$PWD/target")
-//! dev/vm/vm ssh "$slot" as-tester /work/debug/examples/clipboard_probe watch 30
-//! ```
-//!
-//! Commands: `watch SECONDS`, `serve FILE TYPE...`, `stall [TYPES]`, `clear`.
-//! `PROBE_LOG=debug` logs more.
+//! Run after a debug build: `dev/vm/vm ssh "$(dev/vm/vm up --share "$PWD/target")" as-tester /work/debug/examples/clipboard_probe watch 30`.
 
 use std::os::fd::OwnedFd;
 use std::process::ExitCode;

@@ -688,7 +688,7 @@ fn a_key_or_a_notch_ends_the_follow() {
     surface.redraw(launcher(3), wake);
     let moved = surface.offset(launcher(3), OUTER);
     assert!(moved > 0.0 && moved < 38.0, "{moved}");
-    // A `scroll_to` puts the view at 20 and ends the follow.
+    // A `scroll_to` ends the follow.
     let mut key = scroll_op::scroll_to::<()>(
         Id::new(OUTER),
         AbsoluteOffset { x: None, y: Some(20.0) },

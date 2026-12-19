@@ -1,10 +1,5 @@
 //! Checks the client and the store against a real Hyprland in a `dev/vm` guest.
-//!
-//! ```sh
-//! cargo build --release -p deskshell-hypr --example vm_probe
-//! slot=$(dev/vm/vm up --share "$PWD/target/release/examples")
-//! dev/vm/vm ssh "$slot" as-tester /work/vm_probe
-//! ```
+//! Run after a release build: `dev/vm/vm ssh "$(dev/vm/vm up --share "$PWD/target/release/examples")" as-tester /work/vm_probe`.
 
 use std::collections::BTreeSet;
 use std::process::ExitCode;

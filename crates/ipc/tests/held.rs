@@ -99,7 +99,6 @@ async fn a_held_call_ends_when_its_client_closes() {
     let hangup = request.take_hangup().expect("a hangup");
     assert!(request.take_hangup().is_none(), "one per call");
 
-    // Past the default handler timeout, the pick still waits.
     tokio::time::sleep(DEFAULT_HANDLER_TIMEOUT + Duration::from_millis(300)).await;
     assert!(!request.is_cancelled());
 
@@ -181,7 +180,6 @@ fn only_timeouts_count_as_timeouts() {
     assert!(!ClientError::Closed.is_timeout());
 }
 
-/// `lock lock` must run on when its client is gone.
 #[tokio::test]
 async fn a_lock_whose_client_closes_still_reaches_the_shell() {
     let dir = TestDir::new();

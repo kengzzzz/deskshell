@@ -351,7 +351,6 @@ mod tests {
 
     #[test]
     fn status_with_a_scientific_gamma() {
-        // hyprsunset formats a profile gamma of 0.00001 with `{}`, which prints `1e-05`.
         let profile = "Time: 22:00\nTemperature: 3000\nGamma: 1e-05\nIdentity: false";
         assert!(reading("false", 3000, 0.001, profile).scheduled());
         assert!(!reading("false", 3000, 100.0, profile).scheduled());

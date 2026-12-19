@@ -54,7 +54,6 @@ impl<'a, Message: Clone + 'a> SearchField<'a, Message> {
         self
     }
 
-    /// Drawn at the right end.
     pub fn trailing(mut self, content: impl Into<Element<'a, Message>>) -> Self {
         self.trailing = Some(content.into());
         self

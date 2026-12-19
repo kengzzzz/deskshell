@@ -272,7 +272,6 @@ mod tests {
 
     #[test]
     fn a_target_that_moves_every_frame_is_followed() {
-        // The target changes while the tween runs.
         let start = Instant::now();
         let mut pill = Tween::new(100.0, 140 * MS, Easing::OutCubic);
         let mut now = start;

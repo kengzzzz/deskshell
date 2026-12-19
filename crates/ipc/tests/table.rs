@@ -51,7 +51,6 @@ fn case(
     Case { target, function, args, command, returns }
 }
 
-/// Every function, written out independently of the table.
 fn spec() -> Vec<Case> {
     use ReturnType::{Bool, String, Void};
     let mut cases = vec![
