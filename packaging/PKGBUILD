@@ -10,7 +10,6 @@ license=('MIT OR Apache-2.0' OFL-1.1 Apache-2.0)
 depends=(gcc-libs glibc pam hyprland wayland libxkbcommon vulkan-icd-loader)
 makedepends=(cargo git)
 optdepends=('greetd: the greeter, installed by hand from /usr/share/deskshell/greetd'
-            'wl-clipboard: the color copy of hyprpicker in the launcher'
             'pipewire-pulse: volume, the OSD and the spectrum'
             'libqalculate: the launcher calculator beyond plain arithmetic (qalc)'
             'ttf-jetbrains-mono-nerd: the media panel controls'
@@ -23,7 +22,6 @@ optdepends=('greetd: the greeter, installed by hand from /usr/share/deskshell/gr
             'bluez: Bluetooth in the Hub'
             "blueman: the Hub's Bluetooth manager button"
             "pavucontrol: the Hub's mixer button"
-            "hyprpicker: the launcher's color picker"
             'satty: the Edit action of screenshot notifications'
             'gpu-screen-recorder: screen recording'
             'xdg-utils: opening links and saved recordings'
@@ -37,7 +35,8 @@ _commit=$(git -C "$startdir" rev-parse HEAD)
 source=("$pkgname::git+file://$_repo#commit=$_commit")
 sha256sums=('SKIP')
 
-_bins=(deskshell-pam deskshell-lock deskshell-gpg deskshell-bridge deskshell-greeter deskshell)
+_bins=(deskshell-pam deskshell-lock deskshell-gpg deskshell-bridge deskshell-greeter deskshell-idle
+       deskshell-wallpaper deskshell)
 
 pkgver() {
     cd "$pkgname"
@@ -112,6 +111,7 @@ package() {
         -t "$pkgdir/usr/share/licenses/$pkgname/"
     install -Dm644 packaging/udev/70-deskshell-cpu-power.rules -t "$pkgdir/usr/lib/udev/rules.d/"
     install -Dm644 packaging/sysusers/deskshell.conf "$pkgdir/usr/lib/sysusers.d/deskshell.conf"
+    install -Dm644 packaging/logind/deskshell.conf "$pkgdir/usr/lib/systemd/logind.conf.d/deskshell.conf"
     # xdg-desktop-portal-hyprland's picker. deskshell dispatches on argv[0].
     ln -s /usr/bin/deskshell "$pkgdir/usr/lib/deskshell/share-picker"
 }
