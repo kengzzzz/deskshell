@@ -10,7 +10,7 @@ profile=${DEMO_PROFILE:-debug}
 width=${DEMO_WIDTH:-960}
 fps=${DEMO_FPS:-20}
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/deskshell-demo/pkg
-packages=(swaybg papirus-icon-theme libqalculate htop less)
+packages=(papirus-icon-theme libqalculate htop less)
 # More vCPUs than the default 2 let llvmpipe keep the shell's animations near 30 fps.
 export DESKSHELL_VM_CPUS=${DESKSHELL_VM_CPUS:-6}
 
@@ -39,7 +39,7 @@ note() { printf 'record: %3d s  %s\n' $((SECONDS - started)) "$*" >&2; }
 note "building ($profile)"
 flags=()
 [[ $profile == release ]] && flags+=(--release)
-(cd "$root" && cargo build -q "${flags[@]}" -p deskshell -p deskshell-lock -p deskshell-pam \
+(cd "$root" && cargo build -q "${flags[@]}" -p deskshell -p deskshell-lock -p deskshell-pam -p deskshell-wallpaper \
     && cargo build -q "${flags[@]}" -p deskshell --example media_guest_player)
 bin=/work/$profile
 

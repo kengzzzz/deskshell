@@ -8,10 +8,9 @@ h=/home/tester
 cp /etc/pam.d/deskshell-test /etc/pam.d/login
 sed -i 's/^touch_delay_ms=.*/touch_delay_ms=1300/' /etc/fakeu2f.conf
 
-install -d -o tester -g tester $h/.config $h/.config/deskshell $h/.config/desktop $h/.config/desktop/assets \
+install -d -o tester -g tester $h/.config $h/.config/deskshell \
     $h/.config/foot $h/.config/htop $h/.config/systemd $h/.config/systemd/user $h/.local $h/.local/share \
     $h/.local/share/applications
-install -o tester -g tester -m 644 /tmp/demo/wallpaper.png $h/.config/desktop/assets/wallpaper.png
 install -o tester -g tester -m 644 /tmp/demo/wallpaper.png $h/.config/deskshell/wallpaper.png
 install -o tester -g tester -m 644 /tmp/demo/hyprland.lua $h/.config/hypr/hyprland.lua
 printf '[icons]\ntheme = "Papirus-Dark"\n' > $h/.config/deskshell/theme.toml
@@ -73,6 +72,7 @@ wait-hyprland 30 > /dev/null
 t() { as-tester "$@"; }
 t systemctl --user daemon-reload
 t systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE NODEVICE_SELECT XDG_CURRENT_DESKTOP
+t systemd-run --user --quiet --unit=deskshell-wallpaper -p Type=notify -p NotifyAccess=main "$BIN/deskshell-wallpaper"
 t systemd-run --user --quiet --unit=deskshell-demo -p StandardOutput=truncate:/tmp/shell.log \
     -p StandardError=append:/tmp/shell.log -E RUST_LOG=info "$BIN/deskshell"
 for _ in $(seq 100); do t "$BIN/deskshell" ipc notifications count > /dev/null 2>&1 && break; sleep 0.1; done

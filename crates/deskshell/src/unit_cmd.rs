@@ -16,7 +16,7 @@ use crate::{EXIT_FAILED, usage_error};
 pub const SHELL_UNIT: &str = "deskshell.service";
 
 /// Waits for the lock unit's start job, which ends once the compositor confirmed the lock. A
-/// failed start exits 1, so hypridle's `before_sleep_cmd` never sees a false lock.
+/// failed start exits 1, so a caller never sees a false lock.
 pub fn lock(args: &[OsString]) -> ExitCode {
     if !args.is_empty() {
         return usage_error(Some(&"lock takes no arguments"));

@@ -65,5 +65,4 @@ hl.layer_rule({
 
 hl.on("hyprland.start", function()
     hl.exec_cmd("wayvnc -f 60 0.0.0.0 5900")
-    hl.exec_cmd("swaybg -m fill -i /home/tester/.config/desktop/assets/wallpaper.png")
 end)
