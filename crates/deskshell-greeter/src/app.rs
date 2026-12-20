@@ -43,8 +43,9 @@ use crate::runtime;
 use crate::view::{self, Login, Scene, Texts, Ui};
 
 pub const NAMESPACE: &str = "deskshell-greeter";
-pub const BLANK: &str = "hl.dsp.dpms(\"off\")";
-pub const WAKE: &str = "hl.dsp.dpms(\"on\")";
+// Hyprland 0.57 reads the action only from a table. A bare string toggles.
+pub const BLANK: &str = "hl.dsp.dpms({ action = \"off\" })";
+pub const WAKE: &str = "hl.dsp.dpms({ action = \"on\" })";
 pub const IDLE_ENV: &str = "DESKSHELL_GREETER_IDLE_SECONDS";
 const LOG_FILTER: &str = "info,wgpu_core=warn,wgpu_hal=warn,naga=warn";
 const CANCEL_NOTICE: Duration = Duration::from_secs(3);
@@ -988,8 +989,8 @@ mod tests {
 
     #[test]
     fn effects() {
-        assert_eq!(BLANK, r#"hl.dsp.dpms("off")"#);
-        assert_eq!(WAKE, r#"hl.dsp.dpms("on")"#);
+        assert_eq!(BLANK, r#"hl.dsp.dpms({ action = "off" })"#);
+        assert_eq!(WAKE, r#"hl.dsp.dpms({ action = "on" })"#);
         let settings = surface_settings(7);
         assert_eq!(
             settings.namespace.as_deref(),
