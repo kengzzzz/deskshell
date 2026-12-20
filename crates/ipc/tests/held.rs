@@ -211,5 +211,17 @@ async fn a_lock_whose_client_closes_still_reaches_the_shell() {
     }
     let pick = Command::parse("sharepicker", "pick", &["", "share"]).unwrap();
     assert!(pick.cancel_on_hangup());
+    let color = Command::parse("screenshot", "pick", &[]).unwrap();
+    assert!(color.cancel_on_hangup());
+    assert_eq!(color.handler_timeout(), pick.handler_timeout());
+    for function in ["area", "full"] {
+        let shot = Command::parse("screenshot", function, &[]).unwrap();
+        assert!(!shot.cancel_on_hangup(), "screenshot {function}");
+        assert_eq!(
+            shot.handler_timeout(),
+            None,
+            "screenshot {function}"
+        );
+    }
     request.reply(Reply::Unit);
 }

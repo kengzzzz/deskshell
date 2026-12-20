@@ -1563,6 +1563,11 @@ impl Shell {
             }
             (pickers::Route::SharePick, _) => self.share_pick(request),
             (pickers::Route::Screenshot(mode), _) => self.screenshot_trigger(mode, Some(request)),
+            (pickers::Route::ColorPick, _) => {
+                info!("the color picker is not built yet, the pick is cancelled");
+                request.reply(Reply::Text(String::from("cancelled")));
+                Task::none()
+            }
         };
         Ok(task)
     }

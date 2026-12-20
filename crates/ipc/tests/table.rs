@@ -93,6 +93,13 @@ fn spec() -> Vec<Case> {
             String,
         ),
         case(
+            "screenshot",
+            "pick",
+            &[],
+            Command::Screenshot(Screenshot::Pick),
+            String,
+        ),
+        case(
             "media",
             "toggle",
             &[],
@@ -444,6 +451,7 @@ target sharepicker
 target screenshot
   function area(): string
   function full(): string
+  function pick(): string
 target media
   function toggle(): void
 "

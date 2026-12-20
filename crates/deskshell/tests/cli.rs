@@ -445,6 +445,7 @@ target sharepicker
 target screenshot
   function area(): string
   function full(): string
+  function pick(): string
 target media
   function toggle(): void
   function show(): void

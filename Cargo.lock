@@ -814,6 +814,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "deskshell-idle"
+version = "0.2.13"
+
+[[package]]
 name = "deskshell-ipc"
 version = "0.2.13"
 dependencies = [
@@ -973,6 +977,10 @@ dependencies = [
  "wayland-client",
  "wayland-protocols-hyprland",
 ]
+
+[[package]]
+name = "deskshell-wallpaper"
+version = "0.2.13"
 
 [[package]]
 name = "deskshell-wl"

@@ -70,6 +70,12 @@ pub static TARGETS: &[Target] = &[
                 returns: ReturnType::String,
                 build: |_| Ok(Command::Screenshot(Screenshot::Full)),
             },
+            Function {
+                name: "pick",
+                params: &[],
+                returns: ReturnType::String,
+                build: |_| Ok(Command::Screenshot(Screenshot::Pick)),
+            },
         ],
     },
     Target {
@@ -355,22 +361,27 @@ impl Command {
         match self {
             Self::Lock(Lock::Lock) => Some(LOCK_HANDLER_TIMEOUT),
             Self::Updates(Updates::Cancel) => Some(UPDATES_CANCEL_HANDLER_TIMEOUT),
-            Self::SharePicker(SharePicker::Pick { .. }) => Some(SHARE_PICK_HANDLER_TIMEOUT),
+            Self::SharePicker(SharePicker::Pick { .. }) | Self::Screenshot(Screenshot::Pick) => {
+                Some(SHARE_PICK_HANDLER_TIMEOUT)
+            }
             _ => None,
         }
     }
 
-    /// Only `sharepicker pick`: a picker whose caller is gone must close. A lock or an update
-    /// cancel runs on without its caller.
+    /// Only the pickers: a picker whose caller is gone must close. A lock or an update cancel
+    /// runs on without its caller.
     pub fn cancel_on_hangup(&self) -> bool {
-        matches!(self, Self::SharePicker(SharePicker::Pick { .. }))
+        matches!(
+            self,
+            Self::SharePicker(SharePicker::Pick { .. }) | Self::Screenshot(Screenshot::Pick)
+        )
     }
 
     pub fn returns(&self) -> ReturnType {
         match self {
             Self::Lock(Lock::IsLocked) => ReturnType::Bool,
             Self::SharePicker(SharePicker::Pick { .. })
-            | Self::Screenshot(Screenshot::Area | Screenshot::Full)
+            | Self::Screenshot(Screenshot::Area | Screenshot::Full | Screenshot::Pick)
             | Self::Notifications(Notifications::Count)
             | Self::ClipboardCopyEpoch => ReturnType::String,
             _ => ReturnType::Void,
@@ -396,6 +407,8 @@ pub enum Screenshot {
     /// Answers `ok`, `locked` or `busy` at once, and the flow runs in the shell.
     Area,
     Full,
+    /// Held until the pick ends: `#RRGGBB`, `cancelled`, `locked` or `busy`.
+    Pick,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -11,6 +11,7 @@ pub enum Route {
     Skip,
     SharePick,
     Screenshot(Mode),
+    ColorPick,
 }
 
 /// The shell asks here before `crate::panels::route`, which drops these targets.
@@ -19,6 +20,7 @@ pub fn route(cancelled: bool, command: &Command) -> Option<Route> {
         Command::SharePicker(SharePicker::Pick { .. }) => Route::SharePick,
         Command::Screenshot(Screenshot::Area) => Route::Screenshot(Mode::Area),
         Command::Screenshot(Screenshot::Full) => Route::Screenshot(Mode::Full),
+        Command::Screenshot(Screenshot::Pick) => Route::ColorPick,
         _ => return None,
     };
     Some(if cancelled { Route::Skip } else { route })
@@ -203,6 +205,10 @@ mod tests {
         assert_eq!(
             route(false, &Command::Screenshot(Screenshot::Full)),
             Some(Route::Screenshot(Mode::Full))
+        );
+        assert_eq!(
+            route(false, &Command::Screenshot(Screenshot::Pick)),
+            Some(Route::ColorPick)
         );
         for other in [
             Command::Launcher(ipc::Panel::Toggle),

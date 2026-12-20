@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -23,9 +24,23 @@ const SIGMA: f32 = 4.0;
 const QUARTER: u32 = 4;
 const MAX_SIDE: u32 = 16_384;
 
+/// The file `deskshell-wallpaper` draws, so the lock blurs the same picture.
 pub fn source_path() -> Option<PathBuf> {
-    let home = env::var_os("HOME").filter(|home| !home.is_empty())?;
-    Some(Path::new(&home).join(".config/desktop/assets/wallpaper.png"))
+    source_path_in(
+        env::var_os("XDG_CONFIG_HOME").as_deref(),
+        env::var_os("HOME").as_deref(),
+    )
+}
+
+fn source_path_in(config_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    let config = config_home
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            home.filter(|home| !home.is_empty())
+                .map(|home| Path::new(home).join(".config"))
+        })?;
+    Some(config.join("deskshell/wallpaper.png"))
 }
 
 pub fn cache_dir() -> Option<PathBuf> {
@@ -226,6 +241,31 @@ pub fn prepare(source: &Path, dir: &Path, width: u32, height: u32) -> Result<Rgb
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_source_sits_beside_the_avatar() {
+        let at = |config: Option<&str>, home: Option<&str>| {
+            source_path_in(config.map(OsStr::new), home.map(OsStr::new))
+        };
+        assert_eq!(
+            at(Some("/cfg"), Some("/home/user")),
+            Some(PathBuf::from("/cfg/deskshell/wallpaper.png"))
+        );
+        assert_eq!(
+            at(Some(""), Some("/home/user")),
+            Some(PathBuf::from(
+                "/home/user/.config/deskshell/wallpaper.png"
+            ))
+        );
+        assert_eq!(
+            at(None, Some("/home/user")),
+            Some(PathBuf::from(
+                "/home/user/.config/deskshell/wallpaper.png"
+            ))
+        );
+        assert_eq!(at(None, Some("")), None);
+        assert_eq!(at(None, None), None);
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir = env::temp_dir().join(format!(
