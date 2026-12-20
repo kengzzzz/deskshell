@@ -1,8 +1,10 @@
 //! The screenshot selector with generated frames from memory and no compositor.
 
 use std::assert_matches;
+use std::sync::Arc;
 
-use deskshell::screenshot::{Choice, Message, Request, Selector, frame, key_message};
+use deskshell::screenshot::flow::Frames;
+use deskshell::screenshot::{Choice, Message, Request, Selector, SelectorMode, frame, key_message};
 use deskshell_core::screenshot::Region;
 use deskshell_ui::image::{Error, Image};
 use deskshell_wl::shot;
@@ -28,13 +30,21 @@ impl Rig {
         frames: &[shot::Frame],
         outputs: &[(u32, &str)],
     ) -> Vec<Convert> {
-        let names: Vec<&str> = frames
-            .iter()
-            .map(|frame| frame.output.as_str())
-            .collect();
+        self.pending_in(SelectorMode::Area, run, frames, outputs)
+    }
+
+    fn pending_in(
+        &mut self,
+        mode: SelectorMode,
+        run: u64,
+        frames: &[shot::Frame],
+        outputs: &[(u32, &str)],
+    ) -> Vec<Convert> {
+        let frames: Frames = Arc::from(frames.to_vec());
         self.selector.show(
             run,
-            &names,
+            mode,
+            &frames,
             outputs
                 .iter()
                 .map(|&(id, name)| (id, Some(name))),
@@ -65,7 +75,17 @@ impl Rig {
         frames: &[shot::Frame],
         outputs: &[(u32, &str)],
     ) -> Vec<(window::Id, u32)> {
-        for (generation, surface, output) in self.pending(run, frames, outputs) {
+        self.show_in(SelectorMode::Area, run, frames, outputs)
+    }
+
+    fn show_in(
+        &mut self,
+        mode: SelectorMode,
+        run: u64,
+        frames: &[shot::Frame],
+        outputs: &[(u32, &str)],
+    ) -> Vec<(window::Id, u32)> {
+        for (generation, surface, output) in self.pending_in(mode, run, frames, outputs) {
             let frame = frames
                 .iter()
                 .find(|frame| frame.output == output)
@@ -372,14 +392,14 @@ fn a_delay_counts_down_and_hands_back_once_the_pill_is_gone() {
         "the pill closes, nothing chosen yet"
     );
     assert!(rig.selector.is_pending());
+    let mut requests = Vec::new();
+    rig.selector
+        .closed(opened[0].0, &mut requests);
+    assert!(requests.is_empty(), "an old surface closing");
+    rig.selector.closed(pill, &mut requests);
     assert_eq!(
-        rig.selector.closed(opened[0].0),
-        None,
-        "an old surface closing"
-    );
-    assert_eq!(
-        rig.selector.closed(pill),
-        Some(Request::Chosen(7, Choice::Delay)),
+        requests,
+        [Request::Chosen(7, Choice::Delay)],
         "the delay follows the pill's close"
     );
     assert!(!rig.selector.is_pending());
@@ -397,9 +417,17 @@ fn the_pill_goes_with_its_output_and_the_countdown_goes_on() {
     let mut rig = Rig::new();
     let [(id, _)] = rig.show(7, &frames, &[(31, "Virtual-1")])[..] else { panic!() };
     rig.send(id, Message::Delay(3));
-    assert_eq!(rig.selector.output_removed(31), None);
-    assert_eq!(rig.selector.pill_id(), None);
+    let pill = rig.selector.pill_id().expect("a pill");
     let mut requests = Vec::new();
+    rig.selector
+        .output_removed(31, &mut requests);
+    assert_eq!(
+        requests,
+        [Request::Close(pill)],
+        "the pill closes"
+    );
+    assert_eq!(rig.selector.pill_id(), None);
+    requests.clear();
     for _ in 0..3 {
         rig.selector
             .update(None, Message::Tick, &mut requests);
@@ -410,10 +438,11 @@ fn the_pill_goes_with_its_output_and_the_countdown_goes_on() {
 #[test]
 fn show_without_a_matching_output_cancels_at_once() {
     let mut rig = Rig::new();
-    let names = ["HDMI-A-1"];
+    let frames: Frames = Arc::from(vec![captured("HDMI-A-1", 8, 8)]);
     let shown = rig.selector.show(
         7,
-        &names,
+        SelectorMode::Area,
+        &frames,
         [(31, Some("Virtual-1")), (32, None)],
         &mut rig.requests,
     );
@@ -470,10 +499,11 @@ fn a_newer_show_cancels_the_pending_one_first() {
     rig.feed(old_generation, old, frame::image(&frames[0]));
     rig.requests.clear();
 
-    let names = ["Virtual-1"];
+    let shared: Frames = Arc::from(frames.to_vec());
     rig.selector.show(
         8,
-        &names,
+        SelectorMode::Area,
+        &shared,
         [(31, Some("Virtual-1"))],
         &mut rig.requests,
     );
@@ -548,4 +578,278 @@ fn the_keys() {
         .is_none(),
         "Esc is the shell's"
     );
+}
+
+/// Orange left of `boundary`, blue from it on, BGRA with an undefined fourth byte.
+fn two_colors(output: &str, width: u32, height: u32, boundary: u32) -> shot::Frame {
+    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+    for _ in 0..height {
+        for x in 0..width {
+            let bgr = if x < boundary { [0x3d, 0x75, 0xe5] } else { [0xd0, 0x60, 0x20] };
+            pixels.extend_from_slice(&bgr);
+            pixels.push(0xaa);
+        }
+    }
+    shot::Frame {
+        output: output.to_owned(),
+        width,
+        height,
+        stride: width * 4,
+        format: shot::Format::Argb8888,
+        pixels,
+    }
+}
+
+#[test]
+fn a_pick_uses_the_last_reported_pointer_per_axis() {
+    let frames = [two_colors("Virtual-1", 2560, 1440, 1000)];
+    let mut rig = Rig::new();
+    let [(id, _)] = rig.show_in(
+        SelectorMode::Pick,
+        7,
+        &frames,
+        &[(31, "Virtual-1")],
+    )[..] else {
+        panic!()
+    };
+    assert_eq!(rig.selector.mode(), SelectorMode::Pick);
+    rig.send(id, Message::Resized(1707.0, 960.0));
+    assert!(rig.selector.picked().is_none(), "no pointer yet");
+    assert!(
+        rig.send(id, Message::Hover(666.6, 10.0))
+            .is_empty()
+    );
+    assert_eq!(
+        rig.selector.picked(),
+        Some((id, (999, 15), "#E5753D")),
+        "the last orange column at scale 1.5"
+    );
+    rig.send(id, Message::Hover(667.4, 10.0));
+    assert_eq!(
+        rig.selector.picked(),
+        Some((id, (1000, 15), "#2060D0")),
+        "its blue neighbor"
+    );
+    let requests = rig.send(id, Message::Press(0.0, 0.0));
+    assert_eq!(
+        chosen(&requests),
+        [(
+            7,
+            &Choice::Color { output: "Virtual-1".into(), x: 1000, y: 15 }
+        )],
+        "the click takes the position reported before it"
+    );
+    assert_eq!(closes(&requests), [id]);
+    assert!(!rig.selector.is_pending());
+    assert!(rig.selector.picked().is_none());
+}
+
+#[test]
+fn a_fractional_layout_size_maps_with_the_configured_size() {
+    let frames = [two_colors("Virtual-1", 2560, 1440, 2558)];
+    let mut rig = Rig::new();
+    let [(id, _)] = rig.show_in(
+        SelectorMode::Pick,
+        7,
+        &frames,
+        &[(31, "Virtual-1")],
+    )[..] else {
+        panic!()
+    };
+    rig.send(id, Message::Resized(1707.3334, 960.0));
+    rig.send(id, Message::Hover(1705.75, 10.0));
+    assert_eq!(
+        rig.selector.picked(),
+        Some((id, (2558, 15), "#2060D0")),
+        "the column the compositor shows under the pointer, not its left neighbor"
+    );
+    rig.send(id, Message::Hover(1706.9, 959.9));
+    assert_eq!(
+        rig.selector.picked(),
+        Some((id, (2559, 1439), "#2060D0")),
+        "the right edge column"
+    );
+    rig.send(id, Message::Hover(1705.0, 10.0));
+    assert_eq!(
+        rig.selector.picked(),
+        Some((id, (2557, 15), "#E5753D"))
+    );
+}
+
+#[test]
+fn a_pick_without_a_reported_pointer_takes_the_click() {
+    let frames = [two_colors("Virtual-1", 1280, 720, 640)];
+    let mut rig = Rig::new();
+    let [(id, _)] = rig.show_in(
+        SelectorMode::Pick,
+        7,
+        &frames,
+        &[(31, "Virtual-1")],
+    )[..] else {
+        panic!()
+    };
+    rig.send(id, Message::Resized(1280.0, 720.0));
+    let requests = rig.send(id, Message::Press(639.5, 719.9));
+    assert_eq!(
+        chosen(&requests),
+        [(
+            7,
+            &Choice::Color { output: "Virtual-1".into(), x: 639, y: 719 }
+        )]
+    );
+}
+
+#[test]
+fn the_loupe_shows_only_on_the_output_under_the_pointer() {
+    let frames = [two_colors("Virtual-1", 64, 36, 32), two_colors("Virtual-2", 64, 36, 0)];
+    let mut rig = Rig::new();
+    let opened = rig.show_in(
+        SelectorMode::Pick,
+        7,
+        &frames,
+        &[(31, "Virtual-1"), (44, "Virtual-2")],
+    );
+    let [(first, _), (second, _)] = opened[..] else { panic!("{opened:?}") };
+    for id in [first, second] {
+        rig.send(id, Message::Resized(64.0, 36.0));
+    }
+    rig.send(first, Message::Hover(1.0, 1.0));
+    assert_eq!(
+        rig.selector.picked(),
+        Some((first, (1, 1), "#E5753D"))
+    );
+    rig.send(first, Message::Leave);
+    assert!(
+        rig.selector.picked().is_none(),
+        "the pointer left"
+    );
+    rig.send(second, Message::Hover(1.0, 1.0));
+    assert_eq!(
+        rig.selector.picked(),
+        Some((second, (1, 1), "#2060D0"))
+    );
+    rig.send(first, Message::Leave);
+    assert!(
+        rig.selector.picked().is_some(),
+        "a late leave of the other output changes nothing"
+    );
+    let mut requests = Vec::new();
+    rig.selector
+        .closed(second, &mut requests);
+    assert!(
+        rig.selector.picked().is_none(),
+        "its surface is gone"
+    );
+    assert!(rig.selector.is_pending(), "one output is left");
+}
+
+#[test]
+fn a_pick_ignores_drags_and_the_area_keys() {
+    let frames = [two_colors("Virtual-1", 64, 36, 32)];
+    let mut rig = Rig::new();
+    let [(id, _)] = rig.show_in(
+        SelectorMode::Pick,
+        7,
+        &frames,
+        &[(31, "Virtual-1")],
+    )[..] else {
+        panic!()
+    };
+    rig.send(id, Message::Resized(64.0, 36.0));
+    for message in [Message::Full, Message::Delay(3), Message::Move(5.0, 5.0), Message::Release] {
+        assert!(
+            rig.send(id, message.clone()).is_empty(),
+            "{message:?}"
+        );
+    }
+    assert!(rig.selector.is_pending());
+    assert_eq!(rig.selector.countdown(), 0);
+    for message in [Message::RightPress, Message::Cancel] {
+        let [(id, _)] = rig.show_in(
+            SelectorMode::Pick,
+            8,
+            &frames,
+            &[(31, "Virtual-1")],
+        )[..] else {
+            panic!()
+        };
+        let requests = rig.send(id, message);
+        assert_eq!(chosen(&requests), [(8, &Choice::Cancel)]);
+    }
+}
+
+#[test]
+fn the_last_surface_gone_cancels_in_any_order() {
+    let frames = [captured("Virtual-1", 64, 36), captured("Virtual-2", 64, 36)];
+    let outputs = [(31, "Virtual-1"), (44, "Virtual-2")];
+    for mode in [SelectorMode::Area, SelectorMode::Region, SelectorMode::Pick] {
+        let mut rig = Rig::new();
+        let opened = rig.show_in(mode, 7, &frames, &outputs);
+        let [(first, _), (second, _)] = opened[..] else { panic!("{opened:?}") };
+        let mut requests = Vec::new();
+        rig.selector
+            .closed(first, &mut requests);
+        assert!(
+            requests.is_empty(),
+            "{mode:?}: one of two outputs is left"
+        );
+        assert!(rig.selector.is_pending());
+        rig.selector
+            .output_removed(31, &mut requests);
+        assert!(
+            requests.is_empty(),
+            "{mode:?}: its close already came"
+        );
+        rig.selector
+            .output_removed(44, &mut requests);
+        assert_eq!(
+            closes(&requests),
+            [second],
+            "{mode:?}: the surface closes"
+        );
+        assert_eq!(
+            chosen(&requests),
+            [(7, &Choice::Cancel)],
+            "{mode:?}"
+        );
+        assert!(!rig.selector.is_pending());
+        requests.clear();
+        rig.selector
+            .closed(second, &mut requests);
+        assert!(
+            requests.is_empty(),
+            "{mode:?}: the toolkit's close after it"
+        );
+    }
+}
+
+#[test]
+fn an_output_removed_before_its_frame_converts() {
+    let frames = [captured("Virtual-1", 64, 36), captured("Virtual-2", 64, 36)];
+    let mut rig = Rig::new();
+    let converts = rig.pending_in(
+        SelectorMode::Pick,
+        7,
+        &frames,
+        &[(31, "Virtual-1"), (44, "Virtual-2")],
+    );
+    let [first, second] = &converts[..] else { panic!("{converts:?}") };
+    rig.feed(first.0, first.1, frame::image(&frames[0]));
+    rig.requests.clear();
+    let mut requests = Vec::new();
+    rig.selector
+        .output_removed(44, &mut requests);
+    assert!(
+        requests.is_empty(),
+        "nothing was created on it yet"
+    );
+    rig.feed(second.0, second.1, frame::image(&frames[1]));
+    assert!(
+        rig.requests.is_empty(),
+        "its late frame opens nothing"
+    );
+    rig.selector
+        .output_removed(31, &mut requests);
+    assert_eq!(closes(&requests), [first.1]);
+    assert_eq!(chosen(&requests), [(7, &Choice::Cancel)]);
 }

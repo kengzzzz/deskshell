@@ -1,5 +1,7 @@
 //! Screenshot pixels: BGRA frames (DRM ARGB8888 in memory), crops, the `full` composition.
 
+use std::fmt;
+
 use super::Region;
 
 /// The largest side of a composed shot, so a broken layout cannot ask for gigabytes.
@@ -40,6 +42,54 @@ impl<'a> Frame<'a> {
     pub fn row(&self, y: u32) -> &'a [u8] {
         let start = y as usize * self.stride;
         &self.pixels[start..start + self.width as usize * BYTES]
+    }
+
+    /// Both capture formats keep B, G, R and then X or A in memory, so the fourth byte is ignored.
+    pub fn rgb(&self, x: u32, y: u32) -> Option<Rgb> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let start = (y as usize).checked_mul(self.stride)?;
+        let row = self
+            .pixels
+            .get(start..start.checked_add(self.width as usize * BYTES)?)?;
+        let [b, g, r, _] = *row
+            .as_chunks::<BYTES>()
+            .0
+            .get(x as usize)?;
+        Some(Rgb { r, g, b })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl fmt::Display for Rgb {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
+    }
+}
+
+/// The loupe's side in frame pixels.
+pub const LOUPE: usize = 11;
+pub const LOUPE_CENTER: usize = LOUPE * LOUPE / 2;
+
+/// The frame pixels around `center`, row by row. A pixel outside the frame is `None`.
+pub type Loupe = [Option<Rgb>; LOUPE * LOUPE];
+
+pub fn sample(frame: Frame<'_>, center: (u32, u32), out: &mut Loupe) {
+    let half = (LOUPE / 2) as i64;
+    for (index, slot) in out.iter_mut().enumerate() {
+        let x = i64::from(center.0) + (index % LOUPE) as i64 - half;
+        let y = i64::from(center.1) + (index / LOUPE) as i64 - half;
+        *slot = match (u32::try_from(x), u32::try_from(y)) {
+            (Ok(x), Ok(y)) => frame.rgb(x, y),
+            _ => None,
+        };
     }
 }
 
@@ -650,6 +700,79 @@ mod tests {
             [3, 1, 9, 0],
             "the scale-2 frame is copied"
         );
+    }
+
+    #[test]
+    fn a_pixel_reads_red_green_and_blue_from_either_format() {
+        for fourth in [0x00, 0xff] {
+            let pixels = [0x3d, 0x75, 0xe5, fourth];
+            let frame = Frame::new(1, 1, 4, &pixels).unwrap();
+            let rgb = frame.rgb(0, 0).unwrap();
+            assert_eq!(rgb, Rgb { r: 0xe5, g: 0x75, b: 0x3d });
+            assert_eq!(
+                rgb.to_string(),
+                "#E5753D",
+                "fourth byte {fourth:#x}"
+            );
+        }
+        assert_eq!(
+            Rgb { r: 0, g: 0x0a, b: 0xff }.to_string(),
+            "#000AFF",
+            "zero padded and uppercase"
+        );
+    }
+
+    #[test]
+    fn a_pixel_skips_the_row_padding_and_stops_at_the_edges() {
+        let (stride, pixels) = frame(5, 3, 12, 9);
+        let view = Frame::new(5, 3, stride, &pixels).unwrap();
+        assert_eq!(view.rgb(0, 0), Some(Rgb { r: 9, g: 0, b: 0 }));
+        assert_eq!(view.rgb(4, 0), Some(Rgb { r: 9, g: 0, b: 4 }));
+        assert_eq!(view.rgb(0, 2), Some(Rgb { r: 9, g: 2, b: 0 }));
+        assert_eq!(
+            view.rgb(4, 2),
+            Some(Rgb { r: 9, g: 2, b: 4 }),
+            "the last corner, past two padded rows"
+        );
+        assert_eq!(view.rgb(5, 0), None);
+        assert_eq!(view.rgb(0, 3), None);
+        assert_eq!(view.rgb(u32::MAX, u32::MAX), None);
+        let short = Frame { width: 5, height: 3, stride, pixels: &pixels[..stride * 2] };
+        assert_eq!(short.rgb(1, 1), Some(Rgb { r: 9, g: 1, b: 1 }));
+        assert_eq!(short.rgb(1, 2), None, "a short buffer");
+    }
+
+    #[test]
+    fn the_loupe_samples_around_its_center() {
+        let (stride, pixels) = frame(20, 20, 0, 7);
+        let view = Frame::new(20, 20, stride, &pixels).unwrap();
+        let mut loupe = [None; LOUPE * LOUPE];
+        sample(view, (10, 10), &mut loupe);
+        assert_eq!(loupe[LOUPE_CENTER], view.rgb(10, 10));
+        assert_eq!(loupe[0], view.rgb(5, 5), "the top left");
+        assert_eq!(loupe[LOUPE - 1], view.rgb(15, 5), "the top right");
+        assert_eq!(
+            loupe[LOUPE * LOUPE - 1],
+            view.rgb(15, 15),
+            "the bottom right"
+        );
+        assert!(loupe.iter().all(Option::is_some));
+
+        sample(view, (0, 19), &mut loupe);
+        assert_eq!(loupe[LOUPE_CENTER], view.rgb(0, 19));
+        assert_eq!(loupe[LOUPE_CENTER - 1], None, "left of the frame");
+        assert_eq!(loupe[LOUPE_CENTER + 1], view.rgb(1, 19));
+        assert_eq!(
+            loupe[LOUPE_CENTER + LOUPE],
+            None,
+            "below the frame"
+        );
+        assert_eq!(loupe[LOUPE_CENTER - LOUPE], view.rgb(0, 18));
+        let inside = loupe
+            .iter()
+            .filter(|pixel| pixel.is_some())
+            .count();
+        assert_eq!(inside, 6 * 6, "only the part on the frame");
     }
 
     #[test]

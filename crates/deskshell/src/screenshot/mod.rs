@@ -1,23 +1,27 @@
-//! The screenshot selector, its countdown pill, and the native screenshot flow.
+//! The screenshot selector, its countdown pill and color pick, and the native screenshot flow.
 
 pub mod clearance;
 pub mod copy;
 pub mod flow;
 pub mod frame;
 pub mod notice;
+mod pick;
 pub mod save;
 mod selection;
 mod view;
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 use std::time::Duration;
 
-use deskshell_core::screenshot::{self as logic, Drag, Region};
+use deskshell_core::screenshot::pixels::{self, LOUPE, LOUPE_CENTER, Loupe};
+use deskshell_core::screenshot::{self as logic, Drag, Rect, Region};
 use deskshell_ui::image::{Error, Image};
 use iced::keyboard::{self, Key, key};
 use iced::{Event, event, window};
 use tracing::{info, warn};
 
+use flow::Frames;
 pub use view::{pill, view};
 
 pub const NAMESPACE: &str = "deskshell-screenshot";
@@ -37,6 +41,9 @@ pub enum Message {
     Press(f32, f32),
     Move(f32, f32),
     Release,
+    /// The pointer entered or moved over a pick surface, which reports it pressed or not.
+    Hover(f32, f32),
+    Leave,
     RightPress,
     Full,
     Delay(u32),
@@ -79,7 +86,23 @@ pub enum Choice {
     Full(String),
     /// The countdown ended and its pill is gone. The caller captures again.
     Delay,
+    /// The frame pixel under the pointer when the pick surface was clicked.
+    Color {
+        output: String,
+        x: u32,
+        y: u32,
+    },
     Cancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SelectorMode {
+    #[default]
+    Area,
+    /// The share picker's region: a drag and Esc, no Full or Delay.
+    Region,
+    /// A click picks one frame pixel. No toolbar, no dim, no drag.
+    Pick,
 }
 
 #[derive(Debug)]
@@ -87,6 +110,7 @@ struct Surface {
     id: window::Id,
     output: u32,
     name: String,
+    index: usize,
     frame: Option<Image>,
     size: Option<(f32, f32)>,
     drag: Drag,
@@ -95,11 +119,12 @@ struct Surface {
 }
 
 impl Surface {
-    fn new(id: window::Id, output: u32, name: &str) -> Self {
+    fn new(id: window::Id, output: u32, name: &str, index: usize) -> Self {
         Self {
             id,
             output,
             name: name.to_owned(),
+            index,
             frame: None,
             size: None,
             drag: Drag::default(),
@@ -129,6 +154,28 @@ struct Pill {
     output: u32,
 }
 
+/// The pick surface under the pointer and the frame pixels around it.
+#[derive(Debug)]
+struct Hover {
+    surface: Option<window::Id>,
+    pointer: (f32, f32),
+    pixel: Option<(u32, u32)>,
+    loupe: Loupe,
+    hex: String,
+}
+
+impl Default for Hover {
+    fn default() -> Self {
+        Self {
+            surface: None,
+            pointer: (0.0, 0.0),
+            pixel: None,
+            loupe: [None; LOUPE * LOUPE],
+            hex: String::with_capacity(7),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Selector {
     pending: Option<u64>,
@@ -140,45 +187,34 @@ pub struct Selector {
     // The pill closed at zero. `delay` waits for its surface to be gone, because the flow
     // captures again as soon as it gets it.
     delay_after: Option<Pill>,
-    region_only: bool,
+    mode: SelectorMode,
+    frames: Option<Frames>,
+    hover: Hover,
 }
 
 impl Selector {
     pub fn show<'a>(
         &mut self,
         run: u64,
-        frames: &[&str],
+        mode: SelectorMode,
+        frames: &Frames,
         outputs: impl IntoIterator<Item = (u32, Option<&'a str>)>,
-        requests: &mut Vec<Request>,
-    ) -> usize {
-        self.show_with(run, frames, outputs, false, requests)
-    }
-
-    pub fn show_region<'a>(
-        &mut self,
-        run: u64,
-        frames: &[&str],
-        outputs: impl IntoIterator<Item = (u32, Option<&'a str>)>,
-        requests: &mut Vec<Request>,
-    ) -> usize {
-        self.show_with(run, frames, outputs, true, requests)
-    }
-
-    fn show_with<'a>(
-        &mut self,
-        run: u64,
-        frames: &[&str],
-        outputs: impl IntoIterator<Item = (u32, Option<&'a str>)>,
-        region_only: bool,
         requests: &mut Vec<Request>,
     ) -> usize {
         self.finish(Choice::Cancel, requests);
-        self.region_only = region_only;
+        self.mode = mode;
+        self.frames = Some(Arc::clone(frames));
         self.generation += 1;
         self.pending = Some(run);
         self.live = true;
         for (output, name) in outputs {
-            let Some(name) = name.filter(|name| frames.contains(name)) else {
+            let found = name.and_then(|name| {
+                frames
+                    .iter()
+                    .position(|frame| frame.output == name)
+                    .map(|index| (name, index))
+            });
+            let Some((name, index)) = found else {
                 warn!(
                     output,
                     ?name,
@@ -193,7 +229,7 @@ impl Selector {
                 output: name.to_owned(),
             });
             self.surfaces
-                .push(Surface::new(id, output, name));
+                .push(Surface::new(id, output, name, index));
         }
         info!(
             run,
@@ -219,6 +255,8 @@ impl Selector {
         };
         self.live = false;
         self.countdown = 0;
+        self.frames = None;
+        self.hover.surface = None;
         self.close_surfaces(requests);
         if let Some(pill) = self.pill.take() {
             requests.push(Request::Close(pill.id));
@@ -298,8 +336,10 @@ impl Selector {
         else {
             return;
         };
-        if self.region_only && matches!(message, Message::Full | Message::Delay(_)) {
-            return;
+        match self.mode {
+            SelectorMode::Pick => return self.pick_message(index, message, requests),
+            SelectorMode::Region if matches!(message, Message::Full | Message::Delay(_)) => return,
+            SelectorMode::Area | SelectorMode::Region => {}
         }
         let surface = &mut self.surfaces[index];
         match *message {
@@ -345,6 +385,81 @@ impl Selector {
         }
     }
 
+    fn pick_message(&mut self, index: usize, message: &Message, requests: &mut Vec<Request>) {
+        let id = self.surfaces[index].id;
+        match *message {
+            Message::Resized(width, height) => {
+                self.surfaces[index].size = Some((width, height));
+                if self.hover.surface == Some(id) {
+                    self.hover_at(index, self.hover.pointer);
+                }
+            }
+            Message::Hover(x, y) => self.hover_at(index, (x, y)),
+            Message::Leave if self.hover.surface == Some(id) => self.hover.surface = None,
+            Message::Press(x, y) => {
+                let pixel = self
+                    .hover
+                    .pixel
+                    .filter(|_| self.hover.surface == Some(id))
+                    .or_else(|| self.pixel_at(index, (x, y)));
+                if let Some((x, y)) = pixel {
+                    let output = self.surfaces[index].name.clone();
+                    self.finish(Choice::Color { output, x, y }, requests);
+                }
+            }
+            Message::RightPress => self.finish(Choice::Cancel, requests),
+            _ => {}
+        }
+    }
+
+    // iced_exwlshell reports ceil(size x scale) / scale, not the configured whole size. Its floor
+    // is that size at scales of 1 and up, see the color-picker spec.
+    fn pixel_at(&self, index: usize, pointer: (f32, f32)) -> Option<(u32, u32)> {
+        let surface = &self.surfaces[index];
+        let configured = |reported: f32| (f64::from(reported) + 0.01).floor();
+        let (width, height) = surface
+            .size
+            .map(|(width, height)| (configured(width), configured(height)))?;
+        let frame = self
+            .frames
+            .as_ref()?
+            .get(surface.index)?;
+        let image = Rect { x: 0.0, y: 0.0, width, height };
+        logic::pixel_at(
+            (f64::from(pointer.0), f64::from(pointer.1)),
+            image,
+            (frame.width, frame.height),
+        )
+    }
+
+    fn hover_at(&mut self, index: usize, pointer: (f32, f32)) {
+        let pixel = self.pixel_at(index, pointer);
+        let hover = &mut self.hover;
+        hover.surface = Some(self.surfaces[index].id);
+        hover.pointer = pointer;
+        hover.pixel = pixel;
+        let view = self
+            .frames
+            .as_ref()
+            .and_then(|frames| frames.get(self.surfaces[index].index))
+            .and_then(|frame| {
+                pixels::Frame::new(
+                    frame.width,
+                    frame.height,
+                    frame.stride as usize,
+                    &frame.pixels,
+                )
+            });
+        match (view, pixel) {
+            (Some(view), Some(pixel)) => pixels::sample(view, pixel, &mut hover.loupe),
+            _ => hover.loupe = [None; LOUPE * LOUPE],
+        }
+        hover.hex.clear();
+        if let Some(rgb) = hover.loupe[LOUPE_CENTER] {
+            let _ = write!(hover.hex, "{rgb}");
+        }
+    }
+
     fn start_delay(&mut self, seconds: u32, output: u32, requests: &mut Vec<Request>) {
         info!(seconds, "screenshot delay");
         self.live = false;
@@ -375,13 +490,15 @@ impl Selector {
         }
     }
 
-    pub fn closed(&mut self, id: window::Id) -> Option<Request> {
+    pub fn closed(&mut self, id: window::Id, requests: &mut Vec<Request>) {
         if self
             .delay_after
             .is_some_and(|pill| pill.id == id)
         {
+            info!("the countdown pill is gone, the delay follows");
             self.delay_after = None;
-            return self.take_delay();
+            requests.extend(self.take_delay());
+            return;
         }
         if self
             .pill
@@ -389,34 +506,66 @@ impl Selector {
         {
             self.pill = None;
         }
+        let before = self.surfaces.len();
         self.surfaces
             .retain(|surface| surface.id != id);
-        None
+        if self.surfaces.len() < before {
+            info!(
+                ?id,
+                "a selector surface was closed by the toolkit"
+            );
+            self.surface_gone(id, requests);
+        }
     }
 
-    pub fn output_removed(&mut self, output: u32) -> Option<Request> {
-        self.surfaces
-            .retain(|surface| surface.output != output);
-        if self
+    /// A surface whose creation was requested is closed, so one still being created goes too.
+    pub fn output_removed(&mut self, output: u32, requests: &mut Vec<Request>) {
+        let before = self.surfaces.len();
+        let mut gone = None;
+        self.surfaces.retain(|surface| {
+            if surface.output != output {
+                return true;
+            }
+            if surface.frame.is_some() {
+                requests.push(Request::Close(surface.id));
+            }
+            gone = Some(surface.id);
+            false
+        });
+        if let Some(pill) = self
             .pill
-            .is_some_and(|pill| pill.output == output)
+            .take_if(|pill| pill.output == output)
         {
-            self.pill = None;
+            requests.push(Request::Close(pill.id));
         }
         if self
             .delay_after
             .is_some_and(|pill| pill.output == output)
         {
             self.delay_after = None;
-            return self.take_delay();
+            requests.extend(self.take_delay());
         }
-        None
+        if let Some(id) = gone.filter(|_| self.surfaces.len() < before) {
+            info!(output, "a selector surface's output went away");
+            self.surface_gone(id, requests);
+        }
+    }
+
+    fn surface_gone(&mut self, id: window::Id, requests: &mut Vec<Request>) {
+        if self.hover.surface == Some(id) {
+            self.hover.surface = None;
+        }
+        if self.live && self.pending.is_some() && self.surfaces.is_empty() {
+            info!("the last selector surface is gone, the selection is cancelled");
+            self.finish(Choice::Cancel, requests);
+        }
     }
 
     fn take_delay(&mut self) -> Option<Request> {
         let run = self.pending.take()?;
         self.live = false;
         self.countdown = 0;
+        self.frames = None;
         Some(Request::Chosen(run, Choice::Delay))
     }
 
@@ -424,8 +573,19 @@ impl Selector {
         self.pending.is_some()
     }
 
-    pub fn region_only(&self) -> bool {
-        self.region_only
+    #[cfg(test)]
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn mode(&self) -> SelectorMode {
+        self.mode
+    }
+
+    /// The hovered pick surface's frame pixel and its color text.
+    pub fn picked(&self) -> Option<(window::Id, (u32, u32), &str)> {
+        let hover = &self.hover;
+        Some((hover.surface?, hover.pixel?, hover.hex.as_str()))
     }
 
     pub fn countdown(&self) -> u32 {

@@ -1,4 +1,4 @@
-//! The screenshot's notifications and its Edit action.
+//! The screenshot's and the color pick's notifications, and the screenshot's Edit action.
 
 use std::path::Path;
 
@@ -8,6 +8,7 @@ use super::save;
 
 pub const OWNER: &str = "screenshot";
 pub const APP_NAME: &str = "Screenshot";
+pub const PICK_APP_NAME: &str = "Color Picker";
 const EDIT: &str = "edit:";
 pub const SAVE_PATTERN: &str = "Pictures/Screenshots/screenshot-%Y%m%d-%H%M%S.png";
 
@@ -57,6 +58,29 @@ pub fn held() -> Post {
 
 pub fn gone() -> Post {
     post("Screenshot no longer available", "", Vec::new())
+}
+
+fn pick_post(summary: &str, body: &str) -> Post {
+    Post { app_name: PICK_APP_NAME.to_owned(), ..post(summary, body, Vec::new()) }
+}
+
+pub fn pick_held() -> Post {
+    pick_post(
+        "Color picker unavailable",
+        "An authentication prompt is open",
+    )
+}
+
+pub fn pick_failed(reason: &str) -> Post {
+    pick_post("Color pick failed", reason)
+}
+
+/// The hex stays in the body when the copy failed, so the color is not lost.
+pub fn color(hex: &str, copied: bool) -> Post {
+    pick_post(
+        if copied { "Color copied" } else { "Color not copied" },
+        hex,
+    )
 }
 
 pub fn edit_key(name: &str) -> String {
@@ -123,6 +147,30 @@ mod tests {
         assert_eq!(post.summary, "Screenshot saved");
         assert_eq!(post.body, "Couldn't copy to the clipboard");
         assert_eq!(post.actions.len(), 1);
+    }
+
+    #[test]
+    fn the_pick_notices() {
+        let copied = color("#E5753D", true);
+        assert_eq!(
+            (copied.summary.as_str(), copied.body.as_str()),
+            ("Color copied", "#E5753D")
+        );
+        assert_eq!(copied.app_name, "Color Picker");
+        assert!(copied.actions.is_empty());
+        let lost = color("#E5753D", false);
+        assert_eq!(
+            (lost.summary.as_str(), lost.body.as_str()),
+            ("Color not copied", "#E5753D")
+        );
+        assert_eq!(pick_held().summary, "Color picker unavailable");
+        assert_eq!(
+            pick_held().body,
+            "An authentication prompt is open"
+        );
+        let failed = pick_failed("capture timed out");
+        assert_eq!(failed.summary, "Color pick failed");
+        assert_eq!(failed.body, "capture timed out");
     }
 
     #[test]

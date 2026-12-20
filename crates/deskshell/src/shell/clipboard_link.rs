@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
-use super::{Message, Shell};
+use super::{Message, Shell, pick_link};
 use crate::clipboard_cmd;
 use crate::feed::Feed;
 use crate::panel::clipboard::{self, Request, StoreHandle};
@@ -135,7 +135,7 @@ pub fn text_offers(text: String) -> Vec<Offer> {
     vec![Offer { types, data: text.into_bytes() }]
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CopyError {
     Cancelled,
     Failed(String),
@@ -216,13 +216,14 @@ impl Shell {
         }
     }
 
-    pub(super) fn clipboard_request(&self, id: window::Id, request: Request) -> Task<Message> {
+    pub(super) fn clipboard_request(&mut self, id: window::Id, request: Request) -> Task<Message> {
         let argv = [panel::binary(), "clipboard", "serve"];
         match request {
             Request::Copy(entry) => {
                 let Some(store) = self.clipboard.store.clone() else {
                     return Task::none();
                 };
+                self.pick_stop_copy(pick_link::CANCELLED, "a clipboard copy starts");
                 let forced_env = self.forced_env.clone();
                 let cancel = self
                     .clipboard_link
@@ -243,6 +244,7 @@ impl Shell {
                 .then(copied)
             }
             Request::CopyText(text) => {
+                self.pick_stop_copy(pick_link::CANCELLED, "a clipboard copy starts");
                 let forced_env = self.forced_env.clone();
                 let cancel = self
                     .clipboard_link
@@ -303,10 +305,31 @@ async fn moved_past(cancel: &mut watch::Receiver<u64>, started: u64) -> Result<(
 /// through `KillMode=process`.
 pub(super) async fn copy(
     argv: &[&str],
+    offers: Vec<Offer>,
+    forced_env: &[&str],
+    started: u64,
+    cancel: watch::Receiver<u64>,
+) -> Result<u32, CopyError> {
+    copy_until(
+        argv,
+        offers,
+        forced_env,
+        started,
+        cancel,
+        std::future::pending(),
+    )
+    .await
+}
+
+/// `copy`, where `abort` also cancels the copy until the owner answers, as a clear does, but
+/// without clearing the selection or the history.
+pub(super) async fn copy_until(
+    argv: &[&str],
     mut offers: Vec<Offer>,
     forced_env: &[&str],
     started: u64,
     mut cancel: watch::Receiver<u64>,
+    abort: impl Future<Output = ()>,
 ) -> Result<u32, CopyError> {
     let Some((program, args)) = argv.split_first() else {
         return Err(CopyError::Failed(String::from(
@@ -324,9 +347,15 @@ pub(super) async fn copy(
     for key in forced_env {
         command.env_remove(key);
     }
-    let mut child = command
-        .spawn()
-        .map_err(|err| CopyError::Failed(format!("cannot spawn the owner: {err}")))?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(_) if *cancel.borrow() > started => return Err(CopyError::Cancelled),
+        Err(err) => {
+            return Err(CopyError::Failed(format!(
+                "cannot spawn the owner: {err}"
+            )));
+        }
+    };
     let pid = child.id().unwrap_or(0);
     let handshake = async {
         let mut stdin = child.stdin.take().ok_or("no stdin")?;
@@ -349,16 +378,20 @@ pub(super) async fn copy(
             .map_err(|_| "the owner did not answer")?;
         (answer == clipboard_cmd::READY).ok_or("the owner answered wrong")
     };
+    // A clear or an abort wins over an answer that is ready at the same time.
     let outcome = tokio::select! {
+        biased;
+        Ok(()) = moved_past(&mut cancel, started) => Err(CopyError::Cancelled),
+        () = abort => Err(CopyError::Cancelled),
         answered = tokio::time::timeout(READY_LIMIT, handshake) => match answered {
             Ok(Ok(())) => Ok(()),
             Ok(Err(reason)) => Err(CopyError::Failed(reason.to_owned())),
             Err(_) => Err(CopyError::Failed(String::from("the owner did not answer in time"))),
         },
-        Ok(()) = moved_past(&mut cancel, started) => Err(CopyError::Cancelled),
     };
+    let outcome = settle(outcome, *cancel.borrow() > started);
     match outcome {
-        Ok(()) if *cancel.borrow() <= started => {
+        Ok(()) => {
             info!("copied");
             tokio::spawn(async move {
                 tokio::select! {
@@ -371,17 +404,18 @@ pub(super) async fn copy(
             });
             Ok(pid)
         }
-        Ok(()) => {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
-            Err(CopyError::Cancelled)
-        }
         Err(error) => {
             let _ = child.start_kill();
             let _ = child.wait().await;
             Err(error)
         }
     }
+}
+
+/// A clear seen by the end of the handshake makes any outcome a cancel, so a clear never shows
+/// as a copy or as a failed one.
+fn settle(outcome: Result<(), CopyError>, cleared: bool) -> Result<(), CopyError> {
+    if cleared { Err(CopyError::Cancelled) } else { outcome }
 }
 
 #[cfg(test)]
@@ -484,6 +518,90 @@ mod tests {
             .parse()
             .unwrap();
         assert!(!alive(pid), "the owner was killed");
+        let _ = std::fs::remove_dir_all(script.parent().unwrap());
+    }
+
+    #[test]
+    fn a_clear_wins_over_every_outcome() {
+        for outcome in [
+            Ok(()),
+            Err(CopyError::Failed(String::from(
+                "the owner did not answer",
+            ))),
+        ] {
+            assert_eq!(
+                settle(outcome.clone(), true),
+                Err(CopyError::Cancelled),
+                "{outcome:?}"
+            );
+            assert_eq!(settle(outcome.clone(), false), outcome);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_clear_before_a_failed_start_is_a_cancel() {
+        let (requested, cancel) = watch::channel(0);
+        requested.send_replace(1);
+        let result = copy(
+            &["/nonexistent/owner"],
+            text_offers(String::from("made-up")),
+            &[],
+            0,
+            cancel,
+        )
+        .await;
+        assert_eq!(result, Err(CopyError::Cancelled));
+        let (_requested, cancel) = watch::channel(0);
+        let result = copy(
+            &["/nonexistent/owner"],
+            text_offers(String::from("made-up")),
+            &[],
+            0,
+            cancel,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(CopyError::Failed(_))),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_abort_kills_a_copy_before_it_answers() {
+        let script = owner(
+            "abort",
+            "cat > /dev/null\necho $$ > \"$0.pid\"\nsleep 0.6\ntouch \"$0.late\"\necho ok\n",
+        );
+        let path = script.to_string_lossy().into_owned();
+        let (_requested, cancel) = watch::channel(0);
+        let (abort, aborted) = tokio::sync::oneshot::channel::<()>();
+        let copy = tokio::spawn(async move {
+            copy_until(
+                &["sh", &path],
+                text_offers(String::from("made-up")),
+                &[],
+                0,
+                cancel,
+                async move {
+                    let _ = aborted.await;
+                },
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(abort);
+        assert_eq!(copy.await.unwrap(), Err(CopyError::Cancelled));
+        let pid: u32 = std::fs::read_to_string(format!("{}.pid", script.display()))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(!alive(pid), "the owner was killed");
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert!(
+            !std::path::Path::new(&format!("{}.late", script.display())).exists(),
+            "the owner never got to answer"
+        );
         let _ = std::fs::remove_dir_all(script.parent().unwrap());
     }
 

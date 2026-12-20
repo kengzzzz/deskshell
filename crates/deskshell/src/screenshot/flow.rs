@@ -1,4 +1,4 @@
-//! The native screenshot flow: `screenshot area` and `screenshot full` inside the shell.
+//! The native screenshot flow: `screenshot area`, `full` and `pick` inside the shell.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,10 +21,11 @@ pub enum Mode {
     Area,
     Full,
     Region,
+    Pick,
 }
 
 impl Mode {
-    /// Area and Region show a selector, which takes the keyboard. Full maps no surface.
+    /// Area, Region and Pick show a selector, which takes the keyboard. Full maps no surface.
     pub fn selects(self) -> bool {
         self != Self::Full
     }
@@ -40,11 +41,32 @@ pub enum Picture {
 pub enum Request {
     // The lock and the auth prompts are checked again before every capture, so nothing is
     // captured while the session is locked, or for a selector while a prompt holds the keyboard.
-    Capture { run: u64, settle: Duration },
-    Select { run: u64, frames: Frames, mode: Mode },
+    Capture {
+        run: u64,
+        settle: Duration,
+    },
+    Select {
+        run: u64,
+        frames: Frames,
+        mode: Mode,
+    },
     Save(Picture),
-    Fail(String),
-    Region { output: String, region: Region },
+    Fail {
+        mode: Mode,
+        reason: String,
+    },
+    Region {
+        output: String,
+        region: Region,
+    },
+    /// The clicked frame pixel, inside its frame. Its color is read only after the shell's
+    /// lock check, so a click under a starting lock never reads or logs a color.
+    Picked {
+        run: u64,
+        frames: Frames,
+        index: usize,
+        at: (u32, u32),
+    },
 }
 
 #[derive(Debug, Default)]
@@ -115,6 +137,22 @@ impl Flow {
         !matches!(self.stage, Stage::Idle)
     }
 
+    pub fn mode(&self) -> Option<Mode> {
+        match self.stage {
+            Stage::Pending(mode) | Stage::Capturing(mode) | Stage::Selecting(_, mode) => Some(mode),
+            Stage::Idle => None,
+        }
+    }
+
+    /// `run` waits for the clearance, its lock reads or its capture, and shows nothing yet.
+    pub fn waiting(&self, run: u64) -> bool {
+        run == self.run
+            && matches!(
+                self.stage,
+                Stage::Pending(_) | Stage::Capturing(_)
+            )
+    }
+
     pub fn capturing(&self, run: u64) -> bool {
         run == self.run && matches!(self.stage, Stage::Capturing(_))
     }
@@ -159,12 +197,12 @@ impl Flow {
             Ok(frames) => frames.into(),
             Err(err) => {
                 warn!(run, %err, "screenshot capture failed");
-                requests.push(Request::Fail(err.to_string()));
+                requests.push(Request::Fail { mode, reason: err.to_string() });
                 return;
             }
         };
         match mode {
-            Mode::Area | Mode::Region => {
+            Mode::Area | Mode::Region | Mode::Pick => {
                 self.stage = Stage::Selecting(Arc::clone(&frames), mode);
                 requests.push(Request::Select { run, frames, mode });
             }
@@ -179,18 +217,30 @@ impl Flow {
         let Stage::Selecting(frames, mode) = std::mem::take(&mut self.stage) else {
             return;
         };
-        if mode == Mode::Region {
-            match choice {
-                Choice::Region { output, region } => {
-                    info!(run, output, "share region chosen");
-                    requests.push(Request::Region { output, region });
+        match mode {
+            Mode::Region => {
+                match choice {
+                    Choice::Region { output, region } => {
+                        info!(run, output, "share region chosen");
+                        requests.push(Request::Region { output, region });
+                    }
+                    other => info!(run, ?other, "the share region ends without a box"),
                 }
-                other => info!(run, ?other, "the share region ends without a box"),
+                return;
             }
-            return;
+            Mode::Pick => {
+                match choice {
+                    Choice::Color { output, x, y } => {
+                        picked(run, frames, &output, (x, y), requests)
+                    }
+                    other => info!(run, ?other, "the color pick ends without a color"),
+                }
+                return;
+            }
+            Mode::Area | Mode::Full => {}
         }
         let (output, region) = match choice {
-            Choice::Cancel => {
+            Choice::Cancel | Choice::Color { .. } => {
                 info!(run, "screenshot selection cancelled");
                 return;
             }
@@ -206,7 +256,7 @@ impl Flow {
             .iter()
             .position(|frame| frame.output == output)
         else {
-            requests.push(Request::Fail(format!("no frame of {output}")));
+            requests.push(Request::Fail { mode, reason: format!("no frame of {output}") });
             return;
         };
         let frame = &frames[index];
@@ -220,11 +270,36 @@ impl Flow {
                 index,
                 rect,
             })),
-            None => requests.push(Request::Fail(format!(
-                "the region is outside {output}"
-            ))),
+            None => requests
+                .push(Request::Fail { mode, reason: format!("the region is outside {output}") }),
         }
     }
+}
+
+fn picked(run: u64, frames: Frames, output: &str, at: (u32, u32), requests: &mut Vec<Request>) {
+    let Some(index) = frames
+        .iter()
+        .position(|frame| frame.output == output)
+    else {
+        requests.push(Request::Fail { mode: Mode::Pick, reason: format!("no frame of {output}") });
+        return;
+    };
+    let frame = &frames[index];
+    if at.0 >= frame.width || at.1 >= frame.height {
+        requests.push(Request::Fail {
+            mode: Mode::Pick,
+            reason: format!("the pixel is outside {output}"),
+        });
+        return;
+    }
+    info!(
+        run,
+        output,
+        x = at.0,
+        y = at.1,
+        "a pixel is picked"
+    );
+    requests.push(Request::Picked { run, frames, index, at });
 }
 
 #[cfg(test)]
@@ -510,7 +585,9 @@ mod tests {
             Err(shot::Error::TenBitOnly { output: "DP-3".into() }),
             &mut requests,
         );
-        let [Request::Fail(reason)] = &requests[..] else { panic!("{requests:?}") };
+        let [Request::Fail { mode: Mode::Full, reason }] = &requests[..] else {
+            panic!("{requests:?}")
+        };
         assert!(
             reason.contains("misc:screencopy_force_8b"),
             "{reason}"
@@ -525,7 +602,10 @@ mod tests {
         );
         requests.clear();
         flow.captured(run, Err(shot::Error::Timeout), &mut requests);
-        assert_matches!(requests[..], [Request::Fail(_)]);
+        assert_matches!(
+            requests[..],
+            [Request::Fail { mode: Mode::Area, .. }]
+        );
     }
 
     #[test]
@@ -557,6 +637,182 @@ mod tests {
             requests.is_empty(),
             "an auth prompt ended the run"
         );
+    }
+
+    fn painted(output: &str) -> shot::Frame {
+        let mut frame = frame(output, 4, 2);
+        frame.format = shot::Format::Argb8888;
+        frame.pixels[4..8].copy_from_slice(&[0x3d, 0x75, 0xe5, 0xff]);
+        frame
+    }
+
+    #[test]
+    fn a_pick_captures_then_selects_then_hands_over_the_pixel() {
+        let mut flow = Flow::default();
+        let mut requests = Vec::new();
+        let run = begin(
+            &mut flow,
+            Mode::Pick,
+            Duration::ZERO,
+            &mut requests,
+        );
+        assert!(flow.selects(), "a pick shows a selector");
+        assert_eq!(flow.mode(), Some(Mode::Pick));
+        assert!(flow.waiting(run));
+        assert_eq!(capture(&requests), Some((run, Duration::ZERO)));
+        requests.clear();
+        flow.captured(
+            run,
+            Ok(vec![frame("DP-1", 4, 2), painted("DP-2")]),
+            &mut requests,
+        );
+        assert_matches!(
+            requests[..],
+            [Request::Select { mode: Mode::Pick, .. }],
+            "{requests:?}"
+        );
+        assert!(!flow.waiting(run), "the selector shows");
+        requests.clear();
+        flow.chosen(
+            run,
+            Choice::Color { output: "DP-2".into(), x: 1, y: 0 },
+            &mut requests,
+        );
+        let [Request::Picked { run: picked, frames, index, at }] = &requests[..] else {
+            panic!("{requests:?}")
+        };
+        assert_eq!((*picked, *index, *at), (run, 1, (1, 0)));
+        let frame = &frames[*index];
+        let view = pixels::Frame::new(
+            frame.width,
+            frame.height,
+            frame.stride as usize,
+            &frame.pixels,
+        )
+        .unwrap();
+        assert_eq!(
+            view.rgb(at.0, at.1)
+                .map(|rgb| rgb.to_string()),
+            Some(String::from("#E5753D")),
+            "the shell reads this after its lock check"
+        );
+        assert!(!flow.is_active());
+    }
+
+    #[test]
+    fn a_pick_that_ends_without_a_color() {
+        let mut flow = Flow::default();
+        let mut requests = Vec::new();
+        for end in [
+            Choice::Cancel,
+            Choice::Delay,
+            Choice::Full("DP-1".into()),
+            Choice::Region {
+                output: "DP-1".into(),
+                region: Region { width: 4, height: 4, x: 0, y: 0 },
+            },
+        ] {
+            let run = begin(
+                &mut flow,
+                Mode::Pick,
+                Duration::ZERO,
+                &mut requests,
+            );
+            flow.captured(run, Ok(two()), &mut requests);
+            requests.clear();
+            flow.chosen(run, end.clone(), &mut requests);
+            assert!(requests.is_empty(), "{end:?}: {requests:?}");
+            assert!(!flow.is_active(), "{end:?} ends the run");
+        }
+
+        let run = begin(
+            &mut flow,
+            Mode::Pick,
+            Duration::ZERO,
+            &mut requests,
+        );
+        flow.captured(run, Ok(two()), &mut requests);
+        requests.clear();
+        flow.chosen(
+            run,
+            Choice::Color { output: "HDMI-A-1".into(), x: 0, y: 0 },
+            &mut requests,
+        );
+        let [Request::Fail { mode: Mode::Pick, reason }] = &requests[..] else {
+            panic!("{requests:?}")
+        };
+        assert!(reason.contains("HDMI-A-1"), "{reason}");
+
+        let run = begin(
+            &mut flow,
+            Mode::Pick,
+            Duration::ZERO,
+            &mut requests,
+        );
+        flow.captured(run, Ok(two()), &mut requests);
+        requests.clear();
+        flow.chosen(
+            run,
+            Choice::Color { output: "DP-1".into(), x: 1280, y: 0 },
+            &mut requests,
+        );
+        assert_matches!(
+            requests[..],
+            [Request::Fail { mode: Mode::Pick, .. }],
+            "outside the frame"
+        );
+    }
+
+    #[test]
+    fn a_pick_ends_on_a_lock_a_newer_run_or_a_failed_capture() {
+        let mut flow = Flow::default();
+        let mut requests = Vec::new();
+        let run = begin(
+            &mut flow,
+            Mode::Pick,
+            Duration::ZERO,
+            &mut requests,
+        );
+        flow.locked(run);
+        assert!(!flow.is_active(), "a lock read during the run");
+        requests.clear();
+        flow.captured(run, Ok(two()), &mut requests);
+        assert!(requests.is_empty());
+
+        let old = begin(
+            &mut flow,
+            Mode::Pick,
+            Duration::ZERO,
+            &mut requests,
+        );
+        flow.captured(old, Ok(two()), &mut requests);
+        let new = flow.reserve(Mode::Area);
+        assert_ne!(old, new);
+        requests.clear();
+        flow.chosen(
+            old,
+            Choice::Color { output: "DP-1".into(), x: 0, y: 0 },
+            &mut requests,
+        );
+        assert!(
+            requests.is_empty(),
+            "a superseded pick reads no color"
+        );
+        assert_eq!(flow.mode(), Some(Mode::Area));
+
+        let run = begin(
+            &mut flow,
+            Mode::Pick,
+            Duration::ZERO,
+            &mut requests,
+        );
+        requests.clear();
+        flow.captured(run, Err(shot::Error::Timeout), &mut requests);
+        assert_matches!(
+            requests[..],
+            [Request::Fail { mode: Mode::Pick, .. }]
+        );
+        assert!(!flow.is_active());
     }
 
     #[test]

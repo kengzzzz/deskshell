@@ -99,6 +99,9 @@ impl Shell {
     }
 
     pub(super) fn auth_event(&mut self, event: Event) -> Task<Message> {
+        if let Event::SessionLocked { locked: true, .. } = event {
+            self.pick_lock_seen("the touch prompt's lock read saw the session locked");
+        }
         let mut requests = std::mem::take(&mut self.auth.requests);
         let changed = self
             .auth
@@ -228,12 +231,7 @@ impl Shell {
                 );
                 let top = self.popover_top(output);
                 self.auth.surfaces[slot] = Some(Open { id, output, height, top });
-                let shot = if surface.keyboard() {
-                    self.snapshot_cancel("an auth prompt took the keyboard");
-                    self.screenshot_yield()
-                } else {
-                    Task::none()
-                };
+                let shot = if surface.keyboard() { self.screenshot_yield() } else { Task::none() };
                 let settings = auth_settings(surface, output, height, top);
                 Some(Task::batch([
                     shot,
@@ -736,9 +734,18 @@ mod tests {
         for held in [false, true] {
             let mut shell = shell();
             let mut requests = Vec::new();
+            let frames: screenshot::flow::Frames = Arc::from(vec![deskshell_wl::shot::Frame {
+                output: String::from("TEST-1"),
+                width: 1,
+                height: 1,
+                stride: 4,
+                format: deskshell_wl::shot::Format::Xrgb8888,
+                pixels: vec![0; 4],
+            }]);
             let shown = shell.selector.show(
                 1,
-                &["TEST-1"],
+                screenshot::SelectorMode::Area,
+                &frames,
                 [(7, Some("TEST-1"))],
                 &mut requests,
             );

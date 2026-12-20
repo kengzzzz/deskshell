@@ -15,7 +15,6 @@ pub enum Run {
     ToggleKeepAwake,
     Deskshell(&'static [&'static str]),
     Screenshot(Mode),
-    Snapshot(&'static [&'static str]),
     Power(power::Action),
 }
 
@@ -104,7 +103,7 @@ pub const SHELL: [Action; 12] = [
         "colorize",
         "",
         "colour hyprpicker",
-        Run::Snapshot(&["hyprpicker", "-a"]),
+        Run::Screenshot(Mode::Pick),
     ),
     action(
         "dnd",
@@ -198,9 +197,6 @@ pub fn run(action: &Action, effects: &mut Vec<Effect>) {
                 .collect(),
             cwd: None,
         },
-        Run::Snapshot(argv) => Effect::SpawnSettled(super::super::app_argv(
-            argv.iter().map(|arg| (*arg).to_owned()),
-        )),
         Run::Power(power) => Effect::Spawn { argv: power.command(), cwd: None },
     });
 }
@@ -229,17 +225,20 @@ mod tests {
     }
 
     #[test]
-    fn color_picker_waits_for_the_launcher_to_close() {
+    fn color_picker_is_a_pick_of_the_screenshot_flow() {
         let picker = all()
             .find(|action| action.id == "color-picker")
             .unwrap();
         let mut effects = Vec::new();
         run(&picker, &mut effects);
-        let argv = ["deskshell", "launch", "--", "hyprpicker", "-a"].map(String::from);
         assert_eq!(
             effects,
-            [Effect::Close, Effect::SpawnSettled(argv.to_vec())],
-            "it runs in an app scope, so its wl-copy leaves the shell's unit"
+            [Effect::Close, Effect::Screenshot(Mode::Pick)],
+            "the close comes first, so the capture waits for the launcher's fade"
+        );
+        assert!(
+            picker.keywords.contains("hyprpicker"),
+            "still found by its old name"
         );
     }
 

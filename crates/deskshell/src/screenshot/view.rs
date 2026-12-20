@@ -1,4 +1,4 @@
-//! A selector surface, with the frame, the selection and the toolbar, and the countdown pill.
+//! The selector surfaces, the pick surface and the countdown pill.
 
 use deskshell_ui::theme::dim;
 use deskshell_ui::{Picture, Theme, icon, key_chip};
@@ -8,8 +8,9 @@ use iced::widget::text::Wrapping;
 use iced::widget::{Row, Space, button, container, image, opaque, row, stack, text};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, window};
 
+use super::pick::{self, Picker};
 use super::selection::{Look, Selection};
-use super::{Message, Selector};
+use super::{Message, Selector, SelectorMode};
 use deskshell_core::screenshot::DELAYS;
 
 const DIM: Color =
@@ -41,6 +42,24 @@ pub fn view<'a>(selector: &'a Selector, id: window::Id, theme: &Theme) -> Elemen
             .content_fit(ContentFit::Fill)
             .filter_method(filter),
     );
+    if selector.mode == SelectorMode::Pick {
+        let hover = &selector.hover;
+        let loupe = (hover.surface == Some(id) && hover.pixel.is_some())
+            .then(|| pick::loupe(theme, &hover.loupe, &hover.hex));
+        return container(Picker::new(
+            picture,
+            loupe,
+            hover.pointer,
+            surface.size,
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(Background::Color(Color::BLACK)),
+            ..container::Style::default()
+        })
+        .into();
+    }
     let selection = Selection::new(
         picture,
         size_label(theme, &surface.label),
@@ -51,10 +70,13 @@ pub fn view<'a>(selector: &'a Selector, id: window::Id, theme: &Theme) -> Elemen
     let mut layers = stack![selection];
     if !surface.dragging {
         layers = layers.push(
-            container(opaque(toolbar(theme, selector.region_only)))
-                .center_x(Length::Fill)
-                .align_bottom(Length::Fill)
-                .padding(Padding { bottom: TOOLBAR_BOTTOM, ..Padding::ZERO }),
+            container(opaque(toolbar(
+                theme,
+                selector.mode == SelectorMode::Region,
+            )))
+            .center_x(Length::Fill)
+            .align_bottom(Length::Fill)
+            .padding(Padding { bottom: TOOLBAR_BOTTOM, ..Padding::ZERO }),
         );
     }
     container(layers)

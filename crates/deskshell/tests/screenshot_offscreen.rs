@@ -4,8 +4,10 @@ use std::borrow::Cow;
 use std::env;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
-use deskshell::screenshot::{self, Message, PILL_SIZE, Request, Selector, frame};
+use deskshell::screenshot::flow::Frames;
+use deskshell::screenshot::{self, Message, PILL_SIZE, Request, Selector, SelectorMode, frame};
 use deskshell_ui::{Theme, fonts};
 use deskshell_wl::shot;
 use iced::advanced::graphics::text::font_system;
@@ -32,13 +34,15 @@ fn main() {
         }
     }
     let captured = captured(&desktop(1280, 720));
+    let frames: Frames = Arc::from(vec![captured.clone()]);
     let theme = Theme::default();
 
     let mut selector = Selector::default();
     let mut requests = Vec::new();
     let shown = selector.show(
         1,
-        &["Virtual-1"],
+        SelectorMode::Area,
+        &frames,
         [(31, Some("Virtual-1"))],
         &mut requests,
     );
@@ -63,7 +67,8 @@ fn main() {
 
     let shown = selector.show(
         2,
-        &["Virtual-1"],
+        SelectorMode::Area,
+        &frames,
         [(31, Some("Virtual-1"))],
         &mut requests,
     );
@@ -82,7 +87,8 @@ fn main() {
 
     let shown = selector.show(
         3,
-        &["Virtual-1"],
+        SelectorMode::Area,
+        &frames,
         [(31, Some("Virtual-1"))],
         &mut requests,
     );
@@ -99,6 +105,31 @@ fn main() {
         "pill",
         (width as f32, height as f32),
         on_wallpaper(screenshot::pill(&selector, &theme).map(|_| ())),
+    );
+    requests.clear();
+    let shown = selector.show(
+        4,
+        SelectorMode::Pick,
+        &frames,
+        [(31, Some("Virtual-1"))],
+        &mut requests,
+    );
+    assert_eq!(shown, 1);
+    requests.retain(|request| matches!(request, Request::Convert { .. }));
+    let id = convert(&mut selector, &mut requests, &captured);
+    send(&mut selector, id, Message::Resized(1280.0, 720.0));
+    send(&mut selector, id, Message::Hover(659.5, 300.0));
+    assert!(selector.picked().is_some(), "the loupe shows");
+    render(
+        &dir,
+        "pick-720",
+        screenshot::view(&selector, id, &theme),
+    );
+    send(&mut selector, id, Message::Hover(1270.0, 712.0));
+    render(
+        &dir,
+        "pick-720-corner",
+        screenshot::view(&selector, id, &theme),
     );
     println!("offscreen renders in {}", dir.display());
 }

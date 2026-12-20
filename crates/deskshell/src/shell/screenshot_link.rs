@@ -14,10 +14,11 @@ use iced::{Task, window};
 use tracing::{info, warn};
 
 use super::clipboard_link::{self, CopyError};
+use super::pick_link::{self, Pick};
 use super::{LOCK_UNIT, Message, Shell};
 use crate::panel;
 use crate::screenshot::flow::{self, Flow, Mode, Picture};
-use crate::screenshot::{self, copy, frame, notice, save};
+use crate::screenshot::{self, SelectorMode, copy, frame, notice, save};
 
 // How much longer than [`shot::LIMIT`] the shell waits for the capture thread, in case the
 // compositor hangs before the client's own deadline can fire.
@@ -29,16 +30,27 @@ pub struct Shots {
     pub flow: Flow,
     pub capture: CaptureFn,
     pub dir: PathBuf,
+    pub pick: Option<Pick>,
+    /// A pick whose copy runs. It stays apart, so a newer run never touches it.
+    pub copying: Option<Pick>,
     #[cfg(test)]
     pub launched: Vec<Vec<String>>,
     #[cfg(test)]
     pub held_reads: u32,
+    #[cfg(test)]
+    pub owner: Option<Vec<String>>,
 }
 
 impl Shots {
     #[cfg(not(test))]
     pub fn new() -> Self {
-        Self { flow: Flow::default(), capture: Arc::new(shot::capture), dir: save::dir() }
+        Self {
+            flow: Flow::default(),
+            capture: Arc::new(shot::capture),
+            dir: save::dir(),
+            pick: None,
+            copying: None,
+        }
     }
 
     #[cfg(test)]
@@ -60,8 +72,11 @@ impl Shots {
                 )))
             }),
             dir,
+            pick: None,
+            copying: None,
             launched: Vec::new(),
             held_reads: 0,
+            owner: None,
         }
     }
 }
@@ -107,15 +122,29 @@ pub enum Event {
         run: u64,
         why: &'static str,
     },
-    /// An auth prompt refused or ended a screenshot. The notice waits for the lock read.
+    /// An auth prompt refused or ended a screenshot or pick. The notice waits for the lock read.
     Held {
         locked: bool,
+        mode: Mode,
     },
     Saved(Result<Saved, String>),
     Copied {
         path: PathBuf,
         result: Result<(), CopyError>,
     },
+}
+
+impl Event {
+    fn saw_lock(&self) -> bool {
+        matches!(
+            self,
+            Self::Trigger { locked: true, .. }
+                | Self::Check { locked: true, .. }
+                | Self::Captured { locked: true, .. }
+                | Self::Locked { .. }
+                | Self::Held { locked: true, .. }
+        )
+    }
 }
 
 /// Only a settled `inactive` unit counts as unlocked. `activating` already has the compositor
@@ -207,20 +236,28 @@ impl Shell {
         request: Option<Request>,
     ) -> Task<Message> {
         if mode.selects() && self.auth_has_keyboard() {
-            info!("an auth prompt holds the keyboard, the screenshot is refused");
+            info!(
+                ?mode,
+                "an auth prompt holds the keyboard, the screenshot is refused"
+            );
             if let Some(request) = request {
-                request.reply(Reply::Text(String::from("busy")));
+                request.reply(Reply::Text(String::from(pick_link::BUSY)));
             }
-            return self.screenshot_held();
+            return self.screenshot_held(mode);
         }
         let (run, closing) = self.screenshot_arrive(mode);
+        let (request, hangup) = if mode == Mode::Pick {
+            (None, self.pick_reserved(run, request))
+        } else {
+            (request, Task::none())
+        };
         self.share_region_sweep();
         let systemd = self.systemd.clone();
         let lookup = Task::future(async move {
             let locked = locked(systemd).await;
             Message::Screenshot(Event::Trigger { run, request, locked })
         });
-        Task::batch([closing, lookup])
+        Task::batch([closing, hangup, lookup])
     }
 
     fn screenshot_arrive(&mut self, mode: Mode) -> (u64, Task<Message>) {
@@ -233,8 +270,12 @@ impl Shell {
     }
 
     pub(super) fn screenshot_event(&mut self, event: Event) -> Task<Message> {
+        if event.saw_lock() {
+            self.pick_lock_seen("a screenshot lock read saw the session locked");
+        }
         let task = self.screenshot_step(event);
         self.share_region_sweep();
+        self.pick_sweep();
         task
     }
 
@@ -246,7 +287,10 @@ impl Shell {
             Event::Captured { run, result, locked } => {
                 if locked {
                     drop(result);
-                    self.shots.flow.locked(run);
+                    if self.shots.flow.capturing(run) {
+                        self.shots.flow.locked(run);
+                        self.pick_answer(run, pick_link::LOCKED);
+                    }
                     return Task::none();
                 }
                 let mut requests = Vec::with_capacity(1);
@@ -264,15 +308,18 @@ impl Shell {
                     return Task::none();
                 }
                 self.shots.flow.locked(run);
+                self.pick_answer(run, pick_link::LOCKED);
                 let mut requests = std::mem::take(&mut self.shot_requests);
                 self.selector.cancel(&mut requests);
                 let task = self.shot_requests(&mut requests);
                 self.shot_requests = requests;
                 task
             }
-            Event::Held { locked } => {
+            Event::Held { locked, mode } => {
                 if !locked {
-                    self.send_notify(NotifyCommand::Post(notice::held()));
+                    let post =
+                        if mode == Mode::Pick { notice::pick_held() } else { notice::held() };
+                    self.send_notify(NotifyCommand::Post(post));
                 }
                 Task::none()
             }
@@ -316,6 +363,7 @@ impl Shell {
             if let Some(request) = request {
                 request.reply(Reply::Text(answer.to_owned()));
             }
+            self.pick_answer(run, answer);
             return Task::none();
         }
         let mut requests = Vec::with_capacity(1);
@@ -339,31 +387,35 @@ impl Shell {
             match request {
                 flow::Request::Capture { run, settle } => tasks.push(self.check_after(run, settle)),
                 flow::Request::Select { run, frames, mode } => {
-                    let names: Vec<&str> = frames
-                        .iter()
-                        .map(|frame| frame.output.as_str())
-                        .collect();
+                    let mode = match mode {
+                        Mode::Region => SelectorMode::Region,
+                        Mode::Pick => SelectorMode::Pick,
+                        Mode::Area | Mode::Full => SelectorMode::Area,
+                    };
                     let mut shot_requests = std::mem::take(&mut self.shot_requests);
                     let outputs = self
                         .outputs
                         .iter()
                         .map(|output| (output.id, output.name.as_deref()));
-                    if mode == Mode::Region {
-                        self.selector
-                            .show_region(run, &names, outputs, &mut shot_requests);
-                    } else {
-                        self.selector
-                            .show(run, &names, outputs, &mut shot_requests);
-                    }
+                    self.selector
+                        .show(run, mode, &frames, outputs, &mut shot_requests);
                     tasks.push(self.shot_requests(&mut shot_requests));
                     self.shot_requests = shot_requests;
                 }
                 flow::Request::Save(picture) => tasks.push(self.screenshot_save(picture)),
-                flow::Request::Fail(reason) => {
-                    self.send_notify(NotifyCommand::Post(notice::failed(&reason)));
+                flow::Request::Fail { mode, reason } => {
+                    let post = if mode == Mode::Pick {
+                        notice::pick_failed(&reason)
+                    } else {
+                        notice::failed(&reason)
+                    };
+                    self.send_notify(NotifyCommand::Post(post));
                 }
                 flow::Request::Region { output, region } => {
                     self.share_region_chosen(&output, region);
+                }
+                flow::Request::Picked { run, frames, index, at } => {
+                    tasks.push(self.pick_picked(run, frames, index, at));
                 }
             }
         }
@@ -406,6 +458,10 @@ impl Shell {
                 "the session locked or an auth prompt took the keyboard"
             );
             self.shots.flow.refused(run);
+            self.pick_answer(
+                run,
+                if locked { pick_link::LOCKED } else { pick_link::BUSY },
+            );
             return Task::none();
         }
         let capture = Arc::clone(&self.shots.capture);
@@ -538,7 +594,7 @@ impl Shell {
             .collect()
     }
 
-    fn screenshot_saved(&self, result: Result<Saved, String>) -> Task<Message> {
+    fn screenshot_saved(&mut self, result: Result<Saved, String>) -> Task<Message> {
         let Saved { path, png, bmp } = match result {
             Ok(saved) => saved,
             Err(err) => {
@@ -548,6 +604,7 @@ impl Shell {
             }
         };
         info!(path = %path.display(), bmp = bmp.is_some(), "screenshot saved");
+        self.pick_stop_copy(pick_link::CANCELLED, "a screenshot copy starts");
         let forced_env = self.forced_env.clone();
         let cancel = self
             .clipboard_link
@@ -608,8 +665,17 @@ impl Shell {
     /// An auth prompt took the keyboard, so a selection ends and no selector maps over it. A full
     /// screenshot maps no surface and goes on.
     pub(super) fn screenshot_yield(&mut self) -> Task<Message> {
-        let native = !self.share_region_owns(self.shots.flow.current());
+        let run = self.shots.flow.current();
+        let native = !self.share_region_owns(run);
+        let mode = self
+            .shots
+            .flow
+            .mode()
+            .unwrap_or(Mode::Area);
         let ended = self.shots.flow.selects() && self.shots.flow.cancel();
+        if ended {
+            self.pick_answer(run, pick_link::BUSY);
+        }
         let mut requests = std::mem::take(&mut self.shot_requests);
         if self.selector.cancel(&mut requests) {
             info!("an auth prompt took the keyboard, the screenshot selection is cancelled");
@@ -618,7 +684,7 @@ impl Shell {
         self.shot_requests = requests;
         self.share_region_sweep();
         if ended && native {
-            return Task::batch([task, self.screenshot_held()]);
+            return Task::batch([task, self.screenshot_held(mode)]);
         }
         task
     }
@@ -630,7 +696,7 @@ impl Shell {
             reason = "the test build counts the reads"
         )
     )]
-    fn screenshot_held(&mut self) -> Task<Message> {
+    fn screenshot_held(&mut self, mode: Mode) -> Task<Message> {
         #[cfg(test)]
         {
             self.shots.held_reads += 1;
@@ -638,41 +704,26 @@ impl Shell {
         let systemd = self.systemd.clone();
         Task::future(async move {
             let locked = locked(systemd).await;
-            Message::Screenshot(Event::Held { locked })
+            Message::Screenshot(Event::Held { locked, mode })
         })
     }
 
     pub(super) fn screenshot_closed(&mut self, id: window::Id) -> Task<Message> {
-        let Some(request) = self.selector.closed(id) else {
-            return Task::none();
-        };
-        info!("the countdown pill is gone, the delay follows");
         let mut requests = std::mem::take(&mut self.shot_requests);
-        requests.push(request);
+        self.selector.closed(id, &mut requests);
         let task = self.shot_requests(&mut requests);
         self.shot_requests = requests;
+        self.share_region_sweep();
         task
     }
 
     pub(super) fn screenshot_output_removed(&mut self, output: u32) -> Task<Message> {
-        let Some(request) = self.selector.output_removed(output) else {
-            let gone = self.selector.region_only()
-                && self.selector.is_pending()
-                && self
-                    .selector
-                    .surfaces()
-                    .next()
-                    .is_none();
-            if gone {
-                info!("the share region lost its last output");
-                return self.shot_message(None, screenshot::Message::Cancel);
-            }
-            return Task::none();
-        };
         let mut requests = std::mem::take(&mut self.shot_requests);
-        requests.push(request);
+        self.selector
+            .output_removed(output, &mut requests);
         let task = self.shot_requests(&mut requests);
         self.shot_requests = requests;
+        self.share_region_sweep();
         task
     }
 }
@@ -826,12 +877,18 @@ mod tests {
             "the notice waits for the lock read"
         );
         assert_eq!(shell.shots.held_reads, 1);
-        let _ = shell.update(Message::Screenshot(Event::Held { locked: true }));
+        let _ = shell.update(Message::Screenshot(Event::Held {
+            locked: true,
+            mode: Mode::Area,
+        }));
         assert!(
             posts.try_recv().is_err(),
             "no notice while locked"
         );
-        let _ = shell.update(Message::Screenshot(Event::Held { locked: false }));
+        let _ = shell.update(Message::Screenshot(Event::Held {
+            locked: false,
+            mode: Mode::Area,
+        }));
         let (title, body, _) = summary(posts.try_recv().unwrap());
         assert_eq!(title, "Screenshot unavailable");
         assert_eq!(body, "An authentication prompt is open");
@@ -1523,6 +1580,61 @@ mod tests {
         assert!(!shell.selector.is_pending());
         assert!(!shell.shots.flow.is_active());
         assert!(posts.try_recv().is_err(), "no toast");
+    }
+
+    #[tokio::test]
+    async fn a_selector_cancelled_while_it_is_created_is_removed_after_its_creation() {
+        for mode in [Mode::Area, Mode::Pick] {
+            let (mut shell, _posts) = shell();
+            let _ = shell.screenshot_trigger(mode, None);
+            let run = shell.shots.flow.current();
+            for event in [
+                Event::Trigger { run, request: None, locked: false },
+                Event::Check { run, locked: false },
+                Event::Captured { run, result: Ok(vec![frame("TEST-1", 64, 36)]), locked: false },
+            ] {
+                let _ = shell.update(Message::Screenshot(event));
+            }
+            let [(id, _, false)] = shell
+                .selector
+                .surfaces()
+                .collect::<Vec<_>>()[..]
+            else {
+                panic!("{mode:?}: one surface waits for its frame")
+            };
+            let creation = shell.update(Message::Shots(screenshot::Message::Decoded {
+                generation: shell.selector.generation(),
+                surface: id,
+                frame: frame::image(&frame("TEST-1", 64, 36)),
+            }));
+            assert!(shell.selector.has_keyboard(), "{mode:?}");
+            let cancel = shell.screenshot_yield();
+            assert!(
+                !shell.selector.is_pending(),
+                "{mode:?}: a sheet took the keyboard"
+            );
+            let early = outputs(cancel).await;
+            assert!(
+                !early
+                    .iter()
+                    .any(|message| matches!(message, Message::RemoveWindow(_))),
+                "{mode:?}: the removal waits for the creation: {early:?}"
+            );
+            let created = outputs(creation).await;
+            assert!(
+                matches!(
+                    &created[..],
+                    [Message::NewLayerShell { id: made, .. }, Message::MarginSent(sent)]
+                        if *made == id && *sent == id
+                ),
+                "{mode:?}: {created:?}"
+            );
+            let removal = shell.update(Message::MarginSent(id));
+            assert!(
+                matches!(&outputs(removal).await[..], [Message::RemoveWindow(removed)] if *removed == id),
+                "{mode:?}: the removal follows the creation"
+            );
+        }
     }
 
     #[tokio::test]

@@ -68,6 +68,7 @@ mod hub;
 mod install;
 mod margins;
 mod media;
+mod pick_link;
 mod screenshot_link;
 mod share_link;
 
@@ -534,10 +535,9 @@ pub enum Message {
     AuthEvent(crate::auth::Event),
     Clipboard(clipboard_link::Change),
     ShareHangup(u64),
+    Pick(pick_link::Event),
     LayerFade(Fade),
     ConfigReloaded,
-    SnapshotWake(u64),
-    SnapshotReady { generation: u64, locked: bool },
 }
 
 // Only messages that change what a surface shows redraw, so an idle bar draws once a minute.
@@ -639,8 +639,6 @@ struct Shell {
     shot_requests: Vec<screenshot::Request>,
     shots: screenshot_link::Shots,
     clearance: Clearance,
-    snapshot: Option<clearance_link::PendingSnapshot>,
-    snapshot_generation: u64,
     bar: bars::BarState,
     media: media::MediaLink,
     hub: hub::HubState,
@@ -751,8 +749,6 @@ impl Shell {
             shot_requests: Vec::with_capacity(8),
             shots: screenshot_link::Shots::new(),
             clearance: Clearance::default(),
-            snapshot: None,
-            snapshot_generation: 0,
             bar,
             media,
             hub: hub::HubState::default(),
@@ -856,7 +852,7 @@ impl Shell {
             Message::ToastMonitor(monitor) => self.toast_monitor(monitor),
             Message::Quit => {
                 info!("signal received, leaving the event loop");
-                self.snapshot_cancel("the shell exits");
+                let _ = self.pick_cancel(pick_link::CANCELLED, "the shell exits");
                 iced::exit()
             }
             Message::Holidays(holidays) => {
@@ -883,15 +879,12 @@ impl Shell {
             Message::AuthEvent(event) => self.updates_auth_event(event),
             Message::Clipboard(change) => self.clipboard_change(change),
             Message::ShareHangup(pick) => self.share_hangup(pick),
+            Message::Pick(event) => self.pick_event(event),
             Message::LayerFade(fade) => {
                 self.layer_fade(fade);
                 Task::none()
             }
             Message::ConfigReloaded => self.layer_fade_query(),
-            Message::SnapshotWake(generation) => self.snapshot_wake(generation),
-            Message::SnapshotReady { generation, locked } => {
-                self.snapshot_ready(generation, locked)
-            }
             _ => Task::none(),
         }
     }
@@ -1478,14 +1471,14 @@ impl Shell {
                 Task::none()
             }
             Route::Lock => {
-                self.snapshot_cancel("the session locks");
+                let pick = self.pick_cancel(pick_link::LOCKED, "the session locks");
                 let Some(systemd) = self.systemd.clone() else {
                     warn!("no systemd user manager, `lock lock` fails");
-                    return Task::none();
+                    return pick;
                 };
                 // The reply waits for the lock unit's start job, which ends once the compositor
                 // confirmed the lock. A failed start fails the call, so no hook sees a false lock.
-                Task::future(async move {
+                let lock = Task::future(async move {
                     match systemd
                         .start_unit_wait(LOCK_UNIT, "replace", ipc::LOCK_WAIT)
                         .await
@@ -1497,7 +1490,8 @@ impl Shell {
                         }
                     }
                 })
-                .discard()
+                .discard();
+                Task::batch([pick, lock])
             }
             Route::IsLocked => {
                 let Some(systemd) = self.systemd.clone() else {
@@ -1506,11 +1500,17 @@ impl Shell {
                 };
                 Task::future(async move {
                     match session_locked(&systemd).await {
-                        Ok(locked) => request.reply(Reply::Bool(locked)),
-                        Err(err) => warn!(%err, "cannot read the state of {LOCK_UNIT}"),
+                        Ok(locked) => {
+                            request.reply(Reply::Bool(locked));
+                            locked.then_some(Message::Pick(pick_link::Event::LockSeen))
+                        }
+                        Err(err) => {
+                            warn!(%err, "cannot read the state of {LOCK_UNIT}");
+                            None
+                        }
                     }
                 })
-                .discard()
+                .and_then(Task::done)
             }
             Route::ClipboardCopyEpoch => {
                 let epoch = *self.clipboard_link.requested.borrow();
@@ -1564,9 +1564,7 @@ impl Shell {
             (pickers::Route::SharePick, _) => self.share_pick(request),
             (pickers::Route::Screenshot(mode), _) => self.screenshot_trigger(mode, Some(request)),
             (pickers::Route::ColorPick, _) => {
-                info!("the color picker is not built yet, the pick is cancelled");
-                request.reply(Reply::Text(String::from("cancelled")));
-                Task::none()
+                self.screenshot_trigger(screenshot::flow::Mode::Pick, Some(request))
             }
         };
         Ok(task)
@@ -1579,7 +1577,10 @@ impl Shell {
     ) -> Task<Message> {
         let mut requests = std::mem::take(&mut self.shot_requests);
         if self.auth_cancels_selection(&message) {
-            self.selector.cancel(&mut requests);
+            let run = self.shots.flow.current();
+            if self.selector.cancel(&mut requests) {
+                self.pick_answer(run, pick_link::BUSY);
+            }
         } else {
             self.selector
                 .update(from, message, &mut requests);
@@ -1590,8 +1591,11 @@ impl Shell {
         task
     }
 
+    /// Selector surfaces open and close in order through `margins`, so a close never overtakes
+    /// its creation. A pick whose run ended is answered here.
     fn shot_requests(&mut self, requests: &mut Vec<screenshot::Request>) -> Task<Message> {
         if requests.is_empty() {
+            self.pick_sweep();
             return Task::none();
         }
         let mut tasks = Vec::with_capacity(requests.len());
@@ -1599,21 +1603,23 @@ impl Shell {
             debug!(?request, "screenshot request");
             match request {
                 screenshot::Request::Open { id, output } => {
-                    tasks.push(Task::done(Message::NewLayerShell {
-                        settings: selector_settings(output),
+                    let settings = selector_settings(output);
+                    tasks.push(self.margins.hold(
                         id,
-                    }));
+                        Task::done(Message::NewLayerShell { settings, id }),
+                    ));
                 }
                 screenshot::Request::OpenPill { id, output } => {
-                    tasks.push(Task::done(Message::NewLayerShell {
-                        settings: pill_settings(output),
+                    let settings = pill_settings(output);
+                    tasks.push(self.margins.hold(
                         id,
-                    }));
+                        Task::done(Message::NewLayerShell { settings, id }),
+                    ));
                 }
                 screenshot::Request::Close(id) => {
                     self.clearance
                         .closing(id, Instant::now(), false);
-                    tasks.push(Task::done(Message::RemoveWindow(id)));
+                    tasks.push(self.margins.close(id));
                 }
                 screenshot::Request::Convert { generation, surface, output } => {
                     tasks.push(self.screenshot_convert(generation, surface, &output));
@@ -1623,6 +1629,7 @@ impl Shell {
                 }
             }
         }
+        self.pick_sweep();
         Task::batch(tasks)
     }
 
@@ -1782,7 +1789,6 @@ impl Shell {
                 spawn(&argv, cwd.as_deref(), &self.forced_env);
                 Task::none()
             }
-            Effect::SpawnSettled(argv) => self.snapshot_queue(argv),
             Effect::Dispatch(lua) => match &self.hypr_client {
                 Some(client) => {
                     let client = client.clone();
@@ -1846,7 +1852,7 @@ impl Shell {
     }
 
     fn open_panel(&mut self, open: Open<window::Id>) -> Task<Message> {
-        self.snapshot_cancel("a panel opened");
+        let pick = self.pick_cancel_waiting("a panel opened");
         if let Some(command) = wiring::panel_opened(open.panel) {
             self.send_notify(command);
         }
@@ -1907,6 +1913,7 @@ impl Shell {
             .map(move |message| Message::Panel(id, message));
         self.hub_effects();
         Task::batch([
+            pick,
             self.margins.hold(
                 id,
                 Task::done(Message::NewLayerShell { settings, id }),

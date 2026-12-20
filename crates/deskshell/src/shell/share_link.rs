@@ -409,7 +409,10 @@ mod tests {
             let _ = shell.update(Message::Screenshot(event));
         }
         assert!(shell.selector.is_pending());
-        assert!(shell.selector.region_only());
+        assert_eq!(
+            shell.selector.mode(),
+            screenshot::SelectorMode::Region
+        );
         (client, run)
     }
 
