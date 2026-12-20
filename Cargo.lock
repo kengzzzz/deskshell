@@ -816,6 +816,19 @@ dependencies = [
 [[package]]
 name = "deskshell-idle"
 version = "0.2.13"
+dependencies = [
+ "deskshell-hypr",
+ "deskshell-system",
+ "rustix 1.1.6",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-hyprland",
+ "zbus",
+]
 
 [[package]]
 name = "deskshell-ipc"

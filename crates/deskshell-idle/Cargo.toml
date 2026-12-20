@@ -7,5 +7,22 @@ publish.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[dependencies]
+deskshell-hypr.workspace = true
+deskshell-system.workspace = true
+rustix = { workspace = true, features = ["event"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["staging"] }
+wayland-protocols-hyprland.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["event", "pipe"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time", "io-util"] }
+
 [lints]
 workspace = true

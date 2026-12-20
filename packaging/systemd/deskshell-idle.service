@@ -1,0 +1,24 @@
+[Unit]
+Description=deskshell idle: lock, display off and suspend on idle
+PartOf=graphical-session.target
+After=graphical-session.target
+Requisite=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+# Only one idle daemon may run. Starting either stops the other.
+Conflicts=hypridle.service
+# The idle lock must never give up while the session lasts.
+StartLimitIntervalSec=0
+
+[Service]
+# READY=1 once lock handling is up: the logind session is resolved, its Lock signal is subscribed
+# and the first sleep delay is held or has been refused.
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/deskshell-idle
+Restart=always
+RestartSec=1
+WatchdogSec=10
+Slice=session.slice
+
+[Install]
+WantedBy=graphical-session.target
