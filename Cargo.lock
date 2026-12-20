@@ -981,6 +981,16 @@ dependencies = [
 [[package]]
 name = "deskshell-wallpaper"
 version = "0.2.13"
+dependencies = [
+ "image",
+ "libc",
+ "rustix 1.1.6",
+ "tracing",
+ "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+]
 
 [[package]]
 name = "deskshell-wl"

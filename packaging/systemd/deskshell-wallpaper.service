@@ -1,0 +1,18 @@
+[Unit]
+Description=deskshell wallpaper
+PartOf=graphical-session.target
+After=graphical-session.target
+Requisite=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+# READY=1 once every output present at start has its first buffer committed.
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/deskshell-wallpaper
+Restart=on-failure
+RestartSec=1
+Slice=background-graphical.slice
+
+[Install]
+WantedBy=graphical-session.target
