@@ -69,10 +69,12 @@ enum Owner {
 }
 
 /// What Hyprland says in one batch, for an unlocked session.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Look<'a> {
     pub window: Option<Address>,
     pub keyboards: &'a [Keyboard],
+    /// Asked only about a keyboard that went to layout 0, where each one starts.
+    pub just_plugged: &'a dyn Fn(&str) -> bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -219,7 +221,7 @@ impl Memory {
                 Owner::Pin | Owner::Password(_) => 0,
                 Owner::Other | Owner::None => current,
             };
-        } else if let Some(moved) = self.moved(&keyboards, cause.named) {
+        } else if let Some(moved) = self.moved(&keyboards, cause.named, look.just_plugged) {
             match owner {
                 Owner::Window(address) => {
                     self.saved.set_window(address, moved);
@@ -254,11 +256,18 @@ impl Memory {
         step
     }
 
-    /// The layout the user went to. A keyboard that was not there last time was plugged in, and it
-    /// starts in 0 by itself.
-    fn moved(&self, keyboards: &[&Keyboard], named: Option<&str>) -> Option<u32> {
+    /// The layout the user went to. A keyboard that was just plugged in starts in 0 by itself.
+    fn moved(
+        &self,
+        keyboards: &[&Keyboard],
+        named: Option<&str>,
+        just_plugged: &dyn Fn(&str) -> bool,
+    ) -> Option<u32> {
         let mut moved = keyboards.iter().filter(|keyboard| {
-            keyboard.active_layout_index != self.applied && self.known.contains(&keyboard.address)
+            let layout = keyboard.active_layout_index;
+            layout != self.applied
+                && self.known.contains(&keyboard.address)
+                && !(layout == 0 && just_plugged(&keyboard.name))
         });
         let first = moved.next()?;
         let best = std::iter::once(first)

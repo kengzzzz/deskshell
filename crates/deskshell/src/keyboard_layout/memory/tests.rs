@@ -11,6 +11,7 @@ struct Rig {
     keyboards: Vec<Keyboard>,
     window: Option<Address>,
     holder: Holder,
+    plugged: Option<&'static str>,
 }
 
 fn keyboard(address: u64, name: &str, main: bool) -> Keyboard {
@@ -30,6 +31,7 @@ impl Rig {
             keyboards: vec![keyboard(1, "first", true), keyboard(2, "second", false)],
             window: Some(A),
             holder: Holder::Window,
+            plugged: None,
         }
     }
 
@@ -41,7 +43,11 @@ impl Rig {
 
     fn step(&mut self, cause: Cause<'_>) -> Step {
         let step = self.memory.step(
-            Look { window: self.window, keyboards: &self.keyboards },
+            Look {
+                window: self.window,
+                keyboards: &self.keyboards,
+                just_plugged: &|name| self.plugged == Some(name),
+            },
             self.holder,
             cause,
         );
@@ -236,6 +242,29 @@ fn a_new_keyboard_is_not_a_switch() {
         rig.layouts(),
         [0, 0, 0],
         "a real switch still counts"
+    );
+}
+
+#[test]
+fn a_replugged_keyboard_with_its_old_address_is_not_a_switch() {
+    let mut rig = Rig::new();
+    rig.press(1);
+    rig.plugged = Some("second");
+    rig.keyboards[1].active_layout_index = 0;
+    assert!(!rig.look().save);
+    assert_eq!(rig.layouts(), [1, 1]);
+    rig.press(0);
+    assert_eq!(
+        rig.layouts(),
+        [0, 0],
+        "the other one still switches"
+    );
+    rig.keyboards[1].active_layout_index = 1;
+    rig.look();
+    assert_eq!(
+        rig.layouts(),
+        [1, 1],
+        "a new keyboard starts in 0, so this was the user"
     );
 }
 

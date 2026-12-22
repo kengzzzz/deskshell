@@ -1,6 +1,7 @@
 //! A keyboard layout for each window and typing panel, and layout 0 for PINs and passwords.
 
 mod memory;
+mod plug;
 mod store;
 
 use std::ffi::OsStr;
@@ -261,7 +262,11 @@ impl Module {
                 .keep_windows(|window| open.contains(&ActiveWindow { address: Some(window) }))
         });
         let step = self.memory.step(
-            Look { window: state.window, keyboards: &state.devices.keyboards },
+            Look {
+                window: state.window,
+                keyboards: &state.devices.keyboards,
+                just_plugged: &plug::just_plugged,
+            },
             holder,
             Cause { reapply: pending.reapply || pending.lock, named: pending.named.as_deref() },
         );
