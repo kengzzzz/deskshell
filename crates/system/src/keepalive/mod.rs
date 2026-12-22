@@ -24,9 +24,7 @@ use tracing::warn;
 
 use crate::boost::Scanner;
 
-pub use gpu::{
-    Control, Hold, Holds, INTERVAL, LATE, Ring, SLOTS, Tally, WARN_EVERY, Warns, next_tick,
-};
+pub use gpu::{Control, Hold, Holds, INTERVAL, LATE, Ring, Tally, WARN_EVERY, Warns, next_tick};
 pub use helper::{
     EXIT_FAILED, EXIT_INIT, EXIT_NO_GPU, Ended, WATCH_EVERY, Watchdog, apply, commands,
     run as helper,

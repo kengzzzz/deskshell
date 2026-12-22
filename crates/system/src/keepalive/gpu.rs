@@ -12,10 +12,10 @@ use tracing::{info, warn};
 pub const INTERVAL: Duration = Duration::from_millis(5);
 /// A fill finishes in well under 1 ms unless the driver holds it.
 pub const LATE: Duration = Duration::from_millis(20);
-/// Enough jobs in flight to keep submitting through a 10 s hold.
-pub const SLOTS: usize = 2048;
-/// How long one wait blocks while every slot is in flight.
-const FULL_WAIT: Duration = Duration::from_millis(50);
+/// Few, since open fences cost the game frames even when idle: 2048 took 8% in CS2.
+const SLOTS: usize = 16;
+/// How long a pause or a stop waits for the jobs in flight.
+const DRAIN_WAIT: Duration = Duration::from_millis(50);
 pub const WARN_EVERY: Duration = Duration::from_secs(1);
 const FILL_BYTES: vk::DeviceSize = 4;
 const NVIDIA: u32 = 0x10de;
@@ -30,6 +30,8 @@ pub enum Error {
     NoQueue,
     #[error("no device-local memory for the job")]
     NoMemory,
+    #[error("no command buffers")]
+    NoCommands,
     #[error("{0} failed: {1}")]
     Vulkan(&'static str, vk::Result),
 }
@@ -321,6 +323,8 @@ pub struct Gpu {
     device: ash::Device,
     queue: vk::Queue,
     slots: Box<[Slot]>,
+    /// Goes out without a fence while every slot is in flight, so the game still gets its jobs.
+    spare: vk::CommandBuffer,
     ring: Ring,
     warns: Warns,
     name: String,
@@ -382,7 +386,7 @@ impl Gpu {
             let buffer = device
                 .create_buffer(
                     &vk::BufferCreateInfo::default()
-                        .size(FILL_BYTES * SLOTS as vk::DeviceSize)
+                        .size(FILL_BYTES * (SLOTS + 1) as vk::DeviceSize)
                         .usage(vk::BufferUsageFlags::TRANSFER_DST)
                         .sharing_mode(vk::SharingMode::EXCLUSIVE),
                     None,
@@ -420,8 +424,8 @@ impl Gpu {
                     None,
                 )
                 .map_err(failed("vkCreateCommandPool"))?;
-            let count = u32::try_from(SLOTS).unwrap_or(u32::MAX);
-            let commands = device
+            let count = u32::try_from(SLOTS + 1).unwrap_or(u32::MAX);
+            let mut commands = device
                 .allocate_command_buffers(
                     &vk::CommandBufferAllocateInfo::default()
                         .command_pool(pool)
@@ -429,6 +433,38 @@ impl Gpu {
                         .command_buffer_count(count),
                 )
                 .map_err(failed("vkAllocateCommandBuffers"))?;
+            let spare = commands
+                .pop()
+                .ok_or(Error::NoCommands)?;
+            device
+                .begin_command_buffer(
+                    spare,
+                    &vk::CommandBufferBeginInfo::default()
+                        .flags(vk::CommandBufferUsageFlags::SIMULTANEOUS_USE),
+                )
+                .map_err(failed("vkBeginCommandBuffer"))?;
+            // Spares in flight together write the same bytes, so each waits for the one before.
+            device.cmd_pipeline_barrier(
+                spare,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)],
+                &[],
+                &[],
+            );
+            device.cmd_fill_buffer(
+                spare,
+                buffer,
+                SLOTS as vk::DeviceSize * FILL_BYTES,
+                FILL_BYTES,
+                0,
+            );
+            device
+                .end_command_buffer(spare)
+                .map_err(failed("vkEndCommandBuffer"))?;
             let now = Instant::now();
             let slots = commands
                 .into_iter()
@@ -453,6 +489,7 @@ impl Gpu {
                 device,
                 queue,
                 slots,
+                spare,
                 ring: Ring::new(SLOTS),
                 warns: Warns::default(),
                 name,
@@ -468,7 +505,7 @@ impl Gpu {
         self.ring.in_flight()
     }
 
-    /// Submits on a 5 ms schedule until `control` stops it, then counts the jobs still held.
+    /// Submits every `INTERVAL` until `control` stops it, then counts the jobs still held.
     pub fn run(&mut self, control: &Control, tally: &mut Tally) -> Result<(), Error> {
         let result = self
             .stream(control, tally)
@@ -480,8 +517,8 @@ impl Gpu {
         result
     }
 
-    /// Never waits longer than 50 ms. A full ring beats no more, so the watchdog ends a helper
-    /// that cannot submit.
+    /// Never waits longer than 50 ms. A full ring beats no more, so the watchdog replaces a helper
+    /// whose own jobs stay held.
     fn stream(&mut self, control: &Control, tally: &mut Tally) -> Result<(), Error> {
         let mut next = Instant::now();
         tally.resume(next);
@@ -505,17 +542,16 @@ impl Gpu {
                 tally.resume(next);
                 continue;
             }
-            let Some(index) = self.ring.free() else {
-                if let Some(oldest) = self.ring.oldest() {
-                    self.wait(oldest, FULL_WAIT)?;
-                }
-                continue;
-            };
-            self.submit(index)?;
-            tally.jobs += 1;
-            // Blocks on the new job so the driver arms its completion event, the path the bug
-            // holds. A held job never stops the stream, since the wait ends after one interval.
-            self.wait(index, INTERVAL)?;
+            if let Some(index) = self.ring.free() {
+                self.submit(index)?;
+                tally.jobs += 1;
+                // Blocks on the new job so the driver arms its completion event, the path the bug
+                // holds. A held job never stops the stream, since the wait ends after one interval.
+                self.wait(index, INTERVAL)?;
+            } else {
+                self.submit_spare()?;
+                tally.jobs += 1;
+            }
             let now = Instant::now();
             if let Some(holds) = self.warns.due(now) {
                 log_holds(holds);
@@ -536,11 +572,11 @@ impl Gpu {
         Ok(())
     }
 
-    /// Retires what finishes within the full-ring wait.
+    /// Retires what finishes within `DRAIN_WAIT`.
     fn drain(&mut self, tally: &mut Tally) -> Result<(), Error> {
         self.retire(tally)?;
         if let Some(newest) = self.ring.newest() {
-            self.wait(newest, FULL_WAIT)?;
+            self.wait(newest, DRAIN_WAIT)?;
         }
         self.retire(tally)
     }
@@ -573,6 +609,19 @@ impl Gpu {
         slot.submitted = Instant::now();
         self.ring.submitted();
         Ok(())
+    }
+
+    fn submit_spare(&self) -> Result<(), Error> {
+        let submit = vk::SubmitInfo::default().command_buffers(slice::from_ref(&self.spare));
+        // SAFETY: the spare may be in flight more than once, and only this thread uses the queue.
+        unsafe {
+            self.device.queue_submit(
+                self.queue,
+                slice::from_ref(&submit),
+                vk::Fence::null(),
+            )
+        }
+        .map_err(failed("vkQueueSubmit"))
     }
 
     fn wait(&self, index: usize, timeout: Duration) -> Result<(), Error> {
