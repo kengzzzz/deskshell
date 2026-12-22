@@ -138,7 +138,7 @@ impl Dispatch<HyprlandLockNotificationV1, ()> for State {
 /// It must start after the iced_exwlshell event loop has its connection, which holds for
 /// subscriptions.
 pub fn events() -> impl Stream<Item = Event> {
-    iced::stream::channel(4, async |output: mpsc::Sender<Event>| {
+    iced::stream::channel(64, async |output: mpsc::Sender<Event>| {
         let spawned = thread::Builder::new()
             .name(String::from("focus-grab"))
             .spawn(move || run(iced_exwlshell::get_wlconnection(), output));

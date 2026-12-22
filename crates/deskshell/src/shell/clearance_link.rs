@@ -44,8 +44,11 @@ pub(super) fn reload_notices(
         stream::unfold(receiver, |mut receiver| async move {
             loop {
                 match receiver.recv().await {
-                    Ok(Notice::ConfigReloaded) => return Some(((), receiver)),
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    // A reload may be among the missed notices.
+                    Ok(Notice::ConfigReloaded) | Err(RecvError::Lagged(_)) => {
+                        return Some(((), receiver));
+                    }
+                    Ok(_) => {}
                     Err(RecvError::Closed) => return None,
                 }
             }
