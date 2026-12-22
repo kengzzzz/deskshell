@@ -180,8 +180,12 @@ fn raster(bytes: &[u8], format: ImageFormat, size: u32) -> Result<Image, Error> 
 }
 
 fn svg(bytes: &[u8], size: u32) -> Result<Image, Error> {
-    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default())
-        .map_err(|err| Error::Decode(err.to_string()))?;
+    let tree = usvg::Tree::from_data(
+        bytes,
+        &usvg::Options::default(),
+        &usvg::Resolvers::default(),
+    )
+    .map_err(|err| Error::Decode(err.to_string()))?;
     let natural = tree.size();
     let (width, height) = fit(natural.width(), natural.height(), size);
     let scale = (width as f32 / natural.width()).min(height as f32 / natural.height());
@@ -388,6 +392,21 @@ mod tests {
             panic!("an RGBA handle");
         };
         assert_eq!(&pixels[..4], &[255, 0, 0, 128], "straight alpha");
+    }
+
+    #[test]
+    fn decodes_a_compressed_svg() {
+        // `gzip -n` of <svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"/>
+        let svgz = [
+            0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x03, 0xb3, 0x29, 0x2e, 0x4b,
+            0x57, 0xa8, 0xc8, 0xcd, 0xc9, 0x2b, 0xb6, 0x55, 0xca, 0x28, 0x29, 0x29, 0xb0, 0xd2,
+            0xd7, 0x2f, 0x2f, 0x2f, 0xd7, 0x2b, 0x37, 0xd6, 0xcb, 0x2f, 0x4a, 0xd7, 0x37, 0x32,
+            0x30, 0x30, 0xd0, 0x07, 0xaa, 0x50, 0x52, 0x28, 0xcf, 0x4c, 0x29, 0xc9, 0xb0, 0x55,
+            0x32, 0x32, 0x51, 0x52, 0xc8, 0x48, 0xcd, 0x4c, 0xcf, 0x28, 0xb1, 0x55, 0x32, 0x34,
+            0x52, 0xd2, 0xb7, 0x03, 0x00, 0x30, 0x2e, 0xc8, 0x03, 0x40, 0x00, 0x00, 0x00,
+        ];
+        let drawn = decode(&svgz, Kind::Svg, 72).unwrap();
+        assert_eq!((drawn.width, drawn.height), (72, 36));
     }
 
     fn scratch(tag: &str) -> std::path::PathBuf {

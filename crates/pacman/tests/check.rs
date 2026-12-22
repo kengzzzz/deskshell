@@ -802,7 +802,8 @@ fn cached_repo(name: &str, cached: &[u8]) -> Setup {
     file.set_modified(
         Timestamp::from_second(1_700_000_100)
             .unwrap()
-            .into(),
+            .try_into()
+            .unwrap(),
     )
     .unwrap();
     setup
@@ -934,7 +935,7 @@ fn future_dates_are_not_validators() {
         .write(true)
         .open(setup.cached("core"))
         .unwrap();
-    file.set_modified(future.into())
+    file.set_modified(future.try_into().unwrap())
         .unwrap();
     drop(file);
     check(&setup.config).unwrap();

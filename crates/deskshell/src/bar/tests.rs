@@ -326,7 +326,7 @@ fn osd_shows_in_the_focused_pill() {
 #[test]
 fn the_clock() {
     let mut bars = Bars::default();
-    let now: Zoned = "2026-11-13T09:41:12+07:00[Asia/Bangkok]"
+    let now: ZonedDateTime = "2026-11-13T09:41:12+07:00[Asia/Bangkok]"
         .parse()
         .unwrap();
     assert!(bars.set_time(&now));

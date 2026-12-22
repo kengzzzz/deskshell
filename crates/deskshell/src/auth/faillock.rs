@@ -73,7 +73,7 @@ fn clock_text(second: u64, zone: &TimeZone) -> String {
         return String::new();
     };
     stamp
-        .to_zoned(zone.clone())
+        .to_zoned_datetime(zone.clone())
         .strftime("%H:%M")
         .to_string()
 }

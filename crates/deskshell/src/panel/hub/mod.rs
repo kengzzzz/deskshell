@@ -20,7 +20,7 @@ use deskshell_system::State as SystemState;
 use deskshell_ui::{Theme, panel_frame};
 use iced::widget::{column, row};
 use iced::{Element, Length, Size, Subscription, Task};
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use tracing::debug;
 
 pub use connections::{Message as ConnectionsMessage, Secret, Tab};
@@ -157,7 +157,12 @@ impl Hub {
         &self.notifications
     }
 
-    pub fn open(&mut self, env: &Env<'_>, inputs: Inputs<'_>, now: &Zoned) -> Task<Message> {
+    pub fn open(
+        &mut self,
+        env: &Env<'_>,
+        inputs: Inputs<'_>,
+        now: &ZonedDateTime,
+    ) -> Task<Message> {
         if !self.effects.is_empty() {
             debug!(
                 count = self.effects.len(),
@@ -192,7 +197,12 @@ impl Hub {
             )));
     }
 
-    pub fn sync(&mut self, env: &Env<'_>, inputs: Inputs<'_>, now: &Zoned) -> Task<Message> {
+    pub fn sync(
+        &mut self,
+        env: &Env<'_>,
+        inputs: Inputs<'_>,
+        now: &ZonedDateTime,
+    ) -> Task<Message> {
         self.refresh(env.theme, env.apps, inputs, now)
     }
 
@@ -201,7 +211,7 @@ impl Hub {
         theme: &Theme,
         apps: &Snapshot,
         inputs: Inputs<'_>,
-        now: &Zoned,
+        now: &ZonedDateTime,
     ) -> Task<Message> {
         let loads = self.notifications.sync(
             &inputs.notify.history,
@@ -246,7 +256,7 @@ impl Hub {
         Task::batch([loads, focus.unwrap_or_else(Task::none)])
     }
 
-    pub fn tick(&mut self, theme: &Theme, now: &Zoned) {
+    pub fn tick(&mut self, theme: &Theme, now: &ZonedDateTime) {
         model::write_clock(
             now,
             &mut self.derived.time,
@@ -293,7 +303,7 @@ impl Hub {
             }
             Message::Redraw => Task::none(),
             Message::Minute => {
-                self.tick(env.theme, &Zoned::now());
+                self.tick(env.theme, &ZonedDateTime::now());
                 Task::none()
             }
         }

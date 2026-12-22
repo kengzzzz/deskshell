@@ -11,7 +11,7 @@ use deskshell_system::{
     Brightness, Charge, CpuPower, NightLight, Peripheral, PeripheralKind, PowerMode, State, Stats,
     Updates, Ups,
 };
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 
 pub const SLIDER_HEIGHT: f32 = 52.0;
 pub const WHEEL_STEP: f32 = 0.05;
@@ -520,7 +520,7 @@ pub fn bluetooth_order(bluetooth: &Bluetooth, out: &mut Vec<usize>) {
     }
 }
 
-pub fn write_clock(now: &Zoned, time: &mut String, date: &mut String) {
+pub fn write_clock(now: &ZonedDateTime, time: &mut String, date: &mut String) {
     time.clear();
     date.clear();
     let _ = write!(time, "{:02}:{:02}", now.hour(), now.minute());
@@ -1155,7 +1155,7 @@ mod tests {
 
     #[test]
     fn clock_texts() {
-        let now: Zoned = "2026-11-13T07:05:30+07:00[Asia/Bangkok]"
+        let now: ZonedDateTime = "2026-11-13T07:05:30+07:00[Asia/Bangkok]"
             .parse()
             .unwrap();
         let (mut time, mut date) = (String::new(), String::new());

@@ -8,6 +8,7 @@ pub mod gpu;
 mod helpers;
 pub mod hwmon;
 pub mod install;
+pub mod keepalive;
 mod model;
 pub mod nvml;
 mod peripherals;

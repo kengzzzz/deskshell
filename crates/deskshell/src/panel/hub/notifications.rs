@@ -12,7 +12,7 @@ use iced::font::Weight;
 use iced::widget::image::Handle;
 use iced::widget::{Column, Row, Space, column, container, image, mouse_area, row, stack};
 use iced::{Alignment, ContentFit, Element, Length, Padding, Task};
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 use tracing::debug;
 
@@ -243,7 +243,7 @@ impl Notifications {
         history: &[Arc<Entry>],
         theme: &Theme,
         apps: &Snapshot,
-        now: &Zoned,
+        now: &ZonedDateTime,
         wrap: fn(Box<Loaded>) -> M,
     ) -> Task<M> {
         let theme_changed = self.sync_icon_theme(apps);
@@ -260,7 +260,7 @@ impl Notifications {
         self.load_missing(wrap)
     }
 
-    pub fn tick(&mut self, theme: &Theme, now: &Zoned) {
+    pub fn tick(&mut self, theme: &Theme, now: &ZonedDateTime) {
         self.retime(now);
         self.relabel(theme);
     }
@@ -332,7 +332,7 @@ impl Notifications {
         }
     }
 
-    fn retime(&mut self, now: &Zoned) {
+    fn retime(&mut self, now: &ZonedDateTime) {
         self.now = now.timestamp().as_millisecond();
         if self.zone != *now.time_zone() {
             self.zone = now.time_zone().clone();
@@ -943,7 +943,7 @@ mod tests {
     fn closing_forgets_loads_that_never_came_back() {
         let theme = Theme::default();
         let apps = Snapshot::default();
-        let now: Zoned = "2026-11-13T09:41:00+07:00[Asia/Bangkok]"
+        let now: ZonedDateTime = "2026-11-13T09:41:00+07:00[Asia/Bangkok]"
             .parse()
             .unwrap();
         let history = [entry(
@@ -985,7 +985,7 @@ mod tests {
     #[test]
     fn closing_forgets_the_hover() {
         let theme = Theme::default();
-        let now: Zoned = "2026-11-13T09:41:00+07:00[Asia/Bangkok]"
+        let now: ZonedDateTime = "2026-11-13T09:41:00+07:00[Asia/Bangkok]"
             .parse()
             .unwrap();
         let history = [entry("1-1", "Chat", "", None)];

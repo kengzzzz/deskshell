@@ -46,6 +46,7 @@ fn start_service(
 ) -> (Service, watch::Receiver<State>) {
     let mut config = Config::new();
     config.proc_root = root.path().join("proc");
+    std::fs::create_dir_all(&config.proc_root).unwrap();
     config.sys_root = root.path().join("sys");
     let backends = Backends {
         gpu: Box::new(NoGpu),
@@ -349,6 +350,7 @@ fn queued(answers: Vec<Result<Checked, String>>) -> Arc<QueuedSource> {
 fn start_with(root: &TempDir, source: Arc<QueuedSource>) -> (Service, watch::Receiver<State>) {
     let mut config = Config::new();
     config.proc_root = root.path().join("proc");
+    std::fs::create_dir_all(&config.proc_root).unwrap();
     config.sys_root = root.path().join("sys");
     let backends = Backends { gpu: Box::new(NoGpu), i2c: None, ..Backends::new(source) };
     let (service, state, _effects) = Service::start(config, backends);

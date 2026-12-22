@@ -18,12 +18,12 @@ use deskshell_system::{
     Brightness, Charge, CpuPower, Display, NightLight, Peripheral, PeripheralKind, PowerMode,
     Stats, Updates,
 };
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 
 pub const MINUTE: i64 = 60_000;
 pub const ADAPTER: &str = "/org/bluez/hci0";
 
-pub fn now() -> Zoned {
+pub fn now() -> ZonedDateTime {
     "2026-11-13T09:41:00+07:00[Asia/Bangkok]"
         .parse()
         .unwrap()

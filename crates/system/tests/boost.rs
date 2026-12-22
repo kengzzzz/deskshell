@@ -8,7 +8,7 @@ use std::path::Path;
 
 use common::{TempDir, write};
 use deskshell_system::PowerMode::{Balanced, Eco, Performance};
-use deskshell_system::boost::{Boost, Scanner};
+use deskshell_system::boost::{Boost, Games, Scanner};
 
 const GAME: &[&str] = &[
     "/home/user/.local/share/Steam/ubuntu12_32/reaper",
@@ -103,6 +103,27 @@ fn a_game_can_opt_out() {
 }
 
 #[test]
+fn an_opted_out_game_still_counts_as_a_game() {
+    let dir = TempDir::new("boost-any-game");
+    let proc = dir.path();
+    desktop(proc);
+    let mut scanner = Scanner::new(proc);
+    assert_eq!(scanner.scan().unwrap(), Games::default());
+
+    process(proc, 4242, "reaper", GAME, &["GAME_CPU_BOOST=0"]);
+    assert_eq!(
+        scanner.scan().unwrap(),
+        Games { any: true, boost: false }
+    );
+
+    process(proc, 4243, "reaper", GAME, STEAM_ENV);
+    assert_eq!(
+        scanner.scan().unwrap(),
+        Games { any: true, boost: true }
+    );
+}
+
+#[test]
 fn needs_reaper_with_steam_launch_and_app_id() {
     let cases: [(&str, &[&str]); 5] = [
         ("reaper", &["reaper", "SteamLaunch", "--", "game"]),
@@ -145,7 +166,12 @@ fn skips_unreadable_entries() {
         "the scan goes on past bad entries"
     );
 
-    assert!(!Scanner::new(&proc.join("missing")).game_running());
+    let mut missing = Scanner::new(&proc.join("missing"));
+    assert!(
+        missing.scan().is_err(),
+        "no process list is no answer"
+    );
+    assert!(!missing.game_running());
 }
 
 #[test]

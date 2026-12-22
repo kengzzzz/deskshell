@@ -14,6 +14,7 @@ use deskshell_media::{
 };
 use deskshell_system::ddc::LinuxI2c;
 use deskshell_system::display::{DisplayControl, HyprDisplay};
+use deskshell_system::keepalive::Config as KeepaliveConfig;
 use deskshell_system::systemd::Systemd;
 use deskshell_system::ups::{Logind, PowerOff, SerialUps, UpsBackend};
 use deskshell_system::{
@@ -61,6 +62,13 @@ pub fn cpu_power_state(state: Option<&OsStr>, home: Option<&OsStr>) -> Option<Pa
                 .map(|home| PathBuf::from(home).join(".local/state"))
         })
         .map(|state| state.join(deskshell_system::cpufreq::STATE_FILE))
+}
+
+/// `0` turns the GPU keepalive off.
+pub const KEEPALIVE_ENV: &str = "DESKSHELL_GPU_KEEPALIVE";
+
+pub fn keepalive_enabled(value: Option<&OsStr>) -> bool {
+    value.is_none_or(|value| value != "0")
 }
 
 pub fn ups_config(config: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
@@ -222,7 +230,10 @@ impl Handles {
 }
 
 /// Each start runs with a timeout, so a stuck bus delays the shell by a few seconds at most.
-pub fn start(runtime: &tokio::runtime::Runtime) -> (Links, Handles) {
+pub fn start(
+    runtime: &tokio::runtime::Runtime,
+    hypr: Option<watch::Receiver<deskshell_hypr::State>>,
+) -> (Links, Handles) {
     let mut links = Links::default();
     let mut handles = Handles::default();
     let _context = runtime.enter();
@@ -313,6 +324,11 @@ pub fn start(runtime: &tokio::runtime::Runtime) -> (Links, Handles) {
         );
         if config.cpu_power_state.is_none() {
             warn!("neither XDG_STATE_HOME nor HOME is set, the CPU power mode is not saved");
+        }
+        if keepalive_enabled(env::var_os(KEEPALIVE_ENV).as_deref()) {
+            config.keepalive = Some(KeepaliveConfig::subcommand(hypr));
+        } else {
+            info!("{KEEPALIVE_ENV}=0, the GPU keepalive stays off");
         }
         let backends = Backends {
             i2c: Some(Arc::new(LinuxI2c::new(PathBuf::from("/dev")))),
@@ -610,6 +626,13 @@ mod tests {
         );
         assert_eq!(hypr_state_dir(None, Some(OsStr::new(""))), None);
         assert_eq!(hypr_state_dir(None, None), None);
+    }
+
+    #[test]
+    fn the_keepalive_is_on_unless_set_to_zero() {
+        assert!(keepalive_enabled(None));
+        assert!(keepalive_enabled(Some(OsStr::new("1"))));
+        assert!(!keepalive_enabled(Some(OsStr::new("0"))));
     }
 
     #[test]

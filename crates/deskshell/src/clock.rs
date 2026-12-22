@@ -5,17 +5,17 @@ use std::time::Duration;
 
 use iced::futures::Stream;
 use iced::futures::stream;
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 
 // Wakes a little after the boundary, so the new minute has begun when the label is read.
 const MARGIN: Duration = Duration::from_millis(5);
 
-pub fn format(now: &Zoned, out: &mut String) {
+pub fn format(now: &ZonedDateTime, out: &mut String) {
     out.clear();
     let _ = write!(out, "{:02}:{:02}", now.hour(), now.minute());
 }
 
-pub fn until_next_minute(now: &Zoned) -> Duration {
+pub fn until_next_minute(now: &ZonedDateTime) -> Duration {
     let into_minute = Duration::new(
         u64::from(now.second().unsigned_abs()),
         now.subsec_nanosecond().unsigned_abs(),
@@ -26,7 +26,7 @@ pub fn until_next_minute(now: &Zoned) -> Duration {
 /// A sleep runs on the monotonic clock, so after a suspend the first tick can come late.
 pub fn minutes() -> impl Stream<Item = ()> {
     stream::unfold((), |()| async {
-        tokio::time::sleep(until_next_minute(&Zoned::now())).await;
+        tokio::time::sleep(until_next_minute(&ZonedDateTime::now())).await;
         Some(((), ()))
     })
 }
@@ -35,7 +35,7 @@ pub fn minutes() -> impl Stream<Item = ()> {
 mod tests {
     use super::*;
 
-    fn at(text: &str) -> Zoned {
+    fn at(text: &str) -> ZonedDateTime {
         text.parse().unwrap()
     }
 

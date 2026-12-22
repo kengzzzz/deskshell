@@ -10,7 +10,7 @@ use std::sync::Arc;
 use deskshell_core::calendar::{self as core, DAY_CELLS, Header, PICKER_CELLS, PickerCell, View};
 use iced::futures::{Stream, stream};
 use iced::{Element, Size, Subscription};
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use jiff::civil::Date;
 
 use super::Env;
@@ -76,7 +76,7 @@ impl Default for Calendar {
 }
 
 pub fn local_today() -> Date {
-    Zoned::now().date()
+    ZonedDateTime::now().date()
 }
 
 impl Calendar {
@@ -315,7 +315,7 @@ pub fn subscription() -> Subscription<Message> {
 fn dates() -> impl Stream<Item = Date> {
     stream::unfold(local_today(), |last| async move {
         loop {
-            tokio::time::sleep(clock::until_next_minute(&Zoned::now())).await;
+            tokio::time::sleep(clock::until_next_minute(&ZonedDateTime::now())).await;
             let today = local_today();
             if today != last {
                 return Some((today, today));

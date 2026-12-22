@@ -233,7 +233,7 @@ async fn own(
             &format_args!("deskshell record: {}: {err}", videos.display()),
         );
     }
-    let stamp = jiff::Zoned::now().strftime("%Y-%m-%d_%H-%M-%S");
+    let stamp = jiff::ZonedDateTime::now().strftime("%Y-%m-%d_%H-%M-%S");
     let output = videos.join(format!("Recording_{stamp}.mp4"));
     let exe = binary();
     let recording = Recording {

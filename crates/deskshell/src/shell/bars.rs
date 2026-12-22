@@ -17,7 +17,7 @@ use iced_exwlshell::reexport::{
     Anchor, BlurOption, KeyboardInteractivity, Layer, LayerSize, Margin, NewLayerShellSettings,
     OutputOption,
 };
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use tokio::sync::{broadcast, mpsc, watch};
 use tracing::{debug, info};
 
@@ -275,7 +275,9 @@ fn after(delay: std::time::Duration, event: Event) -> Task<Message> {
 
 impl Shell {
     pub(super) fn bar_boot(&mut self) -> Task<Message> {
-        self.bar.bars.set_time(&Zoned::now());
+        self.bar
+            .bars
+            .set_time(&ZonedDateTime::now());
         let paths = bar::avatar_paths();
         let avatar = Task::future(async move {
             let handle = tokio::task::spawn_blocking(move || bar::load_avatar(&paths))
@@ -1646,7 +1648,15 @@ impl Shell {
     }
 
     pub(super) fn bar_minute(&mut self) -> Task<Message> {
-        if self.bar.bars.set_time(&Zoned::now()) { self.redraw_bars() } else { Task::none() }
+        if self
+            .bar
+            .bars
+            .set_time(&ZonedDateTime::now())
+        {
+            self.redraw_bars()
+        } else {
+            Task::none()
+        }
     }
 
     pub(super) fn open_bar(&mut self, output: u32) -> Task<Message> {

@@ -111,7 +111,7 @@ fn parse_run(args: &[OsString]) -> Result<RunArgs, String> {
     Ok(RunArgs { id, total, child, pin_timeout, linger })
 }
 
-fn init_logging() {
+pub(crate) fn init_logging() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let subscriber = tracing_subscriber::fmt()
         .with_env_filter(filter)

@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 use deskshell_hypr::State;
 use iced::futures::{Stream, StreamExt, stream};
 use iced::{Subscription, Task, window};
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use tokio::sync::watch;
 use tracing::debug;
 
@@ -161,7 +161,7 @@ impl Shell {
                     &self.apps,
                     self.hub
                         .inputs(self.bar.bars.keep_awake),
-                    &Zoned::now(),
+                    &ZonedDateTime::now(),
                 )
                 .map(move |message| Message::Panel(id, panel::Message::Hub(message))),
             Change::Audio | Change::Hypr => Task::none(),

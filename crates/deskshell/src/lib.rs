@@ -8,6 +8,7 @@ mod clipboard_cmd;
 pub mod clock;
 mod feed;
 pub mod in_use;
+mod keepalive_cmd;
 mod launch;
 pub mod notification;
 mod notify_cmd;
@@ -79,6 +80,7 @@ pub fn main() -> ExitCode {
         Some(cmd) if cmd == "restart" => return unit_cmd::restart(&args[1..]),
         Some(cmd) if cmd == "record" => return record_cmd::main(&args[1..]),
         Some(cmd) if cmd == "update-terminal" => return update_terminal::main(&args[1..]),
+        Some(cmd) if cmd == "keepalive" => return keepalive_cmd::main(&args[1..]),
         Some(cmd) if cmd == "update-run" || cmd == "update-askpass" => {
             return update_cmd::main(&args);
         }

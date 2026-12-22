@@ -179,7 +179,7 @@ pub fn run() -> ExitCode {
         let _context = runtime.enter();
         Signals::install()
     };
-    let (bar_links, bar_services) = services::start(runtime);
+    let (bar_links, bar_services) = services::start(runtime, hypr_state.clone());
     let (auth, auth_services) = crate::auth::start(&forced_env, runtime);
     let (clipboard_link, clipboard) = {
         let _context = runtime.enter();

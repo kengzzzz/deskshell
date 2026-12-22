@@ -8,9 +8,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+ash = { workspace = true, features = ["loaded"] }
 deskshell-hypr.workspace = true
 libloading.workspace = true
-rustix = { workspace = true, features = ["event", "fs", "process", "pty", "rand", "termios"] }
+rustix = { workspace = true, features = ["event", "fs", "process", "pty", "rand", "termios", "thread"] }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }

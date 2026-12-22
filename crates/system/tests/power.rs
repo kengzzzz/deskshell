@@ -101,6 +101,13 @@ impl Fixture {
         self.root.path()
     }
 
+    /// Waits for `mode` and for the first scan, which takes a game it finds for one from before the
+    /// service.
+    async fn started(&mut self, mode: PowerMode) {
+        self.until_mode(mode, false).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
     async fn until_mode(&mut self, mode: PowerMode, boosted: bool) -> State {
         until(&mut self.state, |state| {
             state.cpu_power.mode == Some(mode)
@@ -227,6 +234,64 @@ async fn a_failed_restore_posts_a_toast() {
     fixture.service.shutdown().await;
 }
 
+/// Moves the fake `/proc` away, so a scan cannot list the processes.
+fn hide_proc(root: &Path) -> PathBuf {
+    let hidden = root.join("proc.hidden");
+    fs::rename(proc(root), &hidden).unwrap();
+    hidden
+}
+
+#[tokio::test]
+async fn a_scan_that_cannot_list_the_processes_keeps_the_boost() {
+    let root = setup(
+        "power-proc-hidden",
+        PowerMode::Eco,
+        Some(PowerMode::Eco),
+        false,
+    );
+    let mut fixture = Fixture::start(root);
+    fixture.started(PowerMode::Eco).await;
+    game(fixture.path(), 4242);
+    fixture
+        .until_mode(PowerMode::Performance, true)
+        .await;
+
+    let hidden = hide_proc(fixture.path());
+    fixture.scans().await;
+    fixture.assert_sysfs(PowerMode::Performance);
+    fs::rename(&hidden, proc(fixture.path())).unwrap();
+    fixture.scans().await;
+    fixture.assert_sysfs(PowerMode::Performance);
+
+    end(fixture.path(), 4242);
+    fixture
+        .until_mode(PowerMode::Eco, false)
+        .await;
+    fixture.assert_sysfs(PowerMode::Eco);
+    fixture.service.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_first_scan_that_cannot_list_the_processes_is_retried() {
+    let root = setup(
+        "power-proc-late",
+        PowerMode::Performance,
+        Some(PowerMode::Balanced),
+        false,
+    );
+    let hidden = hide_proc(root.path());
+    let mut fixture = Fixture::start(root);
+    fixture.scans().await;
+    fixture.assert_sysfs(PowerMode::Performance);
+
+    fs::rename(&hidden, proc(fixture.path())).unwrap();
+    fixture
+        .until_mode(PowerMode::Balanced, false)
+        .await;
+    fixture.assert_sysfs(PowerMode::Balanced);
+    fixture.service.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_game_boosts_and_its_end_restores() {
     let root = setup(
@@ -236,9 +301,7 @@ async fn a_game_boosts_and_its_end_restores() {
         false,
     );
     let mut fixture = Fixture::start(root);
-    fixture
-        .until_mode(PowerMode::Eco, false)
-        .await;
+    fixture.started(PowerMode::Eco).await;
 
     game(fixture.path(), 4242);
     let boosted = fixture
@@ -267,6 +330,54 @@ async fn a_game_boosts_and_its_end_restores() {
 }
 
 #[tokio::test]
+async fn a_game_right_after_a_boosted_one_boosts() {
+    let root = setup(
+        "power-next-game",
+        PowerMode::Eco,
+        Some(PowerMode::Eco),
+        false,
+    );
+    let mut fixture = Fixture::start_every(root, None, Duration::from_millis(400));
+    fixture.started(PowerMode::Eco).await;
+    game(fixture.path(), 4242);
+    fixture
+        .until_mode(PowerMode::Performance, true)
+        .await;
+    end(fixture.path(), 4242);
+    fixture
+        .until_mode(PowerMode::Eco, false)
+        .await;
+
+    game(fixture.path(), 4243);
+    fixture
+        .until_mode(PowerMode::Performance, true)
+        .await;
+    fixture.assert_sysfs(PowerMode::Performance);
+    fixture.service.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_game_right_after_the_restore_at_start_boosts() {
+    let root = setup(
+        "power-restore-game",
+        PowerMode::Performance,
+        Some(PowerMode::Balanced),
+        false,
+    );
+    let mut fixture = Fixture::start_every(root, None, Duration::from_millis(400));
+    fixture
+        .until_mode(PowerMode::Balanced, false)
+        .await;
+
+    game(fixture.path(), 4242);
+    fixture
+        .until_mode(PowerMode::Performance, true)
+        .await;
+    fixture.assert_sysfs(PowerMode::Performance);
+    fixture.service.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_pick_during_a_game_holds() {
     let root = setup(
         "power-pick",
@@ -276,7 +387,7 @@ async fn a_pick_during_a_game_holds() {
     );
     let mut fixture = Fixture::start(root);
     fixture
-        .until_mode(PowerMode::Balanced, false)
+        .started(PowerMode::Balanced)
         .await;
     game(fixture.path(), 4242);
     fixture
@@ -390,7 +501,7 @@ async fn a_game_that_starts_during_a_pick_waits_for_it() {
     let (freq, mut applies) = FakeCpuFreq::new(Some(PowerMode::Balanced));
     let mut fixture = Fixture::start_with(root, Some(std::sync::Arc::clone(&freq) as _));
     fixture
-        .until_mode(PowerMode::Balanced, false)
+        .started(PowerMode::Balanced)
         .await;
 
     freq.hold();
@@ -432,6 +543,7 @@ async fn a_pick_before_the_first_scan_cancels_the_restore() {
         Some(PowerMode::Balanced),
         false,
     );
+    let hidden = hide_proc(root.path());
     let (freq, mut applies) = FakeCpuFreq::new(Some(PowerMode::Performance));
     freq.hold();
     let mut fixture = Fixture::start_with(root, Some(std::sync::Arc::clone(&freq) as _));
@@ -441,6 +553,8 @@ async fn a_pick_before_the_first_scan_cancels_the_restore() {
             PowerMode::Eco,
         ));
     assert_eq!(applies.recv().await, Some(PowerMode::Eco));
+    fs::rename(&hidden, proc(fixture.path())).unwrap();
+    fixture.scans().await;
     freq.release();
     fixture
         .until_mode(PowerMode::Eco, false)
@@ -464,7 +578,7 @@ async fn a_scan_that_read_during_a_pick_decides_nothing() {
     let (freq, mut applies) = FakeCpuFreq::new(Some(PowerMode::Balanced));
     let mut fixture = Fixture::start_with(root, Some(std::sync::Arc::clone(&freq) as _));
     fixture
-        .until_mode(PowerMode::Balanced, false)
+        .started(PowerMode::Balanced)
         .await;
 
     freq.hold();
@@ -502,6 +616,40 @@ async fn a_scan_that_read_during_a_pick_decides_nothing() {
 }
 
 #[tokio::test]
+async fn a_pick_whose_scan_cannot_list_the_processes_holds() {
+    let root = setup(
+        "power-pick-unlisted",
+        PowerMode::Balanced,
+        Some(PowerMode::Balanced),
+        false,
+    );
+    let mut fixture = Fixture::start_every(root, None, Duration::from_millis(400));
+    fixture
+        .started(PowerMode::Balanced)
+        .await;
+    game(fixture.path(), 4242);
+    let hidden = hide_proc(fixture.path());
+    fixture
+        .service
+        .send(deskshell_system::Command::SetCpuMode(
+            PowerMode::Eco,
+        ));
+    fixture
+        .until_mode(PowerMode::Eco, false)
+        .await;
+    fs::rename(&hidden, proc(fixture.path())).unwrap();
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    fixture.assert_sysfs(PowerMode::Eco);
+    assert!(!fixture.state.borrow().cpu_power.boosted);
+
+    end(fixture.path(), 4242);
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    fixture.assert_sysfs(PowerMode::Eco);
+    assert_eq!(fixture.saved().as_deref(), Some("eco\n"));
+    fixture.service.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_pick_before_a_scan_found_the_game_holds() {
     let root = setup(
         "power-pick-unseen",
@@ -511,7 +659,7 @@ async fn a_pick_before_a_scan_found_the_game_holds() {
     );
     let mut fixture = Fixture::start_every(root, None, Duration::from_millis(400));
     fixture
-        .until_mode(PowerMode::Balanced, false)
+        .started(PowerMode::Balanced)
         .await;
     game(fixture.path(), 4242);
     fixture

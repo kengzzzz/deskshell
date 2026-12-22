@@ -28,7 +28,7 @@ use deskshell_notify::Command as NotifyCommand;
 use deskshell_tray::{Command as TrayCommand, Orientation};
 use iced::widget::image::Handle;
 use iced::{Rectangle, window};
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 
 pub use view::view;
 pub use widgets::Button;
@@ -285,7 +285,7 @@ pub struct Bars {
 }
 
 impl Bars {
-    pub fn set_time(&mut self, now: &Zoned) -> bool {
+    pub fn set_time(&mut self, now: &ZonedDateTime) -> bool {
         let time = std::mem::take(&mut self.time);
         let date = std::mem::take(&mut self.date);
         crate::clock::format(now, &mut self.time);

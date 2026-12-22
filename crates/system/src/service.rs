@@ -12,13 +12,14 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Interval, MissedTickBehavior};
 
-use crate::boost::{self, Boost, Scanner};
+use crate::boost::{self, Boost, Games, Scanner};
 use crate::brightness;
 use crate::cpufreq::{self, CpuFreq, Reading, Sysfs};
 use crate::ddc::{I2cBuses, Timing};
 use crate::display::{self, DisplayBackend, DisplayControl};
 use crate::gpu::GpuSensor;
 use crate::helpers::{is_reboot_package, update_counts};
+use crate::keepalive;
 use crate::model::{Command, Effect, NightLight, Peripheral, PowerMode, State, Stats};
 use crate::nvml::Nvml;
 use crate::peripherals::{self, LowBattery, PeripheralSource, Readings};
@@ -40,6 +41,8 @@ pub struct Config {
     pub ups_interval: Duration,
     pub ups_battery_interval: Duration,
     pub ups_power_off_timeout: Duration,
+    /// The GPU keepalive while a game runs. `None` starts no helper.
+    pub keepalive: Option<keepalive::Config>,
 }
 
 impl Config {
@@ -57,6 +60,7 @@ impl Config {
             ups_interval: Duration::from_secs(5),
             ups_battery_interval: Duration::from_secs(2),
             ups_power_off_timeout: Duration::from_secs(10),
+            keepalive: None,
         }
     }
 }
@@ -122,6 +126,16 @@ impl Service {
             stats_rx,
         )));
 
+        let keepalive = config.keepalive.map(|keepalive| {
+            let (tx, rx) = watch::channel(false);
+            tasks.push(tokio::spawn(keepalive::supervise(
+                keepalive,
+                rx,
+                config.proc_root.clone(),
+            )));
+            tx
+        });
+
         let (power_tx, power_rx) = mpsc::unbounded_channel();
         let power = Power {
             freq: backends
@@ -133,6 +147,7 @@ impl Service {
             state: state.clone(),
             effects: effects.clone(),
             stats: stats_tx.clone(),
+            keepalive,
         };
         tasks.push(tokio::spawn(power.run(power_rx)));
 
@@ -412,7 +427,7 @@ enum PowerMsg {
 
 struct Scan {
     scanner: Scanner,
-    game: bool,
+    games: io::Result<Games>,
     live: Option<PowerMode>,
     saved: Option<PowerMode>,
 }
@@ -426,6 +441,7 @@ struct Power {
     state: watch::Sender<State>,
     effects: mpsc::UnboundedSender<Effect>,
     stats: mpsc::UnboundedSender<StatsMsg>,
+    keepalive: Option<watch::Sender<bool>>,
 }
 
 impl Power {
@@ -439,12 +455,20 @@ impl Power {
         })
     }
 
-    fn action(&self, action: PowerAction) -> Task<(Vec<Effect>, Option<bool>)> {
+    /// `Some` holds a pick's scan, `None` in it when that failed. The boost's own changes are no
+    /// picks.
+    fn action(&self, action: PowerAction) -> Task<(Vec<Effect>, Option<Option<bool>>)> {
+        let picked = matches!(action, PowerAction::Set(_) | PowerAction::Cycle);
         let freq = Arc::clone(&self.freq);
         let state_file = self.state_file.clone();
         let proc_root = self.proc_root.clone();
         Box::pin(async move {
-            let pick_scan = move || Some(Scanner::new(&proc_root).game_running());
+            let pick_scan = move || {
+                Scanner::new(&proc_root)
+                    .scan()
+                    .ok()
+                    .map(|games| games.boost)
+            };
             let job = move || match action {
                 PowerAction::Set(mode) => {
                     let game = pick_scan();
@@ -474,9 +498,10 @@ impl Power {
                     (Vec::new(), None)
                 }
             };
-            tokio::task::spawn_blocking(job)
+            let (toasts, game) = tokio::task::spawn_blocking(job)
                 .await
-                .unwrap_or_default()
+                .unwrap_or_default();
+            (toasts, picked.then_some(game))
         })
     }
 
@@ -492,23 +517,38 @@ impl Power {
 
     fn scan(&self, mut scanner: Scanner, start: bool, game: bool) -> Task<Option<Scan>> {
         let freq = Arc::clone(&self.freq);
+        let keepalive = self.keepalive.clone();
         let state_file = start
             .then(|| self.state_file.clone())
             .flatten();
         Box::pin(async move {
             let job = move || {
-                let found = scanner.game_running();
-                let live = (start || found != game)
+                let games = scanner.scan();
+                // Before the CPU reads, which can block, and the sender drops here, so they hold up
+                // neither the helper nor the service's end.
+                if let (Ok(games), Some(keepalive)) = (&games, keepalive) {
+                    keepalive.send_if_modified(|on| std::mem::replace(on, games.any) != games.any);
+                }
+                let live = games
+                    .as_ref()
+                    .is_ok_and(|found| start || found.boost != game)
                     .then(|| freq.read().ok()?.mode())
                     .flatten();
                 let saved = state_file
                     .as_deref()
                     .and_then(cpufreq::read_saved);
-                Scan { scanner, game: found, live, saved }
+                Scan { scanner, games, live, saved }
             };
-            tokio::task::spawn_blocking(job)
-                .await
-                .ok()
+            // The shell's runtime has 2 blocking threads, and a slow network can hold both for a
+            // while, so each scan gets its own thread.
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            std::thread::Builder::new()
+                .name("game-scan".into())
+                .spawn(move || {
+                    let _ = tx.send(job());
+                })
+                .ok()?;
+            rx.await.ok()
         })
     }
 
@@ -536,6 +576,7 @@ impl Power {
         let mut scan_changes = changes;
         let mut scanning = Some(self.scan(Scanner::new(&self.proc_root), true, false));
         let mut scanner = None;
+        let mut unlisted = false;
         let mut timer = tokio::time::interval_at(
             tokio::time::Instant::now() + self.boost_interval,
             self.boost_interval,
@@ -564,9 +605,9 @@ impl Power {
                         status.trigger(|| self.read());
                     }
                 }
-                (toasts, game) = actions.done() => {
+                (toasts, pick) = actions.done() => {
                     changes += 1;
-                    if let (Some(game), Some(boost)) = (game, &mut boost) {
+                    if let (Some(game), Some(boost)) = (pick, &mut boost) {
                         boost.picked_during(game);
                     }
                     for toast in toasts {
@@ -578,11 +619,28 @@ impl Power {
                 }
                 scan = wait(&mut scanning) => {
                     scanning = None;
-                    let Some(Scan { scanner: done, game, live, saved }) = scan else {
-                        tracing::warn!("the game boost scan failed, the boost stops");
+                    let Some(Scan { scanner: done, games, live, saved }) = scan else {
+                        tracing::warn!("the game scan failed, the next one starts over");
+                        scanner = Some(Scanner::new(&self.proc_root));
                         continue;
                     };
                     scanner = Some(done);
+                    let games = match games {
+                        Ok(games) => games,
+                        Err(err) => {
+                            if !std::mem::replace(&mut unlisted, true) {
+                                tracing::warn!(
+                                    %err,
+                                    "cannot list the processes, the game state holds until a scan can"
+                                );
+                            }
+                            continue;
+                        }
+                    };
+                    if std::mem::take(&mut unlisted) {
+                        tracing::info!("the game scan lists the processes again");
+                    }
+                    let game = games.boost;
                     if boost.is_some() && (actions.busy() || scan_changes != changes) {
                         continue;
                     }
@@ -615,7 +673,7 @@ impl Power {
                     if let Some(next) = scanner.take() {
                         let game = boost.is_some_and(|boost| boost.game());
                         scan_changes = changes;
-                        scanning = Some(self.scan(next, false, game));
+                        scanning = Some(self.scan(next, boost.is_none(), game));
                     }
                 }
             }

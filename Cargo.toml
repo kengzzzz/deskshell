@@ -31,29 +31,30 @@ iced_exwlshell = { version = "0.21.4", default-features = false, features = ["ma
 iced_test = "0.14.0"
 iced_wgpu = "0.14.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
-jiff = "0.2.43"
+jiff = "1.1.1"
 libc = "0.2.191"
-libloading = "0.9.0"
+libloading = "0.9.1"
 pulseaudio = "0.3.2"
 realfft = "3.5.1"
 rustix = "1.1.6"
-ryu-js = "1.0.3"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+ryu-js = "1.0.4"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 sha1 = { version = "0.11.0", default-features = false }
 thiserror = "2.0.21"
-tokio = "1.54.1"
-toml = "1.2.1"
-tracing = "0.1.44"
+tokio = "1.54.2"
+toml = "1.2.3"
+tracing = "0.1.45"
 tracing-log = "0.2.0"
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "fmt", "ansi", "env-filter"] }
-ureq = "3.5.2"
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["std", "fmt", "ansi", "env-filter"] }
+# 3.6 links aws-lc, a C library.
+ureq = "~3.5.2"
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client"] }
 wayland-protocols-hyprland = { version = "1.2.0", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
-zbus = { version = "6.2.1", default-features = false, features = ["tokio", "proxy", "service", "tracing"] }
-zeroize = "1.9.1"
+zbus = { version = "6.7.0", default-features = false, features = ["tokio", "proxy", "service", "tracing"] }
+zeroize = "1.9.2"
 
 [patch.crates-io]
 # Adds a device hook so the shell can enable VK_EXT_image_drm_format_modifier. See vendor/README.md.

@@ -6,7 +6,7 @@ use std::time::Duration;
 use iced::futures::Stream;
 use iced::futures::stream;
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, Zoned};
+use jiff::{Timestamp, ZonedDateTime};
 
 /// Wakes a little after the boundary, so the new minute has begun when the clock is read.
 const MARGIN: Duration = Duration::from_millis(5);
@@ -20,11 +20,11 @@ pub struct Clock {
 impl Clock {
     pub fn now() -> Self {
         let mut clock = Self::default();
-        clock.set(&Zoned::now());
+        clock.set(&ZonedDateTime::now());
         clock
     }
 
-    pub fn set(&mut self, now: &Zoned) {
+    pub fn set(&mut self, now: &ZonedDateTime) {
         self.date.clear();
         let _ = write!(self.date, "{}", now.strftime("%A, %-d %B"));
         self.time.clear();
@@ -38,14 +38,14 @@ pub fn time_of(second: u64) -> String {
     };
     match Timestamp::from_second(second) {
         Ok(timestamp) => {
-            let zoned = timestamp.to_zoned(TimeZone::system());
+            let zoned = timestamp.to_zoned_datetime(TimeZone::system());
             format!("{:02}:{:02}", zoned.hour(), zoned.minute())
         }
         Err(_) => String::new(),
     }
 }
 
-pub fn until_next_minute(now: &Zoned) -> Duration {
+pub fn until_next_minute(now: &ZonedDateTime) -> Duration {
     let into_minute = Duration::new(
         u64::from(now.second().unsigned_abs()),
         now.subsec_nanosecond().unsigned_abs(),
@@ -55,7 +55,7 @@ pub fn until_next_minute(now: &Zoned) -> Duration {
 
 pub fn minutes() -> impl Stream<Item = ()> {
     stream::unfold((), |()| async {
-        tokio::time::sleep(until_next_minute(&Zoned::now())).await;
+        tokio::time::sleep(until_next_minute(&ZonedDateTime::now())).await;
         Some(((), ()))
     })
 }
@@ -64,7 +64,7 @@ pub fn minutes() -> impl Stream<Item = ()> {
 mod tests {
     use super::*;
 
-    fn at(text: &str) -> Zoned {
+    fn at(text: &str) -> ZonedDateTime {
         text.parse().unwrap()
     }
 

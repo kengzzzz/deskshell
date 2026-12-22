@@ -347,10 +347,9 @@ pub fn fetch(
                 .parse_timestamp(value)
                 .ok()
         })
-        .map_or(UNIX_EPOCH, |modified| {
-            let modified = SystemTime::from(modified);
-            if modified > horizon { UNIX_EPOCH } else { modified }
-        });
+        .and_then(|modified| SystemTime::try_from(modified).ok())
+        .filter(|modified| *modified <= horizon)
+        .unwrap_or(UNIX_EPOCH);
     let mut temp = path.as_os_str().to_owned();
     temp.push(format!(".part-{}", process::id()));
     let temp = Path::new(&temp);

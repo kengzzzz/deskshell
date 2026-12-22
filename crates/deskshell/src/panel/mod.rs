@@ -214,7 +214,11 @@ impl Contents {
                 .map(Message::Media),
             Panel::Hub => self
                 .hub
-                .open(_env, hub::Inputs::of(_env), &jiff::Zoned::now())
+                .open(
+                    _env,
+                    hub::Inputs::of(_env),
+                    &jiff::ZonedDateTime::now(),
+                )
                 .map(Message::Hub),
             Panel::Calendar => {
                 self.calendar.open();

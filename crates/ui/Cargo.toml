@@ -11,11 +11,11 @@ repository.workspace = true
 iced = { workspace = true, features = ["image-without-codecs"] }
 image.workspace = true
 iced_exwlshell.workspace = true
-resvg = { version = "0.45.1", default-features = false }
+resvg = { version = "0.51.0", default-features = false, features = ["svgz"] }
 rustix = { workspace = true, features = ["event", "fs"] }
 toml.workspace = true
 tracing.workspace = true
-unicode-segmentation = "1.13.3"
+unicode-segmentation = "1.14.0"
 wayland-client.workspace = true
 wayland-protocols-hyprland.workspace = true
 
