@@ -11,7 +11,7 @@ struct Rig {
     keyboards: Vec<Keyboard>,
     window: Option<Address>,
     holder: Holder,
-    plugged: Option<&'static str>,
+    plugged: Option<(&'static str, SystemTime)>,
 }
 
 fn keyboard(address: u64, name: &str, main: bool) -> Keyboard {
@@ -46,7 +46,11 @@ impl Rig {
             Look {
                 window: self.window,
                 keyboards: &self.keyboards,
-                just_plugged: &|name| self.plugged == Some(name),
+                just_plugged: &|name| {
+                    self.plugged
+                        .filter(|(plugged, _)| *plugged == name)
+                        .map(|(_, time)| time)
+                },
             },
             self.holder,
             cause,
@@ -249,7 +253,7 @@ fn a_new_keyboard_is_not_a_switch() {
 fn a_replugged_keyboard_with_its_old_address_is_not_a_switch() {
     let mut rig = Rig::new();
     rig.press(1);
-    rig.plugged = Some("second");
+    rig.plugged = Some(("second", SystemTime::now()));
     rig.keyboards[1].active_layout_index = 0;
     assert!(!rig.look().save);
     assert_eq!(rig.layouts(), [1, 1]);
@@ -266,6 +270,27 @@ fn a_replugged_keyboard_with_its_old_address_is_not_a_switch() {
         [1, 1],
         "a new keyboard starts in 0, so this was the user"
     );
+    rig.keyboards[1].active_layout_index = 0;
+    assert!(rig.look().save);
+    assert_eq!(
+        rig.layouts(),
+        [0, 0],
+        "being new explains one start, not this"
+    );
+}
+
+#[test]
+fn a_new_keyboard_with_a_new_address_can_switch_at_once() {
+    let mut rig = Rig::new();
+    rig.press(1);
+    rig.plugged = Some(("third", SystemTime::now()));
+    rig.keyboards
+        .push(keyboard(3, "third", false));
+    assert!(!rig.look().save);
+    assert_eq!(rig.layouts(), [1, 1, 1]);
+    rig.keyboards[2].active_layout_index = 0;
+    assert!(rig.look().save);
+    assert_eq!(rig.layouts(), [0, 0, 0]);
 }
 
 #[test]
@@ -406,6 +431,33 @@ fn a_new_list_on_the_main_keyboard_alone_starts_over() {
     assert_eq!(rig.keyboards[0].active_layout_index, 0);
     rig.focus(A);
     assert_eq!(rig.keyboards[0].active_layout_index, 1);
+}
+
+#[test]
+fn a_second_layout_on_the_main_keyboard_alone_is_found() {
+    let mut rig = Rig::empty();
+    for keyboard in &mut rig.keyboards {
+        keyboard.layout = String::from("us");
+    }
+    rig.look();
+    rig.keyboards[0].layout = String::from("us,th");
+    rig.reapply();
+    assert!(!rig.memory.single());
+    rig.press(1);
+    rig.hold(Holder::Pin);
+    assert_eq!(rig.layouts(), [0, 0]);
+}
+
+#[test]
+fn an_index_from_before_a_new_list_is_not_kept() {
+    let mut rig = Rig::new();
+    rig.press(1);
+    for keyboard in &mut rig.keyboards {
+        keyboard.layout = String::from("us,de");
+    }
+    assert!(rig.reapply().save);
+    assert_eq!(rig.memory.saved(), &Saved::default());
+    assert_eq!(rig.layouts(), [0, 0]);
 }
 
 #[test]

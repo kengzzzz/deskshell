@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 /// From the kernel's new device to Hyprland's new keyboard.
 const NEW: Duration = Duration::from_secs(3);
 
-pub fn just_plugged(keyboard: &str) -> bool {
+pub fn just_plugged(keyboard: &str) -> Option<SystemTime> {
     just_plugged_in(
         Path::new("/dev/input"),
         Path::new("/sys/class/input"),
@@ -17,26 +17,28 @@ pub fn just_plugged(keyboard: &str) -> bool {
 }
 
 /// The kernel makes a new `eventN` node for each plug-in, and nothing changes its mtime later.
-fn just_plugged_in(nodes: &Path, class: &Path, keyboard: &str) -> bool {
-    let Ok(entries) = fs::read_dir(nodes) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        entry
-            .file_name()
-            .as_encoded_bytes()
-            .starts_with(b"event")
-            && entry
-                .metadata()
-                .and_then(|node| node.modified())
-                .is_ok_and(is_new)
-            && fs::read_to_string(
-                class
-                    .join(entry.file_name())
-                    .join("device/name"),
-            )
-            .is_ok_and(|device| names(keyboard, device.trim_end_matches('\n')))
-    })
+fn just_plugged_in(nodes: &Path, class: &Path, keyboard: &str) -> Option<SystemTime> {
+    fs::read_dir(nodes)
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(b"event")
+        })
+        .filter_map(|entry| {
+            let made = entry.metadata().ok()?.modified().ok()?;
+            let device = is_new(made)
+                .then(|| {
+                    class
+                        .join(entry.file_name())
+                        .join("device/name")
+                })
+                .and_then(|name| fs::read_to_string(name).ok())?;
+            names(keyboard, device.trim_end_matches('\n')).then_some(made)
+        })
+        .max()
 }
 
 fn is_new(made: SystemTime) -> bool {
@@ -98,16 +100,15 @@ mod tests {
         add("event1", "First Keyboard", 600);
         add("event2", "Second Keyboard", 1);
         add("mouse0", "First Keyboard", 1);
-        let new = |keyboard| just_plugged_in(&nodes, &class, keyboard);
+        let new = |keyboard| just_plugged_in(&nodes, &class, keyboard).is_some();
         assert!(!new("first-keyboard"));
         assert!(new("second-keyboard"));
         assert!(new("second-keyboard-1"));
         assert!(!new("third-keyboard"));
-        assert!(!just_plugged_in(
-            &dir.join("none"),
-            &class,
-            "second-keyboard"
-        ));
+        assert_eq!(
+            just_plugged_in(&dir.join("none"), &class, "second-keyboard"),
+            None
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 }

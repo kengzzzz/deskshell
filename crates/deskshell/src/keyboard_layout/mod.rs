@@ -13,7 +13,7 @@ use deskshell_hypr::{
 };
 use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 use tokio::sync::watch;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, sleep_until};
 use tracing::{debug, info, warn};
 
 use crate::panels::Panel;
@@ -27,6 +27,8 @@ const RELOAD_SETTLE: Duration = Duration::from_millis(200);
 /// How long the lock may take to switch or to give the layout back.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 const LOCK_POLL: Duration = Duration::from_millis(50);
+/// The next look finds the session locked and switches nothing, so this cannot be left to it.
+const BACK_TRIES: u32 = 3;
 /// After Hyprland did not answer. The first doubles up to the second.
 const RETRY: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(5)];
 
@@ -125,6 +127,12 @@ struct Pending {
     named: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Retry {
+    at: Instant,
+    delay: Duration,
+}
+
 struct Module {
     client: Client,
     paths: Paths,
@@ -132,7 +140,7 @@ struct Module {
     memory: Memory,
     pending: Pending,
     seen: Input,
-    retry: Option<Duration>,
+    retry: Option<Retry>,
     /// While the lock's marker holds the next step back.
     waiting: Option<Instant>,
 }
@@ -169,10 +177,7 @@ async fn run(
         waiting: None,
     };
     loop {
-        let again = module
-            .waiting
-            .map(|_| LOCK_POLL)
-            .or(module.retry);
+        let wake = module.wake_at();
         tokio::select! {
             changed = input.changed() => {
                 if changed.is_err() {
@@ -181,56 +186,83 @@ async fn run(
             }
             notice = notices.recv() => match notice {
                 Ok(notice) => module.note(notice),
-                Err(RecvError::Lagged(_)) => module.lagged(),
+                Err(RecvError::Lagged(_)) => module.resync(),
                 Err(RecvError::Closed) => return,
             },
-            () = sleep(again.unwrap_or_default()), if again.is_some() => {}
+            () = sleep_until(wake.unwrap_or_else(Instant::now)), if wake.is_some() => {}
         }
-        loop {
-            match notices.try_recv() {
-                Ok(notice) => module.note(notice),
-                Err(TryRecvError::Lagged(_)) => module.lagged(),
-                Err(TryRecvError::Empty | TryRecvError::Closed) => {
-                    if !std::mem::take(&mut module.pending.reloaded) {
-                        break;
-                    }
-                    sleep(RELOAD_SETTLE).await;
-                }
-            }
+        module.drain(&mut notices);
+        while std::mem::take(&mut module.pending.reloaded) {
+            sleep(RELOAD_SETTLE).await;
+            module.drain(&mut notices);
         }
         // Whatever woke this, the watch counts as read now, so the change is noted here.
         let now = *input.borrow_and_update();
         let seen = std::mem::replace(&mut module.seen, now);
         if seen.locks != now.locks {
-            module.pending.look = true;
+            module.news();
             module.pending.lock = true;
+            module.memory.start_over();
         }
         if seen.changes != now.changes {
-            module.pending.look = true;
+            module.news();
             module.pending.reapply = true;
+            module.memory.start_over();
         }
-        module.look(&input).await;
+        module.look(&input, &mut notices).await;
     }
 }
 
 impl Module {
+    /// When to look again without an event.
+    fn wake_at(&self) -> Option<Instant> {
+        if !self.pending.look {
+            return None;
+        }
+        Some(match (self.waiting, self.retry) {
+            (Some(_), _) => Instant::now() + LOCK_POLL,
+            (None, Some(retry)) => retry.at,
+            (None, None) => Instant::now(),
+        })
+    }
+
+    /// Something that matters happened, so a failed look is tried again at once.
+    fn news(&mut self) {
+        self.pending.look = true;
+        self.retry = None;
+    }
+
+    fn drain(&mut self, notices: &mut broadcast::Receiver<Notice>) {
+        loop {
+            match notices.try_recv() {
+                Ok(notice) => self.note(notice),
+                Err(TryRecvError::Lagged(_)) => self.resync(),
+                Err(TryRecvError::Empty | TryRecvError::Closed) => return,
+            }
+        }
+    }
+
     fn note(&mut self, notice: Notice) {
         match notice {
-            Notice::Synced => self.resync(),
+            // A reload may be among what the connection missed.
+            Notice::Synced => {
+                self.resync();
+                self.pending.rebuilt = true;
+            }
             Notice::ConfigReloaded => {
                 self.memory.retry_refused();
-                self.pending.look = true;
+                self.news();
                 self.pending.reapply = true;
                 self.pending.reloaded = true;
                 self.pending.rebuilt = true;
             }
             // The same window may be back already, with a switch made in the one between.
             Notice::Focus => {
-                self.pending.look = true;
+                self.news();
                 self.pending.reapply = true;
             }
             Notice::Layout(keyboard) => {
-                self.pending.look = true;
+                self.news();
                 self.pending.named = Some(keyboard);
             }
             Notice::WindowClosed(window) => {
@@ -245,26 +277,32 @@ impl Module {
         }
     }
 
-    fn lagged(&mut self) {
-        self.resync();
-        self.pending.rebuilt = true;
-    }
-
+    /// Does not count as a rebuild: with many keyboards the switches for one could cause the next lag.
     fn resync(&mut self) {
         self.memory.retry_refused();
-        self.pending.look = true;
+        self.news();
         self.pending.reapply = true;
         self.pending.windows = true;
     }
 
     /// Keeps `pending` until a look goes through, so the next one still knows the cause.
-    async fn look(&mut self, input: &watch::Receiver<Input>) {
+    async fn look(
+        &mut self,
+        input: &watch::Receiver<Input>,
+        notices: &mut broadcast::Receiver<Notice>,
+    ) {
         let pending = &self.pending;
-        if !pending.look {
+        if !pending.look
+            || self
+                .retry
+                .is_some_and(|retry| Instant::now() < retry.at)
+        {
             return;
         }
-        if self.memory.single() && !pending.reapply {
+        if self.memory.single() && !pending.rebuilt && !pending.windows {
             self.pending = Pending::default();
+            self.waiting = None;
+            self.retry = None;
             return;
         }
         // Before and after, because the lock can give the layout back or start in between.
@@ -281,7 +319,7 @@ impl Module {
         if state.locked {
             self.waiting = None;
             self.retry = None;
-            self.memory.locked();
+            self.memory.start_over();
             self.pending.lock = true;
             self.pending.look = false;
             return;
@@ -290,7 +328,11 @@ impl Module {
             return;
         }
         self.waiting = None;
-        if input.has_changed().unwrap_or(false) {
+        // What came in meanwhile may be about the time before or after the reply, so look again.
+        self.pending.look = false;
+        self.drain(notices);
+        let outdated = std::mem::replace(&mut self.pending.look, true);
+        if outdated || input.has_changed().unwrap_or(false) {
             return;
         }
         let pending = std::mem::take(&mut self.pending);
@@ -332,10 +374,10 @@ impl Module {
 
     fn try_again(&mut self) {
         let [first, last] = RETRY;
-        self.retry = Some(
-            self.retry
-                .map_or(first, |delay| (delay * 2).min(last)),
-        );
+        let delay = self
+            .retry
+            .map_or(first, |retry| (retry.delay * 2).min(last));
+        self.retry = Some(Retry { at: Instant::now() + delay, delay });
     }
 
     /// When the lock wrote its marker.
@@ -407,7 +449,12 @@ impl Module {
             .is_some_and(|lock| lock.locked);
         if locked && layout != 0 {
             let back: Vec<String> = to(0).collect();
-            self.batch(&back).await?;
+            for _ in 0..BACK_TRIES {
+                match self.batch(&back).await {
+                    Ok(_) => break,
+                    Err(err) => warn!(%err, "cannot switch the layout back under the lock"),
+                }
+            }
         }
         Ok(())
     }

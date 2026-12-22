@@ -1,6 +1,7 @@
 //! The layout of each window and panel, and what one look at the keyboards changes.
 
 use std::collections::BTreeMap;
+use std::time::SystemTime;
 
 use deskshell_hypr::{Address, Keyboard};
 
@@ -70,8 +71,8 @@ enum Owner {
 pub struct Look<'a> {
     pub window: Option<Address>,
     pub keyboards: &'a [Keyboard],
-    /// Asked only about a keyboard that went to layout 0, where each one starts.
-    pub just_plugged: &'a dyn Fn(&str) -> bool,
+    /// When a keyboard was plugged in, if that was just now.
+    pub just_plugged: &'a dyn Fn(&str) -> Option<SystemTime>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -103,6 +104,8 @@ pub struct Memory {
     owner: Option<Owner>,
     applied: u32,
     known: Vec<Address>,
+    /// The last time each keyboard was plugged in. Each time explains one start in layout 0.
+    plugged: Vec<(String, SystemTime)>,
     /// Keyboards that Hyprland would not switch. Left alone, or they would look switched each time.
     refused: Vec<Address>,
 }
@@ -118,6 +121,7 @@ impl Memory {
             owner: None,
             applied: 0,
             known: Vec::new(),
+            plugged: Vec::new(),
             refused: Vec::new(),
         }
     }
@@ -161,8 +165,8 @@ impl Memory {
         self.saved.windows.len() != before
     }
 
-    /// Whatever has the keyboard after the unlock gets it anew.
-    pub fn locked(&mut self) {
+    /// Whatever has the keyboard now gets it anew, also when it had it before.
+    pub fn start_over(&mut self) {
         self.owner = None;
     }
 
@@ -203,12 +207,20 @@ impl Memory {
         if changed {
             self.layouts.clone_from(&first.layout);
             self.saved = Saved::default();
-            self.fresh = true;
             self.owner = None;
+            step.save = true;
         }
         keyboards.retain(|keyboard| keyboard.layout == self.layouts);
+        let new = self.plugged_in(&keyboards, look.just_plugged);
+        self.known.clear();
+        self.known.extend(
+            keyboards
+                .iter()
+                .map(|keyboard| keyboard.address),
+        );
+        let fresh = std::mem::take(&mut self.fresh);
+        step.save |= fresh;
         if self.single() {
-            step.save = std::mem::take(&mut self.fresh);
             return step;
         }
 
@@ -221,8 +233,6 @@ impl Memory {
             Holder::Password(prompt) => Owner::Password(prompt),
             Holder::Other => Owner::Other,
         };
-        let fresh = std::mem::take(&mut self.fresh);
-        step.save = fresh;
         let same = self.owner.replace(owner) == Some(owner);
         let current = main(&keyboards).map_or(self.applied, |keyboard| {
             keyboard.active_layout_index
@@ -242,7 +252,7 @@ impl Memory {
                 Owner::Pin | Owner::Password(_) => 0,
                 Owner::Other | Owner::None => current,
             };
-        } else if let Some(moved) = self.moved(&keyboards, cause.named, look.just_plugged) {
+        } else if let Some(moved) = self.moved(&keyboards, cause.named, &new) {
             match owner {
                 Owner::Window(address) => {
                     self.saved.set_window(address, moved);
@@ -258,12 +268,6 @@ impl Memory {
                 self.applied = moved;
             }
         }
-        self.known.clear();
-        self.known.extend(
-            keyboards
-                .iter()
-                .map(|keyboard| keyboard.address),
-        );
         step.layout = self.applied;
         if owner != Owner::None || cause.rebuilt {
             // Each switch makes its keyboard the seat's current one, so the main one goes last.
@@ -280,18 +284,37 @@ impl Memory {
         step
     }
 
-    /// The layout the user went to. A keyboard that was just plugged in starts in 0 by itself.
-    fn moved(
-        &self,
+    /// The keyboards that are new since the last look. They start in 0 by themselves.
+    fn plugged_in(
+        &mut self,
         keyboards: &[&Keyboard],
-        named: Option<&str>,
-        just_plugged: &dyn Fn(&str) -> bool,
-    ) -> Option<u32> {
+        just_plugged: &dyn Fn(&str) -> Option<SystemTime>,
+    ) -> Vec<Address> {
+        let mut new = Vec::new();
+        for keyboard in keyboards {
+            let known = self.known.contains(&keyboard.address);
+            let starts = keyboard.active_layout_index == 0 && self.applied != 0;
+            let time = (!known || starts)
+                .then(|| just_plugged(&keyboard.name))
+                .flatten()
+                .map(|time| (keyboard.name.clone(), time));
+            let unseen = time.filter(|time| !self.plugged.contains(time));
+            if !known || unseen.is_some() {
+                new.push(keyboard.address);
+            }
+            if let Some(time) = unseen {
+                self.plugged
+                    .retain(|(name, _)| *name != time.0);
+                self.plugged.push(time);
+            }
+        }
+        new
+    }
+
+    /// The layout the user went to.
+    fn moved(&self, keyboards: &[&Keyboard], named: Option<&str>, new: &[Address]) -> Option<u32> {
         let mut moved = keyboards.iter().filter(|keyboard| {
-            let layout = keyboard.active_layout_index;
-            layout != self.applied
-                && self.known.contains(&keyboard.address)
-                && !(layout == 0 && just_plugged(&keyboard.name))
+            keyboard.active_layout_index != self.applied && !new.contains(&keyboard.address)
         });
         let first = moved.next()?;
         let best = std::iter::once(first)
