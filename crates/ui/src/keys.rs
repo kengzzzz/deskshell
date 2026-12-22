@@ -1,13 +1,9 @@
 //! Keys by position, for layouts whose digit row types other characters.
 
-use iced::keyboard::Modifiers;
 use iced::keyboard::key::{Code, Key, Physical};
 
-/// The digit on a key of the digit row, whatever the layout types there. With Shift it is `None`.
-pub fn digit(physical: Physical, modifiers: Modifiers) -> Option<char> {
-    if modifiers.shift() {
-        return None;
-    }
+/// The digit on a key of the digit row, whatever the layout types there.
+pub fn digit(physical: Physical) -> Option<char> {
     let Physical::Code(code) = physical else {
         return None;
     };
@@ -28,8 +24,8 @@ pub fn digit(physical: Physical, modifiers: Modifiers) -> Option<char> {
 
 /// The character a shortcut goes by. `Key::to_latin` alone misses Thai 2 and 3, because it keeps
 /// the `/` and `-` they type.
-pub fn shortcut(key: &Key, physical: Physical, modifiers: Modifiers) -> Option<char> {
-    digit(physical, modifiers).or_else(|| key.to_latin(physical))
+pub fn shortcut(key: &Key, physical: Physical) -> Option<char> {
+    digit(physical).or_else(|| key.to_latin(physical))
 }
 
 #[cfg(test)]
@@ -54,39 +50,21 @@ mod tests {
         for (code, typed, expected) in THAI {
             let physical = Physical::Code(code);
             let key = Key::Character(typed.into());
-            assert_eq!(
-                shortcut(&key, physical, Modifiers::empty()),
-                Some(expected)
-            );
-            assert_eq!(
-                digit(physical, Modifiers::empty()),
-                Some(expected)
-            );
+            assert_eq!(shortcut(&key, physical), Some(expected));
+            assert_eq!(digit(physical), Some(expected));
         }
     }
 
     #[test]
-    fn shift_and_other_keys_keep_what_they_type() {
-        let physical = Physical::Code(Code::Digit1);
-        assert_eq!(digit(physical, Modifiers::SHIFT), None);
-        let shortcut = |typed: &str, code, modifiers| {
+    fn other_keys_go_by_their_latin_letter() {
+        let shortcut = |typed: &str, code| {
             shortcut(
                 &Key::Character(typed.into()),
                 Physical::Code(code),
-                modifiers,
             )
         };
-        assert_eq!(
-            shortcut("!", Code::Digit1, Modifiers::SHIFT),
-            Some('!')
-        );
-        assert_eq!(
-            shortcut("2", Code::Numpad2, Modifiers::empty()),
-            Some('2')
-        );
-        assert_eq!(
-            shortcut("พ", Code::KeyR, Modifiers::empty()),
-            Some('r')
-        );
+        assert_eq!(shortcut("2", Code::Numpad2), Some('2'));
+        assert_eq!(shortcut("พ", Code::KeyR), Some('r'));
+        assert_eq!(shortcut("/", Code::Slash), Some('/'));
     }
 }

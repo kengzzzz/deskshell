@@ -1175,9 +1175,7 @@ pub fn key_message(
     if *key == Key::Named(key::Named::Enter) {
         return Some(Message::Activate);
     }
-    if let Some(workspace) =
-        keys::shortcut(key, physical_key, modifiers).and_then(logic::workspace_for_key)
-    {
+    if let Some(workspace) = keys::shortcut(key, physical_key).and_then(logic::workspace_for_key) {
         return Some(Message::MoveTo(workspace));
     }
     match direction {

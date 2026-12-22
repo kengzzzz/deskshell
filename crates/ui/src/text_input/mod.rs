@@ -951,21 +951,20 @@ where
                         _ => {}
                     }
 
-                    if let Some(text) = text {
+                    // A key without a symbol in this layout comes without text.
+                    let digit = (self.digit_keys && modifiers.is_empty())
+                        .then(|| keys::digit(*physical_key))
+                        .flatten();
+                    if digit.is_some() || text.is_some() {
                         let Some(on_input) = &self.on_input else {
                             return;
                         };
 
                         state.is_pasting = None;
 
-                        let digit = (self.digit_keys
-                            && !modifiers.control()
-                            && !modifiers.alt()
-                            && !modifiers.logo())
-                        .then(|| keys::digit(*physical_key, modifiers))
-                        .flatten();
                         if let Some(c) = digit.or_else(|| {
-                            text.chars()
+                            text.as_deref()?
+                                .chars()
                                 .next()
                                 .filter(|c| !c.is_control())
                         }) {
@@ -1839,7 +1838,7 @@ mod tests {
                         physical_key: key::Physical::Code(code),
                         location: keyboard::Location::Standard,
                         modifiers,
-                        text: Some(typed.into()),
+                        text: (!typed.is_empty()).then(|| typed.into()),
                         repeat: false,
                     }),
                     Layout::new(&node),
@@ -1862,6 +1861,14 @@ mod tests {
         ];
         assert_eq!(type_keys(true, &thai), "12230", "a held key too");
         assert_eq!(type_keys(false, &thai), "ๅ//-จ");
+        assert_eq!(
+            type_keys(
+                true,
+                &[("", key::Code::Digit4, none), ("5", key::Code::Digit5, none)]
+            ),
+            "45",
+            "a key without a symbol in this layout"
+        );
         let others = [
             ("+", key::Code::Digit1, keyboard::Modifiers::SHIFT),
             ("ฟ", key::Code::KeyA, none),

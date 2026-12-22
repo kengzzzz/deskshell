@@ -8,8 +8,8 @@ use deskshell::screenshot::{Choice, Message, Request, Selector, SelectorMode, fr
 use deskshell_core::screenshot::Region;
 use deskshell_ui::image::{Error, Image};
 use deskshell_wl::shot;
+use iced::keyboard::Key;
 use iced::keyboard::key::{Code, Named, NativeCode, Physical};
-use iced::keyboard::{Key, Modifiers};
 use iced::window;
 
 struct Rig {
@@ -529,53 +529,36 @@ fn a_newer_show_cancels_the_pending_one_first() {
 
 #[test]
 fn the_keys() {
-    let none = Modifiers::empty();
-    let digit = |typed: &str, code, modifiers| {
+    let digit = |typed: &str, code| {
         key_message(
             &Key::Character(typed.into()),
             Physical::Code(code),
-            modifiers,
         )
     };
     assert_matches!(
         key_message(
             &Key::Named(Named::Enter),
-            Physical::Code(Code::Enter),
-            none
+            Physical::Code(Code::Enter)
         ),
         Some(Message::Full)
     );
-    assert_matches!(
-        digit("3", Code::Digit3, none),
-        Some(Message::Delay(3))
-    );
-    assert_matches!(
-        digit("5", Code::Digit5, none),
-        Some(Message::Delay(5))
-    );
-    assert_matches!(
-        digit("0", Code::Digit0, none),
-        Some(Message::Delay(10))
-    );
+    assert_matches!(digit("3", Code::Digit3), Some(Message::Delay(3)));
+    assert_matches!(digit("5", Code::Digit5), Some(Message::Delay(5)));
+    assert_matches!(digit("0", Code::Digit0), Some(Message::Delay(10)));
     for (typed, code, seconds) in
         [("-", Code::Digit3, 3), ("ถ", Code::Digit5, 5), ("จ", Code::Digit0, 10)]
     {
         assert_matches!(
-            digit(typed, code, none),
+            digit(typed, code),
             Some(Message::Delay(delay)) if delay == seconds,
             "{typed} on a Thai layout"
         );
     }
-    assert!(digit("1", Code::Digit1, none).is_none());
-    assert!(
-        digit("#", Code::Digit3, Modifiers::SHIFT).is_none(),
-        "Shift+3 is not a digit"
-    );
+    assert!(digit("1", Code::Digit1).is_none());
     assert!(
         key_message(
             &Key::Named(Named::Escape),
-            Physical::Unidentified(NativeCode::Unidentified),
-            none
+            Physical::Unidentified(NativeCode::Unidentified)
         )
         .is_none(),
         "Esc is the shell's"

@@ -18,7 +18,7 @@ use deskshell_core::screenshot::pixels::{self, LOUPE, LOUPE_CENTER, Loupe};
 use deskshell_core::screenshot::{self as logic, Drag, Rect, Region};
 use deskshell_ui::image::{Error, Image};
 use deskshell_ui::keys;
-use iced::keyboard::{self, Key, Modifiers, key};
+use iced::keyboard::{self, Key, key};
 use iced::{Event, event, window};
 use tracing::{info, warn};
 
@@ -667,22 +667,17 @@ pub fn key(
     _status: event::Status,
     window: window::Id,
 ) -> Option<(window::Id, Message)> {
-    let Event::Keyboard(keyboard::Event::KeyPressed { key, physical_key, modifiers, .. }) = event
-    else {
+    let Event::Keyboard(keyboard::Event::KeyPressed { key, physical_key, .. }) = event else {
         return None;
     };
-    key_message(&key, physical_key, modifiers).map(|message| (window, message))
+    key_message(&key, physical_key).map(|message| (window, message))
 }
 
-pub fn key_message(
-    key: &Key,
-    physical_key: key::Physical,
-    modifiers: Modifiers,
-) -> Option<Message> {
+pub fn key_message(key: &Key, physical_key: key::Physical) -> Option<Message> {
     if *key == Key::Named(key::Named::Enter) {
         return Some(Message::Full);
     }
-    keys::shortcut(key, physical_key, modifiers)
+    keys::shortcut(key, physical_key)
         .and_then(logic::delay_for_key)
         .map(Message::Delay)
 }

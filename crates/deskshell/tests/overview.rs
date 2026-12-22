@@ -218,11 +218,6 @@ fn keys_map() {
         "the digits ignore modifiers"
     );
     assert_eq!(
-        pressed(&character("!"), Modifiers::SHIFT),
-        "None",
-        "Shift+1 is not a digit"
-    );
-    assert_eq!(
         format!(
             "{:?}",
             key_message(
