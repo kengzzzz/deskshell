@@ -39,6 +39,13 @@ pub struct State {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
+    /// Sent after each connect, before the events that raced the snapshot.
+    Synced,
+    /// Another window, or none, is the active one.
+    Focus,
+    WindowClosed(Address),
+    /// The keyboard whose layout changed.
+    Layout(String),
     Urgent(Address),
     OpenLayer(String),
     CloseLayer(String),
@@ -177,6 +184,7 @@ async fn run(
         match connect_and_sync(&client, &state).await {
             Ok(stream) => {
                 backoff.reset();
+                let _ = notices.send(Notice::Synced);
                 match listen(
                     &client,
                     stream,
@@ -439,10 +447,15 @@ fn apply(
             Dirty::NONE
         }
         Event::ActiveWindowV2(address) => {
-            state.send_if_modified(|s| std::mem::replace(&mut s.active_window, address) != address);
+            if state
+                .send_if_modified(|s| std::mem::replace(&mut s.active_window, address) != address)
+            {
+                notice(Notice::Focus);
+            }
             Dirty::WINDOWS
         }
-        Event::ActiveLayout { layout, .. } => {
+        Event::ActiveLayout { keyboard, layout } => {
+            notice(Notice::Layout(keyboard.to_owned()));
             state.send_if_modified(|s| {
                 if s.keyboard_layout == layout {
                     return false;
@@ -480,10 +493,13 @@ fn apply(
             });
             Dirty::ALL
         }
-        Event::OpenWindow { .. }
-        | Event::CloseWindow(_)
-        | Event::MoveWindowV2 { .. }
-        | Event::Fullscreen(_) => Dirty::WINDOWS | Dirty::WORKSPACES,
+        Event::CloseWindow(address) => {
+            notice(Notice::WindowClosed(address));
+            Dirty::WINDOWS | Dirty::WORKSPACES
+        }
+        Event::OpenWindow { .. } | Event::MoveWindowV2 { .. } | Event::Fullscreen(_) => {
+            Dirty::WINDOWS | Dirty::WORKSPACES
+        }
         Event::ChangeFloatingMode { .. } => Dirty::WINDOWS,
         Event::CreateWorkspaceV2 { .. } | Event::DestroyWorkspaceV2 { .. } => Dirty::WORKSPACES,
         Event::ActiveSpecialV2 { .. } => Dirty::MONITORS | Dirty::WORKSPACES,

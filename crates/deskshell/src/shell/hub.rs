@@ -26,7 +26,7 @@ pub enum Change {
 /// cannot. So each is copied when the Hub opens and on every change while it is open.
 #[derive(Debug, Default)]
 pub struct HubState {
-    sources: hub::Sources,
+    pub(super) sources: hub::Sources,
 }
 
 impl HubState {

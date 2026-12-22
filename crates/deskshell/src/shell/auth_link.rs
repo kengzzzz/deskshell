@@ -75,7 +75,7 @@ impl AuthLink {
         }
     }
 
-    fn surface_of(&self, id: window::Id) -> Option<Surface> {
+    pub(super) fn surface_of(&self, id: window::Id) -> Option<Surface> {
         Surface::ALL
             .into_iter()
             .find(|surface| self.surfaces[surface.index()].is_some_and(|open| open.id == id))
@@ -516,7 +516,7 @@ impl Shell {
 mod held_keys;
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::assert_matches;
     use std::path::Path;
     use std::time::Duration;
@@ -535,8 +535,17 @@ mod tests {
 
     fn hold_keyboard(shell: &mut Shell, held: bool) {
         let slot = Surface::Sheet(SheetKind::Polkit).index();
-        shell.auth.surfaces[slot] =
-            held.then(|| Open { id: window::Id::unique(), output: None, height: 220, top: 60 });
+        shell.auth.surfaces[slot] = None;
+        if held {
+            place(shell, Surface::Sheet(SheetKind::Polkit));
+        }
+    }
+
+    pub(in crate::shell) fn place(shell: &mut Shell, surface: Surface) -> window::Id {
+        let id = window::Id::unique();
+        shell.auth.surfaces[surface.index()] =
+            Some(Open { id, output: None, height: 220, top: 60 });
+        id
     }
 
     struct Ipc {

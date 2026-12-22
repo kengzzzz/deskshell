@@ -34,6 +34,21 @@ struct Harness {
     notices: tokio::sync::broadcast::Receiver<Notice>,
 }
 
+impl Harness {
+    async fn next_notices(&mut self, count: usize) -> Vec<Notice> {
+        let mut got = Vec::with_capacity(count);
+        for _ in 0..count {
+            got.push(
+                timeout(Duration::from_secs(5), self.notices.recv())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        got
+    }
+}
+
 async fn connected() -> Harness {
     let dir = TestDir::new();
     let replies = Replies::from_fixtures();
@@ -265,26 +280,38 @@ async fn notices_are_broadcast() {
         "closelayer>>deskshell-bar\n",
         "custom>>windows,refresh\n",
         "configreloaded>>\n",
+        "activewindowv2>>560000000030\n",
+        "windowtitlev2>>560000000030,New\n",
+        "activewindowv2>>560000000030\n",
+        "activelayout>>example-keyboard-1,Thai\n",
+        "closewindow>>560000000030\n",
+        "activewindowv2>>\n",
     ));
-    let mut got = Vec::new();
-    for _ in 0..5 {
-        got.push(
-            timeout(Duration::from_secs(5), h.notices.recv())
-                .await
-                .unwrap()
-                .unwrap(),
-        );
-    }
     assert_eq!(
-        got,
+        h.next_notices(10).await,
         [
+            Notice::Synced,
             Notice::Urgent(Address(0x560000000030)),
             Notice::OpenLayer("deskshell-bar".into()),
             Notice::CloseLayer("deskshell-bar".into()),
             Notice::Custom("windows,refresh".into()),
             Notice::ConfigReloaded,
-        ]
+            Notice::Focus,
+            Notice::Layout("example-keyboard-1".into()),
+            Notice::WindowClosed(Address(0x560000000030)),
+            Notice::Focus,
+        ],
+        "the repeated active window of a title change is no focus change"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_connect_says_so() {
+    let mut h = connected().await;
+    assert_eq!(h.next_notices(1).await, [Notice::Synced]);
+    h.events.drop_client();
+    h.events.wait_accepts(2).await;
+    assert_eq!(h.next_notices(1).await, [Notice::Synced]);
 }
 
 #[tokio::test(start_paused = true)]

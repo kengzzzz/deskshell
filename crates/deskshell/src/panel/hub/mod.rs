@@ -148,6 +148,10 @@ impl Hub {
         self.connections.error()
     }
 
+    pub fn password_prompt(&self, inputs: Inputs<'_>) -> Option<u64> {
+        self.connections.password_prompt(inputs)
+    }
+
     /// For tests. The password itself never leaves the Hub except in the command that joins.
     pub fn password_len(&self) -> usize {
         self.connections.password_len()

@@ -155,7 +155,12 @@ impl Devices {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Keyboard {
+    /// A new one for each plug-in, while the name comes back.
+    pub address: Address,
     pub name: String,
+    /// The `kb_layout` list, such as `us,th`.
+    pub layout: String,
+    pub active_layout_index: u32,
     pub active_keymap: String,
     pub main: bool,
 }
@@ -178,9 +183,15 @@ pub struct Bind {
 }
 
 /// `j/activewindow` replies `{}` when nothing is focused.
-#[derive(Debug, Deserialize)]
-pub(crate) struct ActiveWindow {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct ActiveWindow {
     pub address: Option<Address>,
+}
+
+/// `j/locked`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct LockState {
+    pub locked: bool,
 }
 
 fn nonzero_address<'de, D: Deserializer<'de>>(

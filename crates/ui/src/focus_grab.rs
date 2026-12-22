@@ -1,4 +1,4 @@
-//! `hyprland_focus_grab_v1` on the toolkit's own Wayland connection.
+//! `hyprland_focus_grab_v1` and the session lock's notifications on the toolkit's own connection.
 
 use std::fmt;
 use std::thread;
@@ -17,12 +17,18 @@ use wayland_protocols_hyprland::focus_grab::v1::client::hyprland_focus_grab_mana
 use wayland_protocols_hyprland::focus_grab::v1::client::hyprland_focus_grab_v1::{
     self, HyprlandFocusGrabV1,
 };
+use wayland_protocols_hyprland::lock_notify::v1::client::hyprland_lock_notification_v1::{
+    self, HyprlandLockNotificationV1,
+};
+use wayland_protocols_hyprland::lock_notify::v1::client::hyprland_lock_notifier_v1::HyprlandLockNotifierV1;
 
 #[derive(Debug, Clone)]
 pub enum Event {
     Ready(Grabber),
     Unavailable(String),
     Cleared(u64),
+    /// The session was locked or unlocked.
+    LockChanged,
 }
 
 #[derive(Clone)]
@@ -112,6 +118,23 @@ impl Dispatch<HyprlandFocusGrabV1, u64> for State {
     }
 }
 
+delegate_noop!(State: ignore HyprlandLockNotifierV1);
+
+impl Dispatch<HyprlandLockNotificationV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _notification: &HyprlandLockNotificationV1,
+        _event: hyprland_lock_notification_v1::Event,
+        (): &(),
+        _connection: &Connection,
+        _queue: &QueueHandle<Self>,
+    ) {
+        let _ = state
+            .output
+            .try_send(Event::LockChanged);
+    }
+}
+
 /// It must start after the iced_exwlshell event loop has its connection, which holds for
 /// subscriptions.
 pub fn events() -> impl Stream<Item = Event> {
@@ -133,6 +156,11 @@ fn run(connection: WlConnection, mut output: mpsc::Sender<Event>) {
             return;
         }
     };
+    let _lock = globals
+        .bind::<HyprlandLockNotifierV1, _, _>(&queue.handle(), 1..=1, ())
+        .inspect_err(|err| warn!(%err, "no notice of the session lock"))
+        .ok()
+        .map(|notifier| notifier.get_lock_notification(&queue.handle(), ()));
     let manager = match globals.bind::<HyprlandFocusGrabManagerV1, _, _>(&queue.handle(), 1..=1, ())
     {
         Ok(manager) => manager,

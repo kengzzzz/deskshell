@@ -104,6 +104,8 @@ pub struct Connections {
     error: Option<String>,
     seen: Option<NetError>,
     password: Secret,
+    /// Counts the networks that got the password field.
+    asked: u64,
 }
 
 impl Connections {
@@ -153,6 +155,7 @@ impl Connections {
     fn set_pending(&mut self, pending: Option<(String, String)>) {
         if self.pending != pending {
             self.password.clear();
+            self.asked += 1;
         }
         self.pending = pending;
     }
@@ -300,6 +303,24 @@ impl Connections {
                 .pending
                 .as_ref()
                 .is_some_and(|(i, s)| i == interface && *s == network.ssid)
+    }
+
+    /// A number for the network whose password field is on screen.
+    pub fn password_prompt(&self, inputs: Inputs<'_>) -> Option<u64> {
+        let network = &inputs.net.network;
+        let page = self
+            .tab
+            .shown(model::has_devices(inputs.system));
+        let shown = self.pending.is_some()
+            && page == Tab::Network
+            && network.wifi_enabled
+            && network.wifi.iter().any(|device| {
+                device
+                    .networks
+                    .iter()
+                    .any(|entry| self.asks_password(&device.interface, entry))
+            });
+        shown.then_some(self.asked)
     }
 
     pub fn view<'a>(

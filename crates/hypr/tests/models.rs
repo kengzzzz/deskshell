@@ -109,6 +109,11 @@ fn devices_fixture() {
         .expect("main keyboard");
     assert_eq!(main.name, "example-keyboard");
     assert_eq!(main.active_keymap, "English (US)");
+    assert_eq!(main.address, Address(0x560000000090));
+    assert_eq!(
+        (main.layout.as_str(), main.active_layout_index),
+        ("us,de", 0)
+    );
 }
 
 #[test]

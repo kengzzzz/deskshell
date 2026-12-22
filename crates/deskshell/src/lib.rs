@@ -9,6 +9,7 @@ pub mod clock;
 mod feed;
 pub mod in_use;
 mod keepalive_cmd;
+pub mod keyboard_layout;
 mod launch;
 pub mod notification;
 mod notify_cmd;

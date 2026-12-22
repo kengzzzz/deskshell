@@ -5,10 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use deskshell_hypr::Client;
+use deskshell_hypr::{Client, LOCK_LAYOUT_MARKER};
 use tracing::{info, warn};
 
-const MARKER: &str = "deskshell-lock.layout";
 const TRY_TIMEOUT: Duration = Duration::from_millis(250);
 const TRIES: u32 = 3;
 /// Between tries, so three take about a second at most.
@@ -17,7 +16,7 @@ const RETRY_DELAY: Duration = Duration::from_millis(150);
 pub fn marker() -> Option<PathBuf> {
     env::var_os("XDG_RUNTIME_DIR")
         .filter(|dir| !dir.is_empty())
-        .map(|dir| Path::new(&dir).join(MARKER))
+        .map(|dir| Path::new(&dir).join(LOCK_LAYOUT_MARKER))
 }
 
 /// A marker in the runtime dir, so a lock that systemd restarts after a crash still restores.
@@ -119,7 +118,7 @@ mod tests {
     #[test]
     fn a_restore_retries_and_removes_the_marker_only_after_ok() {
         let dir = temp("retry");
-        let marker = dir.join(MARKER);
+        let marker = dir.join(LOCK_LAYOUT_MARKER);
         remember(&marker);
         runtime().block_on(async {
             let seen = fake_hyprland(&dir, vec!["invalid arg 2", "invalid arg 2", "ok"]);
@@ -140,7 +139,7 @@ mod tests {
     #[test]
     fn a_failed_restore_keeps_the_marker_and_stops_after_three_tries() {
         let dir = temp("fail");
-        let marker = dir.join(MARKER);
+        let marker = dir.join(LOCK_LAYOUT_MARKER);
         remember(&marker);
         runtime().block_on(async {
             let seen = fake_hyprland(&dir, vec!["refused"; 5]);

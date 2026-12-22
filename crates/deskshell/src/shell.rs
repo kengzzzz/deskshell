@@ -45,6 +45,7 @@ use tracing_subscriber::fmt::time::uptime;
 
 use crate::capture::Captures;
 use crate::feed::Feed;
+use crate::keyboard_layout;
 use crate::panel::calendar;
 use crate::panel::clipboard;
 use crate::panel::launcher::{self, Bangs, bangs, usage};
@@ -66,6 +67,7 @@ mod clearance_link;
 pub(crate) mod clipboard_link;
 mod hub;
 mod install;
+mod keyboard_link;
 mod margins;
 mod media;
 mod pick_link;
@@ -131,18 +133,25 @@ pub fn run() -> ExitCode {
         }
     };
 
-    let (requests, store, hypr_state, hypr_client) = {
+    let (requests, store, hypr_state, hypr_client, layouts) = {
         let _context = runtime.enter();
         let requests = server.spawn(ipc::DEFAULT_HANDLER_TIMEOUT);
         match Paths::from_env() {
             Ok(paths) => {
                 let client = Client::new(paths);
-                let (store, state, _notices) = Store::spawn(client.clone());
-                (requests, Some(store), Some(state), Some(client))
+                let (store, state, notices) = Store::spawn(client.clone());
+                let layouts = keyboard_link::start(&client, notices);
+                (
+                    requests,
+                    Some(store),
+                    Some(state),
+                    Some(client),
+                    layouts,
+                )
             }
             Err(err) => {
                 warn!(%err, "running without Hyprland state");
-                (requests, None, None, None)
+                (requests, None, None, None, None)
             }
         }
     };
@@ -199,6 +208,7 @@ pub fn run() -> ExitCode {
         store,
         hypr_state,
         hypr_client,
+        layouts,
         forced_env,
         apps,
         launcher,
@@ -445,6 +455,7 @@ struct Boot {
     store: Option<Store>,
     hypr_state: Option<watch::Receiver<State>>,
     hypr_client: Option<Client>,
+    layouts: Option<keyboard_layout::Link>,
     forced_env: Vec<&'static str>,
     apps: Option<deskshell_apps::Service>,
     launcher: LauncherBoot,
@@ -473,6 +484,7 @@ impl Boot {
             store: None,
             hypr_state: None,
             hypr_client: None,
+            layouts: None,
             forced_env: Vec::new(),
             apps: None,
             launcher: LauncherBoot {
@@ -503,6 +515,7 @@ pub enum Message {
     Minute,
     Theme(theme::Update),
     Escape(window::Id),
+    KeyboardFocus(window::Id, bool),
     Grab(focus_grab::Event),
     Grabbed(window::Id, Option<Grab>),
     Panel(window::Id, panel::Message),
@@ -589,6 +602,9 @@ impl Output {
 }
 
 struct Shell {
+    layouts: Option<keyboard_layout::Link>,
+    /// The surface of ours that has the keyboard.
+    keyboard_focus: Option<window::Id>,
     theme: Theme,
     theme_path: Option<Arc<Path>>,
     shell_events: ShellReceiver,
@@ -705,6 +721,8 @@ impl Shell {
             requests: Feed::new(Some(boot.requests)),
             store: boot.store,
             hypr_client: boot.hypr_client,
+            layouts: boot.layouts,
+            keyboard_focus: None,
             forced_env: boot.forced_env,
             contents: Contents::default(),
             effects: Vec::with_capacity(4),
@@ -759,7 +777,17 @@ impl Shell {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle(message);
+        self.tell_keyboard();
+        task
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::KeyboardFocus(id, focused) => {
+                self.keyboard_focus(id, focused);
+                Task::none()
+            }
             Message::Shell(event) => {
                 let screens = self.track_screens(&event);
                 Task::batch([screens, self.shell_event(event)])
@@ -1300,6 +1328,7 @@ impl Shell {
             window::open_events().map(Message::Opened),
             window::close_events().map(Message::Closed),
             escape(),
+            keyboard_link::focus(),
             Subscription::run_with(self.requests.clone(), requests).map(Message::Ipc),
             Subscription::run(focus_grab::events).map(Message::Grab),
             Subscription::run_with(self.apps_feed.clone(), changes::<Arc<Snapshot>>)
@@ -2205,6 +2234,10 @@ impl Shell {
                     reason,
                     "hyprland_focus_grab_v1 unavailable, popovers stay open on outside clicks"
                 );
+                Task::none()
+            }
+            focus_grab::Event::LockChanged => {
+                self.session_lock_changed();
                 Task::none()
             }
             focus_grab::Event::Cleared(serial) => {
