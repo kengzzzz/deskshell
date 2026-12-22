@@ -604,7 +604,7 @@ impl Output {
 struct Shell {
     layouts: Option<keyboard_layout::Link>,
     /// The surface of ours that has the keyboard.
-    keyboard_focus: Option<window::Id>,
+    keyboard_focus: Vec<window::Id>,
     theme: Theme,
     theme_path: Option<Arc<Path>>,
     shell_events: ShellReceiver,
@@ -722,7 +722,7 @@ impl Shell {
             store: boot.store,
             hypr_client: boot.hypr_client,
             layouts: boot.layouts,
-            keyboard_focus: None,
+            keyboard_focus: Vec::new(),
             forced_env: boot.forced_env,
             contents: Contents::default(),
             effects: Vec::with_capacity(4),

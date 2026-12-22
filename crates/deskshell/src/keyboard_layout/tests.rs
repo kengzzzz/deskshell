@@ -11,6 +11,8 @@ use super::*;
 const A: Address = Address(0xa);
 const B: Address = Address(0xb);
 
+type Hook = Box<dyn FnOnce(&mut Hyprland) + Send>;
+
 #[derive(Default)]
 struct Hyprland {
     locked: bool,
@@ -19,8 +21,10 @@ struct Hyprland {
     list: &'static str,
     /// Name, address and layout. The first one is the main one.
     keyboards: Vec<(&'static str, u64, u32)>,
-    /// Drops the next switch without a reply.
-    fail: bool,
+    /// Drops this many requests without a reply.
+    fail: usize,
+    /// Runs once a look was answered, so before the module acts on it.
+    after_look: Option<Hook>,
     /// Answers `device not found` for this keyboard.
     gone: Option<&'static str>,
     looks: usize,
@@ -30,9 +34,6 @@ struct Hyprland {
 impl Hyprland {
     fn answer(&mut self, command: &str) -> Option<String> {
         if let Some(switch) = command.strip_prefix("/switchxkblayout ") {
-            if std::mem::take(&mut self.fail) {
-                return None;
-            }
             let (name, layout) = switch.split_once(' ')?;
             if self.gone == Some(name) {
                 return Some(String::from("device not found"));
@@ -115,17 +116,33 @@ fn serve(dir: &Path, hyprland: Arc<Mutex<Hyprland>>) {
                 .await;
             let replies: Option<Vec<String>> = {
                 let mut hyprland = hyprland.lock().unwrap();
-                request
-                    .trim_start_matches("[[BATCH]]")
-                    .split(';')
-                    .map(|command| hyprland.answer(command))
-                    .collect()
+                let failed = hyprland.fail > 0;
+                hyprland.fail = hyprland.fail.saturating_sub(1);
+                let replies = (!failed)
+                    .then(|| {
+                        request
+                            .trim_start_matches("[[BATCH]]")
+                            .split(';')
+                            .map(|command| hyprland.answer(command))
+                            .collect()
+                    })
+                    .flatten();
+                if !failed
+                    && request.contains("j/devices")
+                    && let Some(hook) = hyprland.after_look.take()
+                {
+                    hook(&mut hyprland);
+                }
+                replies
             };
             if let Some(replies) = replies {
                 let _ = stream
                     .write_all(replies.join("\n\n\n").as_bytes())
                     .await;
             }
+            // Another test's child process can hold a copy of the socket until it execs, and then
+            // closing alone does not end the reply.
+            let _ = stream.shutdown().await;
         }
     });
 }
@@ -278,6 +295,14 @@ async fn notices_about_other_things_ask_nothing() {
     .await;
     rig.hold(Holder::Window).await;
     assert_eq!(rig.hyprland().looks, before);
+
+    rig.hyprland().locked = true;
+    rig.link.lock_changed();
+    rig.settle().await;
+    let before = rig.hyprland().looks;
+    rig.tell([Notice::OpenLayer(String::from("deskshell-bar")), Notice::WindowClosed(B)])
+        .await;
+    assert_eq!(rig.hyprland().looks, before, "nor under the lock");
 }
 
 #[tokio::test(start_paused = true)]
@@ -298,12 +323,149 @@ async fn a_lag_under_a_pin_sheet_still_ends_in_the_first_layout() {
 async fn a_failed_switch_is_not_taken_for_the_user() {
     let rig = Rig::new(two_keyboards()).await;
     rig.press(1).await;
-    rig.hyprland().fail = true;
+    rig.hyprland().after_look = Some(Box::new(|hyprland| hyprland.fail = 1));
     rig.focus(B).await;
     assert_eq!(rig.layouts(), [1, 1], "nothing was switched");
+    rig.pass(RETRY[0]).await;
+    assert_eq!(rig.layouts(), [0, 0], "no event was needed");
+    rig.focus(A).await;
+    assert_eq!(rig.layouts(), [1, 1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pin_sheet_gets_its_layout_once_hyprland_answers_again() {
+    let rig = Rig::new(two_keyboards()).await;
+    rig.press(1).await;
+    rig.hyprland().fail = 3;
+    rig.hold(Holder::Pin).await;
+    assert_eq!(rig.layouts(), [1, 1]);
+    rig.pass(RETRY[0] * 8).await;
+    assert_eq!(rig.layouts(), [0, 0]);
+    let looks = rig.hyprland().looks;
+    rig.pass(RETRY[1] * 2).await;
+    assert_eq!(
+        rig.hyprland().looks,
+        looks,
+        "and then it is quiet"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pin_sheet_is_noticed_together_with_another_event() {
+    let rig = Rig::new(two_keyboards()).await;
+    rig.press(1).await;
+    // Which of the two wakes the task is random.
+    for _ in 0..20 {
+        rig.link.hold(Holder::Pin);
+        rig.tell([Notice::OpenLayer(String::from("deskshell-polkit"))])
+            .await;
+        assert_eq!(rig.layouts(), [0, 0]);
+        rig.hold(Holder::Window).await;
+        assert_eq!(rig.layouts(), [1, 1]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_panel_that_opens_during_a_look_keeps_its_switch_from_the_window() {
+    let rig = Rig::new(two_keyboards()).await;
+    let link = Link(rig.link.0.clone());
+    rig.hyprland().after_look = Some(Box::new(move |_| {
+        link.hold(Holder::Typing(Panel::Launcher));
+    }));
+    rig.press(1).await;
+    rig.hold(Holder::Window).await;
+    assert_eq!(
+        rig.layouts(),
+        [0, 0],
+        "the window was never switched"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_switch_in_a_window_that_is_left_at_once_is_not_the_next_ones() {
+    let rig = Rig::new(two_keyboards()).await;
+    rig.hyprland().keyboards[0].2 = 1;
+    rig.tell([Notice::Focus, Notice::Layout(String::from("first")), Notice::Focus])
+        .await;
+    assert_eq!(rig.layouts(), [0, 0], "A was never switched");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lock_that_comes_between_a_look_and_its_switch_ends_in_the_first_layout() {
+    let rig = Rig::new(two_keyboards()).await;
+    rig.press(1).await;
+    rig.focus(B).await;
+    rig.hyprland().after_look = Some(Box::new(|hyprland| hyprland.locked = true));
+    rig.focus(A).await;
+    assert!(
+        rig.hyprland()
+            .switches
+            .ends_with(&["second 1", "first 1", "second 0", "first 0"].map(String::from))
+    );
+    assert_eq!(rig.layouts(), [0, 0], "no Thai under the lock");
+    rig.hyprland().locked = false;
+    rig.link.lock_changed();
+    rig.settle().await;
+    assert_eq!(rig.layouts(), [1, 1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_locks_restore_during_a_look_is_not_saved() {
+    let rig = Rig::new(two_keyboards()).await;
+    rig.hyprland().locked = true;
+    rig.link.lock_changed();
+    rig.settle().await;
+    rig.write_marker(Duration::from_secs(600));
+    rig.hyprland().locked = false;
+    let marker = rig.marker();
+    rig.hyprland().after_look = Some(Box::new(move |hyprland| {
+        for keyboard in &mut hyprland.keyboards {
+            keyboard.2 = 1;
+        }
+        fs::remove_file(marker).unwrap();
+    }));
+    rig.link.lock_changed();
+    rig.settle().await;
     rig.tell([Notice::Layout(String::from("first"))])
         .await;
-    assert_eq!(rig.layouts(), [0, 0], "the next look tries again");
+    rig.pass(LOCK_POLL * 2).await;
+    assert_eq!(rig.layouts(), [0, 0], "A was never switched");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_password_starts_over_after_the_lock() {
+    let rig = Rig::new(two_keyboards()).await;
+    rig.hold(Holder::Password(Prompt::Keyring(1)))
+        .await;
+    rig.press(1).await;
+    assert_eq!(rig.layouts(), [1, 1]);
+    rig.hyprland().locked = true;
+    rig.link.lock_changed();
+    rig.settle().await;
+    rig.hyprland().locked = false;
+    rig.link.lock_changed();
+    rig.settle().await;
+    assert_eq!(rig.layouts(), [0, 0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_layout_added_under_the_lock_is_found_after_it() {
+    let mut hyprland = two_keyboards();
+    hyprland.list = "us";
+    let rig = Rig::new(hyprland).await;
+    rig.hyprland().locked = true;
+    rig.link.lock_changed();
+    rig.settle().await;
+    rig.hyprland().list = "us,th";
+    rig.tell([Notice::ConfigReloaded]).await;
+    rig.pass(RELOAD_SETTLE).await;
+    rig.hyprland().locked = false;
+    rig.link.lock_changed();
+    rig.settle().await;
+    rig.press(1).await;
+    assert_eq!(rig.layouts(), [1, 1]);
+    rig.focus(B).await;
+    assert_eq!(rig.layouts(), [0, 0]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -330,6 +492,19 @@ async fn a_reload_that_resets_the_keymaps_saves_nothing() {
         .await;
     rig.pass(RELOAD_SETTLE).await;
     assert_eq!(rig.layouts(), [1, 1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_reload_the_layout_is_sent_again_even_if_it_reads_right() {
+    let rig = Rig::new(two_keyboards()).await;
+    rig.press(1).await;
+    rig.hyprland().switches.clear();
+    rig.tell([Notice::ConfigReloaded]).await;
+    rig.pass(RELOAD_SETTLE).await;
+    assert_eq!(
+        rig.hyprland().switches,
+        ["second 0", "first 0", "second 1", "first 1"]
+    );
 }
 
 #[tokio::test(start_paused = true)]

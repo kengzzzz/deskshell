@@ -68,7 +68,7 @@ impl Rig {
     }
 
     fn reapply(&mut self) -> Step {
-        self.step(Cause { reapply: true, named: None })
+        self.step(Cause { reapply: true, ..Cause::default() })
     }
 
     fn hold(&mut self, holder: Holder) -> Step {
@@ -277,7 +277,7 @@ fn the_keyboard_of_the_event_wins() {
     rig.look();
     rig.keyboards[0].active_layout_index = 1;
     rig.keyboards[1].active_layout_index = 2;
-    rig.step(Cause { reapply: false, named: Some("second") });
+    rig.step(Cause { named: Some("second"), ..Cause::default() });
     assert_eq!(rig.layouts(), [2, 2]);
 }
 
@@ -294,22 +294,46 @@ fn the_main_keyboard_is_switched_last() {
     assert_eq!(names, ["second", "first"]);
 }
 
+const QUIET: [&str; 6] = [
+    "yubico-yubikey-otp+fido+ccid",
+    "power-button-1",
+    "sleep-button",
+    "video-bus",
+    "example-consumer-control",
+    "example-system-control-2",
+];
+
 #[test]
-fn keyboards_nobody_types_on_and_other_lists_are_left_alone() {
+fn keyboards_nobody_types_on_are_switched_but_never_the_user() {
     let mut rig = Rig::new();
-    for name in [
-        "hl-virtual-keyboard-wtype",
-        "yubico-yubikey-otp+fido+ccid",
-        "power-button-1",
-        "sleep-button",
-        "video-bus",
-        "example-consumer-control",
-        "example-system-control-2",
-    ] {
+    for name in QUIET {
         let address = rig.keyboards.len() as u64 + 1;
         rig.keyboards
             .push(keyboard(address, name, false));
     }
+    rig.look();
+    rig.press(1);
+    assert_eq!(rig.layouts(), [1; 8]);
+    // Plugged in, so it is the seat's current one and in 0.
+    for main in 2..8 {
+        for (index, keyboard) in rig.keyboards.iter_mut().enumerate() {
+            keyboard.main = index == main;
+        }
+        rig.keyboards[main].active_layout_index = 0;
+        let step = rig.look();
+        assert!(!step.save);
+        assert_eq!(step.switch.len(), 1);
+        assert_eq!(rig.layouts(), [1; 8]);
+    }
+    rig.press(0);
+    assert_eq!(rig.layouts(), [0; 8]);
+}
+
+#[test]
+fn virtual_keyboards_and_other_lists_are_left_alone() {
+    let mut rig = Rig::new();
+    rig.keyboards
+        .push(keyboard(3, "hl-virtual-keyboard-wtype", false));
     rig.keyboards
         .push(Keyboard { layout: String::from("de,fr"), ..keyboard(20, "german", false) });
     rig.look();
@@ -318,8 +342,7 @@ fn keyboards_nobody_types_on_and_other_lists_are_left_alone() {
         step.switch,
         [(Address(2), String::from("second"))]
     );
-    // A skipped keyboard or the odd one can be the seat's current one.
-    for main in [3, 9] {
+    for main in [2, 3] {
         for (index, keyboard) in rig.keyboards.iter_mut().enumerate() {
             keyboard.main = index == main;
         }
@@ -327,6 +350,19 @@ fn keyboards_nobody_types_on_and_other_lists_are_left_alone() {
         assert_eq!(rig.look(), Step { layout: 1, ..Step::default() });
     }
     assert_eq!(rig.memory.layouts(), "us,th");
+}
+
+#[test]
+fn a_new_window_with_the_address_of_a_closed_one_starts_in_the_first_layout() {
+    let mut rig = Rig::new();
+    rig.press(1);
+    rig.memory.forget(A);
+    rig.look();
+    assert_eq!(rig.layouts(), [0, 0]);
+    rig.press(1);
+    rig.memory.keep_windows(|_| false);
+    rig.look();
+    assert_eq!(rig.layouts(), [0, 0]);
 }
 
 #[test]
@@ -355,6 +391,21 @@ fn another_layout_list_starts_over() {
     assert_eq!(rig.memory.saved(), &Saved::default());
     assert_eq!(rig.memory.layouts(), "us,de,th");
     assert_eq!(rig.layouts(), [0, 0]);
+}
+
+#[test]
+fn a_new_list_on_the_main_keyboard_alone_starts_over() {
+    let mut rig = Rig::new();
+    rig.press(1);
+    rig.keyboards[0].layout = String::from("us,de");
+    rig.keyboards[0].active_layout_index = 0;
+    assert!(rig.reapply().save);
+    assert_eq!(rig.memory.layouts(), "us,de");
+    rig.press(1);
+    rig.focus(B);
+    assert_eq!(rig.keyboards[0].active_layout_index, 0);
+    rig.focus(A);
+    assert_eq!(rig.keyboards[0].active_layout_index, 1);
 }
 
 #[test]

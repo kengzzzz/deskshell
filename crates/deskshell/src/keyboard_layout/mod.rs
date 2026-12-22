@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use deskshell_hypr::{
-    ActiveWindow, Address, Client, Devices, Error, LOCK_LAYOUT_MARKER, LockState, Notice,
+    ActiveWindow, Address, Batch, Client, Devices, Error, LOCK_LAYOUT_MARKER, LockState, Notice,
 };
 use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 use tokio::sync::watch;
@@ -27,6 +27,8 @@ const RELOAD_SETTLE: Duration = Duration::from_millis(200);
 /// How long the lock may take to switch or to give the layout back.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 const LOCK_POLL: Duration = Duration::from_millis(50);
+/// After Hyprland did not answer. The first doubles up to the second.
+const RETRY: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(5)];
 
 pub fn enabled(value: Option<&OsStr>) -> bool {
     value.is_none_or(|value| value != "0")
@@ -55,6 +57,8 @@ pub enum Prompt {
 #[derive(Debug, Clone, Copy, Default)]
 struct Input {
     holder: Holder,
+    /// Counts the changes of `holder`, so one that went away and came back is seen.
+    changes: u64,
     locks: u64,
 }
 
@@ -64,8 +68,11 @@ pub struct Link(watch::Sender<Input>);
 
 impl Link {
     pub fn hold(&self, holder: Holder) {
-        self.0
-            .send_if_modified(|input| std::mem::replace(&mut input.holder, holder) != holder);
+        self.0.send_if_modified(|input| {
+            let changed = std::mem::replace(&mut input.holder, holder) != holder;
+            input.changes += u64::from(changed);
+            changed
+        });
     }
 
     /// The session was locked or unlocked. After an unlock the focus can come back to the same
@@ -108,8 +115,10 @@ pub fn start(client: Client, notices: broadcast::Receiver<Notice>, paths: Paths)
 #[derive(Debug, Default)]
 struct Pending {
     look: bool,
+    /// What differs now may not be a switch by the user, so nothing is saved.
     reapply: bool,
     reloaded: bool,
+    rebuilt: bool,
     lock: bool,
     /// Windows may have closed unseen.
     windows: bool,
@@ -122,7 +131,8 @@ struct Module {
     instance: String,
     memory: Memory,
     pending: Pending,
-    locks: u64,
+    seen: Input,
+    retry: Option<Duration>,
     /// While the lock's marker holds the next step back.
     waiting: Option<Instant>,
 }
@@ -154,31 +164,32 @@ async fn run(
         instance,
         memory: Memory::new(stored),
         pending: Pending::default(),
-        locks: 0,
+        seen: Input::default(),
+        retry: None,
         waiting: None,
     };
     loop {
-        if module.waiting.is_some() {
-            sleep(LOCK_POLL).await;
-        } else {
-            tokio::select! {
-                changed = input.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                    module.pending.look = true;
+        let again = module
+            .waiting
+            .map(|_| LOCK_POLL)
+            .or(module.retry);
+        tokio::select! {
+            changed = input.changed() => {
+                if changed.is_err() {
+                    return;
                 }
-                notice = notices.recv() => match notice {
-                    Ok(notice) => module.note(notice),
-                    Err(RecvError::Lagged(_)) => module.resync(),
-                    Err(RecvError::Closed) => return,
-                },
             }
+            notice = notices.recv() => match notice {
+                Ok(notice) => module.note(notice),
+                Err(RecvError::Lagged(_)) => module.lagged(),
+                Err(RecvError::Closed) => return,
+            },
+            () = sleep(again.unwrap_or_default()), if again.is_some() => {}
         }
         loop {
             match notices.try_recv() {
                 Ok(notice) => module.note(notice),
-                Err(TryRecvError::Lagged(_)) => module.resync(),
+                Err(TryRecvError::Lagged(_)) => module.lagged(),
                 Err(TryRecvError::Empty | TryRecvError::Closed) => {
                     if !std::mem::take(&mut module.pending.reloaded) {
                         break;
@@ -187,9 +198,18 @@ async fn run(
                 }
             }
         }
+        // Whatever woke this, the watch counts as read now, so the change is noted here.
         let now = *input.borrow_and_update();
-        module.pending.lock |= std::mem::replace(&mut module.locks, now.locks) != now.locks;
-        module.look(now.holder).await;
+        let seen = std::mem::replace(&mut module.seen, now);
+        if seen.locks != now.locks {
+            module.pending.look = true;
+            module.pending.lock = true;
+        }
+        if seen.changes != now.changes {
+            module.pending.look = true;
+            module.pending.reapply = true;
+        }
+        module.look(&input).await;
     }
 }
 
@@ -202,8 +222,13 @@ impl Module {
                 self.pending.look = true;
                 self.pending.reapply = true;
                 self.pending.reloaded = true;
+                self.pending.rebuilt = true;
             }
-            Notice::Focus => self.pending.look = true,
+            // The same window may be back already, with a switch made in the one between.
+            Notice::Focus => {
+                self.pending.look = true;
+                self.pending.reapply = true;
+            }
             Notice::Layout(keyboard) => {
                 self.pending.look = true;
                 self.pending.named = Some(keyboard);
@@ -220,7 +245,11 @@ impl Module {
         }
     }
 
-    /// Events were missed, so nothing that differs now can be told from a switch by the user.
+    fn lagged(&mut self) {
+        self.resync();
+        self.pending.rebuilt = true;
+    }
+
     fn resync(&mut self) {
         self.memory.retry_refused();
         self.pending.look = true;
@@ -228,34 +257,42 @@ impl Module {
         self.pending.windows = true;
     }
 
-    /// Keeps `pending` when Hyprland does not answer, so the next look still knows the cause.
-    async fn look(&mut self, holder: Holder) {
+    /// Keeps `pending` until a look goes through, so the next one still knows the cause.
+    async fn look(&mut self, input: &watch::Receiver<Input>) {
         let pending = &self.pending;
-        if !pending.look && !pending.lock {
+        if !pending.look {
             return;
         }
         if self.memory.single() && !pending.reapply {
             self.pending = Pending::default();
             return;
         }
+        // Before and after, because the lock can give the layout back or start in between.
+        let marker = self.marker();
         let state = match Snapshot::fetch(&self.client, pending.windows).await {
             Ok(state) => state,
             Err(err) => {
-                warn!(%err, "cannot read the keyboards, their layouts stay as they are");
+                warn!(%err, "cannot read the keyboards");
                 self.waiting = None;
+                self.try_again();
                 return;
             }
         };
         if state.locked {
             self.waiting = None;
-            self.pending =
-                Pending { lock: true, windows: self.pending.windows, ..Pending::default() };
+            self.retry = None;
+            self.memory.locked();
+            self.pending.lock = true;
+            self.pending.look = false;
             return;
         }
-        if self.lock_is_busy() {
+        if self.lock_is_busy(marker.or_else(|| self.marker())) {
             return;
         }
         self.waiting = None;
+        if input.has_changed().unwrap_or(false) {
+            return;
+        }
         let pending = std::mem::take(&mut self.pending);
         let mut save = state.open.is_some_and(|open| {
             self.memory
@@ -267,26 +304,55 @@ impl Module {
                 keyboards: &state.devices.keyboards,
                 just_plugged: &plug::just_plugged,
             },
-            holder,
-            Cause { reapply: pending.reapply || pending.lock, named: pending.named.as_deref() },
+            self.seen.holder,
+            Cause {
+                reapply: pending.reapply || pending.lock,
+                rebuilt: pending.rebuilt,
+                named: pending.named.as_deref(),
+            },
         );
         save |= step.save;
         if save {
             self.save();
         }
-        self.switch(step).await;
+        match self
+            .switch(&step, pending.rebuilt)
+            .await
+        {
+            Ok(()) => self.retry = None,
+            Err(err) => {
+                warn!(%err, layout = step.layout, "cannot switch the keyboard layout");
+                self.pending.look = true;
+                self.pending.reapply = true;
+                self.pending.rebuilt = pending.rebuilt;
+                self.try_again();
+            }
+        }
+    }
+
+    fn try_again(&mut self) {
+        let [first, last] = RETRY;
+        self.retry = Some(
+            self.retry
+                .map_or(first, |delay| (delay * 2).min(last)),
+        );
+    }
+
+    /// When the lock wrote its marker.
+    fn marker(&self) -> Option<SystemTime> {
+        self.paths
+            .lock_marker
+            .as_deref()?
+            .metadata()
+            .ok()?
+            .modified()
+            .ok()
     }
 
     /// The lock writes its marker, then switches every keyboard to 0. It removes the marker once it
     /// has given the layout back after the unlock. Both switches would look like the user's.
-    fn lock_is_busy(&mut self) -> bool {
-        let written = self
-            .paths
-            .lock_marker
-            .as_deref()
-            .and_then(|marker| marker.metadata().ok())
-            .and_then(|marker| marker.modified().ok());
-        let Some(written) = written else {
+    fn lock_is_busy(&mut self, marker: Option<SystemTime>) -> bool {
+        let Some(written) = marker else {
             return false;
         };
         let new = SystemTime::now()
@@ -301,40 +367,57 @@ impl Module {
             < LOCK_WAIT
     }
 
-    async fn switch(&mut self, step: Step) {
+    async fn switch(&mut self, step: &Step, rebuilt: bool) -> Result<(), Error> {
         if step.switch.is_empty() {
-            return;
+            return Ok(());
         }
         let layout = step.layout;
-        let commands: Vec<String> = step
-            .switch
-            .iter()
-            .map(|(_, name)| format!("/switchxkblayout {name} {layout}"))
-            .collect();
+        debug!(
+            layout,
+            keyboards = step.switch.len(),
+            "switching the layout"
+        );
+        let to = |layout: u32| {
+            step.switch
+                .iter()
+                .map(move |(_, name)| format!("/switchxkblayout {name} {layout}"))
+        };
+        let mut commands = Vec::with_capacity(step.switch.len() * 2 + 1);
+        commands.extend(to(layout));
+        commands.push(String::from("j/locked"));
+        // After a rebuild Hyprland still counts the old layout as sent, so going straight back to it
+        // tells the programs nothing.
+        if rebuilt && layout != 0 {
+            let first: Vec<String> = to(0).collect();
+            self.batch(&first).await?;
+        }
+        let replies = self.batch(&commands).await?;
+        let mut replies = replies.parts();
+        for ((address, name), reply) in step.switch.iter().zip(&mut replies) {
+            let reply = reply.trim();
+            if reply != "ok" {
+                warn!(keyboard = %name, layout, reply, "Hyprland did not switch this keyboard");
+                self.memory.refuse(*address);
+            }
+        }
+        // The session was locked between the look and the switch, and the lock may not notice.
+        let locked = replies
+            .next()
+            .and_then(|reply| serde_json::from_str::<LockState>(reply).ok())
+            .is_some_and(|lock| lock.locked);
+        if locked && layout != 0 {
+            let back: Vec<String> = to(0).collect();
+            self.batch(&back).await?;
+        }
+        Ok(())
+    }
+
+    async fn batch(&self, commands: &[String]) -> Result<Batch, Error> {
         let commands: Vec<&str> = commands
             .iter()
             .map(String::as_str)
             .collect();
-        debug!(
-            layout,
-            keyboards = commands.len(),
-            "switching the layout"
-        );
-        match self.client.batch(&commands).await {
-            Ok(replies) => {
-                for ((address, name), reply) in step.switch.iter().zip(replies.parts()) {
-                    let reply = reply.trim();
-                    if reply != "ok" {
-                        warn!(keyboard = %name, layout, reply, "Hyprland did not switch this keyboard");
-                        self.memory.refuse(*address);
-                    }
-                }
-            }
-            Err(err) => {
-                warn!(%err, layout, "cannot switch the keyboard layout");
-                self.pending.reapply = true;
-            }
-        }
+        self.client.batch(&commands).await
     }
 
     fn save(&self) {

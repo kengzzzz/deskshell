@@ -12,6 +12,8 @@ use crate::auth::Surface;
 use crate::keyboard_layout::{self, Holder, Link, Paths, Prompt};
 use crate::panels::Panel;
 
+const MOST_FOCUSED: usize = 4;
+
 /// Needs the runtime's context.
 pub(super) fn start(client: &Client, notices: broadcast::Receiver<Notice>) -> Option<Link> {
     if !keyboard_layout::enabled(env::var_os(keyboard_layout::ENV).as_deref()) {
@@ -38,11 +40,16 @@ pub(super) fn focus() -> Subscription<Message> {
 }
 
 impl Shell {
+    /// iced groups a batch of events by surface, so when the focus goes to another surface and back
+    /// the last event can be the other one's. A surface that closes may send no unfocus.
     pub(super) fn keyboard_focus(&mut self, id: window::Id, focused: bool) {
+        self.keyboard_focus
+            .retain(|&other| other != id);
         if focused {
-            self.keyboard_focus = Some(id);
-        } else if self.keyboard_focus == Some(id) {
-            self.keyboard_focus = None;
+            if self.keyboard_focus.len() == MOST_FOCUSED {
+                self.keyboard_focus.remove(0);
+            }
+            self.keyboard_focus.push(id);
         }
     }
 
@@ -60,7 +67,7 @@ impl Shell {
 
     // A surface that just closed is in none of these, and the window below gets the keyboard.
     fn keyboard_holder(&self) -> Holder {
-        let Some(id) = self.keyboard_focus else {
+        let Some(&id) = self.keyboard_focus.last() else {
             return Holder::Window;
         };
         if let Some(surface) = self.auth.surface_of(id) {
@@ -174,6 +181,27 @@ mod tests {
             shell.keyboard_holder(),
             Holder::Typing(Panel::Launcher)
         );
+    }
+
+    #[test]
+    fn the_focus_goes_to_another_surface_and_back_in_one_batch() {
+        let mut shell = shell();
+        let (first, second) = (
+            open(&mut shell, Panel::Launcher),
+            window::Id::unique(),
+        );
+        focus(&mut shell, first);
+        for (id, focused) in [(first, false), (first, true), (second, true), (second, false)] {
+            let _ = shell.update(Message::KeyboardFocus(id, focused));
+        }
+        assert_eq!(
+            shell.keyboard_holder(),
+            Holder::Typing(Panel::Launcher)
+        );
+        for _ in 0..20 {
+            focus(&mut shell, window::Id::unique());
+        }
+        assert_eq!(shell.keyboard_focus.len(), MOST_FOCUSED);
     }
 
     #[test]

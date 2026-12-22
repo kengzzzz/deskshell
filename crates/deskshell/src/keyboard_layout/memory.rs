@@ -7,17 +7,14 @@ use deskshell_hypr::{Address, Keyboard};
 use super::{Holder, Prompt};
 use crate::panels::Panel;
 
-/// Parts of the names of keyboards that nobody types text on, and of virtual ones, whose own
-/// program decides what they type.
-const SKIPPED: [&str; 7] = [
-    "hl-virtual-keyboard",
-    "yubikey",
-    "power-button",
-    "sleep-button",
-    "video-bus",
-    "consumer-control",
-    "system-control",
-];
+/// Left alone, because its own program decides what it types.
+const VIRTUAL: &str = "hl-virtual-keyboard";
+
+/// Parts of the names of keyboards that nobody types text on. They never count as a switch by the
+/// user. They are still switched, because Hyprland gives a surface that gets the focus the layout
+/// of the keyboard used last, and plugging one in counts as using it.
+const QUIET: [&str; 6] =
+    ["yubikey", "power-button", "sleep-button", "video-bus", "consumer-control", "system-control"];
 
 /// Windows and panels in a layout other than 0.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -81,6 +78,9 @@ pub struct Look<'a> {
 pub struct Cause<'a> {
     /// The keyboards may differ for reasons other than the user, such as an unlock or a reload.
     pub reapply: bool,
+    /// Hyprland may have rebuilt the keymaps, so every keyboard is switched, also one that already
+    /// reads right.
+    pub rebuilt: bool,
     /// The keyboard of the last layout event.
     pub named: Option<&'a str>,
 }
@@ -137,6 +137,10 @@ impl Memory {
 
     /// Returns whether the file needs a write.
     pub fn forget(&mut self, window: Address) -> bool {
+        // The next window can get the same address.
+        if self.owner == Some(Owner::Window(window)) {
+            self.owner = None;
+        }
         self.saved
             .windows
             .remove(&window)
@@ -145,11 +149,21 @@ impl Memory {
 
     /// Returns whether the file needs a write.
     pub fn keep_windows(&mut self, open: impl Fn(Address) -> bool) -> bool {
+        if let Some(Owner::Window(window)) = self.owner
+            && !open(window)
+        {
+            self.owner = None;
+        }
         let before = self.saved.windows.len();
         self.saved
             .windows
             .retain(|&address, _| open(address));
         self.saved.windows.len() != before
+    }
+
+    /// Whatever has the keyboard after the unlock gets it anew.
+    pub fn locked(&mut self) {
+        self.owner = None;
     }
 
     pub fn refuse(&mut self, keyboard: Address) {
@@ -162,24 +176,31 @@ impl Memory {
 
     pub fn step(&mut self, look: Look<'_>, holder: Holder, cause: Cause<'_>) -> Step {
         let mut step = Step::default();
-        let mut keyboards: Vec<&Keyboard> = look
+        let mut switched: Vec<&Keyboard> = look
             .keyboards
             .iter()
             .filter(|keyboard| {
-                !self.refused.contains(&keyboard.address)
-                    && !SKIPPED
-                        .iter()
-                        .any(|part| keyboard.name.contains(part))
+                !self.refused.contains(&keyboard.address) && !keyboard.name.contains(VIRTUAL)
             })
             .collect();
-        if !keyboards
-            .iter()
-            .any(|keyboard| keyboard.layout == self.layouts)
-        {
-            let Some(first) = main(&keyboards) else {
-                self.known.clear();
-                return step;
-            };
+        let mut keyboards = switched.clone();
+        keyboards.retain(|keyboard| {
+            !QUIET
+                .iter()
+                .any(|part| keyboard.name.contains(part))
+        });
+        let Some(first) = main(&keyboards) else {
+            self.known.clear();
+            return step;
+        };
+        // The list of a keyboard that had ours changed, or none has it. A keyboard with a list of its
+        // own can be the main one, and that is no change.
+        let changed = first.layout != self.layouts
+            && (self.known.contains(&first.address)
+                || !keyboards
+                    .iter()
+                    .any(|keyboard| keyboard.layout == self.layouts));
+        if changed {
             self.layouts.clone_from(&first.layout);
             self.saved = Saved::default();
             self.fresh = true;
@@ -244,11 +265,14 @@ impl Memory {
                 .map(|keyboard| keyboard.address),
         );
         step.layout = self.applied;
-        if owner != Owner::None {
+        if owner != Owner::None || cause.rebuilt {
             // Each switch makes its keyboard the seat's current one, so the main one goes last.
-            keyboards.retain(|keyboard| keyboard.active_layout_index != self.applied);
-            keyboards.sort_by_key(|keyboard| keyboard.main);
-            step.switch = keyboards
+            switched.retain(|keyboard| {
+                keyboard.layout == self.layouts
+                    && (cause.rebuilt || keyboard.active_layout_index != self.applied)
+            });
+            switched.sort_by_key(|keyboard| keyboard.main);
+            step.switch = switched
                 .iter()
                 .map(|keyboard| (keyboard.address, keyboard.name.clone()))
                 .collect();
