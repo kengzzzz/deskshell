@@ -37,6 +37,7 @@ sha256sums=('SKIP')
 
 _bins=(deskshell-pam deskshell-lock deskshell-gpg deskshell-bridge deskshell-greeter deskshell-idle
        deskshell-wallpaper deskshell)
+_target=x86_64-unknown-linux-gnu
 
 pkgver() {
     cd "$pkgname"
@@ -57,6 +58,9 @@ prepare() {
 build() {
     cd "$pkgname"
     export CARGO_TARGET_DIR="$srcdir/target"
+    # An explicit target keeps RUSTFLAGS off build scripts and proc macros. They run on the build
+    # machine, which may lack the CPU features of the target-cpu.
+    export CARGO_BUILD_TARGET=$_target
     # makepkg strips and splits the symbols into deskshell-debug. Line tables are enough for a stack.
     export CARGO_PROFILE_RELEASE_STRIP=false
     export RUSTFLAGS+=" -C debuginfo=line-tables-only"
@@ -69,7 +73,7 @@ build() {
 }
 
 check() {
-    cd "$srcdir/target/release"
+    cd "$srcdir/target/$_target/release"
     # Allowed links: glibc parts and the unwinder, plus libpam in the PAM worker.
     # Everything else is reached over a protocol or opened with dlopen.
     local bin lib allowed status=0
@@ -90,7 +94,7 @@ package() {
     cd "$pkgname"
     local bin
     for bin in "${_bins[@]}"; do
-        install -Dm755 "$srcdir/target/release/$bin" "$pkgdir/usr/bin/$bin"
+        install -Dm755 "$srcdir/target/$_target/release/$bin" "$pkgdir/usr/bin/$bin"
     done
     install -Dm644 packaging/systemd/*.service packaging/systemd/*.target \
         -t "$pkgdir/usr/lib/systemd/user/"
