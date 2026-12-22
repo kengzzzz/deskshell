@@ -8,8 +8,8 @@ use deskshell::screenshot::{Choice, Message, Request, Selector, SelectorMode, fr
 use deskshell_core::screenshot::Region;
 use deskshell_ui::image::{Error, Image};
 use deskshell_wl::shot;
-use iced::keyboard::Key;
 use iced::keyboard::key::{Code, Named, NativeCode, Physical};
+use iced::keyboard::{Key, Modifiers};
 use iced::window;
 
 struct Rig {
@@ -529,51 +529,53 @@ fn a_newer_show_cancels_the_pending_one_first() {
 
 #[test]
 fn the_keys() {
-    let physical = |code| Physical::Code(code);
+    let none = Modifiers::empty();
+    let digit = |typed: &str, code, modifiers| {
+        key_message(
+            &Key::Character(typed.into()),
+            Physical::Code(code),
+            modifiers,
+        )
+    };
     assert_matches!(
-        key_message(&Key::Named(Named::Enter), physical(Code::Enter)),
+        key_message(
+            &Key::Named(Named::Enter),
+            Physical::Code(Code::Enter),
+            none
+        ),
         Some(Message::Full)
     );
     assert_matches!(
-        key_message(
-            &Key::Character("3".into()),
-            physical(Code::Digit3)
-        ),
+        digit("3", Code::Digit3, none),
         Some(Message::Delay(3))
     );
     assert_matches!(
-        key_message(
-            &Key::Character("5".into()),
-            physical(Code::Digit5)
-        ),
+        digit("5", Code::Digit5, none),
         Some(Message::Delay(5))
     );
     assert_matches!(
-        key_message(
-            &Key::Character("0".into()),
-            physical(Code::Digit0)
-        ),
+        digit("0", Code::Digit0, none),
         Some(Message::Delay(10))
     );
-    assert_matches!(
-        key_message(
-            &Key::Character("ๅ".into()),
-            physical(Code::Digit3)
-        ),
-        Some(Message::Delay(3)),
-        "a Thai layout"
-    );
+    for (typed, code, seconds) in
+        [("-", Code::Digit3, 3), ("ถ", Code::Digit5, 5), ("จ", Code::Digit0, 10)]
+    {
+        assert_matches!(
+            digit(typed, code, none),
+            Some(Message::Delay(delay)) if delay == seconds,
+            "{typed} on a Thai layout"
+        );
+    }
+    assert!(digit("1", Code::Digit1, none).is_none());
     assert!(
-        key_message(
-            &Key::Character("1".into()),
-            physical(Code::Digit1)
-        )
-        .is_none()
+        digit("#", Code::Digit3, Modifiers::SHIFT).is_none(),
+        "Shift+3 is not a digit"
     );
     assert!(
         key_message(
             &Key::Named(Named::Escape),
-            Physical::Unidentified(NativeCode::Unidentified)
+            Physical::Unidentified(NativeCode::Unidentified),
+            none
         )
         .is_none(),
         "Esc is the shell's"

@@ -18,6 +18,7 @@ use deskshell_core::overview::{
 use deskshell_hypr::{State, WorkspaceRef};
 use deskshell_ui::anim::{Easing, Smoothed, Tweens};
 use deskshell_ui::image::{self, Cache, Image};
+use deskshell_ui::keys;
 use deskshell_ui::scroll::{Bounds, Wheel};
 use deskshell_ui::theme::Colors;
 use iced::futures::{Stream, stream};
@@ -1174,9 +1175,8 @@ pub fn key_message(
     if *key == Key::Named(key::Named::Enter) {
         return Some(Message::Activate);
     }
-    if let Some(workspace) = key
-        .to_latin(physical_key)
-        .and_then(logic::workspace_for_key)
+    if let Some(workspace) =
+        keys::shortcut(key, physical_key, modifiers).and_then(logic::workspace_for_key)
     {
         return Some(Message::MoveTo(workspace));
     }

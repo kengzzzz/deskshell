@@ -403,6 +403,7 @@ impl Sheet {
             .on_input_maybe(enabled.then_some(|pin: String| Message::Input(Secret::new(pin))))
             .on_submit(Message::Enter)
             .submit_once(true)
+            .digit_keys(true)
             .font(theme.font(Weight::Normal))
             .size(18)
             .line_height(LineHeight::Relative(LINE))
@@ -672,6 +673,14 @@ fn pill<'a, Message: 'a>(
 
 #[cfg(test)]
 mod tests {
+    use iced::advanced::renderer::Headless as _;
+    use iced::advanced::{clipboard, mouse};
+    use iced::keyboard::key::{Code, Physical};
+    use iced::keyboard::{self, Key};
+    use iced::{Event, Pixels, Size};
+    use iced_test::futures::futures::executor::block_on;
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
+
     use super::*;
 
     fn source(stage: Stage) -> Source {
@@ -715,6 +724,56 @@ mod tests {
         );
         assert_eq!(sheet.pin(), "");
         assert_eq!(sheet.update(Message::Submit, &pin, false), None);
+    }
+
+    #[test]
+    fn the_pin_field_types_digits_on_a_thai_layout() {
+        let theme = Theme::default();
+        let text = Text::defaults();
+        let pin = source(Stage::Pin);
+        let mut renderer = block_on(iced::Renderer::new(
+            deskshell_ui::fonts::PLEX,
+            Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("a tiny-skia renderer");
+        for kind in SheetKind::ALL {
+            let mut sheet = Sheet::new(kind);
+            let mut cache = Cache::new();
+            for (typed, code) in
+                [("ๅ", Code::Digit1), ("/", Code::Digit2), ("-", Code::Digit3), ("จ", Code::Digit0)]
+            {
+                let key = Key::Character(typed.into());
+                let press = keyboard::Event::KeyPressed {
+                    key: key.clone(),
+                    modified_key: key,
+                    physical_key: Physical::Code(code),
+                    location: keyboard::Location::Standard,
+                    modifiers: keyboard::Modifiers::empty(),
+                    text: Some(typed.into()),
+                    repeat: false,
+                };
+                let mut messages = Vec::new();
+                let mut ui = UserInterface::build(
+                    sheet.view(&theme, &pin, &text, None, None),
+                    Size::new(style::WIDTH as f32, MIN_HEIGHT),
+                    cache,
+                    &mut renderer,
+                );
+                let _ = ui.update(
+                    &[Event::Keyboard(press)],
+                    mouse::Cursor::Unavailable,
+                    &mut renderer,
+                    &mut clipboard::Null,
+                    &mut messages,
+                );
+                cache = ui.into_cache();
+                for message in messages {
+                    sheet.update(message, &pin, false);
+                }
+            }
+            assert_eq!(sheet.pin(), "1230", "{kind:?}");
+        }
     }
 
     #[test]

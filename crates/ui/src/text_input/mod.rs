@@ -9,6 +9,7 @@
 //! - [`TextInput::on_key`] sees every key press first and may take it.
 //! - [`TextInput::keep_focus`] starts focused and stays focused.
 //! - [`TextInput::submit_once`] submits once per Enter press.
+//! - [`TextInput::digit_keys`] makes the digit row type digits in every layout.
 //! - [`TextInput::thai_font`] gives Thai runs of the value their own font.
 //! - Caret and click positions come from the shaped glyphs, so Thai clusters get them right.
 //! - The value is cut on the left and right only, so Thai marks above the line still draw.
@@ -47,6 +48,7 @@ use iced::{
 };
 
 use crate::anim::{Easing, Tween};
+use crate::keys;
 use crate::text::{has_thai, thai_runs};
 
 pub type OnKey<'a, Message> =
@@ -73,6 +75,7 @@ where
     placeholder_indent: f32,
     keep_focus: bool,
     submit_once: bool,
+    digit_keys: bool,
     on_input: Option<Box<dyn Fn(String) -> Message + 'a>>,
     on_paste: Option<Box<dyn Fn(String) -> Message + 'a>>,
     on_submit: Option<Message>,
@@ -109,6 +112,7 @@ where
             placeholder_indent: 0.0,
             keep_focus: false,
             submit_once: false,
+            digit_keys: false,
             on_input: None,
             on_paste: None,
             on_submit: None,
@@ -168,6 +172,12 @@ where
     /// presses, so presses before the release count as one.
     pub fn submit_once(mut self, once: bool) -> Self {
         self.submit_once = once;
+        self
+    }
+
+    /// The digit row types digits in every layout, for a PIN that nobody can see go wrong.
+    pub fn digit_keys(mut self, digits: bool) -> Self {
+        self.digit_keys = digits;
         self
     }
 
@@ -948,11 +958,17 @@ where
 
                         state.is_pasting = None;
 
-                        if let Some(c) = text
-                            .chars()
-                            .next()
-                            .filter(|c| !c.is_control())
-                        {
+                        let digit = (self.digit_keys
+                            && !modifiers.control()
+                            && !modifiers.alt()
+                            && !modifiers.logo())
+                        .then(|| keys::digit(*physical_key, modifiers))
+                        .flatten();
+                        if let Some(c) = digit.or_else(|| {
+                            text.chars()
+                                .next()
+                                .filter(|c| !c.is_control())
+                        }) {
                             let mut editor = Editor::new(&mut self.value, &mut state.cursor);
 
                             editor.insert(c);
@@ -1787,6 +1803,74 @@ mod tests {
         assert_eq!(
             state.value.content, "•••",
             "the paragraph between the key and the next layout holds no digit"
+        );
+    }
+
+    #[test]
+    fn digit_keys_type_digits_on_a_thai_layout() {
+        type Null = ();
+        let type_keys = |digits: bool, presses: &[(&str, key::Code, keyboard::Modifiers)]| {
+            let mut widget: TextInput<'_, String, Null> = TextInput::new("", "")
+                .keep_focus(true)
+                .digit_keys(digits)
+                .on_input(|text| text);
+            let mut tree = Tree::new(&widget as &dyn Widget<String, Theme, Null>);
+            let limits = layout::Limits::new(Size::ZERO, Size::new(400.0, 40.0));
+            let node = widget.layout(&mut tree, &(), &limits);
+            let mut messages = Vec::new();
+            for &(typed, code, modifiers) in presses {
+                let mut shell = Shell::new(&mut messages);
+                let key = keyboard::Key::Character(typed.into());
+                widget.update(
+                    &mut tree,
+                    &Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)),
+                    Layout::new(&node),
+                    mouse::Cursor::Unavailable,
+                    &(),
+                    &mut clipboard::Null,
+                    &mut shell,
+                    &Rectangle::with_size(Size::INFINITE),
+                );
+                widget.update(
+                    &mut tree,
+                    &Event::Keyboard(keyboard::Event::KeyPressed {
+                        key: key.clone(),
+                        modified_key: key,
+                        physical_key: key::Physical::Code(code),
+                        location: keyboard::Location::Standard,
+                        modifiers,
+                        text: Some(typed.into()),
+                        repeat: false,
+                    }),
+                    Layout::new(&node),
+                    mouse::Cursor::Unavailable,
+                    &(),
+                    &mut clipboard::Null,
+                    &mut shell,
+                    &Rectangle::with_size(Size::INFINITE),
+                );
+            }
+            messages.pop().unwrap_or_default()
+        };
+        let none = keyboard::Modifiers::empty();
+        let thai = [
+            ("ๅ", key::Code::Digit1, none),
+            ("/", key::Code::Digit2, none),
+            ("/", key::Code::Digit2, none),
+            ("-", key::Code::Digit3, none),
+            ("จ", key::Code::Digit0, none),
+        ];
+        assert_eq!(type_keys(true, &thai), "12230", "a held key too");
+        assert_eq!(type_keys(false, &thai), "ๅ//-จ");
+        let others = [
+            ("+", key::Code::Digit1, keyboard::Modifiers::SHIFT),
+            ("ฟ", key::Code::KeyA, none),
+            ("7", key::Code::Numpad7, none),
+        ];
+        assert_eq!(
+            type_keys(true, &others),
+            "+ฟ7",
+            "the rest stays as typed"
         );
     }
 

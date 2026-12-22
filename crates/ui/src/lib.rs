@@ -12,6 +12,7 @@ mod frame;
 mod header;
 pub mod icon;
 pub mod image;
+pub mod keys;
 pub mod lock;
 mod picture;
 mod pill;

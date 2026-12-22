@@ -234,6 +234,18 @@ fn keys_map() {
         "Some(MoveTo(1))",
         "the 1 key on a Thai layout"
     );
+    for (typed, code, expected) in
+        [("/", Code::Digit2, "Some(MoveTo(2))"), ("-", Code::Digit3, "Some(MoveTo(3))")]
+    {
+        assert_eq!(
+            format!(
+                "{:?}",
+                key_message(&character(typed), Physical::Code(code), none)
+            ),
+            expected,
+            "Thai types ASCII on this key"
+        );
+    }
     assert_eq!(
         pressed(&named(Named::ArrowLeft), none),
         "Some(Select(Left))"
