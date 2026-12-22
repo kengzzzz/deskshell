@@ -138,6 +138,8 @@ struct Module {
     paths: Paths,
     instance: String,
     memory: Memory,
+    /// The active one of the last look.
+    window: Option<Address>,
     pending: Pending,
     seen: Input,
     retry: Option<Retry>,
@@ -171,6 +173,7 @@ async fn run(
         paths,
         instance,
         memory: Memory::new(stored),
+        window: None,
         pending: Pending::default(),
         seen: Input::default(),
         retry: None,
@@ -269,6 +272,9 @@ impl Module {
                 if self.memory.forget(window) {
                     self.save();
                 }
+                if self.window == Some(window) {
+                    self.news();
+                }
             }
             Notice::Urgent(_)
             | Notice::OpenLayer(_)
@@ -299,7 +305,9 @@ impl Module {
         {
             return;
         }
-        if self.memory.single() && !pending.rebuilt && !pending.windows {
+        // A layout event can come from a new keyboard with more layouts.
+        let same_keyboards = !pending.rebuilt && !pending.windows && pending.named.is_none();
+        if self.memory.single() && same_keyboards {
             self.pending = Pending::default();
             self.waiting = None;
             self.retry = None;
@@ -328,6 +336,7 @@ impl Module {
             return;
         }
         self.waiting = None;
+        self.window = state.window;
         // What came in meanwhile may be about the time before or after the reply, so look again.
         self.pending.look = false;
         self.drain(notices);
@@ -344,7 +353,7 @@ impl Module {
             Look {
                 window: state.window,
                 keyboards: &state.devices.keyboards,
-                just_plugged: &plug::just_plugged,
+                plugged: &plug::just_plugged(),
             },
             self.seen.holder,
             Cause {
@@ -424,17 +433,15 @@ impl Module {
                 .iter()
                 .map(move |(_, name)| format!("/switchxkblayout {name} {layout}"))
         };
-        let mut commands = Vec::with_capacity(step.switch.len() * 2 + 1);
+        // After a rebuild Hyprland still counts the old layout as sent, so going straight back to it
+        // tells the programs nothing. One batch, so no key comes between.
+        let detour = if rebuilt && layout != 0 { step.switch.len() } else { 0 };
+        let mut commands = Vec::with_capacity(detour + step.switch.len() + 1);
+        commands.extend(to(0).take(detour));
         commands.extend(to(layout));
         commands.push(String::from("j/locked"));
-        // After a rebuild Hyprland still counts the old layout as sent, so going straight back to it
-        // tells the programs nothing.
-        if rebuilt && layout != 0 {
-            let first: Vec<String> = to(0).collect();
-            self.batch(&first).await?;
-        }
         let replies = self.batch(&commands).await?;
-        let mut replies = replies.parts();
+        let mut replies = replies.parts().skip(detour);
         for ((address, name), reply) in step.switch.iter().zip(&mut replies) {
             let reply = reply.trim();
             if reply != "ok" {

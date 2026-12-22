@@ -552,6 +552,51 @@ async fn with_one_layout_a_focus_asks_nothing() {
     rig.hold(Holder::Pin).await;
     rig.pass(RETRY[1]).await;
     assert_eq!(rig.hyprland().requests, before);
+    rig.hyprland().list = "us,th";
+    rig.press(1).await;
+    assert_eq!(
+        rig.layouts(),
+        [0, 0],
+        "a new keyboard with two, under a PIN"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_that_closes_during_a_look_changes_nothing_for_the_next_one() {
+    let rig = Rig::new(two_keyboards()).await;
+    rig.press(1).await;
+    rig.focus(B).await;
+    rig.press(1).await;
+    rig.focus(A).await;
+    rig.hyprland().switches.clear();
+    let notices = rig.notices.clone();
+    rig.hyprland().after_look = Some(Box::new(move |hyprland| {
+        hyprland.window = Some(B);
+        notices
+            .send(Notice::WindowClosed(A))
+            .unwrap();
+    }));
+    rig.tell([Notice::Layout(String::from("first"))])
+        .await;
+    rig.tell([Notice::Focus]).await;
+    assert!(
+        rig.hyprland().switches.is_empty(),
+        "both were in Thai"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_layout_is_sent_again_in_one_request() {
+    let rig = Rig::new(two_keyboards()).await;
+    rig.press(1).await;
+    let before = rig.hyprland().requests;
+    rig.tell([Notice::Synced]).await;
+    assert_eq!(
+        rig.hyprland().requests,
+        before + 2,
+        "a look and a switch"
+    );
+    assert_eq!(rig.layouts(), [1, 1]);
 }
 
 #[tokio::test(start_paused = true)]

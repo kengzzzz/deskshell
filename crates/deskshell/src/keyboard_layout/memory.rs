@@ -1,10 +1,10 @@
 //! The layout of each window and panel, and what one look at the keyboards changes.
 
 use std::collections::BTreeMap;
-use std::time::SystemTime;
 
 use deskshell_hypr::{Address, Keyboard};
 
+use super::plug::Plugged;
 use super::{Holder, Prompt};
 use crate::panels::Panel;
 
@@ -71,8 +71,7 @@ enum Owner {
 pub struct Look<'a> {
     pub window: Option<Address>,
     pub keyboards: &'a [Keyboard],
-    /// When a keyboard was plugged in, if that was just now.
-    pub just_plugged: &'a dyn Fn(&str) -> Option<SystemTime>,
+    pub plugged: &'a [Plugged],
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -104,8 +103,8 @@ pub struct Memory {
     owner: Option<Owner>,
     applied: u32,
     known: Vec<Address>,
-    /// The last time each keyboard was plugged in. Each time explains one start in layout 0.
-    plugged: Vec<(String, SystemTime)>,
+    /// Each plug-in explains one start in layout 0 of one keyboard.
+    claimed: Vec<Plugged>,
     /// Keyboards that Hyprland would not switch. Left alone, or they would look switched each time.
     refused: Vec<Address>,
 }
@@ -121,7 +120,7 @@ impl Memory {
             owner: None,
             applied: 0,
             known: Vec::new(),
-            plugged: Vec::new(),
+            claimed: Vec::new(),
             refused: Vec::new(),
         }
     }
@@ -198,9 +197,10 @@ impl Memory {
             return step;
         };
         // The list of a keyboard that had ours changed, or none has it. A keyboard with a list of its
-        // own can be the main one, and that is no change.
+        // own can be the main one, and that is no change. A single layout has nothing to lose.
         let changed = first.layout != self.layouts
-            && (self.known.contains(&first.address)
+            && (self.single()
+                || self.known.contains(&first.address)
                 || !keyboards
                     .iter()
                     .any(|keyboard| keyboard.layout == self.layouts));
@@ -211,7 +211,7 @@ impl Memory {
             step.save = true;
         }
         keyboards.retain(|keyboard| keyboard.layout == self.layouts);
-        let new = self.plugged_in(&keyboards, look.just_plugged);
+        let new = self.plugged_in(&keyboards, look.plugged);
         self.known.clear();
         self.known.extend(
             keyboards
@@ -285,27 +285,27 @@ impl Memory {
     }
 
     /// The keyboards that are new since the last look. They start in 0 by themselves.
-    fn plugged_in(
-        &mut self,
-        keyboards: &[&Keyboard],
-        just_plugged: &dyn Fn(&str) -> Option<SystemTime>,
-    ) -> Vec<Address> {
-        let mut new = Vec::new();
-        for keyboard in keyboards {
-            let known = self.known.contains(&keyboard.address);
-            let starts = keyboard.active_layout_index == 0 && self.applied != 0;
-            let time = (!known || starts)
-                .then(|| just_plugged(&keyboard.name))
-                .flatten()
-                .map(|time| (keyboard.name.clone(), time));
-            let unseen = time.filter(|time| !self.plugged.contains(time));
-            if !known || unseen.is_some() {
+    fn plugged_in(&mut self, keyboards: &[&Keyboard], plugged: &[Plugged]) -> Vec<Address> {
+        self.claimed
+            .retain(|claimed| plugged.contains(claimed));
+        // The unknown ones go first, or a keyboard with the same name could claim their plug-in.
+        let (known, unknown): (Vec<&Keyboard>, Vec<&Keyboard>) = keyboards
+            .iter()
+            .partition(|keyboard| self.known.contains(&keyboard.address));
+        let mut new: Vec<Address> = unknown
+            .iter()
+            .map(|keyboard| keyboard.address)
+            .collect();
+        let started = known
+            .into_iter()
+            .filter(|keyboard| keyboard.active_layout_index == 0);
+        for keyboard in unknown.into_iter().chain(started) {
+            let claim = plugged
+                .iter()
+                .find(|plugged| plugged.is(&keyboard.name) && !self.claimed.contains(plugged));
+            if let Some(claim) = claim {
+                self.claimed.push(claim.clone());
                 new.push(keyboard.address);
-            }
-            if let Some(time) = unseen {
-                self.plugged
-                    .retain(|(name, _)| *name != time.0);
-                self.plugged.push(time);
             }
         }
         new

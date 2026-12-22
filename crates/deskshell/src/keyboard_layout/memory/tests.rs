@@ -11,7 +11,7 @@ struct Rig {
     keyboards: Vec<Keyboard>,
     window: Option<Address>,
     holder: Holder,
-    plugged: Option<(&'static str, SystemTime)>,
+    plugged: Vec<Plugged>,
 }
 
 fn keyboard(address: u64, name: &str, main: bool) -> Keyboard {
@@ -31,7 +31,7 @@ impl Rig {
             keyboards: vec![keyboard(1, "first", true), keyboard(2, "second", false)],
             window: Some(A),
             holder: Holder::Window,
-            plugged: None,
+            plugged: Vec::new(),
         }
     }
 
@@ -43,15 +43,7 @@ impl Rig {
 
     fn step(&mut self, cause: Cause<'_>) -> Step {
         let step = self.memory.step(
-            Look {
-                window: self.window,
-                keyboards: &self.keyboards,
-                just_plugged: &|name| {
-                    self.plugged
-                        .filter(|(plugged, _)| *plugged == name)
-                        .map(|(_, time)| time)
-                },
-            },
+            Look { window: self.window, keyboards: &self.keyboards, plugged: &self.plugged },
             self.holder,
             cause,
         );
@@ -253,7 +245,7 @@ fn a_new_keyboard_is_not_a_switch() {
 fn a_replugged_keyboard_with_its_old_address_is_not_a_switch() {
     let mut rig = Rig::new();
     rig.press(1);
-    rig.plugged = Some(("second", SystemTime::now()));
+    rig.plugged = vec![Plugged::fake("event2", "Second")];
     rig.keyboards[1].active_layout_index = 0;
     assert!(!rig.look().save);
     assert_eq!(rig.layouts(), [1, 1]);
@@ -280,10 +272,45 @@ fn a_replugged_keyboard_with_its_old_address_is_not_a_switch() {
 }
 
 #[test]
+fn a_plug_in_while_in_the_first_layout_is_used_up_too() {
+    let mut rig = Rig::new();
+    rig.plugged = vec![Plugged::fake("event2", "Second")];
+    rig.look();
+    rig.press(1);
+    rig.keyboards[1].active_layout_index = 0;
+    assert!(rig.look().save);
+    assert_eq!(rig.layouts(), [0, 0]);
+}
+
+#[test]
+fn a_second_keyboard_with_the_same_name_uses_up_its_own_plug_in() {
+    let mut rig = Rig::new();
+    rig.press(1);
+    rig.plugged = vec![Plugged::fake("event3", "First")];
+    rig.keyboards
+        .push(keyboard(3, "first-1", false));
+    rig.look();
+    assert_eq!(rig.layouts(), [1, 1, 1]);
+    assert!(rig.press(0).save);
+    assert_eq!(rig.layouts(), [0, 0, 0]);
+}
+
+#[test]
+fn a_switch_while_a_keyboard_with_the_same_name_appears_counts() {
+    let mut rig = Rig::new();
+    rig.press(1);
+    rig.plugged = vec![Plugged::fake("event3", "First")];
+    rig.keyboards
+        .push(keyboard(3, "first-1", false));
+    assert!(rig.press(0).save);
+    assert_eq!(rig.layouts(), [0, 0, 0]);
+}
+
+#[test]
 fn a_new_keyboard_with_a_new_address_can_switch_at_once() {
     let mut rig = Rig::new();
     rig.press(1);
-    rig.plugged = Some(("third", SystemTime::now()));
+    rig.plugged = vec![Plugged::fake("event3", "Third")];
     rig.keyboards
         .push(keyboard(3, "third", false));
     assert!(!rig.look().save);
@@ -446,6 +473,15 @@ fn a_second_layout_on_the_main_keyboard_alone_is_found() {
     rig.press(1);
     rig.hold(Holder::Pin);
     assert_eq!(rig.layouts(), [0, 0]);
+}
+
+#[test]
+fn a_restart_finds_a_second_layout_on_the_main_keyboard_alone() {
+    let stored = Some((String::from("us"), Saved::default()));
+    let mut rig = Rig { memory: Memory::new(stored), ..Rig::empty() };
+    rig.keyboards[1].layout = String::from("us");
+    rig.look();
+    assert_eq!(rig.memory.layouts(), "us,th");
 }
 
 #[test]
