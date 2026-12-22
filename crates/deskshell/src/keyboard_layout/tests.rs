@@ -438,6 +438,15 @@ async fn the_locks_restore_during_a_look_is_not_saved() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_lock_that_comes_while_the_layout_is_sent_again_is_noticed() {
+    let rig = Rig::new(two_keyboards()).await;
+    rig.press(1).await;
+    rig.hyprland().after_look = Some(Box::new(|hyprland| hyprland.locked = true));
+    rig.tell([Notice::Synced]).await;
+    assert_eq!(rig.layouts(), [0, 0], "no Thai under the lock");
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_way_back_to_the_first_layout_under_the_lock_is_tried_again() {
     let rig = Rig::new(two_keyboards()).await;
     rig.press(1).await;
