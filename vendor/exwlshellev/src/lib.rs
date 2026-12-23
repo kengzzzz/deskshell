@@ -688,6 +688,8 @@ pub struct ExWlShellState<T> {
 struct Shrink {
     /// The size the compositor still has.
     from: PhysicalSize<u32>,
+    /// The last frame at the old size is presented once the present slot is free.
+    settled: bool,
     /// The smaller buffer is committed.
     drawn: bool,
 }
@@ -980,15 +982,19 @@ impl<T> ExWlShellState<T> {
         if !matches!(self.shell, Shell::LayerShell(_)) {
             return;
         }
-        let (from, drawn) = match self.shrink.take() {
-            Some(shrink) => (shrink.from, shrink.drawn),
-            None => (self.physical_size, false),
+        let (from, settled, drawn) = match self.shrink.take() {
+            Some(shrink) => (shrink.from, shrink.settled, shrink.drawn),
+            None => (self.physical_size, false, false),
         };
         let moved = size.resolve_anchor(anchor) != self.layer_size.resolve_anchor(self.anchor);
         self.anchor = anchor;
         self.layer_size = size;
         if self.configured && !moved && size.shrinks(from) {
-            self.shrink = Some(Shrink { from, drawn: false });
+            self.shrink = Some(Shrink {
+                from,
+                settled: settled && !drawn,
+                drawn: false,
+            });
             self.update_size(size.within(from));
             self.request_refresh(RefreshRequest::NextFrame);
             return;
@@ -1274,24 +1280,6 @@ impl<T> ExWlShellState<T> {
         }
     }
 
-    pub fn take_present_slot(&mut self) -> Option<RefreshState> {
-        if !self.configured || !self.should_refresh() {
-            return None;
-        }
-        if self.present_available_state != PresentAvailableState::Available {
-            return None;
-        }
-        let state = RefreshState {
-            resized: self.request_flag.resized,
-            scale_factor_changed: self.request_flag.scale_factor_changed,
-        };
-        self.request_flag.resized = false;
-        self.request_flag.scale_factor_changed = false;
-        self.request_flag.refresh = RefreshRequest::Wait;
-        self.present_available_state = PresentAvailableState::Taken;
-        Some(state)
-    }
-
     pub fn reset_present_slot(&mut self) -> bool {
         if self.present_available_state == PresentAvailableState::Taken {
             self.present_available_state = PresentAvailableState::Available;
@@ -1307,17 +1295,55 @@ impl<T> ExWlShellState<T> {
 }
 
 impl<T: 'static> ExWlShellState<T> {
+    pub fn take_present_slot(&mut self) -> Option<RefreshState> {
+        if !self.configured || !self.should_refresh() {
+            return None;
+        }
+        if self.present_available_state != PresentAvailableState::Available {
+            return None;
+        }
+        if self.shrink_settles() {
+            return None;
+        }
+        let state = RefreshState {
+            resized: self.request_flag.resized,
+            scale_factor_changed: self.request_flag.scale_factor_changed,
+        };
+        self.request_flag.resized = false;
+        self.request_flag.scale_factor_changed = false;
+        self.request_flag.refresh = RefreshRequest::Wait;
+        self.present_available_state = PresentAvailableState::Taken;
+        Some(state)
+    }
+
+    /// Mesa makes a new fifo object with each swapchain size. If the old one goes before the last
+    /// frame is presented, Hyprland holds the smaller buffer until something else draws. The
+    /// callback of an empty commit comes after that presentation.
+    fn shrink_settles(&mut self) -> bool {
+        let Some(shrink) = &mut self.shrink else {
+            return false;
+        };
+        if !self.presented || std::mem::replace(&mut shrink.settled, true) {
+            return false;
+        }
+        self.request_frame();
+        self.window.wl_surface.commit();
+        true
+    }
+
+    fn request_frame(&mut self) {
+        self.present_available_state = PresentAvailableState::Requested;
+        self.frame_callback = Some(
+            self.window
+                .wl_surface
+                .frame(&self.qh, (self.id, PresentAvailableState::Available)),
+        );
+    }
+
     pub fn request_next_present(&mut self) {
         self.shrink_presents();
         match self.present_available_state {
-            PresentAvailableState::Taken => {
-                self.present_available_state = PresentAvailableState::Requested;
-                self.frame_callback = Some(
-                    self.window
-                        .wl_surface
-                        .frame(&self.qh, (self.id, PresentAvailableState::Available)),
-                );
-            }
+            PresentAvailableState::Taken => self.request_frame(),
             PresentAvailableState::Requested | PresentAvailableState::Available => {}
         }
     }
