@@ -82,7 +82,8 @@ impl StateLayer {
             | aim(&mut self.press, pressed, fade_out, frame);
         match frame {
             Some(now) => self.hover.settle(now) | self.press.settle(now),
-            None => changed,
+            // Asked again during a fade, in case the last request was lost to a rebuild.
+            None => changed || self.hover.moving() || self.press.moving(),
         }
     }
 
@@ -545,6 +546,17 @@ mod tests {
             "and then rests"
         );
         assert_eq!(at(&mut layer, false, 200), (0.0, false));
+    }
+
+    #[test]
+    fn an_event_during_the_fade_asks_for_the_next_frame_again() {
+        let start = Instant::now();
+        let mut layer = StateLayer::default();
+        layer.update(&frame(start), true, false, true);
+        layer.update(&frame(start), false, false, true);
+        assert!(layer.update(&MOVED, false, false, true));
+        layer.update(&frame(start + 90 * MS), false, false, true);
+        assert!(!layer.update(&MOVED, false, false, true));
     }
 
     #[test]
