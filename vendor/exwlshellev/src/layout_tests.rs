@@ -196,6 +196,18 @@ fn a_covered_surface_keeps_the_last_smaller_size() {
 }
 
 #[test]
+fn a_margin_after_the_smaller_buffer_takes_the_size_along() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(179));
+    assert_eq!(f.present(), Some(179));
+    f.sent();
+    f.unit.set_margin(Margin::default());
+    let mut sent = f.sent();
+    sent.sort();
+    assert_eq!(sent, ["commit", "margin", "size 179"]);
+}
+
+#[test]
 fn the_old_size_comes_back_while_a_smaller_one_waits() {
     for drawn in [false, true] {
         let mut f = Fixture::new();

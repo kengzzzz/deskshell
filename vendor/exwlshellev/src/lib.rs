@@ -1039,6 +1039,15 @@ impl<T> ExWlShellState<T> {
         }
     }
 
+    /// Any layer state makes the compositor arrange the layer again, so a size that is already
+    /// drawn goes along.
+    fn commit_layer(&self) {
+        if self.shrink.as_ref().is_some_and(|shrink| shrink.drawn) {
+            self.send_layout();
+        }
+        self.window.wl_surface.commit();
+    }
+
     /// set the anchor of the current unit. please take the simple.rs as reference
     pub fn set_anchor(&mut self, anchor: Anchor) {
         self.commit_layout(anchor, self.layer_size);
@@ -1056,7 +1065,7 @@ impl<T> ExWlShellState<T> {
     ) {
         if let Shell::LayerShell(layer_shell) = &self.shell {
             layer_shell.set_margin(top, right, bottom, left);
-            self.window.wl_surface.commit();
+            self.commit_layer();
         }
     }
 
@@ -1064,7 +1073,7 @@ impl<T> ExWlShellState<T> {
     pub fn set_layer(&self, layer: Layer) {
         if let Shell::LayerShell(layer_shell) = &self.shell {
             layer_shell.set_layer(layer);
-            self.window.wl_surface.commit();
+            self.commit_layer();
         }
     }
 
@@ -1084,7 +1093,7 @@ impl<T> ExWlShellState<T> {
         if let Shell::LayerShell(layer_shell) = &self.shell {
             warn_if_exclusive_zone_ignored(zone, self.get_effective_anchor());
             layer_shell.set_exclusive_zone(zone);
-            self.window.wl_surface.commit();
+            self.commit_layer();
         }
     }
 
@@ -1092,7 +1101,7 @@ impl<T> ExWlShellState<T> {
     pub fn set_keyboard_interactivity(&self, keyboard_interactivity: KeyboardInteractivity) {
         if let Shell::LayerShell(layer_shell) = &self.shell {
             layer_shell.set_keyboard_interactivity(keyboard_interactivity);
-            self.window.wl_surface.commit();
+            self.commit_layer();
         }
     }
 
