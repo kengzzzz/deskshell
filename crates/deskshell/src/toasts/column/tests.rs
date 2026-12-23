@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use deskshell_apps::Snapshot;
-use deskshell_notify::{Command, Entry, Urgency};
+use deskshell_notify::{Action, Command, Entry, Urgency};
 use deskshell_ui::anim::motion::{self, State as Motion, isolate};
 use iced::Vector;
 use iced::advanced::clipboard;
@@ -160,6 +160,19 @@ impl Stage {
     }
 
     fn send(&mut self, events: &[Event], cursor: mouse::Cursor) -> (layout::Node, bool) {
+        let (node, again, messages) = self.hear(events, cursor);
+        for message in messages {
+            self.take(message);
+        }
+        (node, again)
+    }
+
+    /// What the column says to the events, for `send` to act on.
+    fn hear(
+        &mut self,
+        events: &[Event],
+        cursor: mouse::Cursor,
+    ) -> (layout::Node, bool, Vec<Message>) {
         let mut node = self.lay_out();
         let mut messages = Vec::new();
         let mut again = false;
@@ -183,10 +196,7 @@ impl Stage {
             }
         }
         drop(column);
-        for message in messages {
-            self.take(message);
-        }
-        (node, again)
+        (node, again, messages)
     }
 
     /// Draws one frame. Says what it showed and whether another one is due.
@@ -649,6 +659,140 @@ fn a_press_stays_with_its_card_when_one_arrives_above() {
         stage.requests,
         [Request::ShowHub, Request::Notify(Command::HidePopup(String::from("a")))]
     );
+}
+
+/// The first frame that shows the cards as `wanted`.
+fn until(stage: &mut Stage, wanted: impl Fn(&[Seen]) -> bool) -> Vec<Seen> {
+    loop {
+        let (seen, again) = stage.frame();
+        if wanted(&seen) {
+            return seen;
+        }
+        assert!(again, "it comes to that");
+    }
+}
+
+/// One toast on screen, and `new` on its way in.
+fn arriving(new: Arc<Entry>) -> Stage {
+    let mut stage = Stage::new(&["a"]);
+    let old = Arc::clone(&stage.toasts.toasts()[0].entry);
+    stage.sync(&[new, old]);
+    stage
+}
+
+fn shows_under(seen: &[Seen]) -> bool {
+    seen[0].alpha > 0.0 && (4.0..14.0).contains(&y(seen, "a"))
+}
+
+fn closed(uid: &str) -> Request {
+    Request::Notify(Command::HidePopup(uid.to_owned()))
+}
+
+#[test]
+fn a_click_on_two_cards_acts_on_the_top_one() {
+    let _motion = isolate(Motion::DEFAULT);
+    for ready in [|seen: &[Seen]| seen[0].alpha == 0.0, shows_under] {
+        let mut stage = arriving(entry("n"));
+        let seen = until(&mut stage, ready);
+        let at = y(&seen, "a") + 20.0;
+        assert!(
+            seen[0]
+                .bounds
+                .contains(Point::new(60.0, at))
+        );
+        let (moved, cursor) = over(60.0, at);
+        stage.send(&[moved, PRESS], cursor);
+        let running: Vec<_> = stage
+            .toasts
+            .toasts()
+            .iter()
+            .map(|toast| toast.running())
+            .collect();
+        assert_eq!(running, [true, false], "only that one is hovered");
+        stage.send(&[RELEASE], cursor);
+        assert_eq!(stage.requests, [Request::ShowHub, closed("a")]);
+    }
+}
+
+#[test]
+fn a_press_under_an_arrival_stays_with_its_card() {
+    let _motion = isolate(Motion::DEFAULT);
+    let press = || {
+        let mut stage = arriving(entry("n"));
+        let seen = until(&mut stage, shows_under);
+        let at = y(&seen, "a") + 20.0;
+        let (moved, cursor) = over(60.0, at);
+        stage.send(&[moved, PRESS], cursor);
+        stage.play();
+        (stage, at)
+    };
+    let (mut stage, at) = press();
+    let (seen, _) = stage.frame();
+    assert!(
+        seen[0]
+            .bounds
+            .contains(Point::new(60.0, at))
+    );
+    assert!(y(&seen, "a") > at, "the pressed card moved on");
+    let (_, cursor) = over(60.0, at);
+    stage.send(&[RELEASE], cursor);
+    assert_eq!(stage.requests, [], "the new one was not pressed");
+    stage.send(&[PRESS, RELEASE], cursor);
+    assert_eq!(stage.requests, [Request::ShowHub, closed("n")]);
+
+    let (mut stage, at) = press();
+    let (seen, _) = stage.frame();
+    let (moved, _) = over(60.0, at + 1.0);
+    let (_, cursor) = over(60.0, y(&seen, "a") + 20.0);
+    stage.send(&[moved, RELEASE], cursor);
+    assert_eq!(stage.requests, [Request::ShowHub, closed("a")]);
+}
+
+#[test]
+fn nothing_under_the_top_card_hears_the_pointer() {
+    let _motion = isolate(Motion::DEFAULT);
+    let mut new = Arc::unwrap_or_clone(entry("n"));
+    new.actions = ["Open", "Later"]
+        .map(|label| Action { identifier: label.to_owned(), label: label.to_owned() })
+        .to_vec();
+    let mut stage = arriving(Arc::new(new));
+    let seen = until(&mut stage, shows_under);
+    let [new, old] = &seen[..] else {
+        panic!("two cards");
+    };
+    let shared = new
+        .bounds
+        .intersection(&old.bounds)
+        .expect("an overlap");
+    let top = stage.toasts.toasts()[1].key();
+    let id = touch::Finger(1);
+    let mut heard = 0;
+    for x in (0..shared.width as u32).step_by(12) {
+        for y in (0..shared.height as u32).step_by(6) {
+            let (moved, cursor) = over(
+                shared.x + x as f32 + 0.5,
+                shared.y + y as f32 + 0.5,
+            );
+            let position = cursor.position().expect("over a card");
+            let events = [
+                moved,
+                PRESS,
+                RELEASE,
+                Event::Touch(touch::Event::FingerPressed { id, position }),
+                Event::Touch(touch::Event::FingerLifted { id, position }),
+            ];
+            for message in stage.hear(&events, cursor).2 {
+                let (Message::Hover(key, _) | Message::Click(key) | Message::Entry(key, _)) =
+                    message
+                else {
+                    panic!("{message:?} at {position:?}");
+                };
+                assert_eq!(key, top, "{message:?} at {position:?}");
+                heard += 1;
+            }
+        }
+    }
+    assert!(heard > 100, "{heard}");
 }
 
 #[test]

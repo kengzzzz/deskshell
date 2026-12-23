@@ -6,7 +6,9 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::operation::Outcome;
 use iced::advanced::widget::{self, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, renderer};
-use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Task, Theme, mouse, window};
+use iced::{
+    Element, Event, Length, Point, Rectangle, Renderer, Size, Task, Theme, mouse, touch, window,
+};
 
 use super::place::Place;
 use super::{Message, SPACING, WIDTH};
@@ -35,6 +37,8 @@ struct State {
     wanted: f32,
     space: f32,
     reported: Option<f32>,
+    /// The card that was pressed, until the release.
+    held: Option<u64>,
 }
 
 impl<'a> Column<'a> {
@@ -64,6 +68,64 @@ impl<'a> Column<'a> {
             .enumerate()
             .any(|(index, place)| place.moves(self.places().skip(index + 1), at))
     }
+
+    /// The one card that gets the pointer. Cards overlap while they make room, and the last one
+    /// drawn is on top.
+    fn target(
+        &self,
+        state: &State,
+        trees: &[Tree],
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> Option<u64> {
+        state.held.or_else(|| {
+            self.children
+                .iter()
+                .zip(trees)
+                .zip(layout.children())
+                .rev()
+                .filter(|((child, _), _)| !child.place.leaves() && !child.place.waits(state.at))
+                .find(|((child, tree), layout)| {
+                    child
+                        .content
+                        .as_widget()
+                        .mouse_interaction(tree, *layout, cursor, viewport, renderer)
+                        != mouse::Interaction::None
+                })
+                .map(|((child, _), _)| child.key)
+        })
+    }
+}
+
+impl Child<'_> {
+    fn cursor(&self, target: Option<u64>, cursor: mouse::Cursor) -> mouse::Cursor {
+        if self.place.leaves() {
+            mouse::Cursor::Unavailable
+        } else if target == Some(self.key) {
+            cursor
+        } else {
+            cursor.levitate()
+        }
+    }
+}
+
+fn presses(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerPressed { .. })
+    )
+}
+
+// A held button keeps the pointer on its surface, so after a leave the release will not come.
+fn releases(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left) | mouse::Event::CursorLeft)
+            | Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. })
+    )
 }
 
 /// What a card does not take of its `full` height. In between it is whole pixels, so the texts and
@@ -90,6 +152,7 @@ impl Widget<Message, Theme, Renderer> for Column<'_> {
             wanted: 0.0,
             space: 0.0,
             reported: None,
+            held: None,
         })
     }
 
@@ -190,21 +253,28 @@ impl Widget<Message, Theme, Renderer> for Column<'_> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        let Tree { state, children: trees, .. } = tree;
+        let state = state.downcast_mut::<State>();
+        if presses(event) {
+            state.held = None;
+        }
+        let target = self.target(state, trees, layout, cursor, viewport, renderer);
+        if presses(event) {
+            state.held = target;
+        } else if releases(event) {
+            state.held = None;
+        }
         for ((child, tree), layout) in self
             .children
             .iter_mut()
-            .zip(&mut tree.children)
+            .zip(trees)
             .zip(layout.children())
         {
-            let cursor = if child.place.leaves() {
-                // iced's button looks disabled until a frame reaches it, so frames go through.
-                if !matches!(event, Event::Window(_)) {
-                    continue;
-                }
-                mouse::Cursor::Unavailable
-            } else {
-                cursor
-            };
+            // iced's button looks disabled until a frame reaches it, so frames go through.
+            if child.place.leaves() && !matches!(event, Event::Window(_)) {
+                continue;
+            }
+            let cursor = child.cursor(target, cursor);
             child.content.as_widget_mut().update(
                 tree, event, layout, cursor, renderer, clipboard, shell, viewport,
             );
@@ -213,7 +283,6 @@ impl Widget<Message, Theme, Renderer> for Column<'_> {
         let Event::Window(window::Event::RedrawRequested(now)) = event else {
             return;
         };
-        let state = tree.state.downcast_mut::<State>();
         state.at = *now;
         let moves = self.moves(*now);
         if moves || !state.still {
@@ -244,18 +313,26 @@ impl Widget<Message, Theme, Renderer> for Column<'_> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
+        let state = tree.state.downcast_ref::<State>();
+        let target = self.target(
+            state,
+            &tree.children,
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        );
         self.children
             .iter()
             .zip(&tree.children)
             .zip(layout.children())
-            .filter(|((child, _), _)| !child.place.leaves())
+            .find(|((child, _), _)| target == Some(child.key) && !child.place.leaves())
             .map(|((child, tree), layout)| {
                 child
                     .content
                     .as_widget()
                     .mouse_interaction(tree, layout, cursor, viewport, renderer)
             })
-            .max()
             .unwrap_or_default()
     }
 
@@ -297,15 +374,23 @@ impl Widget<Message, Theme, Renderer> for Column<'_> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let at = tree.state.downcast_ref::<State>().at;
+        let state = tree.state.downcast_ref::<State>();
+        let target = self.target(
+            state,
+            &tree.children,
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        );
         for ((child, tree), layout) in self
             .children
             .iter()
             .zip(&tree.children)
             .zip(layout.children())
-            .filter(|((child, _), _)| !child.place.is_out(at))
+            .filter(|((child, _), _)| !child.place.is_out(state.at))
         {
-            let cursor = if child.place.leaves() { mouse::Cursor::Unavailable } else { cursor };
+            let cursor = child.cursor(target, cursor);
             child.content.as_widget().draw(
                 tree, renderer, theme, style, layout, cursor, viewport,
             );
