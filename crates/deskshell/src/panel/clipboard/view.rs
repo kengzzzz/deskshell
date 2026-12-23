@@ -7,14 +7,14 @@ use deskshell_ui::image::Slot;
 use deskshell_ui::scroll::Current;
 use deskshell_ui::text::{self, Tone};
 use deskshell_ui::{
-    Picture, Theme, card, clip_x, divider, icon, inner_radius, pill_button, scroll, search_field,
-    tip,
+    FULL_OUTPUT_FADE, Picture, Theme, card, clip_x, divider, icon, inner_radius, pill_button,
+    pressable, scroll, search_field, tip,
 };
 use iced::font::Weight;
 use iced::keyboard::{Key, Modifiers, key};
 use iced::widget::text::Wrapping;
 use iced::widget::tooltip::Position;
-use iced::widget::{Column, Row, Space, button, column, container, image, responsive, row};
+use iced::widget::{Column, Row, Space, column, container, image, responsive, row};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Font, Length, Padding};
 
 use super::row::{self as list_row, Row as ListRow};
@@ -121,6 +121,7 @@ impl Clipboard {
                     .height(BUTTON)
                     .base(if marked { colors.container_high } else { Color::TRANSPARENT })
                     .ink(if marked { colors.text_primary } else { colors.text_secondary })
+                    .fade_out(FULL_OUTPUT_FADE)
                     .on_press(msg(Message::SetKind(filter.kind)));
                 tip(theme, face, label, Position::Bottom)
             });
@@ -129,6 +130,7 @@ impl Clipboard {
             .height(BUTTON)
             .base(colors.danger_container)
             .ink(colors.danger)
+            .fade_out(FULL_OUTPUT_FADE)
             .on_press(msg(Message::Clear));
         Row::with_capacity(KINDS.len() + 4)
             .extend(kinds)
@@ -297,6 +299,7 @@ impl Clipboard {
             bar = bar.push(
                 pill_button(theme, "open_in_new", "Open")
                     .height(PRIMARY)
+                    .fade_out(FULL_OUTPUT_FADE)
                     .on_press(msg(Message::OpenLink)),
             );
         }
@@ -305,6 +308,7 @@ impl Clipboard {
                 .base(colors.accent)
                 .ink(colors.accent_text)
                 .height(PRIMARY)
+                .fade_out(FULL_OUTPUT_FADE)
                 .on_press(msg(Message::Copy)),
         );
 
@@ -491,24 +495,15 @@ fn leading<'a>(theme: &Theme, entry: &Entry, selected: bool) -> Element<'a, pane
 }
 
 fn remove_button<'a>(theme: &Theme, message: panel::Message) -> Element<'a, panel::Message> {
-    let colors = theme.colors;
-    button(container(icon("delete")).center(Length::Fill))
+    let colors = &theme.colors;
+    pressable(container(icon("delete")).center(Length::Fill))
         .width(BUTTON)
         .height(BUTTON)
-        .padding(0)
+        .fill(Color::TRANSPARENT, colors.danger_container)
+        .ink(colors.text_secondary, colors.danger)
+        .radius(BUTTON / 2.0)
+        .fade_out(FULL_OUTPUT_FADE)
         .on_press(message)
-        .style(move |_, status| {
-            let hot = matches!(
-                status,
-                button::Status::Hovered | button::Status::Pressed
-            );
-            button::Style {
-                background: hot.then_some(Background::Color(colors.danger_container)),
-                text_color: if hot { colors.danger } else { colors.text_secondary },
-                border: Border { radius: (BUTTON / 2.0).into(), ..Border::default() },
-                ..button::Style::default()
-            }
-        })
         .into()
 }
 

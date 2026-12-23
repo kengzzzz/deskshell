@@ -2,10 +2,10 @@
 
 use deskshell_ui::text::{Tone, mixed};
 use deskshell_ui::theme::dim;
-use deskshell_ui::{Theme, clip_x, icon, inner_radius};
+use deskshell_ui::{Theme, clip_x, icon, inner_radius, pressable};
 use iced::font::Weight;
 use iced::widget::text::{LineHeight, Wrapping};
-use iced::widget::{Container, Text, button, container, text};
+use iced::widget::{Container, Text, container, text};
 use iced::{Background, Border, Color, Element, Length};
 
 /// Plex's line box is 1.3 em.
@@ -96,7 +96,7 @@ pub fn round_button<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let Round { side, icon_size, ink, base, hover } = look;
     let opacity = if message.is_some() { 1.0 } else { DISABLED };
-    button(
+    pressable(
         container(
             icon(name)
                 .size(icon_size)
@@ -104,21 +104,10 @@ pub fn round_button<'a, M: Clone + 'a>(
         )
         .center(side),
     )
-    .padding(0)
     .width(side)
     .height(side)
+    .fill(dim(base, opacity), dim(hover, opacity))
+    .radius(side / 2.0)
     .on_press_maybe(message)
-    .style(move |_, status| {
-        let background = match status {
-            button::Status::Hovered | button::Status::Pressed => hover,
-            _ => base,
-        };
-        button::Style {
-            background: Some(Background::Color(dim(background, opacity))),
-            text_color: ink,
-            border: Border { radius: (side / 2.0).into(), ..Border::default() },
-            ..button::Style::default()
-        }
-    })
     .into()
 }

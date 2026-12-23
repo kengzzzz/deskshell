@@ -10,7 +10,7 @@ use iced::alignment::Horizontal;
 use iced::font::Weight;
 use iced::widget::image::Handle;
 use iced::widget::text::Wrapping;
-use iced::widget::{Row, Space, button, container, image, row, stack, text};
+use iced::widget::{Row, Space, container, image, row, stack, text};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Font, Padding};
 
 pub use fade::{Fade, fade};
@@ -20,7 +20,7 @@ pub use pulse::{TouchRing, touch_ring};
 pub use tone::tone_down;
 
 use crate::theme::tint;
-use crate::{Picture, Theme, card_fill, icon, rounded_card};
+use crate::{Picture, Theme, card_fill, icon, pressable, rounded_card};
 
 const CHIP_HEIGHT: f32 = 44.0;
 const CHIP_PADDING: f32 = 16.0;
@@ -278,29 +278,20 @@ pub fn round_button<'a, Message: Clone + 'a>(
             .color(theme.colors.text_secondary),
     )
     .center(BUTTON_SIZE);
-    // A disabled iced 0.14 button keeps a press whose release it ignored, so a disabled one is
-    // a plain box and an enabled one always starts with fresh state.
+    // A plain box, so a button that is enabled again starts with fresh state and drops an old
+    // press.
     let Some(on_press) = on_press else {
         return face.style(move |_| style).into();
     };
     let fill = card_fill(theme);
     let hover = tint(fill, theme.colors.container_high);
-    button(face)
+    pressable(face)
         .width(BUTTON_SIZE)
         .height(BUTTON_SIZE)
-        .padding(0)
+        .fill(fill, hover)
+        .radius(BUTTON_SIZE / 2.0)
+        .outline(style.border.width, style.border.color)
         .on_press(on_press)
-        .style(move |_, status| {
-            let background = match status {
-                button::Status::Hovered | button::Status::Pressed => hover,
-                button::Status::Active | button::Status::Disabled => fill,
-            };
-            button::Style {
-                background: Some(Background::Color(background)),
-                border: style.border,
-                ..button::Style::default()
-            }
-        })
         .into()
 }
 

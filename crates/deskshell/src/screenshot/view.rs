@@ -1,11 +1,11 @@
 //! The selector surfaces, the pick surface and the countdown pill.
 
 use deskshell_ui::theme::dim;
-use deskshell_ui::{Picture, Theme, icon, key_chip};
+use deskshell_ui::{Picture, Theme, icon, key_chip, pressable};
 use iced::font::Weight;
 use iced::widget::image::FilterMethod;
 use iced::widget::text::Wrapping;
-use iced::widget::{Row, Space, button, container, image, opaque, row, stack, text};
+use iced::widget::{Row, Space, container, image, opaque, row, stack, text};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, window};
 
 use super::pick::{self, Picker};
@@ -214,9 +214,12 @@ fn tool<'a>(
     }
     let (width, padding) =
         if label.is_empty() { (Length::Fixed(TOOL), 0.0) } else { (Length::Shrink, 14.0) };
-    let accent = colors.accent;
-    let hover = colors.container_highest;
-    button(
+    let (rest, hover) = if selected {
+        (colors.accent, colors.accent)
+    } else {
+        (Color::TRANSPARENT, colors.container_highest)
+    };
+    pressable(
         container(content)
             .center_y(TOOL)
             .center_x(width),
@@ -224,23 +227,9 @@ fn tool<'a>(
     .padding([0.0, padding])
     .height(TOOL)
     .width(width)
+    .fill(rest, hover)
+    .radius(TOOL / 2.0)
     .on_press_maybe(on_press)
-    .style(move |_, status| {
-        let background = if selected {
-            accent
-        } else {
-            match status {
-                button::Status::Hovered | button::Status::Pressed => hover,
-                button::Status::Active | button::Status::Disabled => Color::TRANSPARENT,
-            }
-        };
-        button::Style {
-            background: Some(Background::Color(background)),
-            text_color: ink,
-            border: Border { radius: (TOOL / 2.0).into(), ..Border::default() },
-            ..button::Style::default()
-        }
-    })
     .into()
 }
 
@@ -251,15 +240,12 @@ fn delay_chip<'a>(theme: &Theme, seconds: u32) -> Element<'a, Message> {
         5 => "5s",
         _ => "10s",
     };
-    let base = colors.container_high;
-    let hover = colors.container_highest;
-    let ink = colors.text_primary;
-    button(
+    pressable(
         container(
             text(label)
                 .font(theme.font(Weight::Bold))
                 .size(12)
-                .color(ink)
+                .color(colors.text_primary)
                 .wrapping(Wrapping::None),
         )
         .center(Length::Fill),
@@ -267,16 +253,9 @@ fn delay_chip<'a>(theme: &Theme, seconds: u32) -> Element<'a, Message> {
     .padding([0, 10])
     .height(CHIP)
     .width(Length::Fixed(44.0))
+    .fill(colors.container_high, colors.container_highest)
+    .radius(CHIP / 2.0)
     .on_press(Message::Delay(seconds))
-    .style(move |_, status| button::Style {
-        background: Some(Background::Color(match status {
-            button::Status::Hovered | button::Status::Pressed => hover,
-            button::Status::Active | button::Status::Disabled => base,
-        })),
-        text_color: ink,
-        border: Border { radius: (CHIP / 2.0).into(), ..Border::default() },
-        ..button::Style::default()
-    })
     .into()
 }
 

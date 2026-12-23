@@ -2,11 +2,11 @@
 
 use deskshell_ui::text::{Tone, mixed};
 use deskshell_ui::theme::dim;
-use deskshell_ui::{Theme, clip_x, icon};
+use deskshell_ui::{Theme, clip_x, icon, pressable};
 use iced::font::Weight;
 use iced::widget::text::{LineHeight, Wrapping};
-use iced::widget::{button, container, mouse_area, stack};
-use iced::{Background, Border, Color, Element, Length, Padding};
+use iced::widget::{container, mouse_area, stack};
+use iced::{Color, Element, Length, Padding};
 
 use super::model::Tile;
 use super::widgets::{DISABLED, LINE, label, module_radius};
@@ -86,25 +86,12 @@ pub fn tile<'a, M: Clone + 'a>(
     } else {
         (colors.container_high, colors.container_highest)
     };
-    let radius = module_radius(theme);
-    let body = button(layers)
-        .padding(0)
+    let body = pressable(layers)
         .width(Length::Fill)
         .height(Length::Fill)
-        .on_press_maybe(spec.enabled.then_some(on_click))
-        .style(move |_, status| {
-            let background = match status {
-                button::Status::Hovered | button::Status::Pressed => hover,
-                button::Status::Active => rest,
-                button::Status::Disabled => dim(rest, DISABLED),
-            };
-            button::Style {
-                background: Some(Background::Color(background)),
-                text_color: ink,
-                border: Border { radius: radius.into(), ..Border::default() },
-                ..button::Style::default()
-            }
-        });
+        .fill(dim(rest, opacity), hover)
+        .radius(module_radius(theme))
+        .on_press_maybe(spec.enabled.then_some(on_click));
     match on_right.filter(|_| spec.enabled) {
         Some(message) => mouse_area(body)
             .on_right_press(message)
