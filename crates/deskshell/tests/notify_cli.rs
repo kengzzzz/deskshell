@@ -383,7 +383,8 @@ async fn a_server_restart_ends_the_wait_and_spares_the_new_server() {
     let child = spawn(&bus, ["--action", "open=Open", "S", "B"]);
     let id = old.notified().await;
     let old_unique = old.unique();
-    old.conn.close().await.unwrap();
+    // close() can drop the reply to Notify.
+    old.conn.graceful_shutdown().await;
     let observer = DBusProxy::new(&bus.connect().await)
         .await
         .unwrap();
