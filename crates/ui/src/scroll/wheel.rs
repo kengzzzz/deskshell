@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::anim::out_expo;
+use crate::anim::{motion, out_expo};
 
 pub const NOTCH: f32 = 72.0;
 pub const STEP: Duration = Duration::from_millis(300);
@@ -111,7 +111,7 @@ impl Wheel {
         self.run = Some(Run {
             start: now,
             from: value,
-            segment: Segment { to, length: STEP, curve: Curve::OutExpo },
+            segment: Segment { to, length: motion::length(STEP), curve: Curve::OutExpo },
             next: None,
             fixup: true,
         });
@@ -138,7 +138,10 @@ impl Wheel {
     pub fn settle(&mut self, now: Instant) -> bool {
         while let Some(run) = self.run {
             let elapsed = now.saturating_duration_since(run.start);
-            let Segment { to, length, curve } = run.segment;
+            let Segment { to, mut length, curve } = run.segment;
+            if motion::off() {
+                length = Duration::ZERO;
+            }
             if elapsed < length {
                 let t = elapsed.as_secs_f64() / length.as_secs_f64();
                 let eased = match curve {
@@ -190,8 +193,8 @@ impl Wheel {
         self.run = Some(Run {
             start: at,
             from: value,
-            segment: Segment { to: half, length: RETURN, curve: Curve::InQuad },
-            next: Some(Segment { to: bound, length: STEP, curve: Curve::OutExpo }),
+            segment: Segment { to: half, length: motion::length(RETURN), curve: Curve::InQuad },
+            next: Some(Segment { to: bound, length: motion::length(STEP), curve: Curve::OutExpo }),
             fixup: false,
         });
     }
@@ -200,6 +203,7 @@ impl Wheel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim::motion::{State, isolate};
 
     const MS: Duration = Duration::from_millis(1);
     const FRAME: Duration = Duration::from_micros(16_667);
@@ -237,6 +241,29 @@ mod tests {
         assert!(!wheel.settle(start + 300 * MS));
         assert_eq!(wheel.position(), 72.0);
         assert!(!wheel.moving());
+    }
+
+    #[test]
+    fn the_motion_scale_stretches_a_notch_and_off_lands() {
+        let _motion = isolate(State { scale: 2.0, on: true });
+        let start = Instant::now();
+        let mut wheel = list(1000.0, 0.0);
+        wheel.notch(-1.0, start);
+        assert!(wheel.settle(start + 60 * MS));
+        assert!(close(wheel.position(), 36.036));
+        motion::set_on(false);
+        assert!(!wheel.settle(start + 61 * MS));
+        assert_eq!(wheel.position(), 72.0);
+        assert!(wheel.notch(-1.0, start + 70 * MS));
+        assert!(!wheel.settle(start + 70 * MS));
+        assert_eq!(wheel.position(), 144.0);
+
+        let mut over = Wheel::new(Bounds::Overshoot);
+        over.set_max(300.0);
+        over.jump(30.0);
+        over.notch(1.0, start);
+        assert!(!over.settle(start));
+        assert_eq!(over.position(), 0.0, "past the bound and back");
     }
 
     #[test]

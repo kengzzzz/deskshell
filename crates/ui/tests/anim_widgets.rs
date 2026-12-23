@@ -5,8 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use deskshell_ui::anim::motion::{State, isolate};
 use deskshell_ui::text_input::TextInput;
-use deskshell_ui::{Theme, fonts, scroll, switch};
+use deskshell_ui::touch_indicator::PERIOD;
+use deskshell_ui::{Theme, fonts, scroll, switch, touch_indicator};
 use iced::advanced::graphics::text::font_system;
 use iced::advanced::renderer::{self, Headless};
 use iced::advanced::{clipboard, mouse};
@@ -190,6 +192,31 @@ fn a_switch_asks_for_frames_while_its_knob_moves() {
         "on to off: 9 moving frames and the end"
     );
     assert!(last - back >= Duration::from_millis(140) && last - back < Duration::from_millis(160));
+}
+
+#[test]
+fn with_motion_off_a_switch_draws_once_and_a_loop_goes_on() {
+    let _motion = isolate(State { scale: 0.0, on: true });
+    let theme = Theme::default();
+    let mut surface = Surface::new(Size::new(100.0, 46.0));
+    let start = Instant::now();
+    surface.redraw(switch_view(&theme, false), start);
+    let toggled = start + Duration::from_secs(1);
+    assert_eq!(
+        run_to_rest(&mut surface, &theme, true, toggled),
+        (1, toggled)
+    );
+
+    let mut ring = Surface::new(Size::new(200.0, 200.0));
+    for part in 0..5 {
+        assert_eq!(
+            ring.redraw(
+                touch_indicator(&theme).into(),
+                start + PERIOD * part / 2
+            ),
+            RedrawRequest::NextFrame
+        );
+    }
 }
 
 #[test]

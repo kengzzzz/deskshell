@@ -682,3 +682,49 @@ fn a_new_font_family_makes_the_widths_stale() {
     widths.measure(&bars.hypr, &theme);
     assert!(!widths.stale(&theme));
 }
+
+#[test]
+fn with_motion_off_the_bar_draws_its_targets_once() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let mut state = state();
+    let mut bars = bars(&state);
+    let start = Instant::now();
+    let mut dp = ready(&bars, "DP-1", start);
+    dp.restart_flash(start);
+    dp.settle(bars.hypr.monitor("DP-1"), start + 60 * MS);
+    assert!(dp.flash.value() > 0.8);
+    motion::set_on(false);
+    assert!(!dp.settle(bars.hypr.monitor("DP-1"), start + 61 * MS));
+    assert_eq!(dp.flash.value(), 0.0);
+
+    state.active_window = Some(Address(0xa2));
+    bars.hypr
+        .sync(&state, &Index::default());
+    let now = start + 100 * MS;
+    assert!(
+        sync(&mut dp, &bars, "DP-1", None, now),
+        "it draws"
+    );
+    let two = focused(TWO, 320.0);
+    assert_eq!(dp.chip(key(0xa1)), Some(CHIP));
+    assert_eq!(dp.chip(key(0xa2)), Some(two));
+    assert_eq!(dp.pill(), Some(CHIP + CHIP + two + 6.0 + 8.0));
+    assert!(!dp.settle(bars.hypr.monitor("DP-1"), now));
+}
+
+#[test]
+fn with_motion_off_a_hidden_popup_still_ends_on_a_frame() {
+    let _motion = motion::isolate(motion::State { scale: 0.0, on: true });
+    let start = Instant::now();
+    let mut popup = Popup::new(0.4, start);
+    assert_eq!(popup.opacity(), 1.0);
+    assert!(!popup.settle(start));
+    assert!(popup.hide(start + 100 * MS));
+    assert_eq!(popup.opacity(), 0.0);
+    assert!(
+        popup.moving() && !popup.gone(),
+        "the frame message closes the surface, so one must come"
+    );
+    assert!(!popup.settle(start + 100 * MS));
+    assert!(popup.gone());
+}

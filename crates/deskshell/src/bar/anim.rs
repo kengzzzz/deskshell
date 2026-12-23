@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use deskshell_core::bar::title_max_width;
 use deskshell_ui::Theme;
-use deskshell_ui::anim::motion::{QUICK, SHORT};
+use deskshell_ui::anim::motion::{self, QUICK, SHORT};
 use deskshell_ui::anim::{Easing, Tween, Tweens, progress};
 use deskshell_ui::theme::Fonts;
 use iced::font::Weight;
@@ -172,11 +172,13 @@ impl Flash {
         let Some(start) = self.start else {
             return false;
         };
-        let out = start + FLASH_IN;
+        let rise = motion::length(FLASH_IN);
+        let fall = motion::length(FLASH_OUT);
+        let out = start + rise;
         if now < out {
-            self.value = Easing::OutCubic.apply(progress(now, start, FLASH_IN));
-        } else if now < out + FLASH_OUT {
-            self.value = 1.0 - Easing::OutCubic.apply(progress(now, out, FLASH_OUT));
+            self.value = Easing::OutCubic.apply(progress(now, start, rise));
+        } else if now < out + fall {
+            self.value = 1.0 - Easing::OutCubic.apply(progress(now, out, fall));
         } else {
             self.stop();
         }

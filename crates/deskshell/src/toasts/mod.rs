@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use deskshell_apps::{IconTheme, Index, Snapshot};
 use deskshell_notify::{Command, Entry, Image, Urgency};
 use deskshell_ui::Theme;
+use deskshell_ui::anim::{Easing, motion, progress};
 use deskshell_ui::image::{self as ui_image, Cache};
 use iced::Task;
 use iced::widget::image::Handle;
@@ -182,7 +183,8 @@ impl Toast {
     }
 
     fn enter(&self, now: Instant) -> f32 {
-        1.0 - out_cubic(progress(now, self.shown_at, ENTER))
+        let t = progress(now, self.shown_at, motion::length(ENTER));
+        1.0 - Easing::OutCubic.apply(t)
     }
 
     fn settle_visuals(&mut self, now: Instant) {
@@ -191,12 +193,12 @@ impl Toast {
         self.x = if let Some(travel) = self.swipe {
             travel.max(0.0)
         } else if let Some((from, start)) = self.slide {
-            let t = progress(now, start, SLIDE_BACK);
+            let t = progress(now, start, motion::length(SLIDE_BACK));
             if t >= 1.0 {
                 self.slide = None;
                 target
             } else {
-                from + (target - from) * out_cubic(t)
+                from + (target - from) * Easing::OutCubic.apply(t)
             }
         } else {
             target
@@ -204,17 +206,6 @@ impl Toast {
         self.alpha = (1.0 - enter) * (1.0 - (self.x / WIDTH).min(0.8));
         self.moving = enter > 0.0 || self.slide.is_some();
     }
-}
-
-fn progress(now: Instant, start: Instant, length: Duration) -> f32 {
-    (now.saturating_duration_since(start)
-        .as_secs_f32()
-        / length.as_secs_f32())
-    .min(1.0)
-}
-
-fn out_cubic(t: f32) -> f32 {
-    1.0 - (1.0 - t).powi(3)
 }
 
 #[derive(Debug)]

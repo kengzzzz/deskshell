@@ -10,6 +10,7 @@ use deskshell::toasts::{
 use deskshell_apps::Snapshot;
 use deskshell_notify::{Action, Command, Entry, Urgency};
 use deskshell_ui::Theme;
+use deskshell_ui::anim::motion::{self, State, isolate};
 
 fn entry(uid: &str, summary: &str) -> Entry {
     Entry {
@@ -504,4 +505,35 @@ fn a_lost_surface_forgets_hover_and_swipe() {
         Some(7000),
         "the countdowns go on"
     );
+}
+
+#[test]
+fn with_motion_off_a_toast_is_in_place_at_once() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::new();
+    let popups = [Arc::new(entry("a", "Hello"))];
+    rig.sync(&popups, 0);
+    rig.send(Message::Frame(rig.at(20)), 20);
+    assert!(rig.toasts.animating());
+    motion::set_on(false);
+    rig.send(Message::Frame(rig.at(24)), 24);
+    let toast = &rig.toasts.toasts()[0];
+    assert_eq!((toast.x(), toast.alpha()), (0.0, 1.0));
+    assert!(!rig.toasts.animating());
+
+    let mut rig = Rig::new();
+    rig.sync(&popups, 0);
+    let toast = &rig.toasts.toasts()[0];
+    assert_eq!((toast.x(), toast.alpha()), (0.0, 1.0));
+    assert!(!rig.toasts.animating());
+    assert_eq!(
+        rig.tick(0, 6100),
+        Some(6000),
+        "the timeout keeps its length"
+    );
+    let key = rig.key(0);
+    rig.send(Message::Swipe(key, Swipe::Start), 7000);
+    rig.send(Message::Swipe(key, Swipe::End(40.0)), 7100);
+    assert_eq!(rig.toasts.toasts()[0].x(), 0.0);
+    assert!(!rig.toasts.animating());
 }
