@@ -1,7 +1,9 @@
 //! Parsing `theme.toml` and its defaults.
 
 use deskshell_ui::Theme;
-use deskshell_ui::theme::{Colors, Fonts, Icons, ParseError, Sizes, UnknownKey, parse_color};
+use deskshell_ui::theme::{
+    Colors, Fonts, Icons, Motion, ParseError, Sizes, UnknownKey, parse_color,
+};
 use iced::Color;
 
 const EXAMPLE: &str = include_str!("../theme.example.toml");
@@ -31,6 +33,7 @@ fn defaults() {
     assert_eq!(theme.sizes.bar_height, 48.0);
     assert_eq!(theme.sizes.bar_exclusive_zone, 54.0);
     assert_eq!(theme.sizes.panel_radius, 28.0);
+    assert_eq!(theme.motion.scale, 1.0);
 }
 
 #[test]
@@ -43,6 +46,7 @@ fn the_example_lists_every_key_with_its_default() {
         ("[fonts]", Fonts::KEYS),
         ("[sizes]", Sizes::KEYS),
         ("[icons]", Icons::KEYS),
+        ("[motion]", Motion::KEYS),
     ] {
         let start = EXAMPLE.find(section).expect(section);
         let body = &EXAMPLE[start..];
@@ -172,4 +176,34 @@ fn font_names_from_the_file_are_used() {
         parsed.theme.fonts.thai,
         Theme::default().fonts.thai
     );
+}
+
+#[test]
+fn the_motion_scale_is_a_number_from_zero_up() {
+    for (text, scale) in
+        [("0", 0.0), ("0.0", 0.0), ("0.5", 0.5), ("1", 1.0), ("2.5", 2.5), ("100", 100.0)]
+    {
+        let parsed = Theme::parse(&format!("[motion]\nscale = {text}\n")).unwrap();
+        assert_eq!(parsed.theme.motion.scale, scale, "{text}");
+        assert_eq!(parsed.unknown, []);
+    }
+    for bad in
+        ["-1", "-0.1", "nan", "-nan", "inf", "-inf", "100.5", "1e300", "\"1\"", "true", "[1]"]
+    {
+        let err = Theme::parse(&format!("[motion]\nscale = {bad}\n")).unwrap_err();
+        assert_eq!((err.line, err.column), (2, 9), "{bad}");
+        assert_eq!(
+            err.message, "expected a number from 0 to 100",
+            "{bad}"
+        );
+    }
+    let parsed = Theme::parse("[motion]\nspeed = 2\n").unwrap();
+    assert_eq!(parsed.theme, Theme::default());
+    assert_eq!(parsed.unknown[0].key, "motion.speed");
+}
+
+#[test]
+fn a_size_out_of_range_names_the_range() {
+    let err = Theme::parse("[sizes]\nbar_height = 100001\n").unwrap_err();
+    assert_eq!(err.message, "expected a number from 0 to 100000");
 }

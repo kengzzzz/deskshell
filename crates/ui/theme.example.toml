@@ -67,3 +67,8 @@ icon_bar = 18
 # The freedesktop icon theme for app icons.
 [icons]
 theme = "hicolor"
+
+# How long every transition takes, from 0 to 100. 2 is half speed, and 0 turns motion off.
+# Loops that show waiting, and delays, stay as they are.
+[motion]
+scale = 1.0

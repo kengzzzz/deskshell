@@ -18,6 +18,7 @@ use deskshell_notify::{
     State as NotifyState, Timer,
 };
 use deskshell_system::systemd::Systemd;
+use deskshell_ui::anim::motion;
 use deskshell_ui::focus_grab::{self, Grab, Grabber};
 use deskshell_ui::fonts;
 use deskshell_ui::theme::{self, Theme};
@@ -707,6 +708,7 @@ impl Shell {
             boot.apps.as_ref(),
         );
         let media = media::MediaLink::new(&bar);
+        motion::set_scale(boot.theme.motion.scale);
         Self {
             theme: boot.theme,
             theme_path: boot.theme_path,
@@ -807,6 +809,7 @@ impl Shell {
                 let before = self.popover_layout();
                 let bar_before = bars::bar_margin(&self.theme);
                 if update.apply(&mut self.theme) {
+                    motion::set_scale(self.theme.motion.scale);
                     info!("theme applied");
                 }
                 self.sync_icon_theme();

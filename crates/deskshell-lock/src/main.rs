@@ -25,6 +25,7 @@ use deskshell_auth::faillock::{self, Config};
 use deskshell_auth::touch;
 use deskshell_auth::worker::sibling_program;
 use deskshell_hypr::{Client, Paths, Store};
+use deskshell_ui::anim::motion;
 use deskshell_ui::{Theme, fonts, theme};
 use iced_exwlshell::reexport::WlConnection;
 use iced_exwlshell::sessionlock;
@@ -137,6 +138,7 @@ fn main() -> ExitCode {
         (touch, hypr)
     };
     let theme = load_theme();
+    motion::set_scale(theme.motion.scale);
     let restore_client = hypr
         .as_ref()
         .map(|(_, _, client)| client.clone());

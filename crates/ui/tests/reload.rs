@@ -141,6 +141,31 @@ fn a_bad_file_keeps_the_previous_theme() {
 }
 
 #[test]
+fn a_new_motion_scale_reloads_and_a_bad_one_does_not() {
+    let dir = TempDir::new("motion");
+    let path = dir.theme();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "[motion]\nscale = 1.0\n").unwrap();
+    let rx = watch(&path);
+
+    fs::write(&path, "[motion]\nscale = 0.5\n").unwrap();
+    let theme = changed(&rx);
+    assert_eq!(theme.motion.scale, 0.5);
+    assert_eq!(theme.colors, Theme::default().colors);
+
+    fs::write(&path, "[motion]\nscale = -2\n").unwrap();
+    assert_eq!(
+        rx.recv_timeout(WAIT).unwrap(),
+        Update::Rejected(String::from(
+            "line 2, column 9: expected a number from 0 to 100"
+        ))
+    );
+
+    fs::write(&path, "[motion]\nscale = 0\n").unwrap();
+    assert_eq!(changed(&rx).motion.scale, 0.0);
+}
+
+#[test]
 fn a_burst_of_writes_reloads_once() {
     let dir = TempDir::new("burst");
     let path = dir.theme();

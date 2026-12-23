@@ -16,6 +16,7 @@ use tracing::warn;
 
 pub use watch::{Update, spawn_watcher, watch};
 
+use crate::anim::motion::MAX_SCALE;
 use crate::fonts;
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -24,6 +25,7 @@ pub struct Theme {
     pub fonts: Fonts,
     pub sizes: Sizes,
     pub icons: Icons,
+    pub motion: Motion,
 }
 
 macro_rules! table {
@@ -129,6 +131,13 @@ table! {
     }
 }
 
+table! {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    Motion: f32 {
+        scale = 1.0,
+    }
+}
+
 const fn argb(value: u32) -> Color {
     let [a, r, g, b] = value.to_be_bytes();
     Color::from_rgba8(r, g, b, a as f32 / 255.0)
@@ -225,7 +234,10 @@ impl Theme {
         let mut unknown = Vec::new();
         for (section, value) in document.get_ref() {
             let name = section.get_ref().as_ref();
-            if !matches!(name, "colors" | "fonts" | "sizes" | "icons") {
+            if !matches!(
+                name,
+                "colors" | "fonts" | "sizes" | "icons" | "motion"
+            ) {
                 unknown.push(unknown_key(
                     text,
                     section.span().start,
@@ -256,10 +268,14 @@ impl Theme {
                         .icons
                         .field(key_name)
                         .map(|slot| set_name(slot, text, value)),
+                    "motion" => theme
+                        .motion
+                        .field(key_name)
+                        .map(|slot| set_number(slot, text, value, MAX_SCALE)),
                     _ => theme
                         .sizes
                         .field(key_name)
-                        .map(|slot| set_size(slot, text, value)),
+                        .map(|slot| set_number(slot, text, value, MAX_SIZE)),
                 };
                 match applied {
                     Some(result) => result?,
@@ -358,7 +374,14 @@ fn set_name(
     }
 }
 
-fn set_size(slot: &mut f32, text: &str, value: &Spanned<DeValue<'_>>) -> Result<(), ParseError> {
+const MAX_SIZE: f32 = 100_000.0;
+
+fn set_number(
+    slot: &mut f32,
+    text: &str,
+    value: &Spanned<DeValue<'_>>,
+    max: f32,
+) -> Result<(), ParseError> {
     let number = match value.get_ref() {
         DeValue::Integer(int) => i64::from_str_radix(int.as_str(), int.radix())
             .ok()
@@ -366,7 +389,7 @@ fn set_size(slot: &mut f32, text: &str, value: &Spanned<DeValue<'_>>) -> Result<
         DeValue::Float(float) => float.as_str().parse::<f64>().ok(),
         _ => None,
     };
-    match number.filter(|n| n.is_finite() && (0.0..=100_000.0).contains(n)) {
+    match number.filter(|n| (0.0..=f64::from(max)).contains(n)) {
         Some(number) => {
             *slot = number as f32;
             Ok(())
@@ -374,7 +397,7 @@ fn set_size(slot: &mut f32, text: &str, value: &Spanned<DeValue<'_>>) -> Result<
         None => Err(error_at(
             text,
             value.span().start,
-            String::from("expected a number from 0 to 100000"),
+            format!("expected a number from 0 to {max}"),
         )),
     }
 }
