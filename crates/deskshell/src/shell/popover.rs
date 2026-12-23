@@ -65,6 +65,7 @@ pub(super) struct Popover {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
     use std::time::{Duration, Instant};
 
     use deskshell_hypr::Monitor;
@@ -95,6 +96,7 @@ mod tests {
         cache: user_interface::Cache,
         id: window::Id,
         size: Size,
+        scale: f32,
         now: Instant,
     }
 
@@ -111,6 +113,7 @@ mod tests {
                 cache: user_interface::Cache::new(),
                 id,
                 size: Size::new(width as f32, height as f32),
+                scale: 1.0,
                 now: Instant::now(),
             }
         }
@@ -126,15 +129,40 @@ mod tests {
         fn top(&mut self, shell: &Shell, ms: u32) -> usize {
             let event = redraw(self.now + ms * MS);
             let (_, pixels) = self.run(shell, event, mouse::Cursor::Unavailable);
-            pixels
-                .chunks_exact(self.size.width as usize * 4)
-                .position(|row| {
-                    row.as_chunks::<4>()
-                        .0
-                        .iter()
-                        .any(|pixel| pixel[3] != 0)
-                })
+            self.rows(&pixels)
+                .position(|row| drawn(row).next().is_some())
                 .expect("a card")
+        }
+
+        /// The physical pixels of a card at rest: its first row, its columns, and the row below
+        /// its last one.
+        fn rest(&mut self, shell: &Shell) -> (usize, Range<usize>, usize) {
+            self.map(shell);
+            let event = redraw(self.now + motion::ENTER);
+            let (_, pixels) = self.run(shell, event, mouse::Cursor::Unavailable);
+            let mut card: Option<(usize, Range<usize>, usize)> = None;
+            for (y, row) in self.rows(&pixels).enumerate() {
+                let mut row = drawn(row);
+                let Some(first) = row.next() else {
+                    continue;
+                };
+                let end = row.last().unwrap_or(first) + 1;
+                let (_, columns, bottom) = card.get_or_insert((y, first..end, y + 1));
+                *columns = columns.start.min(first)..columns.end.max(end);
+                *bottom = y + 1;
+            }
+            card.expect("a card")
+        }
+
+        fn rows<'a>(&self, pixels: &'a [u8]) -> impl Iterator<Item = &'a [u8]> + use<'a> {
+            pixels.chunks_exact(self.physical().width as usize * 4)
+        }
+
+        fn physical(&self) -> Size<u32> {
+            Size::new(
+                (self.size.width * self.scale).round() as u32,
+                (self.size.height * self.scale).round() as u32,
+            )
         }
 
         fn map(&mut self, shell: &Shell) {
@@ -158,7 +186,12 @@ mod tests {
         ) -> (Vec<Message>, Vec<u8>) {
             let cache = std::mem::take(&mut self.cache);
             let view = shell.view(self.id);
-            let mut ui = UserInterface::build(view, self.size, cache, &mut self.renderer);
+            let size = self.physical();
+            let logical = Size::new(
+                size.width as f32 / self.scale,
+                size.height as f32 / self.scale,
+            );
+            let mut ui = UserInterface::build(view, logical, cache, &mut self.renderer);
             let mut messages = Vec::new();
             let _ = ui.update(
                 &[event],
@@ -174,12 +207,20 @@ mod tests {
                 cursor,
             );
             self.cache = ui.into_cache();
-            let size = Size::new(self.size.width as u32, self.size.height as u32);
             let pixels = self
                 .renderer
-                .screenshot(size, 1.0, Color::TRANSPARENT);
+                .screenshot(size, self.scale, Color::TRANSPARENT);
             (messages, pixels)
         }
+    }
+
+    fn drawn(row: &[u8]) -> impl Iterator<Item = usize> {
+        row.as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, pixel)| pixel[3] != 0)
+            .map(|(x, _)| x)
     }
 
     fn redraw(now: Instant) -> Event {
@@ -196,7 +237,10 @@ mod tests {
     }
 
     fn with_players() -> Shell {
-        let mut boot = Boot::inert();
+        with_players_in(Boot::inert())
+    }
+
+    fn with_players_in(mut boot: Boot) -> Shell {
         let (_, receiver) = watch::channel(playing());
         boot.bar.mpris = Some((mpsc::unbounded_channel().0, receiver));
         let (mut shell, _) = one_output_with(boot);
@@ -292,6 +336,45 @@ mod tests {
             assert_eq!(margin.top + 6, shell.popover_top(Some(1)));
             let _ = shell.close_panel(id);
             let _ = shell.panels.closed(id);
+        }
+    }
+
+    #[test]
+    fn every_card_fills_its_surface_below_the_gap() {
+        let _motion = isolate(motion::State::DEFAULT);
+        for (scale, gap) in [(1.0, 6), (1.25, 5)] {
+            let mut boot = Boot::inert();
+            let monitor = Monitor { name: String::from("TEST-1"), scale, ..Monitor::default() };
+            let (_sender, state) =
+                watch::channel(State { monitors: vec![monitor], ..State::default() });
+            boot.hypr_state = Some(state);
+            let mut shell = with_players_in(boot);
+            for panel in POPOVERS {
+                let id = open(&mut shell, panel);
+                let on_output = |shell: &Shell| {
+                    let mut screen = Screen::of(shell);
+                    screen.scale = scale as f32;
+                    screen
+                };
+                // The media popover takes its height from the first measure.
+                let (measured, _) = on_output(&shell).run(
+                    &shell,
+                    redraw(Instant::now()),
+                    mouse::Cursor::Unavailable,
+                );
+                for message in measured {
+                    let _ = shell.update(message);
+                }
+                let mut screen = on_output(&shell);
+                let Size { width, height } = screen.physical();
+                assert_eq!(
+                    screen.rest(&shell),
+                    (gap, 0..width as usize, height as usize),
+                    "{panel:?} at {scale}"
+                );
+                let _ = shell.close_panel(id);
+                let _ = shell.panels.closed(id);
+            }
         }
     }
 
