@@ -155,6 +155,11 @@ pub struct Clipboard {
     selected: usize,
     scroll: f32,
     viewport: Option<f32>,
+    scale_factor: Option<f32>,
+    /// This opening's list is not here yet.
+    opening: bool,
+    /// The view after the last message shows what the panel opens with.
+    still: bool,
 
     list_sequence: u64,
     // Bumped when a new list arrives, so a reloaded entry counts as a new selection.
@@ -180,6 +185,9 @@ impl Default for Clipboard {
             selected: 0,
             scroll: 0.0,
             viewport: None,
+            scale_factor: None,
+            opening: false,
+            still: false,
             list_sequence: 0,
             version: 0,
             watched: None,
@@ -211,6 +219,9 @@ impl Clipboard {
         self.query.clear();
         self.selected = 0;
         self.scroll = 0.0;
+        self.scale_factor = super::launcher::focused_scale(env);
+        self.opening = env.clipboard.store.is_some();
+        self.still = self.opening;
         self.watched = None;
         // Loads from before the last close carry the old surface, and the shell drops them.
         self.text_loading = false;
@@ -285,6 +296,7 @@ impl Clipboard {
         env: &Env<'_>,
         effects: &mut Vec<Effect>,
     ) -> Task<Message> {
+        self.still = self.opening;
         let task = match message {
             Message::Input(text) => {
                 self.query = text;
@@ -337,6 +349,7 @@ impl Clipboard {
                     self.entries = entries;
                     self.version += 1;
                     self.refilter();
+                    self.opening = false;
                 }
                 Task::none()
             }

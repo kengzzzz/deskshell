@@ -2,6 +2,7 @@
 
 use deskshell_core::launcher::query::Mode;
 use deskshell_core::launcher::rank;
+use deskshell_ui::follow_height;
 use deskshell_ui::scroll::Current;
 use deskshell_ui::text::{self, Tone};
 use deskshell_ui::{
@@ -127,6 +128,7 @@ impl Launcher {
                 .push(self.list(env));
         }
 
+        let content = follow_height(content).scale_factor(self.scale_factor.unwrap_or(1.0));
         panel::floating(card(theme, content).max_width(CARD_WIDTH))
     }
 

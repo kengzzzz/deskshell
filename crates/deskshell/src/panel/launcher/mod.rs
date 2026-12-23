@@ -164,6 +164,7 @@ pub struct Launcher {
     last_pointer: Option<Point>,
     scroll: f32,
     viewport: Option<f32>,
+    scale_factor: Option<f32>,
 
     index: Arc<Index>,
     apps: Vec<usize>,
@@ -191,6 +192,7 @@ impl Launcher {
         self.selected = 0;
         self.last_pointer = None;
         self.scroll = 0.0;
+        self.scale_factor = focused_scale(env);
         self.forget_unfinished();
         let binds = match env.hypr {
             Some(client) => Task::perform(binds::read(client.clone()), |read| match read {
@@ -661,6 +663,18 @@ impl Launcher {
     }
 }
 
+/// Panels open on the focused output, so this is their surface's scale while they open.
+pub(super) fn focused_scale(env: &Env<'_>) -> Option<f32> {
+    let state = env.hypr_state?.borrow();
+    let focused = state.focused_monitor.as_deref()?;
+    state
+        .monitors
+        .iter()
+        .find(|monitor| monitor.name == focused)
+        .map(|monitor| monitor.scale as f32)
+        .filter(|scale| *scale > 0.0)
+}
+
 fn list_height(rows: usize) -> f32 {
     let shown = rows.min(MAX_ROWS) as f32;
     (shown * (ROW_HEIGHT + ROW_SPACING) - ROW_SPACING).max(0.0)
@@ -868,7 +882,9 @@ mod tests {
     use std::assert_matches;
 
     use deskshell_apps::{Dirs, Locale, Snapshot, entry};
+    use deskshell_hypr::{Monitor, State};
     use deskshell_ui::Theme;
+    use tokio::sync::watch;
 
     use super::*;
     use crate::panel::Sources;
@@ -927,5 +943,27 @@ mod tests {
             Some(IconPath::Missing),
             "a finished lookup stays"
         );
+    }
+
+    #[test]
+    fn the_scale_is_the_focused_outputs() {
+        let theme = Theme::default();
+        let sources = Sources::default();
+        assert_eq!(focused_scale(&sources.env(&theme)), None);
+        let monitor =
+            |name: &str, scale| Monitor { name: name.to_owned(), scale, ..Monitor::default() };
+        let state = State {
+            monitors: vec![monitor("DP-1", 1.0), monitor("DP-2", 1.25)],
+            focused_monitor: Some(String::from("DP-2")),
+            ..State::default()
+        };
+        let (sender, receiver) = watch::channel(state);
+        let env = Env { hypr_state: Some(&receiver), ..sources.env(&theme) };
+        assert_eq!(focused_scale(&env), Some(1.25));
+        let mut launcher = Launcher::default();
+        let _ = launcher.open(&env);
+        assert_eq!(launcher.scale_factor, Some(1.25));
+        sender.send_modify(|state| state.monitors[1].scale = 0.0);
+        assert_eq!(focused_scale(&env), None);
     }
 }

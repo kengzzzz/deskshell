@@ -3,6 +3,7 @@
 use std::sync::LazyLock;
 
 use deskshell_core::clipboard::{Details, Entry, KINDS, Kind};
+use deskshell_ui::follow_height;
 use deskshell_ui::image::Slot;
 use deskshell_ui::scroll::Current;
 use deskshell_ui::text::{self, Tone};
@@ -101,6 +102,10 @@ impl Clipboard {
             ],
         ]
         .spacing(pad);
+        let content = follow_height(content)
+            .inset(pad)
+            .still(self.still)
+            .scale_factor(self.scale_factor.unwrap_or(1.0));
 
         panel::floating(
             card(theme, content)
