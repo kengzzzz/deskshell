@@ -15,6 +15,10 @@ pub use sine::in_out_sine;
 pub enum Easing {
     Linear,
     OutCubic,
+    In,
+    InOut,
+    OutExpo,
+    InOutSine,
 }
 
 impl Easing {
@@ -23,6 +27,11 @@ impl Easing {
         match self {
             Self::Linear => t,
             Self::OutCubic => 1.0 - (1.0 - t).powi(3),
+            Self::In => t.powi(3),
+            Self::InOut if t < 0.5 => 4.0 * t.powi(3),
+            Self::InOut => 1.0 - (2.0 - 2.0 * t).powi(3) / 2.0,
+            Self::OutExpo => out_expo(f64::from(t)) as f32,
+            Self::InOutSine => in_out_sine(t),
         }
     }
 }
@@ -215,6 +224,43 @@ mod tests {
         }
         assert!(close(Easing::Linear.apply(0.3), 0.3));
         assert!(close(Easing::OutCubic.apply(1.5), 1.0));
+    }
+
+    #[test]
+    fn the_other_curves() {
+        for (easing, points) in [
+            (
+                Easing::In,
+                [(0.25, 0.015_625), (0.5, 0.125), (0.75, 0.421_875)],
+            ),
+            (
+                Easing::InOut,
+                [(0.25, 0.0625), (0.5, 0.5), (0.75, 0.9375)],
+            ),
+        ] {
+            for (t, eased) in points {
+                assert!(close(easing.apply(t), eased), "{easing:?} {t}");
+            }
+        }
+        for easing in [
+            Easing::Linear,
+            Easing::OutCubic,
+            Easing::In,
+            Easing::InOut,
+            Easing::OutExpo,
+            Easing::InOutSine,
+        ] {
+            assert!(close(easing.apply(0.0), 0.0) && easing.apply(1.0) == 1.0);
+            assert!(close(easing.apply(-1.0), 0.0) && easing.apply(2.0) == 1.0);
+        }
+        for step in 0..=100u8 {
+            let t = f32::from(step) / 100.0;
+            assert_eq!(
+                Easing::OutExpo.apply(t),
+                out_expo(f64::from(t)) as f32
+            );
+            assert_eq!(Easing::InOutSine.apply(t), in_out_sine(t));
+        }
     }
 
     #[test]
