@@ -143,17 +143,25 @@ fn left<'a>(bars: &'a Bars, surface: &'a Surface, theme: &'a Theme) -> Element<'
         );
     let dots = spot(dots).on_scroll(Message::Workspaces);
 
+    // A rule is 1 px wide, so by itself it would come only with the last pixel.
     let items = presence_row()
         .spacing(8)
         .align(Alignment::Center)
         .still(still)
+        .push(
+            None,
+            bars.tray.items.is_empty(),
+            uncover_x(
+                container(rule(theme, 18.0)).padding(Padding { right: 2.0, ..Padding::ZERO }),
+            ),
+        )
         .extend(
             bars.tray
                 .leaving
                 .merge(&bars.tray.items, |item| &item.key)
                 .map(|(item, leaving)| {
                     (
-                        Arc::clone(&item.key),
+                        Some(Arc::clone(&item.key)),
                         leaving,
                         uncover_x(tray_item(bars, item, theme)).into(),
                     )
@@ -165,11 +173,6 @@ fn left<'a>(bars: &'a Bars, surface: &'a Surface, theme: &'a Theme) -> Element<'
         .still(still)
         .push(Item::Avatar, false, avatar)
         .push(Item::Dots, false, dots)
-        .push(
-            Item::Rule,
-            bars.tray.items.is_empty(),
-            rule(theme, 18.0),
-        )
         .push(Item::Tray, false, items);
     capsule(
         theme,
@@ -313,7 +316,7 @@ fn right<'a>(
         .push(
             Item::Rule,
             !media.active,
-            container(rule(theme, 18.0)).padding([0, 4]),
+            uncover_x(container(rule(theme, 18.0)).padding([0, 4])),
         )
         .extend(users.map(|users| {
             (
