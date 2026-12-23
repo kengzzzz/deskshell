@@ -104,10 +104,9 @@ fn ready(bars: &Bars, monitor: &str, now: Instant) -> Anim {
     anim
 }
 
-fn run_out(anim: &mut Anim, bars: &Bars, monitor: &str, from: Instant) -> Instant {
-    let monitor = bars.hypr.monitor(monitor);
+fn run_out(anim: &mut Anim, from: Instant) -> Instant {
     let mut now = from;
-    while anim.settle(monitor, now) {
+    while anim.settle(now) {
         now += FRAME;
         assert!(now - from < Duration::from_secs(2));
     }
@@ -224,9 +223,8 @@ fn a_focus_change_starts_the_old_and_new_chips_and_the_pill_trails_them() {
         "values move on frames"
     );
 
-    let monitor = bars.hypr.monitor("DP-1");
     let before = dp.pill().unwrap_or_default();
-    dp.settle(monitor, start + 70 * MS);
+    dp.settle(start + 70 * MS);
     let eased = Easing::OutCubic.apply(0.5);
     let one = focused(ONE, 320.0);
     let two = focused(TWO, 320.0);
@@ -246,7 +244,7 @@ fn a_focus_change_starts_the_old_and_new_chips_and_the_pill_trails_them() {
 
     let mut now = start + 70 * MS;
     let mut chips_end = None;
-    while dp.settle(monitor, now) {
+    while dp.settle(now) {
         if chips_end.is_none() && !dp.chips.moving() {
             chips_end = Some(now);
         }
@@ -282,7 +280,7 @@ fn a_workspace_change_moves_the_dots_on_every_bar() {
         "the dots show on every bar"
     );
     assert!(hdmi.dots.moving() && !hdmi.chips.moving());
-    dp.settle(bars.hypr.monitor("DP-1"), start + 70 * MS);
+    dp.settle(start + 70 * MS);
     let eased = Easing::OutCubic.apply(0.5);
     assert!(close(
         dp.dot(2, false),
@@ -297,7 +295,7 @@ fn a_workspace_change_moves_the_dots_on_every_bar() {
         None,
         "the old workspace's chips go with it"
     );
-    let end = run_out(&mut hdmi, &bars, "HDMI-A-1", start + 70 * MS);
+    let end = run_out(&mut hdmi, start + 70 * MS);
     assert!(end - start >= SHORT && end - start < SHORT + FRAME);
     assert_eq!(hdmi.dot(1, true), DOT_FOCUSED);
 
@@ -326,11 +324,11 @@ fn hover_brings_an_off_screen_chip_to_full_opacity() {
         start
     ));
     assert!(anim.opacity.moving() && !anim.chips.moving());
-    let end = run_out(&mut anim, &bars, "DP-1", start);
+    let end = run_out(&mut anim, start);
     assert_eq!(anim.chip_opacity(key(0xa3)), Some(1.0));
     assert!(end - start < SHORT + FRAME);
     assert!(sync(&mut anim, &bars, "DP-1", None, end));
-    run_out(&mut anim, &bars, "DP-1", end);
+    run_out(&mut anim, end);
     assert_eq!(anim.chip_opacity(key(0xa3)), Some(OFF_SCREEN));
     assert!(
         !sync(
@@ -361,7 +359,7 @@ fn the_osd_crossfades_in_the_focused_pill_only() {
     assert!(!hdmi.moving());
     assert!(close(hdmi.level(0.0), 0.6));
 
-    dp.settle(bars.hypr.monitor("DP-1"), start + 70 * MS);
+    dp.settle(start + 70 * MS);
     let (tabs, osd) = dp.layers(true);
     let eased = Easing::OutCubic.apply(0.5);
     assert!(close(tabs, 1.0 - eased) && close(osd, eased));
@@ -372,7 +370,7 @@ fn the_osd_crossfades_in_the_focused_pill_only() {
         ),
         "the level slides from 0 in 90 ms"
     );
-    let end = run_out(&mut dp, &bars, "DP-1", start + 70 * MS);
+    let end = run_out(&mut dp, start + 70 * MS);
     assert_eq!(dp.layers(true), (0.0, 1.0));
     assert_eq!(dp.pill(), Some(osd::POPUP_WIDTH));
     assert!(end - start < SHORT + FRAME);
@@ -380,10 +378,10 @@ fn the_osd_crossfades_in_the_focused_pill_only() {
     bars.osd
         .show(&OsdEvent { kind: DeviceKind::Sink, volume: 0.7, muted: false });
     assert!(sync(&mut dp, &bars, "DP-1", None, end));
-    dp.settle(bars.hypr.monitor("DP-1"), end + 45 * MS);
+    dp.settle(end + 45 * MS);
     let eased = Easing::OutCubic.apply(0.5);
     assert!(close(dp.level(0.0), 0.6 + 0.1 * eased));
-    let end = run_out(&mut dp, &bars, "DP-1", end + 45 * MS);
+    let end = run_out(&mut dp, end + 45 * MS);
 
     assert!(!bars.osd.hide(generation));
     let generation = bars
@@ -391,7 +389,7 @@ fn the_osd_crossfades_in_the_focused_pill_only() {
         .show(&OsdEvent { kind: DeviceKind::Sink, volume: 0.7, muted: true });
     assert!(bars.osd.hide(generation));
     assert!(sync(&mut dp, &bars, "DP-1", None, end));
-    run_out(&mut dp, &bars, "DP-1", end);
+    run_out(&mut dp, end);
     assert_eq!(dp.layers(false), (1.0, 0.0));
     let rest = ready(&bars, "DP-1", end);
     assert_eq!(dp.pill(), rest.pill());
@@ -511,7 +509,7 @@ fn a_cover_ends_the_transitions_that_run() {
     bars.hypr
         .sync(&state, &Index::default());
     assert!(sync(&mut dp, &bars, "DP-1", None, start));
-    dp.settle(bars.hypr.monitor("DP-1"), start + 50 * MS);
+    dp.settle(start + 50 * MS);
     assert!(dp.moving());
 
     fullscreen(&mut state, 1);
@@ -691,10 +689,10 @@ fn with_motion_off_the_bar_draws_its_targets_once() {
     let start = Instant::now();
     let mut dp = ready(&bars, "DP-1", start);
     dp.restart_flash(start);
-    dp.settle(bars.hypr.monitor("DP-1"), start + 60 * MS);
+    dp.settle(start + 60 * MS);
     assert!(dp.flash.value() > 0.8);
     motion::set_on(false);
-    assert!(!dp.settle(bars.hypr.monitor("DP-1"), start + 61 * MS));
+    assert!(!dp.settle(start + 61 * MS));
     assert_eq!(dp.flash.value(), 0.0);
 
     state.active_window = Some(Address(0xa2));
@@ -709,7 +707,7 @@ fn with_motion_off_the_bar_draws_its_targets_once() {
     assert_eq!(dp.chip(key(0xa1)), Some(CHIP));
     assert_eq!(dp.chip(key(0xa2)), Some(two));
     assert_eq!(dp.pill(), Some(CHIP + CHIP + two + 6.0 + 8.0));
-    assert!(!dp.settle(bars.hypr.monitor("DP-1"), now));
+    assert!(!dp.settle(now));
 }
 
 #[test]

@@ -3,10 +3,14 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
 use deskshell_apps::IconTheme;
 use deskshell_tray::{Icon, Item, Pixmap, Status};
+use deskshell_ui::Leaving;
+use deskshell_ui::anim::motion;
 use deskshell_ui::image::{self as ui_image, Error, guarded};
+use deskshell_ui::presence::HOLD;
 use iced::widget::image::Handle;
 use image::{ImageBuffer, Rgba, imageops};
 use tracing::debug;
@@ -23,16 +27,11 @@ pub enum Shown {
 
 #[derive(Debug, Clone)]
 pub struct TrayItem {
+    pub key: Arc<str>,
     pub item: Arc<Item>,
     pub icon: Shown,
     pub overlay: Shown,
     pub passive: bool,
-}
-
-impl TrayItem {
-    pub fn key(&self) -> &str {
-        &self.item.key
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +50,7 @@ enum Slot {
 #[derive(Debug, Default)]
 pub struct Tray {
     pub items: Vec<TrayItem>,
+    pub leaving: Leaving<Arc<str>, TrayItem>,
     names: HashMap<String, Slot>,
     generation: u64,
 }
@@ -64,7 +64,7 @@ pub fn name_key(name: &str, theme_path: &str) -> String {
 }
 
 impl Tray {
-    pub fn sync(&mut self, items: &[Arc<Item>]) -> (bool, Vec<IconLoad>) {
+    pub fn sync(&mut self, items: &[Arc<Item>], now: Instant) -> (bool, Vec<IconLoad>) {
         let mut loads = Vec::new();
         let same = self.items.len() == items.len()
             && self
@@ -76,16 +76,34 @@ impl Tray {
             return (false, loads);
         }
         let mut old = std::mem::take(&mut self.items);
+        for (at, ours) in old.iter().enumerate() {
+            if !items
+                .iter()
+                .any(|item| *item.key == *ours.key)
+            {
+                self.leaving.push(
+                    Arc::clone(&ours.key),
+                    ours.clone(),
+                    at.checked_sub(1)
+                        .map(|front| &old[front].key),
+                    now,
+                    motion::length(HOLD),
+                );
+            }
+        }
         for item in items {
             let kept = old
                 .iter()
-                .position(|ours| Arc::ptr_eq(&ours.item, item))
+                .position(|ours| *ours.key == *item.key)
                 .map(|at| old.swap_remove(at));
             let entry = match kept {
-                Some(kept) => kept,
-                None => {
+                Some(kept) if Arc::ptr_eq(&kept.item, item) => kept,
+                kept => {
+                    let key = kept.map_or_else(|| Arc::from(item.key.as_str()), |kept| kept.key);
+                    self.leaving.take(&key);
                     let shown = item.shown();
                     TrayItem {
+                        key,
                         item: Arc::clone(item),
                         icon: show(&mut self.names, shown.icon, &mut loads),
                         overlay: shown
@@ -154,7 +172,7 @@ impl Tray {
     pub fn item(&self, key: &str) -> Option<&TrayItem> {
         self.items
             .iter()
-            .find(|item| item.key() == key)
+            .find(|item| *item.key == *key)
     }
 }
 
@@ -287,10 +305,11 @@ mod tests {
     #[test]
     fn items_convert_once() {
         let mut tray = Tray::default();
+        let now = Instant::now();
         let a = item(":1.2/a", pixmaps(64), Status::Active);
         let named = Icon::Name { name: String::from("chat"), theme_path: String::new() };
         let b = item(":1.3/b", named, Status::Passive);
-        let (changed, loads) = tray.sync(&[Arc::clone(&a), Arc::clone(&b)]);
+        let (changed, loads) = tray.sync(&[Arc::clone(&a), Arc::clone(&b)], now);
         assert!(changed);
         assert_eq!(loads.len(), 1);
         assert_eq!(loads[0].name, "chat");
@@ -302,7 +321,7 @@ mod tests {
             "still loading"
         );
 
-        let (changed, loads) = tray.sync(&[Arc::clone(&a), Arc::clone(&b)]);
+        let (changed, loads) = tray.sync(&[Arc::clone(&a), Arc::clone(&b)], now);
         assert!(!changed && loads.is_empty());
 
         let handle = Handle::from_rgba(1, 1, vec![0; 4]);
@@ -320,21 +339,77 @@ mod tests {
         );
 
         let c = item(":1.4/c", Icon::None, Status::Active);
-        let (changed, loads) = tray.sync(&[Arc::clone(&b), c]);
+        let (changed, loads) = tray.sync(&[Arc::clone(&b), c], now);
         assert!(changed);
         assert!(loads.is_empty(), "the name is cached");
-        assert_eq!(tray.items[0].key(), ":1.3/b");
+        assert_eq!(&*tray.items[0].key, ":1.3/b");
         assert!(
             tray.handle(&tray.items[0].icon)
                 .is_some()
         );
     }
 
+    fn shown(tray: &Tray) -> Vec<(&str, bool)> {
+        tray.leaving
+            .merge(&tray.items, |item| &item.key)
+            .map(|(item, leaving)| (&*item.key, leaving))
+            .collect()
+    }
+
+    #[test]
+    fn a_closed_item_keeps_its_place_until_its_deadline() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut tray = Tray::default();
+        let start = Instant::now();
+        let [a, b, c] = ["a", "b", "c"].map(|key| item(key, pixmaps(20), Status::Active));
+        let all = [Arc::clone(&a), Arc::clone(&b), Arc::clone(&c)];
+        tray.sync(&all, start);
+        assert!(tray.leaving.is_empty());
+
+        tray.sync(&[Arc::clone(&c)], start);
+        assert_eq!(
+            shown(&tray),
+            [("a", true), ("b", true), ("c", false)]
+        );
+        let gone = tray.leaving.get(&Arc::from("b"));
+        assert_matches!(
+            gone.map(|item| &item.icon),
+            Some(Shown::Pixmap(_)),
+            "its icon stays with it"
+        );
+
+        let renewed = item("b", pixmaps(20), Status::Active);
+        tray.sync(&[renewed, c], start + HOLD / 2);
+        assert_eq!(
+            shown(&tray),
+            [("a", true), ("b", false), ("c", false)]
+        );
+        assert!(!tray.leaving.expire(start + HOLD / 2));
+        assert!(
+            tray.leaving.expire(start + HOLD),
+            "it goes without a frame"
+        );
+        assert_eq!(shown(&tray), [("b", false), ("c", false)]);
+    }
+
+    #[test]
+    fn an_item_that_changes_does_not_leave() {
+        let mut tray = Tray::default();
+        let now = Instant::now();
+        tray.sync(&[item("a", pixmaps(20), Status::Active)], now);
+        let (changed, _) = tray.sync(&[item("a", pixmaps(20), Status::Passive)], now);
+        assert!(changed && tray.leaving.is_empty());
+        assert!(tray.items[0].passive);
+    }
+
     #[test]
     fn a_new_theme_looks_names_up_again() {
         let mut tray = Tray::default();
         let named = Icon::Name { name: String::from("chat"), theme_path: String::from("/opt/app") };
-        tray.sync(&[item(":1.3/b", named, Status::Active)]);
+        tray.sync(
+            &[item(":1.3/b", named, Status::Active)],
+            Instant::now(),
+        );
         let loads = tray.theme_changed();
         assert_eq!(loads.len(), 1);
         assert_eq!(loads[0].theme_path, "/opt/app");

@@ -3,7 +3,9 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use deskshell_ui::anim::{Easing, Tween};
+use deskshell_ui::Leaving;
+use deskshell_ui::anim::{Easing, Tween, motion};
+use deskshell_ui::presence::HOLD;
 use iced::advanced::image::{self as advanced_image, Allocation, Renderer as _};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Tree, Widget, tree};
@@ -19,7 +21,8 @@ const SCALE: f32 = 2.0;
 pub const SWEEP: Duration = Duration::from_millis(300);
 pub const TURN: Duration = Duration::from_millis(1100);
 
-#[derive(Debug, Clone, Default, PartialEq)]
+/// An update that ended keeps its last look, for the pill to leave with.
+#[derive(Debug, Clone, Default)]
 pub struct Update {
     pub active: bool,
     pub auth: bool,
@@ -28,10 +31,24 @@ pub struct Update {
     pub done: i64,
     pub total: i64,
     pub count: String,
+    pub leaving: Leaving<(), ()>,
 }
 
 impl Update {
     pub fn set(&mut self, view: &View) -> bool {
+        self.set_at(view, Instant::now())
+    }
+
+    pub fn set_at(&mut self, view: &View, now: Instant) -> bool {
+        if !view.active {
+            let ends = std::mem::take(&mut self.active);
+            if ends {
+                self.leaving
+                    .push((), (), None, now, motion::length(HOLD));
+            }
+            return ends;
+        }
+        self.leaving.take(&());
         let changed = self.active != view.active
             || self.auth != view.auth_visible
             || self.progress != view.progress
@@ -43,7 +60,7 @@ impl Update {
         self.indeterminate = view.indeterminate;
         self.done = view.done;
         self.total = view.total;
-        if changed {
+        if changed && self.shows_count() {
             self.count.clear();
             let _ = write!(self.count, "{}/{}", view.done, view.total);
         }

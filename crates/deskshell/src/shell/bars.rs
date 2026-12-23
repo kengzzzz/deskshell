@@ -47,6 +47,7 @@ pub enum Event {
     Avatar(Option<Handle>),
     OsdHide(u64),
     TipDue(u64),
+    ExitDue(Instant),
     MenuIcons(Vec<(i32, Option<Handle>)>),
 }
 
@@ -122,6 +123,7 @@ pub struct BarState {
     anchor: Option<MenuAnchor>,
     highlights: Vec<(window::Id, Highlight)>,
     inhibitor: Option<deskshell_wl::IdleInhibitor>,
+    exit_timer: Option<Instant>,
 }
 
 impl BarState {
@@ -178,6 +180,7 @@ impl BarState {
             anchor: None,
             highlights: Vec::new(),
             inhibitor: None,
+            exit_timer: None,
         }
     }
 
@@ -361,13 +364,55 @@ impl Shell {
         Task::batch(redraws.into_iter().map(Self::redraw))
     }
 
+    // Every item that leaves is drawn once more, so its `Redraw` sets the timer. A covered bar
+    // gets no frames, so only the timer drops the item.
+    fn bar_exit_timer(&mut self) -> Task<Message> {
+        let next = self
+            .bars
+            .iter()
+            .filter_map(|surface| surface.anim.next_exit())
+            .chain(self.bar.bars.next_exit())
+            .min();
+        let Some(next) = next else {
+            return Task::none();
+        };
+        if self
+            .bar
+            .exit_timer
+            .is_some_and(|timer| timer <= next)
+        {
+            return Task::none();
+        }
+        self.bar.exit_timer = Some(next);
+        Task::perform(
+            async move { tokio::time::sleep_until(next.into()).await },
+            move |()| Message::Bars(Event::ExitDue(next)),
+        )
+    }
+
+    fn bar_exit_due(&mut self, due: Instant) -> Task<Message> {
+        if self.bar.exit_timer == Some(due) {
+            self.bar.exit_timer = None;
+        }
+        let now = Instant::now().max(due);
+        let mut dropped = self.bar.bars.expire(now);
+        for surface in &mut self.bars {
+            dropped |= surface.anim.expire(now);
+        }
+        if dropped {
+            Task::batch([self.redraw_bars(), self.bar_sync_anims()])
+        } else {
+            self.bar_exit_timer()
+        }
+    }
+
     fn bar_frame(&mut self, id: window::Id, at: Instant) -> Task<Message> {
         if let Some(surface) = self
             .bars
             .iter_mut()
             .find(|surface| surface.id == id)
         {
-            surface.settle_anim(&self.bar.bars, at);
+            surface.settle_anim(at);
             return Task::none();
         }
         let Some(index) = self
@@ -460,7 +505,7 @@ impl Shell {
                     let players = receiver.borrow();
                     let media = &mut self.bar.bars.media;
                     let shown = media.active;
-                    let (changed, load) = media.sync_players(&players);
+                    let (changed, load) = media.sync_players(&players, Instant::now());
                     let flash = media.sync_title(&players);
                     (
                         changed,
@@ -644,6 +689,7 @@ impl Shell {
                 self.redraw_bars()
             }
             Event::TipDue(generation) => self.bar_tip_due(generation),
+            Event::ExitDue(due) => self.bar_exit_due(due),
             Event::MenuIcons(loaded) => match &mut self.bar.menu {
                 Some(surface) => {
                     if surface.view.icons_loaded(loaded) {
@@ -796,7 +842,12 @@ impl Shell {
         }
         drop(namer);
         drop(hypr);
-        if !self.bar.bars.in_use.set(mic, camera) {
+        if !self
+            .bar
+            .bars
+            .in_use
+            .set(mic, camera, Instant::now())
+        {
             return Task::none();
         }
         debug!(
@@ -866,7 +917,11 @@ impl Shell {
         };
         let (changed, loads, menu) = {
             let state = receiver.borrow();
-            let (changed, loads) = self.bar.bars.tray.sync(&state.items);
+            let (changed, loads) = self
+                .bar
+                .bars
+                .tray
+                .sync(&state.items, Instant::now());
             (changed, loads, state.menu.clone())
         };
         let icons = self.bar_tray_icons(loads);
@@ -1152,7 +1207,7 @@ impl Shell {
 
     pub(super) fn bar_message(&mut self, id: window::Id, message: bar::Message) -> Task<Message> {
         match message {
-            bar::Message::Redraw => return Task::none(),
+            bar::Message::Redraw => return self.bar_exit_timer(),
             bar::Message::Frame(at) => return self.bar_frame(id, at),
             bar::Message::MaxWidth(width) => return self.bar_max_width(id, width),
             bar::Message::PillInset(pill, edge) => return self.bar_pill_inset(id, pill, edge),
@@ -2078,9 +2133,9 @@ mod tests {
         }
     }
 
-    fn run_out(surface: &mut Surface, bars: &Bars, from: Instant) {
+    fn run_out(surface: &mut Surface, from: Instant) {
         let mut now = from;
-        while surface.settle_anim(bars, now) {
+        while surface.settle_anim(now) {
             now += std::time::Duration::from_millis(16);
         }
     }
@@ -2119,7 +2174,7 @@ mod tests {
             "a focus change on DP-1 starts its chips only"
         );
         assert_eq!(framed(&surfaces, &[]).collect::<Vec<_>>(), [dp]);
-        run_out(&mut surfaces[0], &bars, now);
+        run_out(&mut surfaces[0], now);
         assert_eq!(
             framed(&surfaces, &[]).count(),
             0,
@@ -2137,7 +2192,7 @@ mod tests {
             [dp, hdmi]
         );
         for surface in &mut surfaces {
-            run_out(surface, &bars, now);
+            run_out(surface, now);
         }
         assert_eq!(framed(&surfaces, &[]).count(), 0);
 

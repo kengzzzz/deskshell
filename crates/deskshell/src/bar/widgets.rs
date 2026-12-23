@@ -1,9 +1,11 @@
 //! The bar's own widgets: hover spots, the bracket, the group layout and clip boxes.
 
 use deskshell_ui::StateLayer;
+use deskshell_ui::anim::motion::SHORT;
+use deskshell_ui::anim::{Easing, Lerp, Tween};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
-use iced::advanced::widget::{Operation, Tree, tree};
+use iced::advanced::widget::{Id, Operation, Tree, tree};
 use iced::advanced::{Clipboard, Renderer as _, Shell, Widget};
 use iced::{
     Background, Border, Color, Element, Event, Length, Point, Rectangle, Size, Theme, mouse, window,
@@ -45,21 +47,52 @@ pub struct Spot<'a, Message> {
     on_press: Option<OnPress<'a, Message>>,
     on_scroll: Option<Box<dyn Fn(f32) -> Message + 'a>>,
     on_hover: Option<Box<dyn Fn(bool, Rectangle) -> Message + 'a>>,
-    on_bounds: Option<Box<dyn Fn(Rectangle, Rectangle) -> Message + 'a>>,
+    id: Option<Id>,
     base: Option<Color>,
     hover: Option<Color>,
+    ease: Option<Ease>,
     radius: f32,
     inset: Option<Size>,
     shrink: f32,
+    least: f32,
+    over: bool,
     hit_margin: f32,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Copy)]
+struct Ease {
+    still: bool,
+}
+
+#[derive(Debug)]
 struct SpotState {
     hovered: bool,
     held: Option<mouse::Button>,
     layer: StateLayer,
-    reported: Option<(Rectangle, Rectangle)>,
+    tints: Tween<Tints>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Tints {
+    base: Color,
+    hover: Color,
+}
+
+impl Lerp for Tints {
+    fn lerp(self, to: Self, t: f32) -> Self {
+        Self { base: blend(self.base, to.base, t), hover: blend(self.hover, to.hover, t) }
+    }
+}
+
+// A clear colour has no hue of its own, so towards one only the alpha moves.
+fn blend(from: Color, to: Color, t: f32) -> Color {
+    if from.a == 0.0 {
+        Color { a: from.a.lerp(to.a, t), ..to }
+    } else if to.a == 0.0 {
+        Color { a: from.a.lerp(to.a, t), ..from }
+    } else {
+        from.lerp(to, t)
+    }
 }
 
 pub fn spot<'a, Message>(content: impl Into<Element<'a, Message>>) -> Spot<'a, Message> {
@@ -68,12 +101,15 @@ pub fn spot<'a, Message>(content: impl Into<Element<'a, Message>>) -> Spot<'a, M
         on_press: None,
         on_scroll: None,
         on_hover: None,
-        on_bounds: None,
+        id: None,
         base: None,
         hover: None,
+        ease: None,
         radius: 0.0,
         inset: None,
         shrink: 0.0,
+        least: 0.0,
+        over: false,
         hit_margin: 0.0,
     }
 }
@@ -97,8 +133,9 @@ impl<'a, Message> Spot<'a, Message> {
         self
     }
 
-    pub fn on_bounds(mut self, on_bounds: impl Fn(Rectangle, Rectangle) -> Message + 'a) -> Self {
-        self.on_bounds = Some(Box::new(on_bounds));
+    /// The name `Groups::on_inset` finds it by.
+    pub fn id(mut self, id: Id) -> Self {
+        self.id = Some(id);
         self
     }
 
@@ -112,18 +149,37 @@ impl<'a, Message> Spot<'a, Message> {
         self
     }
 
+    /// New colours come in over `SHORT`, or at once when `still`.
+    pub fn ease(mut self, still: bool) -> Self {
+        self.ease = Some(Ease { still });
+        self
+    }
+
     pub fn radius(mut self, radius: f32) -> Self {
         self.radius = radius;
         self
     }
 
-    pub fn inset(mut self, width: f32, height: f32) -> Self {
-        self.inset = Some(Size::new(width, height));
+    /// The plate ends `side` before each side of the content, or past it when negative.
+    pub fn inset(mut self, side: f32, height: f32) -> Self {
+        self.inset = Some(Size::new(side, height));
         self
     }
 
     pub fn shrink(mut self, margin: f32) -> Self {
         self.shrink = margin;
+        self
+    }
+
+    /// The plate is at least this wide.
+    pub fn least(mut self, width: f32) -> Self {
+        self.least = width;
+        self
+    }
+
+    /// The plate lies over the content, for a picture that would hide it.
+    pub fn over(mut self) -> Self {
+        self.over = true;
         self
     }
 
@@ -137,10 +193,45 @@ impl<'a, Message> Spot<'a, Message> {
             .is_some_and(|hover| self.base != Some(hover))
     }
 
-    fn background(&self, layer: &StateLayer) -> Option<Color> {
-        let hover = self.hover.or(self.base)?;
-        let color = layer.tint(self.base.unwrap_or(Color::TRANSPARENT), hover);
+    fn tints(&self) -> Tints {
+        let base = self.base.unwrap_or(Color::TRANSPARENT);
+        Tints { base, hover: self.hover.unwrap_or(base) }
+    }
+
+    fn background(&self, state: &SpotState) -> Option<Color> {
+        let tints = if self.ease.is_some() { state.tints.value() } else { self.tints() };
+        let color = state
+            .layer
+            .tint(tints.base, tints.hover);
         (color.a > 0.0).then_some(color)
+    }
+
+    fn plate(&self, outer: Rectangle) -> Rectangle {
+        let inner = match self.inset {
+            Some(inset) => Rectangle {
+                x: outer.x + inset.width,
+                y: outer.center_y() - inset.height / 2.0,
+                width: (outer.width - 2.0 * inset.width).max(0.0),
+                height: inset.height,
+            },
+            None => outer.shrink(self.shrink),
+        };
+        if inner.width < self.least {
+            Rectangle { x: inner.center_x() - self.least / 2.0, width: self.least, ..inner }
+        } else {
+            inner
+        }
+    }
+
+    fn fill(&self, renderer: &mut iced::Renderer, bounds: Rectangle, color: Color) {
+        renderer.fill_quad(
+            Quad {
+                bounds,
+                border: Border { radius: self.radius.into(), ..Border::default() },
+                ..Quad::default()
+            },
+            Background::Color(color),
+        );
     }
 }
 
@@ -150,7 +241,12 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(SpotState::default())
+        tree::State::new(SpotState {
+            hovered: false,
+            held: None,
+            layer: StateLayer::default(),
+            tints: Tween::new(self.tints(), SHORT, Easing::Linear),
+        })
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -159,6 +255,12 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
 
     fn diff(&self, tree: &mut Tree) {
         tree.diff_children(std::slice::from_ref(&self.content));
+        if self.ease.is_some_and(|ease| ease.still) {
+            tree.state
+                .downcast_mut::<SpotState>()
+                .tints
+                .jump(self.tints());
+        }
     }
 
     fn size(&self) -> Size<Length> {
@@ -183,6 +285,9 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
         renderer: &iced::Renderer,
         operation: &mut dyn Operation,
     ) {
+        if self.id.is_some() {
+            operation.container(self.id.as_ref(), layout.bounds());
+        }
         self.content
             .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, operation);
@@ -212,12 +317,11 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
         let bounds = layout.bounds();
         let hovered = cursor.is_over(bounds.expand(self.hit_margin));
         let state = tree.state.downcast_mut::<SpotState>();
-        if let (Event::Window(window::Event::RedrawRequested(_)), Some(on_bounds)) =
-            (event, &self.on_bounds)
-            && state.reported != Some((bounds, *viewport))
-        {
-            state.reported = Some((bounds, *viewport));
-            shell.publish(on_bounds(bounds, *viewport));
+        if let (Event::Window(window::Event::RedrawRequested(now)), Some(_)) = (event, self.ease) {
+            state.tints.set(self.tints(), *now);
+            if state.tints.settle(*now) {
+                shell.request_redraw();
+            }
         }
         if state.hovered != hovered {
             state.hovered = hovered;
@@ -304,26 +408,13 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let state = tree.state.downcast_ref::<SpotState>();
-        if let Some(background) = self.background(&state.layer) {
-            let outer = layout.bounds();
-            let bounds = match self.inset {
-                Some(size) => Rectangle {
-                    x: outer.center_x() - size.width / 2.0,
-                    y: outer.center_y() - size.height / 2.0,
-                    width: size.width,
-                    height: size.height,
-                },
-                None => outer.shrink(self.shrink),
-            };
-            renderer.fill_quad(
-                Quad {
-                    bounds,
-                    border: Border { radius: self.radius.into(), ..Border::default() },
-                    ..Quad::default()
-                },
-                Background::Color(background),
-            );
+        let background = self
+            .background(tree.state.downcast_ref::<SpotState>())
+            .map(|color| (self.plate(layout.bounds()), color));
+        if let Some((plate, color)) = background
+            && !self.over
+        {
+            self.fill(renderer, plate, color);
         }
         self.content.as_widget().draw(
             &tree.children[0],
@@ -334,6 +425,13 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
             cursor,
             viewport,
         );
+        if let Some((plate, color)) = background
+            && self.over
+        {
+            renderer.with_layer(plate, |renderer| {
+                self.fill(renderer, plate, color);
+            });
+        }
     }
 }
 
@@ -479,15 +577,71 @@ pub struct Groups<'a, Message> {
     right: Element<'a, Message>,
     center: Box<dyn Fn(f32) -> Element<'a, Message> + 'a>,
     built: Element<'a, Message>,
+    built_for: Option<f32>,
     gap: f32,
     on_max_width: Option<Box<dyn Fn(f32) -> Message + 'a>>,
+    insets: Vec<(Id, fn(f32) -> Message)>,
     report_again: bool,
 }
 
 #[derive(Debug, Default)]
 struct GroupsState {
+    drawn: bool,
     max_width: f32,
-    reported: Option<f32>,
+    width: Report,
+    ends: Vec<Option<f32>>,
+    insets: Vec<Report>,
+}
+
+/// A measure of the layout, published on the first frame and then once it has kept still for
+/// one. Every report is a message, and a message rebuilds every surface.
+#[derive(Debug, Clone, Copy, Default)]
+struct Report {
+    seen: Option<f32>,
+    sent: Option<f32>,
+}
+
+enum Next {
+    Nothing,
+    Look,
+    Send,
+}
+
+impl Report {
+    fn check(&mut self, value: f32, first: bool) -> Next {
+        let rested = first || self.seen == Some(value);
+        self.seen = Some(value);
+        if self.sent == Some(value) {
+            Next::Nothing
+        } else if rested {
+            self.sent = Some(value);
+            Next::Send
+        } else {
+            Next::Look
+        }
+    }
+}
+
+/// Finds where the watched spots end. A spot that leaves is not found.
+struct Edges<'a, Message> {
+    watched: &'a [(Id, fn(f32) -> Message)],
+    ends: &'a mut [Option<f32>],
+}
+
+impl<Message> Operation for Edges<'_, Message> {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if let Some(at) = self
+            .watched
+            .iter()
+            .position(|(watched, _)| Some(watched) == id)
+        {
+            self.ends[at] = Some(bounds.x + bounds.width);
+        }
+    }
 }
 
 pub fn groups<'a, Message: 'a>(
@@ -500,8 +654,10 @@ pub fn groups<'a, Message: 'a>(
         right: right.into(),
         center: Box::new(center),
         built: Element::new(iced::widget::Space::new()),
+        built_for: None,
         gap: 48.0,
         on_max_width: None,
+        insets: Vec::new(),
         report_again: false,
     }
 }
@@ -516,9 +672,75 @@ impl<'a, Message: 'a> Groups<'a, Message> {
         self
     }
 
+    /// Reports how far the spot named `id` in the right group ends from the right edge.
+    pub fn on_inset(mut self, id: Id, on_inset: fn(f32) -> Message) -> Self {
+        self.insets.push((id, on_inset));
+        self
+    }
+
     pub fn report_again(mut self, again: bool) -> Self {
         self.report_again = again;
         self
+    }
+
+    fn report(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let state = tree.state.downcast_mut::<GroupsState>();
+        let first = !std::mem::replace(&mut state.drawn, true);
+        // `layout` is that of the last frame. Something on the bar moves on in this one.
+        if shell.is_layout_invalid() {
+            shell.request_redraw();
+            return;
+        }
+        let mut look = false;
+        if let Some(on_max_width) = &self.on_max_width {
+            match state
+                .width
+                .check(state.max_width, first)
+            {
+                Next::Nothing if !self.report_again => {}
+                Next::Look => look = true,
+                Next::Nothing | Next::Send => shell.publish(on_max_width(state.max_width)),
+            }
+        }
+        state.ends.clear();
+        state
+            .ends
+            .resize(self.insets.len(), None);
+        state
+            .insets
+            .resize(self.insets.len(), Report::default());
+        if let Some(right) = layout.children().nth(2) {
+            let mut edges = Edges { watched: &self.insets, ends: &mut state.ends };
+            self.right
+                .as_widget_mut()
+                .operate(&mut tree.children[2], right, renderer, &mut edges);
+        }
+        let bar = layout.bounds();
+        for ((end, report), (_, on_inset)) in state
+            .ends
+            .iter()
+            .zip(&mut state.insets)
+            .zip(&self.insets)
+        {
+            let Some(end) = end else {
+                continue;
+            };
+            let inset = bar.x + bar.width - end;
+            match report.check(inset, first) {
+                Next::Nothing => {}
+                Next::Look => look = true,
+                Next::Send => shell.publish(on_inset(inset)),
+            }
+        }
+        if look {
+            shell.request_redraw();
+        }
     }
 
     fn parts(&self) -> [&Element<'a, Message>; 3] {
@@ -587,11 +809,15 @@ impl<'a, Message: 'a> Widget<Message, Theme, iced::Renderer> for Groups<'a, Mess
             right.size().width,
             self.gap,
         );
-        tree.state
-            .downcast_mut::<GroupsState>()
-            .max_width = max_width;
-        self.built = (self.center)(max_width);
-        center_tree.diff(self.built.as_widget());
+        let state = tree.state.downcast_mut::<GroupsState>();
+        state.max_width = max_width;
+        // While the groups move, the center keeps the width the shell sized its chips for.
+        let max_width = state.width.sent.unwrap_or(max_width);
+        if self.built_for != Some(max_width) {
+            self.built_for = Some(max_width);
+            self.built = (self.center)(max_width);
+            center_tree.diff(self.built.as_widget());
+        }
         let center = self
             .built
             .as_widget_mut()
@@ -652,14 +878,11 @@ impl<'a, Message: 'a> Widget<Message, Theme, iced::Renderer> for Groups<'a, Mess
                 state, event, layout, cursor, renderer, clipboard, shell, viewport,
             );
         }
-        if let (Event::Window(window::Event::RedrawRequested(_)), Some(on_max_width)) =
-            (event, &self.on_max_width)
-        {
-            let state = tree.state.downcast_mut::<GroupsState>();
-            if self.report_again || state.reported != Some(state.max_width) {
-                state.reported = Some(state.max_width);
-                shell.publish(on_max_width(state.max_width));
-            }
+        if matches!(
+            event,
+            Event::Window(window::Event::RedrawRequested(_))
+        ) {
+            self.report(tree, layout, renderer, shell);
         }
     }
 
@@ -930,7 +1153,6 @@ mod tests {
     enum Msg {
         Pressed(Button),
         Hover(bool),
-        Bounds,
     }
 
     struct Rig {
@@ -992,7 +1214,7 @@ mod tests {
                 .state
                 .downcast_ref::<SpotState>();
             let color = tinted()
-                .background(&state.layer)
+                .background(state)
                 .expect("a base");
             (redraw, color.a)
         }
@@ -1095,16 +1317,12 @@ mod tests {
     }
 
     #[test]
-    fn a_spot_with_no_colors_reports_and_asks_for_no_frame() {
+    fn a_spot_with_no_colors_asks_for_no_frame() {
         let mut rig = Rig::new();
-        let bare = || {
-            plain()
-                .on_hover(|entered, _| Msg::Hover(entered))
-                .on_bounds(|_, _| Msg::Bounds)
-        };
+        let bare = || plain().on_hover(|entered, _| Msg::Hover(entered));
         let frame = Event::Window(window::Event::RedrawRequested(Instant::now()));
         let steps = [
-            (frame.clone(), OUTSIDE, vec![Msg::Bounds]),
+            (frame.clone(), OUTSIDE, vec![]),
             (moved(INSIDE), INSIDE, vec![Msg::Hover(true)]),
             (
                 press(mouse::Button::Left),

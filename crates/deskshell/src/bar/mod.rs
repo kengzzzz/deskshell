@@ -167,12 +167,8 @@ impl Surface {
         )
     }
 
-    pub fn settle_anim(&mut self, bars: &Bars, now: Instant) -> bool {
-        let monitor = self
-            .monitor
-            .as_deref()
-            .and_then(|name| bars.hypr.monitor(name));
-        self.anim.settle(monitor, now)
+    pub fn settle_anim(&mut self, now: Instant) -> bool {
+        self.anim.settle(now)
     }
 }
 
@@ -302,6 +298,26 @@ impl Bars {
             Pill::Updates => self.update.active,
             Pill::Media => self.media.active,
         }
+    }
+
+    /// The deadline of the next item that leaves every bar.
+    pub fn next_exit(&self) -> Option<Instant> {
+        [
+            self.tray.leaving.next_deadline(),
+            self.media.leaving.next_deadline(),
+            self.update.leaving.next_deadline(),
+            self.in_use.leaving.next_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    pub fn expire(&mut self, now: Instant) -> bool {
+        self.tray.leaving.expire(now)
+            | self.media.leaving.expire(now)
+            | self.update.leaving.expire(now)
+            | self.in_use.leaving.expire(now)
     }
 
     pub fn icon_loads(&mut self) -> Vec<String> {

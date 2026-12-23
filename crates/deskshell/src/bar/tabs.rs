@@ -1,15 +1,16 @@
 //! The window tabs, the OSD level that takes their place, the OSD popup and the tab tooltip.
 
 use deskshell_core::bar::title_max_width;
+use deskshell_ui::anim::Lerp as _;
 use deskshell_ui::text::{self, Tone};
 use deskshell_ui::{Picture, Theme, clip_x, icon, rounded_card};
 use iced::alignment::Horizontal;
 use iced::font::Weight;
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, column, container, image, row};
+use iced::widget::{Row, Space, column, container, image, row};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding};
 
-use super::anim::{self, Anim, ChipKey};
+use super::anim::{self, ChipKey, Part, Piece};
 use super::hypr::Monitor;
 use super::osd::Osd;
 use super::view::{capsule, filled};
@@ -37,12 +38,9 @@ pub fn view<'a>(
     let anim = &surface.anim;
     let (tabs_alpha, osd_alpha) = anim.layers(osd_here);
     let chips: Element<'a, Message> = if tabs_alpha > 0.0 {
-        match monitor {
-            Some(monitor) => tabs(
-                bars, monitor, surface, theme, max_width, tabs_alpha,
-            ),
-            None => idle(bars, theme, true, tabs_alpha),
-        }
+        tabs(
+            bars, monitor, surface, theme, max_width, tabs_alpha,
+        )
     } else {
         Space::new().into()
     };
@@ -66,89 +64,117 @@ pub fn view<'a>(
 
 fn tabs<'a>(
     bars: &'a Bars,
-    monitor: &'a Monitor,
+    monitor: Option<&'a Monitor>,
     surface: &'a Surface,
     theme: &'a Theme,
     max_width: f32,
     alpha: f32,
 ) -> Element<'a, Message> {
-    let state = &monitor.tabs;
-    let title_width = title_max_width(max_width, state.tiled.len(), state.floating.len());
-    let mut content = row![]
-        .spacing(anim::SPACING)
-        .align_y(Alignment::Center);
-    if state.focused.is_none() {
-        content = content.push(idle(bars, theme, state.desktop_idle(), alpha));
-    }
-    let chip = |index: usize, float: bool| {
-        chip(
-            bars,
-            monitor,
-            index,
-            float,
-            surface,
-            theme,
-            title_width,
-            alpha,
-        )
-    };
-    let bracketed = state
-        .show_bracket()
-        .then(|| {
-            state
-                .first_visible()
-                .zip(state.last_visible())
-        })
-        .flatten();
-    match bracketed {
-        Some((first, last)) => {
-            for &index in &state.tiled[..first] {
-                content = content.push(chip(index, false));
-            }
-            let inner = row(state.tiled[first..=last]
-                .iter()
-                .map(|&index| chip(index, false)))
-            .spacing(anim::SPACING)
-            .align_y(Alignment::Center);
-            let primary = theme.colors.text_primary;
-            content = content.push(bracket(
-                inner,
-                fade(primary, 0.05 * alpha),
-                fade(primary, 0.3 * alpha),
-                16.0,
-            ));
-            for &index in &state.tiled[last + 1..] {
-                content = content.push(chip(index, false));
-            }
-        }
-        None => {
-            for &index in &state.tiled {
-                content = content.push(chip(index, false));
-            }
-        }
-    }
-    if state.show_separator() {
-        content = content.push(
-            container(filled(
-                Space::new().width(1).height(18),
-                fade(theme.colors.border_muted, alpha),
-                0.0,
-            ))
-            .width(anim::SEPARATOR)
-            .center_x(anim::SEPARATOR),
+    let anim = &surface.anim;
+    let present = anim.parts(monitor);
+    let mut bracketed = monitor.and_then(bracketed);
+    let mut content = row![].align_y(Alignment::Center);
+    let mut inner: Option<Row<'a, Message>> = None;
+    for piece in anim.pieces(&present) {
+        let opens = bracketed.is_some_and(|(first, _)| first == piece.part);
+        let gap = (piece.gap > 0.0).then(|| Space::new().width(piece.gap));
+        let part = part(
+            bars, monitor, surface, theme, max_width, alpha, piece,
         );
-    }
-    if let Some(index) = state.focused_float {
-        content = content.push(chip(index, true));
-    }
-    if state.show_stack() {
-        content = content.push(stack(monitor, theme, alpha));
+        match &mut inner {
+            None if opens => {
+                content = content.push(gap);
+                inner = Some(row![part].align_y(Alignment::Center));
+            }
+            None => content = content.push(gap).push(part),
+            Some(_) => inner = inner.map(|row| row.push(gap).push(part)),
+        }
+        if bracketed.is_some_and(|(_, last)| last == piece.part) {
+            bracketed = None;
+            if let Some(row) = inner.take() {
+                let primary = theme.colors.text_primary;
+                content = content.push(bracket(
+                    row,
+                    fade(primary, 0.05 * alpha),
+                    fade(primary, 0.3 * alpha),
+                    16.0,
+                ));
+            }
+        }
     }
     container(content)
         .height(32)
         .center_y(32)
         .into()
 }
+
+/// The first and last chip in the bracket around the windows on screen.
+fn bracketed(monitor: &Monitor) -> Option<(Part, Part)> {
+    let tabs = &monitor.tabs;
+    if !tabs.show_bracket() {
+        return None;
+    }
+    let chip = |position: usize| {
+        let address = monitor.chips[tabs.tiled[position]].address;
+        Part::Chip(ChipKey { address, float: false })
+    };
+    tabs.first_visible()
+        .map(chip)
+        .zip(tabs.last_visible().map(chip))
+}
+
+// A part that opens or closes is cut at its width. The plate of a chip fills that width.
+fn part<'a>(
+    bars: &'a Bars,
+    monitor: Option<&'a Monitor>,
+    surface: &'a Surface,
+    theme: &'a Theme,
+    max_width: f32,
+    alpha: f32,
+    piece: Piece,
+) -> Element<'a, Message> {
+    let look = surface.anim.look(piece.part);
+    let content = match piece.part {
+        Part::Chip(key) => {
+            return chip(
+                bars, monitor, surface, theme, max_width, alpha, key, piece,
+            );
+        }
+        Part::Idle => {
+            let desktop = if piece.leaving {
+                look.is_some_and(|look| look.desktop)
+            } else {
+                monitor.is_none_or(|monitor| monitor.tabs.desktop_idle())
+            };
+            idle(bars, theme, desktop, alpha)
+        }
+        Part::Separator => container(filled(
+            Space::new().width(1).height(18),
+            fade(theme.colors.border_muted, alpha),
+            0.0,
+        ))
+        .width(anim::SEPARATOR)
+        .center_x(anim::SEPARATOR)
+        .into(),
+        Part::Stack => {
+            let count = match (look, monitor) {
+                (Some(look), _) if piece.leaving => &look.count,
+                (_, Some(monitor)) => &monitor.stack_count,
+                _ => "",
+            };
+            stack(count, theme, alpha, piece.leaving)
+        }
+    };
+    if piece.shown < 1.0 {
+        clip(Some(piece.width), 32.0)
+            .push(content, UNCOVER)
+            .into()
+    } else {
+        content
+    }
+}
+
+const UNCOVER: Place = Place::Start { left: 0.0, right: 0.0 };
 
 fn idle<'a>(bars: &'a Bars, theme: &'a Theme, desktop: bool, alpha: f32) -> Element<'a, Message> {
     let content: Element<'a, Message> = if desktop {
@@ -209,23 +235,39 @@ fn app_icon<'a>(bars: &'a Bars, name: &str, opacity: f32) -> Element<'a, Message
 )]
 fn chip<'a>(
     bars: &'a Bars,
-    monitor: &'a Monitor,
-    index: usize,
-    float: bool,
+    monitor: Option<&'a Monitor>,
     surface: &'a Surface,
     theme: &'a Theme,
-    title_width: f32,
+    max_width: f32,
     alpha: f32,
+    key: ChipKey,
+    piece: Piece,
 ) -> Element<'a, Message> {
     let colors = &theme.colors;
-    let state = &monitor.tabs;
-    let chip = &monitor.chips[index];
-    let address = chip.address;
-    let key = ChipKey { address, float };
-    let anim: &Anim = &surface.anim;
-    let focused = state.focused == Some(index);
+    let anim = &surface.anim;
+    let address = key.address;
+    let present = monitor
+        .filter(|_| !piece.leaving)
+        .and_then(|monitor| Some((monitor, monitor.chip(address)?)));
+    let (icon, label, thai, focused, visible) = match (present, anim.look(piece.part)) {
+        (Some((monitor, (index, chip))), _) => (
+            chip.icon.as_str(),
+            chip.label.as_str(),
+            chip.label_thai,
+            monitor.tabs.focused == Some(index),
+            monitor.tabs.visible_on_screen(index),
+        ),
+        (None, Some(look)) => (
+            look.icon.as_str(),
+            look.label.as_str(),
+            look.thai,
+            look.focused,
+            true,
+        ),
+        (None, None) => return Space::new().into(),
+    };
     let hovered = surface.hovered == Some(Hover::Chip(address));
-    let resting = if state.visible_on_screen(index) || hovered { 1.0 } else { anim::OFF_SCREEN };
+    let resting = if visible || hovered { 1.0 } else { anim::OFF_SCREEN };
     let alpha = alpha
         * anim
             .chip_opacity(key)
@@ -233,23 +275,30 @@ fn chip<'a>(
     let width = anim.chip(key);
     let content = if focused {
         let ink = fade(colors.text_primary, alpha);
-        let label: Element<'a, Message> = if chip.label_thai {
-            text::mixed(theme, &chip.label, Tone::Primary, Weight::Medium)
+        let label: Element<'a, Message> = if thai {
+            text::mixed(theme, label, Tone::Primary, Weight::Medium)
                 .size(anim::LABEL_SIZE)
                 .color(ink)
                 .wrapping(Wrapping::None)
                 .into()
         } else {
-            text::label(theme, &chip.label, Tone::Primary, Weight::Medium)
+            text::label(theme, label, Tone::Primary, Weight::Medium)
                 .size(anim::LABEL_SIZE)
                 .color(ink)
                 .wrapping(Wrapping::None)
                 .into()
         };
+        let title_width = monitor.map_or(f32::INFINITY, |monitor| {
+            title_max_width(
+                max_width,
+                monitor.tabs.tiled.len(),
+                monitor.tabs.floating.len(),
+            )
+        });
         clip(width, 32.0).push(
             row![
                 flag(bars),
-                app_icon(bars, &chip.icon, alpha),
+                app_icon(bars, icon, alpha),
                 clip_x(container(label).max_width(title_width)),
             ]
             .spacing(anim::ROW_GAP)
@@ -258,38 +307,47 @@ fn chip<'a>(
         )
     } else {
         clip(width, 32.0).push(
-            app_icon(bars, &chip.icon, alpha),
+            app_icon(bars, icon, alpha),
             Place::Center { pad: (anim::CHIP - anim::ICON) / 2.0 },
         )
     };
-    let mut area = spot(content)
-        .radius(16.0)
-        .on_press(move |button, _| (button == Button::Left).then_some(Message::Tab(address)))
-        .on_hover(move |entered, bounds| Message::Hover(Hover::Chip(address), entered, bounds));
-    area = if focused {
-        area.base(fade(colors.surface_active, alpha))
+    let content = if piece.shown < 1.0 {
+        clip(Some(piece.width), 32.0).push(content, UNCOVER)
     } else {
-        area.hover(fade(colors.container_high, alpha))
+        content
     };
-    area.into()
+    let mut area = spot(content).radius(16.0);
+    let focus = anim
+        .chip_focus(key)
+        .unwrap_or(if focused { 1.0 } else { 0.0 });
+    if focus > 0.0 {
+        area = area.base(fade(colors.surface_active, alpha * focus));
+    }
+    if piece.leaving {
+        return area.into();
+    }
+    if focus < 1.0 {
+        let hover = colors
+            .container_high
+            .lerp(colors.surface_active, focus);
+        area = area.hover(fade(hover, alpha));
+    }
+    area.on_press(move |button, _| (button == Button::Left).then_some(Message::Tab(address)))
+        .on_hover(move |entered, bounds| Message::Hover(Hover::Chip(address), entered, bounds))
+        .into()
 }
 
-fn stack<'a>(monitor: &'a Monitor, theme: &'a Theme, alpha: f32) -> Element<'a, Message> {
-    spot(
+fn stack<'a>(count: &'a str, theme: &'a Theme, alpha: f32, leaving: bool) -> Element<'a, Message> {
+    let area = spot(
         container(
             row![
                 icon("layers")
                     .size(anim::ICON)
                     .color(fade(theme.colors.text_primary, alpha)),
-                text::label(
-                    theme,
-                    &monitor.stack_count,
-                    Tone::Primary,
-                    Weight::Semibold
-                )
-                .size(anim::LABEL_SIZE)
-                .color(fade(theme.colors.text_primary, alpha))
-                .wrapping(Wrapping::None),
+                text::label(theme, count, Tone::Primary, Weight::Semibold)
+                    .size(anim::LABEL_SIZE)
+                    .color(fade(theme.colors.text_primary, alpha))
+                    .wrapping(Wrapping::None),
             ]
             .spacing(anim::STACK_GAP)
             .align_y(Alignment::Center),
@@ -298,11 +356,14 @@ fn stack<'a>(monitor: &'a Monitor, theme: &'a Theme, alpha: f32) -> Element<'a, 
         .height(30)
         .center_y(30),
     )
-    .hover(fade(theme.colors.surface_active, alpha))
-    .radius(15.0)
-    .on_press(|button, _| (button == Button::Left).then_some(Message::Stack))
-    .on_hover(|entered, bounds| Message::Hover(Hover::Stack, entered, bounds))
-    .into()
+    .radius(15.0);
+    if leaving {
+        return area.into();
+    }
+    area.hover(fade(theme.colors.surface_active, alpha))
+        .on_press(|button, _| (button == Button::Left).then_some(Message::Stack))
+        .on_hover(|entered, bounds| Message::Hover(Hover::Stack, entered, bounds))
+        .into()
 }
 
 pub fn level<'a, M: 'a>(osd: &'a Osd, theme: &'a Theme, fill: f32, alpha: f32) -> Element<'a, M> {

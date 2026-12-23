@@ -1,14 +1,54 @@
 //! The bar's view: the left group, the tabs in the middle and the right group.
 
+use std::sync::Arc;
+
 use deskshell_ui::text::{self, Tone};
-use deskshell_ui::{Picture, Theme, icon, rounded_card};
+use deskshell_ui::{Picture, Theme, icon, presence_row, rounded_card, uncover_x};
+use iced::advanced::widget::Id;
 use iced::font::Weight;
 use iced::widget::text::Wrapping;
-use iced::widget::{Row, Space, container, image, row};
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Rectangle};
+use iced::widget::{Space, container, image, row};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding};
 
+use super::hypr::Dot;
+use super::update::Update;
 use super::widgets::{Button, groups, spot};
 use super::{Bars, Highlight, Hover, Message, Pill, Surface, in_use, media, tabs, tray};
+
+const MEDIA_PILL: Id = Id::new("bar-media-pill");
+const UPDATE_PILL: Id = Id::new("bar-update-pill");
+
+const DOT_MARGIN: f32 = 5.0;
+
+/// The plate behind an icon that has none at rest.
+const PLATE: f32 = 28.0;
+
+/// The items in the bar's rows. One that leaves stays in its row until it is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Item {
+    Avatar,
+    Dots,
+    Rule,
+    Tray,
+    Update,
+    Right,
+    Media,
+    InUse,
+    Cluster,
+    Clock,
+    Network,
+    Bluetooth,
+    Volume,
+    Mic,
+    KeepAwake,
+    Bell,
+    Lead,
+    Glyph,
+    Count,
+    Trail,
+    Ring,
+    Label,
+}
 
 pub fn view<'a>(
     bars: &'a Bars,
@@ -22,6 +62,12 @@ pub fn view<'a>(
         right(bars, surface, theme, highlight),
     )
     .on_max_width(Message::MaxWidth)
+    .on_inset(MEDIA_PILL, |inset| {
+        Message::PillInset(Pill::Media, inset)
+    })
+    .on_inset(UPDATE_PILL, |inset| {
+        Message::PillInset(Pill::Updates, inset)
+    })
     .report_again(bars.widths.stale(theme))
     .into()
 }
@@ -70,53 +116,61 @@ fn left<'a>(bars: &'a Bars, surface: &'a Surface, theme: &'a Theme) -> Element<'
         .center(32)
         .into(),
     };
-    let avatar = spot(avatar).on_press(|button, _| match button {
-        Button::Left | Button::Right => Some(Message::Launcher(button)),
-        Button::Middle => None,
-    });
-
     let colors = &theme.colors;
-    let dots = row(bars.hypr.dots.iter().map(|dot| {
-        let width = surface.anim.dot(dot.id, dot.focused);
-        let (base, hover) = if dot.urgent {
-            (colors.danger, colors.danger)
-        } else if dot.focused {
-            (colors.text_primary, colors.text_primary)
-        } else {
-            (
-                Color { a: colors.text_primary.a * 0.32, ..colors.text_primary },
-                colors.text_secondary,
-            )
-        };
-        let id = dot.id;
-        spot(
-            Space::new()
-                .width(width + 10.0)
-                .height(32),
-        )
-        .inset(width, 8.0)
-        .base(base)
-        .hover(hover)
-        .radius(4.0)
-        .on_press(move |button, _| (button == Button::Left).then_some(Message::Workspace(id)))
-        .into()
-    }));
+    let still = surface.anim.still();
+    let avatar = spot(avatar)
+        .hover(colors.container_high)
+        .radius(16.0)
+        .over()
+        .on_press(|button, _| match button {
+            Button::Left | Button::Right => Some(Message::Launcher(button)),
+            Button::Middle => None,
+        });
+
+    let dots = presence_row()
+        .still(still)
+        .extend(
+            surface
+                .anim
+                .dots(&bars.hypr.dots)
+                .map(|(dot, leaving)| {
+                    (
+                        dot.id,
+                        leaving,
+                        workspace_dot(dot, surface, theme, still),
+                    )
+                }),
+        );
     let dots = spot(dots).on_scroll(Message::Workspaces);
 
-    let mut content = row![avatar, dots]
+    let items = presence_row()
+        .spacing(8)
+        .align(Alignment::Center)
+        .still(still)
+        .extend(
+            bars.tray
+                .leaving
+                .merge(&bars.tray.items, |item| &item.key)
+                .map(|(item, leaving)| {
+                    (
+                        Arc::clone(&item.key),
+                        leaving,
+                        uncover_x(tray_item(bars, item, theme)).into(),
+                    )
+                }),
+        );
+    let content = presence_row()
         .spacing(10)
-        .align_y(Alignment::Center);
-    if !bars.tray.items.is_empty() {
-        content = content.push(rule(theme, 18.0));
-    }
-    let items = row(bars
-        .tray
-        .items
-        .iter()
-        .map(|item| tray_item(bars, item)))
-    .spacing(8)
-    .align_y(Alignment::Center);
-    content = content.push(items);
+        .align(Alignment::Center)
+        .still(still)
+        .push(Item::Avatar, false, avatar)
+        .push(Item::Dots, false, dots)
+        .push(
+            Item::Rule,
+            bars.tray.items.is_empty(),
+            rule(theme, 18.0),
+        )
+        .push(Item::Tray, false, items);
     capsule(
         theme,
         content,
@@ -125,7 +179,39 @@ fn left<'a>(bars: &'a Bars, surface: &'a Surface, theme: &'a Theme) -> Element<'
     .into()
 }
 
-fn tray_item<'a>(bars: &'a Bars, item: &'a tray::TrayItem) -> Element<'a, Message> {
+fn workspace_dot<'a>(
+    dot: &Dot,
+    surface: &Surface,
+    theme: &Theme,
+    still: bool,
+) -> Element<'a, Message> {
+    let colors = &theme.colors;
+    let (base, hover) = if dot.urgent {
+        (colors.danger, colors.danger)
+    } else if dot.focused {
+        (colors.text_primary, colors.text_primary)
+    } else {
+        (
+            Color { a: colors.text_primary.a * 0.32, ..colors.text_primary },
+            colors.text_secondary,
+        )
+    };
+    let id = dot.id;
+    spot(
+        Space::new()
+            .width(surface.anim.dot(id, dot.focused) + 2.0 * DOT_MARGIN)
+            .height(32),
+    )
+    .inset(DOT_MARGIN, 8.0)
+    .base(base)
+    .hover(hover)
+    .ease(still)
+    .radius(4.0)
+    .on_press(move |button, _| (button == Button::Left).then_some(Message::Workspace(id)))
+    .into()
+}
+
+fn tray_item<'a>(bars: &'a Bars, item: &'a tray::TrayItem, theme: &Theme) -> Element<'a, Message> {
     let opacity: f32 = if item.passive { 0.55 } else { 1.0 };
     let picture = |handle: &'a image::Handle| -> Element<'a, Message> {
         Picture::new(
@@ -149,13 +235,17 @@ fn tray_item<'a>(bars: &'a Bars, item: &'a tray::TrayItem) -> Element<'a, Messag
             .height(tray::ICON_PX as f32)
             .into(),
     };
-    let key = item.key();
+    let key = &*item.key;
+    let side = tray::ICON_PX as f32;
     spot(
         container(icon)
-            .width(tray::ICON_PX as f32)
+            .width(side)
             .height(32)
             .center_y(32),
     )
+    .hover(theme.colors.container_high)
+    .inset((side - PLATE) / 2.0, PLATE)
+    .radius(PLATE / 2.0)
     .on_press(move |button, bounds| Some(Message::Tray(key.to_owned(), button, bounds)))
     .on_scroll(move |angle| Message::TrayWheel(key.to_owned(), angle))
     .into()
@@ -168,24 +258,7 @@ fn right<'a>(
     highlight: Highlight,
 ) -> Element<'a, Message> {
     let colors = &theme.colors;
-    let mut pill = row![]
-        .spacing(2)
-        .align_y(Alignment::Center);
-    if bars.media.active {
-        pill = pill.push(media_pill(
-            &bars.media,
-            theme,
-            highlight.media,
-            surface.anim.flash.value(),
-        ));
-        pill = pill.push(container(rule(theme, 18.0)).padding([0, 4]));
-    }
-    if let Some(dots) = in_use::dots(&bars.in_use, theme) {
-        pill = pill.push(
-            spot(dots).on_hover(|entered, bounds| Message::Hover(Hover::InUse, entered, bounds)),
-        );
-    }
-    pill = pill.push(cluster(bars, theme, highlight.hub));
+    let still = surface.anim.still();
     let clock = row![
         text::label(theme, &bars.time, Tone::Primary, Weight::Bold)
             .size(15)
@@ -196,77 +269,148 @@ fn right<'a>(
     ]
     .spacing(6)
     .align_y(Alignment::End);
-    pill = pill.push(
-        spot(
-            container(clock)
-                .padding([0, 12])
-                .height(32)
-                .center_y(32),
+    let clock = spot(
+        container(clock)
+            .padding([0, 12])
+            .height(32)
+            .center_y(32),
+    )
+    .hover(colors.container_high)
+    .radius(16.0)
+    .on_press(|button, _| (button == Button::Left).then_some(Message::Clock));
+
+    let media = &bars.media;
+    let player = if media.active {
+        Some((media.art.as_ref(), &media.levels))
+    } else {
+        media
+            .leaving
+            .get(&())
+            .map(|gone| (gone.art.as_ref(), &gone.levels))
+    };
+    let users = if bars.in_use.is_empty() {
+        bars.in_use.leaving.get(&()).copied()
+    } else {
+        Some(bars.in_use.dots())
+    };
+    let pill = presence_row()
+        .spacing(2)
+        .align(Alignment::Center)
+        .still(still)
+        .extend(player.map(|(art, levels)| {
+            (
+                Item::Media,
+                !media.active,
+                media_pill(
+                    art,
+                    levels,
+                    theme,
+                    highlight.media,
+                    surface.anim.flash.value(),
+                ),
+            )
+        }))
+        .push(
+            Item::Rule,
+            !media.active,
+            container(rule(theme, 18.0)).padding([0, 4]),
         )
-        .hover(colors.container_high)
-        .radius(16.0)
-        .on_press(|button, _| (button == Button::Left).then_some(Message::Clock)),
-    );
+        .extend(users.map(|users| {
+            (
+                Item::InUse,
+                bars.in_use.is_empty(),
+                spot(in_use::dots(users, theme, still))
+                    .hover(colors.container_high)
+                    .radius(16.0)
+                    .on_hover(|entered, bounds| Message::Hover(Hover::InUse, entered, bounds))
+                    .into(),
+            )
+        }))
+        .push(
+            Item::Cluster,
+            false,
+            cluster(bars, theme, highlight.hub, still),
+        )
+        .push(Item::Clock, false, clock);
     let pill = capsule(
         theme,
         pill,
         Padding { top: 0.0, right: 4.0, bottom: 0.0, left: 4.0 },
     );
-    let mut group = row![]
+    let update = &bars.update;
+    let shows_update = update.active || update.leaving.get(&()).is_some();
+    presence_row()
         .spacing(8)
-        .align_y(Alignment::Center);
-    if bars.update.active {
-        let covered = surface
-            .monitor
-            .as_deref()
-            .and_then(|name| bars.hypr.monitor(name))
-            .is_some_and(|monitor| monitor.tabs.fullscreen_covered);
-        group = group.push(update_pill(
-            bars,
-            theme,
-            highlight.updates,
-            covered,
-        ));
-    }
-    group.push(pill).into()
+        .align(Alignment::Center)
+        .still(still)
+        .extend(shows_update.then(|| {
+            (
+                Item::Update,
+                !update.active,
+                update_pill(update, theme, highlight.updates, surface),
+            )
+        }))
+        .push(Item::Right, false, pill)
+        .into()
 }
 
-fn cluster<'a>(bars: &'a Bars, theme: &'a Theme, hub: bool) -> Element<'a, Message> {
+fn cluster<'a>(bars: &'a Bars, theme: &'a Theme, hub: bool, still: bool) -> Element<'a, Message> {
     let colors = &theme.colors;
     let status = &bars.status;
     let size = theme.sizes.icon_bar;
-    let mut icons = row![
-        icon(status.network)
-            .size(size)
-            .fill(true)
-            .color(if status.network_on { colors.text_secondary } else { colors.text_muted }),
-        icon(status.bluetooth)
-            .size(size)
-            .color(if status.bluetooth_on { colors.tint } else { colors.text_secondary }),
-        icon(status.volume)
-            .size(size)
-            .fill(true)
-            .color(if status.volume_muted { colors.danger } else { colors.text_secondary }),
-        spot(
-            icon(status.mic)
+    let icons = presence_row()
+        .spacing(12)
+        .align(Alignment::Center)
+        .still(still)
+        .push(
+            Item::Network,
+            false,
+            icon(status.network)
                 .size(size)
                 .fill(true)
-                .color(if status.mic_muted { colors.danger } else { colors.text_secondary }),
+                .color(if status.network_on { colors.text_secondary } else { colors.text_muted }),
         )
-        .hit_margin(7.0)
-        .on_press(|button, _| (button == Button::Left).then_some(Message::Mic)),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center);
-    if bars.keep_awake {
-        icons = icons.push(
-            icon("coffee")
+        .push(
+            Item::Bluetooth,
+            false,
+            icon(status.bluetooth)
+                .size(size)
+                .color(if status.bluetooth_on { colors.tint } else { colors.text_secondary }),
+        )
+        .push(
+            Item::Volume,
+            false,
+            icon(status.volume)
                 .size(size)
                 .fill(true)
-                .color(colors.warning),
-        );
-    }
-    icons = icons.push(bell(bars, theme));
+                .color(if status.volume_muted { colors.danger } else { colors.text_secondary }),
+        )
+        .push(
+            Item::Mic,
+            false,
+            spot(
+                icon(status.mic)
+                    .size(size)
+                    .fill(true)
+                    .color(if status.mic_muted { colors.danger } else { colors.text_secondary }),
+            )
+            .hover(colors.container_high)
+            .inset((size - PLATE) / 2.0, PLATE)
+            .radius(PLATE / 2.0)
+            .hit_margin(7.0)
+            .on_press(|button, _| (button == Button::Left).then_some(Message::Mic)),
+        )
+        .push(
+            Item::KeepAwake,
+            !bars.keep_awake,
+            uncover_x(
+                icon("coffee")
+                    .size(size)
+                    .fill(true)
+                    .color(colors.warning),
+            ),
+        )
+        .push(Item::Bell, false, bell(bars, theme, still));
     let (base, hover) = if hub {
         (
             Some(colors.container_highest),
@@ -291,7 +435,7 @@ fn cluster<'a>(bars: &'a Bars, theme: &'a Theme, hub: bool) -> Element<'a, Messa
     area.into()
 }
 
-fn bell<'a>(bars: &'a Bars, theme: &'a Theme) -> Element<'a, Message> {
+fn bell<'a>(bars: &'a Bars, theme: &'a Theme, still: bool) -> Element<'a, Message> {
     let colors = &theme.colors;
     let status = &bars.status;
     let (name, color) = if status.dnd {
@@ -301,57 +445,63 @@ fn bell<'a>(bars: &'a Bars, theme: &'a Theme) -> Element<'a, Message> {
     } else {
         ("notifications", colors.text_secondary)
     };
-    let mut content = row![
-        icon(name)
-            .size(16.0)
-            .fill(status.count > 0)
-            .color(color)
-    ]
-    .spacing(4)
-    .align_y(Alignment::Center);
-    if status.count > 0 {
-        content = content.push(
-            text::label(
-                theme,
-                &status.count_text,
-                Tone::Primary,
-                Weight::Semibold,
-            )
-            .size(13)
-            .wrapping(Wrapping::None),
-        );
-    }
-    let padding = if status.bell_filled() { 9.0 } else { 0.0 };
-    let background = if status.dnd {
-        Some(colors.danger_container)
-    } else if status.count > 0 {
-        Some(colors.container_highest)
-    } else {
-        None
-    };
-    let mut chip = spot(
+    let side = || Space::new().width(9.0);
+    let empty = !status.bell_filled();
+    let count = text::label(
+        theme,
+        &status.count_text,
+        Tone::Primary,
+        Weight::Semibold,
+    )
+    .size(13)
+    .wrapping(Wrapping::None);
+    let content = presence_row()
+        .align(Alignment::Center)
+        .still(still)
+        .push(Item::Lead, empty, side())
+        .push(
+            Item::Glyph,
+            false,
+            icon(name)
+                .size(16.0)
+                .fill(status.count > 0)
+                .color(color),
+        )
+        .push(
+            Item::Count,
+            status.count == 0,
+            uncover_x(container(count).padding(Padding { left: 4.0, ..Padding::ZERO })),
+        )
+        .push(Item::Trail, empty, side());
+    let chip = spot(
         container(content)
-            .padding([0.0, padding])
             .height(26)
             .center_y(26),
     )
     .radius(13.0)
+    .least(26.0)
+    .ease(still)
     .on_press(|button, _| Some(Message::Bell(button)));
-    if let Some(background) = background {
-        chip = chip.base(background);
+    if status.dnd {
+        chip.base(colors.danger_container)
+    } else if status.count > 0 {
+        chip.base(colors.container_highest)
+    } else {
+        chip.hover(colors.container_high)
     }
-    chip.into()
+    .into()
 }
 
 /// The track flash lies over the hover background and under the content.
-pub fn media_pill<'a>(
-    media: &'a media::Media,
+fn media_pill<'a>(
+    art: Option<&'a image::Handle>,
+    levels: &[f32; media::BARS],
     theme: &'a Theme,
     panel: bool,
     flash: f32,
 ) -> Element<'a, Message> {
     let colors = &theme.colors;
-    let art: Element<'a, Message> = match &media.art {
+    let art: Element<'a, Message> = match art {
         Some(handle) => Picture::new(
             handle,
             image(handle.clone())
@@ -376,7 +526,7 @@ pub fn media_pill<'a>(
             ..container::Style::default()
         });
     let (tint, muted) = (colors.tint, colors.border_muted);
-    let levels = row(media.levels.iter().map(|&level| {
+    let levels = row(levels.iter().map(|&level| {
         let color = if level > 0.02 { tint } else { muted };
         container(Space::new())
             .width(3)
@@ -393,11 +543,11 @@ pub fn media_pill<'a>(
     .align_y(Alignment::End);
     let highlight = (flash > 0.0).then(|| tabs::fade(colors.tint, 0.16 * flash));
     let mut pill = spot(
-        container(
+        container(uncover_x(
             row![art, levels]
                 .spacing(9)
                 .align_y(Alignment::Center),
-        )
+        ))
         .padding(Padding { top: 0.0, right: 12.0, bottom: 0.0, left: 2.0 })
         .height(32)
         .center_y(32)
@@ -413,7 +563,7 @@ pub fn media_pill<'a>(
         Button::Left | Button::Right => Some(Message::Media(button)),
         Button::Middle => None,
     })
-    .on_bounds(|bounds, bar| Message::PillInset(Pill::Media, right_inset(bounds, bar)));
+    .id(MEDIA_PILL);
     if panel {
         pill = pill.base(colors.container_highest);
     }
@@ -421,45 +571,49 @@ pub fn media_pill<'a>(
 }
 
 fn update_pill<'a>(
-    bars: &'a Bars,
+    update: &'a Update,
     theme: &'a Theme,
     panel: bool,
-    covered: bool,
+    surface: &Surface,
 ) -> Element<'a, Message> {
     let colors = &theme.colors;
-    let update = &bars.update;
     let ring = super::update::ring(
         update.progress,
         update.indeterminate,
-        true,
-        covered,
+        update.active,
+        surface.anim.covered(),
         colors.container_highest,
         colors.accent,
     );
-    let mut content = Row::with_capacity(3)
-        .push(ring)
+    let content = presence_row()
+        .spacing(8)
+        .align(Alignment::Center)
+        .still(surface.anim.still())
+        .push(Item::Ring, false, ring)
         .push(
+            Item::Label,
+            false,
             text::label(theme, update.label(), Tone::Primary, Weight::Bold)
                 .size(13)
                 .wrapping(Wrapping::None),
         )
-        .spacing(8)
-        .align_y(Alignment::Center);
-    if update.shows_count() {
-        content = content.push(
-            text::label(
-                theme,
-                &update.count,
-                Tone::Secondary,
-                Weight::Normal,
-            )
-            .size(12)
-            .wrapping(Wrapping::None),
+        .push(
+            Item::Count,
+            !update.shows_count(),
+            uncover_x(
+                text::label(
+                    theme,
+                    &update.count,
+                    Tone::Secondary,
+                    Weight::Normal,
+                )
+                .size(12)
+                .wrapping(Wrapping::None),
+            ),
         );
-    }
     let inset = 4.0;
     let mut area = spot(
-        container(content)
+        container(uncover_x(content))
             .padding(Padding { top: 0.0, right: 10.0 + inset, bottom: 0.0, left: 2.0 + inset })
             .center_y(Length::Fill),
     )
@@ -467,7 +621,7 @@ fn update_pill<'a>(
     .radius(theme.sizes.bar_pill_radius - inset)
     .shrink(inset)
     .on_press(|button, _| (button == Button::Left).then_some(Message::Updates))
-    .on_bounds(|bounds, bar| Message::PillInset(Pill::Updates, right_inset(bounds, bar)));
+    .id(UPDATE_PILL);
     if panel {
         area = area.base(colors.container_highest);
     }
@@ -484,8 +638,4 @@ pub fn filled<'a>(
         border: Border { radius: radius.into(), ..Border::default() },
         ..container::Style::default()
     })
-}
-
-fn right_inset(bounds: Rectangle, bar: Rectangle) -> f32 {
-    bar.x + bar.width - bounds.x - bounds.width
 }

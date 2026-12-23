@@ -1,16 +1,18 @@
 //! The bar transitions: workspace dots, window chips, the tabs pill, the OSD and media flash.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use deskshell_core::bar::title_max_width;
-use deskshell_ui::Theme;
-use deskshell_ui::anim::motion::{self, QUICK, SHORT};
+use deskshell_ui::anim::motion::{self, ENTER, EXIT, QUICK, SHORT};
 use deskshell_ui::anim::{Easing, Tween, Tweens, progress};
+use deskshell_ui::presence::HOLD;
 use deskshell_ui::theme::Fonts;
+use deskshell_ui::{Leaving, Theme};
 use iced::font::Weight;
 
-use super::hypr::{Hypr, Monitor};
+use super::hypr::{Dot, Hypr, Monitor, Place};
 use super::{Bars, Hover, osd};
 
 pub const FLASH_IN: Duration = Duration::from_millis(120);
@@ -38,6 +40,136 @@ pub const DESKTOP: &str = "Desktop";
 pub struct ChipKey {
     pub address: u64,
     pub float: bool,
+}
+
+/// A piece of the tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Idle,
+    Chip(ChipKey),
+    Separator,
+    Stack,
+}
+
+impl Part {
+    // A window that floats or tiles swaps its chip at once.
+    fn swapped(self, parts: &[Self]) -> bool {
+        match self {
+            Self::Chip(key) => parts.contains(&Self::Chip(ChipKey { float: !key.float, ..key })),
+            _ => false,
+        }
+    }
+}
+
+fn parts(monitor: Option<&Monitor>) -> impl Iterator<Item = Part> {
+    let tabs = monitor.map(|monitor| &monitor.tabs);
+    let chip = move |index: usize, float: bool| {
+        monitor.map(|monitor| Part::Chip(ChipKey { address: monitor.chips[index].address, float }))
+    };
+    let idle = tabs.is_none_or(|tabs| tabs.focused.is_none());
+    let separator = tabs.is_some_and(|tabs| tabs.show_separator());
+    let stack = tabs.is_some_and(|tabs| tabs.show_stack());
+    idle.then_some(Part::Idle)
+        .into_iter()
+        .chain(
+            tabs.map_or(&[][..], |tabs| &tabs.tiled)
+                .iter()
+                .filter_map(move |&index| chip(index, false)),
+        )
+        .chain(separator.then_some(Part::Separator))
+        .chain(
+            tabs.and_then(|tabs| tabs.focused_float)
+                .and_then(|index| chip(index, true)),
+        )
+        .chain(stack.then_some(Part::Stack))
+}
+
+/// What a part showed last, for the time after its window is gone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Look {
+    pub icon: String,
+    pub label: String,
+    pub thai: bool,
+    pub focused: bool,
+    pub desktop: bool,
+    pub count: String,
+}
+
+impl Look {
+    fn read(&mut self, part: Part, monitor: Option<&Monitor>) {
+        match part {
+            Part::Idle => {
+                self.desktop = monitor.is_none_or(|monitor| monitor.tabs.desktop_idle());
+            }
+            Part::Chip(key) => {
+                if let Some(monitor) = monitor
+                    && let Some((index, chip)) = monitor.chip(key.address)
+                {
+                    keep(&mut self.icon, &chip.icon);
+                    keep(&mut self.label, &chip.label);
+                    self.thai = chip.label_thai;
+                    self.focused = monitor.tabs.focused == Some(index);
+                }
+            }
+            Part::Separator => {}
+            Part::Stack => {
+                if let Some(monitor) = monitor {
+                    keep(&mut self.count, &monitor.stack_count);
+                }
+            }
+        }
+    }
+}
+
+fn keep(slot: &mut String, value: &str) {
+    if slot != value {
+        slot.clear();
+        slot.push_str(value);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Cell {
+    part: Part,
+    look: Look,
+    /// The full width of a part that is no chip.
+    width: f32,
+    /// The part of the width that shows, 0 to 1.
+    shown: Tween<f32>,
+}
+
+impl Cell {
+    fn new(part: Part, shown: f32) -> Self {
+        Self {
+            part,
+            look: Look::default(),
+            width: 0.0,
+            shown: Tween::new(shown, ENTER, Easing::OutCubic),
+        }
+    }
+
+    fn show(&mut self, shown: bool, animate: bool, now: Instant) -> bool {
+        let (target, duration, easing) =
+            if shown { (1.0, ENTER, Easing::OutCubic) } else { (0.0, EXIT, Easing::In) };
+        if !animate {
+            return put_one(&mut self.shown, target, false, now);
+        }
+        if self.shown.target() == target {
+            return false;
+        }
+        self.shown = Tween::new(self.shown.value(), duration, easing);
+        self.shown.set(target, now)
+    }
+}
+
+/// A part with its place in the row. The gap is the one in front of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Piece {
+    pub part: Part,
+    pub leaving: bool,
+    pub gap: f32,
+    pub shown: f32,
+    pub width: f32,
 }
 
 #[derive(Debug, Default)]
@@ -193,10 +325,16 @@ pub struct Anim {
     // Hyprland sends no frame callbacks under a fullscreen window, so values jump.
     covered: bool,
     dots: Tweens<i64, f32>,
+    present_dots: Vec<Dot>,
+    leaving_dots: Leaving<i64, Dot>,
     chips: Tweens<ChipKey, f32>,
     opacity: Tweens<ChipKey, f32>,
+    focus: Tweens<ChipKey, f32>,
+    workspace: Option<Place>,
+    present: Vec<Part>,
+    leaving: Leaving<Part, Part>,
+    cells: Vec<Cell>,
     pill: Option<Tween<f32>>,
-    fixed: f32,
     osd_here: bool,
     tabs: Tween<f32>,
     osd: Tween<f32>,
@@ -210,10 +348,16 @@ impl Default for Anim {
             ready: false,
             covered: false,
             dots: Tweens::new(SHORT, Easing::OutCubic),
+            present_dots: Vec::new(),
+            leaving_dots: Leaving::new(),
             chips: Tweens::new(SHORT, Easing::OutCubic),
             opacity: Tweens::new(SHORT, Easing::OutCubic),
+            focus: Tweens::new(SHORT, Easing::Linear),
+            workspace: None,
+            present: Vec::new(),
+            leaving: Leaving::new(),
+            cells: Vec::new(),
             pill: None,
-            fixed: 0.0,
             osd_here: false,
             tabs: Tween::new(1.0, SHORT, Easing::OutCubic),
             osd: Tween::new(0.0, SHORT, Easing::OutCubic),
@@ -265,31 +409,26 @@ impl Anim {
         self.ready |= monitor.is_some() && max_width.is_some();
         let mut redraw = false;
 
-        for dot in &bars.hypr.dots {
-            let width = if dot.focused { DOT_FOCUSED } else { DOT };
-            redraw |= put(&mut self.dots, dot.id, width, animate, now);
-        }
-        let dots = &bars.hypr.dots;
-        self.dots
-            .retain(|id| dots.iter().any(|dot| dot.id == *id));
+        redraw |= self.sync_dots(&bars.hypr.dots, animate, now);
 
         self.osd_here = matches!(
             (place, monitor),
             (osd::Place::Pill(name), Some(monitor)) if *name == monitor.name
         );
-        let widths = &bars.widths;
-        match monitor {
-            Some(monitor) => {
-                redraw |= self.sync_chips(widths, monitor, hovered, max_width, animate, now);
-            }
-            None => {
-                self.chips.retain(|_| false);
-                self.opacity.retain(|_| false);
-                self.fixed = widths.idle(true) + 2.0 * PILL_PAD;
-            }
+        redraw |= self.sync_parts(&bars.widths, monitor, animate, now);
+        if let Some(monitor) = monitor {
+            redraw |= self.sync_chips(
+                &bars.widths,
+                monitor,
+                hovered,
+                max_width,
+                animate,
+                now,
+            );
         }
+        self.drop_gone();
 
-        let target = self.pill_target(monitor);
+        let target = self.pill_target();
         redraw |= match &mut self.pill {
             Some(pill) => put_one(pill, target, animate, now),
             None => {
@@ -318,6 +457,122 @@ impl Anim {
         redraw
     }
 
+    fn sync_dots(&mut self, dots: &[Dot], animate: bool, now: Instant) -> bool {
+        let mut redraw = false;
+        if !animate && !self.leaving_dots.is_empty() {
+            self.leaving_dots.clear();
+            redraw = true;
+        }
+        if self.present_dots != dots {
+            for (at, dot) in self.present_dots.iter().enumerate() {
+                if animate
+                    && !dots
+                        .iter()
+                        .any(|kept| kept.id == dot.id)
+                {
+                    self.leaving_dots.push(
+                        dot.id,
+                        dot.clone(),
+                        at.checked_sub(1)
+                            .map(|front| &self.present_dots[front].id),
+                        now,
+                        motion::length(HOLD),
+                    );
+                    redraw = true;
+                }
+            }
+            for dot in dots {
+                self.leaving_dots.take(&dot.id);
+            }
+            self.present_dots.clear();
+            self.present_dots
+                .extend_from_slice(dots);
+        }
+        for dot in dots {
+            let width = if dot.focused { DOT_FOCUSED } else { DOT };
+            redraw |= put(&mut self.dots, dot.id, width, animate, now);
+        }
+        redraw
+    }
+
+    // The chips of another workspace swap at once. Only a part that comes to or goes from the
+    // workspace on show opens or closes.
+    fn sync_parts(
+        &mut self,
+        widths: &Widths,
+        monitor: Option<&Monitor>,
+        animate: bool,
+        now: Instant,
+    ) -> bool {
+        let workspace = monitor.and_then(|monitor| monitor.workspace.as_ref());
+        let animate = animate && self.workspace.as_ref() == workspace;
+        if self.workspace.as_ref() != workspace {
+            self.workspace = workspace.cloned();
+        }
+        let mut redraw = false;
+        if !animate && !self.leaving.is_empty() {
+            self.leaving.clear();
+            redraw = true;
+        }
+        let before = if parts(monitor).eq(self.present.iter().copied()) {
+            None
+        } else {
+            redraw = true;
+            Some(std::mem::replace(
+                &mut self.present,
+                parts(monitor).collect(),
+            ))
+        };
+        if let Some(before) = &before {
+            for (at, &part) in before.iter().enumerate() {
+                if animate && !self.present.contains(&part) && !part.swapped(&self.present) {
+                    self.leaving.push(
+                        part,
+                        part,
+                        at.checked_sub(1)
+                            .map(|front| &before[front]),
+                        now,
+                        motion::length(HOLD),
+                    );
+                }
+            }
+        }
+        for &part in &self.present {
+            self.leaving.take(&part);
+            let at = match self
+                .cells
+                .iter()
+                .position(|cell| cell.part == part)
+            {
+                Some(at) => at,
+                None => {
+                    let opens = animate
+                        && before
+                            .as_ref()
+                            .is_some_and(|before| !part.swapped(before));
+                    self.cells
+                        .push(Cell::new(part, if opens { 0.0 } else { 1.0 }));
+                    self.cells.len() - 1
+                }
+            };
+            let cell = &mut self.cells[at];
+            cell.look.read(part, monitor);
+            cell.width = match part {
+                Part::Idle => widths.idle(cell.look.desktop),
+                Part::Chip(_) => 0.0,
+                Part::Separator => SEPARATOR,
+                Part::Stack => widths.stack(&cell.look.count),
+            };
+            redraw |= cell.show(true, animate, now);
+        }
+        for cell in &mut self.cells {
+            if self.leaving.get(&cell.part).is_some() {
+                redraw |= cell.show(false, true, now);
+            }
+        }
+        redraw
+    }
+
     fn sync_chips(
         &mut self,
         widths: &Widths,
@@ -334,84 +589,151 @@ impl Anim {
             tabs.floating.len(),
         );
         let mut redraw = false;
-        let mut chip = |index: usize, float: bool| {
-            let chip = &monitor.chips[index];
-            let key = ChipKey { address: chip.address, float };
-            let width = if tabs.focused == Some(index) {
-                widths.focused_chip(&chip.label, title)
-            } else {
-                CHIP
+        for &part in &self.present {
+            let Part::Chip(key) = part else {
+                continue;
             };
+            let Some((index, chip)) = monitor.chip(key.address) else {
+                continue;
+            };
+            let focused = tabs.focused == Some(index);
+            let width = if focused { widths.focused_chip(&chip.label, title) } else { CHIP };
             let opacity =
-                if tabs.visible_on_screen(index) || hovered == Some(Hover::Chip(chip.address)) {
+                if tabs.visible_on_screen(index) || hovered == Some(Hover::Chip(key.address)) {
                     1.0
                 } else {
                     OFF_SCREEN
                 };
+            let focus = if focused { 1.0 } else { 0.0 };
             redraw |= put(&mut self.chips, key, width, animate, now);
             redraw |= put(&mut self.opacity, key, opacity, animate, now);
-        };
-        let mut fixed = 2.0 * PILL_PAD;
-        let mut items = 0_u16;
-        if tabs.focused.is_none() {
-            fixed += widths.idle(tabs.desktop_idle());
-            items += 1;
+            redraw |= put(&mut self.focus, key, focus, animate, now);
         }
-        for &index in &tabs.tiled {
-            chip(index, false);
-            items += 1;
-        }
-        if tabs.show_separator() {
-            fixed += SEPARATOR;
-            items += 1;
-        }
-        if let Some(index) = tabs.focused_float {
-            chip(index, true);
-            items += 1;
-        }
-        if tabs.show_stack() {
-            fixed += widths.stack(&monitor.stack_count);
-            items += 1;
-        }
-        self.fixed = fixed + SPACING * f32::from(items.saturating_sub(1));
-        let shown = |key: &ChipKey| shows(monitor, *key);
-        self.chips.retain(shown);
-        self.opacity.retain(shown);
         redraw
     }
 
-    fn pill_target(&self, monitor: Option<&Monitor>) -> f32 {
+    fn drop_gone(&mut self) {
+        let Self {
+            dots,
+            present_dots,
+            leaving_dots,
+            chips,
+            opacity,
+            focus,
+            present,
+            leaving,
+            cells,
+            ..
+        } = self;
+        dots.retain(|id| {
+            present_dots
+                .iter()
+                .any(|dot| dot.id == *id)
+                || leaving_dots.get(id).is_some()
+        });
+        let keeps = |part: &Part| present.contains(part) || leaving.get(part).is_some();
+        cells.retain(|cell| keeps(&cell.part));
+        chips.retain(|key| keeps(&Part::Chip(*key)));
+        opacity.retain(|key| keeps(&Part::Chip(*key)));
+        focus.retain(|key| keeps(&Part::Chip(*key)));
+    }
+
+    /// The deadline of the next dot or part that leaves.
+    pub fn next_exit(&self) -> Option<Instant> {
+        self.leaving_dots
+            .next_deadline()
+            .into_iter()
+            .chain(self.leaving.next_deadline())
+            .min()
+    }
+
+    pub fn expire(&mut self, now: Instant) -> bool {
+        let dropped = self.leaving_dots.expire(now) | self.leaving.expire(now);
+        if dropped {
+            self.drop_gone();
+        }
+        dropped
+    }
+
+    /// The dots with those that leave at their old places.
+    pub fn dots<'a>(&'a self, dots: &'a [Dot]) -> impl Iterator<Item = (&'a Dot, bool)> {
+        self.leaving_dots
+            .merge(dots, |dot| &dot.id)
+    }
+
+    /// The parts `monitor` shows now, to walk with `pieces`.
+    pub fn parts(&self, monitor: Option<&Monitor>) -> Cow<'_, [Part]> {
+        if parts(monitor).eq(self.present.iter().copied()) {
+            Cow::Borrowed(&self.present)
+        } else {
+            Cow::Owned(parts(monitor).collect())
+        }
+    }
+
+    /// The parts with those that leave at their old places. A gap is as open as the narrower of
+    /// its two sides, so a part takes its gap with it.
+    pub fn pieces<'a>(&'a self, present: &'a [Part]) -> impl Iterator<Item = Piece> {
+        let mut before: f32 = 0.0;
+        self.leaving
+            .merge(present, |part| part)
+            .map(move |(&part, leaving)| {
+                let cell = self.cell(part);
+                let shown = cell.map_or(1.0, |cell| cell.shown.value());
+                let full = match part {
+                    Part::Chip(key) => self.chips.value(&key).unwrap_or(CHIP),
+                    _ => cell.map_or(0.0, |cell| cell.width),
+                };
+                let gap = SPACING * shown.min(before);
+                before = before.max(shown);
+                Piece { part, leaving, gap, shown, width: full * shown }
+            })
+    }
+
+    fn cell(&self, part: Part) -> Option<&Cell> {
+        self.cells
+            .iter()
+            .find(|cell| cell.part == part)
+    }
+
+    /// What `part` showed when it was last present.
+    pub fn look(&self, part: Part) -> Option<&Look> {
+        self.cell(part).map(|cell| &cell.look)
+    }
+
+    /// Whether items must not move here: a covered bar gets no frames, and a bar that starts
+    /// takes its place at once.
+    pub fn still(&self) -> bool {
+        !self.ready || self.covered
+    }
+
+    pub fn covered(&self) -> bool {
+        self.covered
+    }
+
+    fn pill_target(&self) -> f32 {
         if self.osd_here {
             return osd::POPUP_WIDTH;
         }
-        let mut width = self.fixed;
-        if let Some(monitor) = monitor {
-            let tabs = &monitor.tabs;
-            let floats = tabs
-                .focused_float
-                .map(|index| (index, true));
-            for (index, float) in tabs
-                .tiled
-                .iter()
-                .map(|&index| (index, false))
-                .chain(floats)
-            {
-                let key = ChipKey { address: monitor.chips[index].address, float };
-                width += self.chips.value(&key).unwrap_or(CHIP);
-            }
-        }
-        width
+        let width: f32 = self
+            .pieces(&self.present)
+            .map(|piece| piece.gap + piece.width)
+            .sum();
+        width + 2.0 * PILL_PAD
     }
 
-    pub fn settle(&mut self, monitor: Option<&Monitor>, now: Instant) -> bool {
+    pub fn settle(&mut self, now: Instant) -> bool {
         let mut moving = self.dots.settle(now);
         moving |= self.chips.settle(now);
         moving |= self.opacity.settle(now);
+        moving |= self.focus.settle(now);
+        for cell in &mut self.cells {
+            moving |= cell.shown.settle(now);
+        }
         moving |= self.tabs.settle(now);
         moving |= self.osd.settle(now);
         moving |= self.level.settle(now);
         moving |= self.flash.settle(now);
-        let target = self.pill_target(monitor);
+        let target = self.pill_target();
         if let Some(pill) = &mut self.pill {
             pill.set(target, now);
             moving |= pill.settle(now);
@@ -429,6 +751,11 @@ impl Anim {
         self.dots.moving()
             || self.chips.moving()
             || self.opacity.moving()
+            || self.focus.moving()
+            || self
+                .cells
+                .iter()
+                .any(|cell| cell.shown.moving())
             || self
                 .pill
                 .as_ref()
@@ -453,6 +780,10 @@ impl Anim {
         self.opacity.value(&key)
     }
 
+    pub fn chip_focus(&self, key: ChipKey) -> Option<f32> {
+        self.focus.value(&key)
+    }
+
     pub fn pill(&self) -> Option<f32> {
         self.pill.as_ref().map(Tween::value)
     }
@@ -470,18 +801,6 @@ impl Anim {
             Some(_) => self.level.value(),
             None => level.clamp(0.0, 1.0),
         }
-    }
-}
-
-fn shows(monitor: &Monitor, key: ChipKey) -> bool {
-    let tabs = &monitor.tabs;
-    if key.float {
-        tabs.focused_float
-            .is_some_and(|index| monitor.chips[index].address == key.address)
-    } else {
-        tabs.tiled
-            .iter()
-            .any(|&index| monitor.chips[index].address == key.address)
     }
 }
 
