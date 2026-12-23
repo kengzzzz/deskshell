@@ -1,7 +1,11 @@
 //! The mic and camera dots left of the status cluster, with a tooltip of who uses them.
 
+use std::time::Instant;
+
+use deskshell_ui::anim::motion;
+use deskshell_ui::presence::HOLD;
 use deskshell_ui::text::{self, Tone};
-use deskshell_ui::{Theme, icon, rounded_card};
+use deskshell_ui::{Leaving, Theme, icon, presence_row, rounded_card, uncover_x};
 use iced::font::Weight;
 use iced::widget::text::Wrapping;
 use iced::widget::{Column, Space, column, container, row};
@@ -22,18 +26,31 @@ pub const MIC_GLYPH: &str = "mic";
 pub const CAMERA_GLYPH: &str = "videocam";
 pub const EDGE: f32 = 10.0;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct InUse {
     mic: Vec<String>,
     camera: Vec<String>,
     mic_text: String,
     camera_text: String,
+    pub leaving: Leaving<(), Dots>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dots {
+    pub mic: bool,
+    pub camera: bool,
 }
 
 impl InUse {
-    pub fn set(&mut self, mic: Vec<String>, camera: Vec<String>) -> bool {
+    pub fn set(&mut self, mic: Vec<String>, camera: Vec<String>, now: Instant) -> bool {
         if self.mic == mic && self.camera == camera {
             return false;
+        }
+        if mic.is_empty() && camera.is_empty() {
+            self.leaving
+                .push((), self.dots(), None, now, motion::length(HOLD));
+        } else {
+            self.leaving.take(&());
         }
         replace(&mut self.mic, &mut self.mic_text, mic);
         replace(&mut self.camera, &mut self.camera_text, camera);
@@ -50,6 +67,10 @@ impl InUse {
 
     pub fn is_empty(&self) -> bool {
         !self.mic() && !self.camera()
+    }
+
+    pub fn dots(&self) -> Dots {
+        Dots { mic: self.mic(), camera: self.camera() }
     }
 
     pub fn mic_text(&self) -> &str {
@@ -72,27 +93,19 @@ fn replace(names: &mut Vec<String>, joined: &mut String, new: Vec<String>) {
     }
 }
 
-pub fn dots<'a, M: 'a>(in_use: &InUse, theme: &Theme) -> Option<Element<'a, M>> {
-    if in_use.is_empty() {
-        return None;
-    }
+pub fn dots<'a, M: 'a>(dots: Dots, theme: &Theme, still: bool) -> Element<'a, M> {
     let colors = &theme.colors;
-    let mut dots = row![]
+    let dots = presence_row()
         .spacing(DOT_GAP)
-        .align_y(Alignment::Center);
-    if in_use.mic() {
-        dots = dots.push(dot(colors.warning));
-    }
-    if in_use.camera() {
-        dots = dots.push(dot(colors.success));
-    }
-    Some(
-        container(dots)
-            .padding([0.0, PADDING])
-            .height(ROW_HEIGHT)
-            .center_y(ROW_HEIGHT)
-            .into(),
-    )
+        .align(Alignment::Center)
+        .still(still)
+        .push(MIC_GLYPH, !dots.mic, dot(colors.warning))
+        .push(CAMERA_GLYPH, !dots.camera, dot(colors.success));
+    container(uncover_x(dots))
+        .padding([0.0, PADDING])
+        .height(ROW_HEIGHT)
+        .center_y(ROW_HEIGHT)
+        .into()
 }
 
 fn dot<'a, M: 'a>(color: Color) -> Element<'a, M> {
@@ -185,18 +198,19 @@ mod tests {
     #[test]
     fn set_joins_and_reports_changes() {
         let mut in_use = InUse::default();
+        let now = Instant::now();
         assert!(in_use.is_empty());
-        assert!(!in_use.set(Vec::new(), Vec::new()));
-        assert!(in_use.set(names(&["Discord", "Brave"]), Vec::new()));
+        assert!(!in_use.set(Vec::new(), Vec::new(), now));
+        assert!(in_use.set(names(&["Discord", "Brave"]), Vec::new(), now));
         assert!(in_use.mic() && !in_use.camera());
         assert_eq!(in_use.mic_text(), "Discord, Brave");
-        assert!(!in_use.set(names(&["Discord", "Brave"]), Vec::new()));
-        assert!(in_use.set(names(&["Discord"]), names(&["Brave"])));
+        assert!(!in_use.set(names(&["Discord", "Brave"]), Vec::new(), now));
+        assert!(in_use.set(names(&["Discord"]), names(&["Brave"]), now));
         assert_eq!(
             (in_use.mic_text(), in_use.camera_text()),
             ("Discord", "Brave")
         );
-        assert!(in_use.set(Vec::new(), Vec::new()));
+        assert!(in_use.set(Vec::new(), Vec::new(), now));
         assert!(in_use.is_empty());
         assert_eq!(in_use.mic_text(), "");
     }

@@ -225,7 +225,10 @@ impl Reveal {
 
 /// The hidden rest is whole pixels, so the texts next to it keep their subpixel phase.
 fn part(whole: f32, shown: f32) -> f32 {
-    (whole - (whole * (1.0 - shown)).ceil()).max(0.0)
+    if shown <= 0.0 {
+        return 0.0;
+    }
+    (whole - (whole * (1.0 - shown)).round()).max(0.0)
 }
 
 impl<K, Message> Widget<Message, Theme, Renderer> for Presence<'_, K, Message>

@@ -19,6 +19,7 @@ pub struct Status {
     pub source: bool,
     pub dnd: bool,
     pub count: usize,
+    /// Stays when the count goes to 0, for the bell to close over.
     pub count_text: String,
 }
 
@@ -100,8 +101,10 @@ impl Status {
         self.dnd = dnd;
         if count != self.count {
             self.count = count;
-            self.count_text.clear();
-            let _ = write!(self.count_text, "{count}");
+            if count > 0 {
+                self.count_text.clear();
+                let _ = write!(self.count_text, "{count}");
+            }
         }
         changed
     }
@@ -194,5 +197,6 @@ mod tests {
         assert!(!status.sync_notify(false, 3));
         assert!(status.sync_notify(true, 0));
         assert!(status.bell_filled());
+        assert_eq!(status.count_text, "3");
     }
 }

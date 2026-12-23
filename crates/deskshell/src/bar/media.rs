@@ -1,10 +1,13 @@
 //! The media pill: the active player's art and the spectrum.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use deskshell_media::{Frame, Players};
+use deskshell_ui::Leaving;
+use deskshell_ui::anim::motion;
 use deskshell_ui::image::{self as ui_image, Error, Kind};
+use deskshell_ui::presence::HOLD;
 use iced::widget::image::Handle;
 
 pub const ART_PX: u32 = 56;
@@ -18,9 +21,17 @@ pub struct Media {
     pub art_url: String,
     pub art: Option<Handle>,
     pub levels: [f32; BARS],
+    pub leaving: Leaving<(), Gone>,
     generation: u64,
     title: String,
     titled: bool,
+}
+
+/// The look of the pill when its player went away.
+#[derive(Debug, Clone)]
+pub struct Gone {
+    pub art: Option<Handle>,
+    pub levels: [f32; BARS],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,11 +41,18 @@ pub struct ArtLoad {
 }
 
 impl Media {
-    pub fn sync_players(&mut self, players: &Players) -> (bool, Option<ArtLoad>) {
+    pub fn sync_players(&mut self, players: &Players, now: Instant) -> (bool, Option<ArtLoad>) {
         let active = players.active();
         let url = active.map_or("", |player| player.track.art_url.as_str());
         let mut changed = self.active != active.is_some();
         self.active = active.is_some();
+        if self.active {
+            self.leaving.take(&());
+        } else if changed {
+            let gone = Gone { art: self.art.clone(), levels: self.levels };
+            self.leaving
+                .push((), gone, None, now, motion::length(HOLD));
+        }
         if url == self.art_url {
             return (changed, None);
         }
@@ -171,13 +189,14 @@ mod tests {
     #[test]
     fn art_loads_once_per_url() {
         let mut media = Media::default();
-        let (changed, load) = media.sync_players(&players("file:///tmp/a.png"));
+        let now = Instant::now();
+        let (changed, load) = media.sync_players(&players("file:///tmp/a.png"), now);
         assert!(changed);
         let load = load.unwrap();
         assert_eq!(load.url, "file:///tmp/a.png");
-        let (changed, again) = media.sync_players(&players("file:///tmp/a.png"));
+        let (changed, again) = media.sync_players(&players("file:///tmp/a.png"), now);
         assert!(!changed && again.is_none());
-        let (_, next) = media.sync_players(&players("file:///tmp/b.png"));
+        let (_, next) = media.sync_players(&players("file:///tmp/b.png"), now);
         let next = next.unwrap();
         assert!(
             !media.art_loaded(
@@ -190,10 +209,41 @@ mod tests {
             next.generation,
             Some(Handle::from_rgba(1, 1, vec![0; 4]))
         ));
-        let (changed, none) = media.sync_players(&Players::default());
+        let (changed, none) = media.sync_players(&Players::default(), now);
         assert!(changed && none.is_none());
         assert!(!media.active);
         assert!(media.art.is_none());
+    }
+
+    #[test]
+    fn the_pill_leaves_with_its_art() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut media = Media::default();
+        let start = Instant::now();
+        media.sync_players(&Players::default(), start);
+        assert!(
+            media.leaving.is_empty(),
+            "no player was there before"
+        );
+        media.sync_players(&players("file:///tmp/a.png"), start);
+        media.art = Some(Handle::from_rgba(1, 1, vec![0; 4]));
+        media.levels[2] = 0.4;
+        media.sync_players(&Players::default(), start);
+        assert!(!media.active && media.art.is_none());
+        let gone = media
+            .leaving
+            .get(&())
+            .expect("still on the bar");
+        assert!(gone.art.is_some());
+        assert_eq!(gone.levels[2], 0.4);
+        media.sync_players(&Players::default(), start + HOLD / 2);
+        assert_eq!(
+            media.leaving.next_deadline(),
+            Some(start + HOLD),
+            "another sync does not hold it longer"
+        );
+        media.sync_players(&players("file:///tmp/a.png"), start + HOLD / 2);
+        assert!(media.leaving.is_empty(), "it came back");
     }
 
     #[test]

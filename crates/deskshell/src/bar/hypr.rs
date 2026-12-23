@@ -24,9 +24,16 @@ pub struct Chip {
     pub icon: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    Id(i64),
+    Name(String),
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Monitor {
     pub name: String,
+    pub workspace: Option<Place>,
     pub focused: bool,
     pub screen: Option<Screen>,
     pub windows: Vec<bar::Window>,
@@ -265,6 +272,10 @@ impl Hypr {
         out.focused = state.focused_monitor.as_deref() == Some(monitor.name.as_str());
         out.screen = Some(Screen { x: monitor.x, width: monitor.width, scale: monitor.scale });
         let shown = shown(state, monitor);
+        out.workspace = shown.map(|shown| match shown {
+            Shown::Id(id) => Place::Id(id),
+            Shown::Name(name) => Place::Name(name.to_owned()),
+        });
         let has_fullscreen = shown.is_some_and(|shown| {
             state
                 .workspaces

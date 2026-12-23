@@ -47,6 +47,7 @@ pub enum Event {
     Avatar(Option<Handle>),
     OsdHide(u64),
     TipDue(u64),
+    ExitDue(Instant),
     MenuIcons(Vec<(i32, Option<Handle>)>),
 }
 
@@ -122,6 +123,7 @@ pub struct BarState {
     anchor: Option<MenuAnchor>,
     highlights: Vec<(window::Id, Highlight)>,
     inhibitor: Option<deskshell_wl::IdleInhibitor>,
+    exit_timer: Option<Instant>,
 }
 
 impl BarState {
@@ -178,6 +180,7 @@ impl BarState {
             anchor: None,
             highlights: Vec::new(),
             inhibitor: None,
+            exit_timer: None,
         }
     }
 
@@ -361,13 +364,55 @@ impl Shell {
         Task::batch(redraws.into_iter().map(Self::redraw))
     }
 
+    // Every item that leaves is drawn once more, so its `Redraw` sets the timer. A covered bar
+    // gets no frames, so only the timer drops the item.
+    fn bar_exit_timer(&mut self) -> Task<Message> {
+        let next = self
+            .bars
+            .iter()
+            .filter_map(|surface| surface.anim.next_exit())
+            .chain(self.bar.bars.next_exit())
+            .min();
+        let Some(next) = next else {
+            return Task::none();
+        };
+        if self
+            .bar
+            .exit_timer
+            .is_some_and(|timer| timer <= next)
+        {
+            return Task::none();
+        }
+        self.bar.exit_timer = Some(next);
+        Task::perform(
+            async move { tokio::time::sleep_until(next.into()).await },
+            move |()| Message::Bars(Event::ExitDue(next)),
+        )
+    }
+
+    fn bar_exit_due(&mut self, due: Instant) -> Task<Message> {
+        if self.bar.exit_timer == Some(due) {
+            self.bar.exit_timer = None;
+        }
+        let now = Instant::now().max(due);
+        let mut dropped = self.bar.bars.expire(now);
+        for surface in &mut self.bars {
+            dropped |= surface.anim.expire(now);
+        }
+        if dropped {
+            Task::batch([self.redraw_bars(), self.bar_sync_anims()])
+        } else {
+            self.bar_exit_timer()
+        }
+    }
+
     fn bar_frame(&mut self, id: window::Id, at: Instant) -> Task<Message> {
         if let Some(surface) = self
             .bars
             .iter_mut()
             .find(|surface| surface.id == id)
         {
-            surface.settle_anim(&self.bar.bars, at);
+            surface.settle_anim(at);
             return Task::none();
         }
         let Some(index) = self
@@ -460,7 +505,7 @@ impl Shell {
                     let players = receiver.borrow();
                     let media = &mut self.bar.bars.media;
                     let shown = media.active;
-                    let (changed, load) = media.sync_players(&players);
+                    let (changed, load) = media.sync_players(&players, Instant::now());
                     let flash = media.sync_title(&players);
                     (
                         changed,
@@ -644,6 +689,7 @@ impl Shell {
                 self.redraw_bars()
             }
             Event::TipDue(generation) => self.bar_tip_due(generation),
+            Event::ExitDue(due) => self.bar_exit_due(due),
             Event::MenuIcons(loaded) => match &mut self.bar.menu {
                 Some(surface) => {
                     if surface.view.icons_loaded(loaded) {
@@ -796,7 +842,12 @@ impl Shell {
         }
         drop(namer);
         drop(hypr);
-        if !self.bar.bars.in_use.set(mic, camera) {
+        if !self
+            .bar
+            .bars
+            .in_use
+            .set(mic, camera, Instant::now())
+        {
             return Task::none();
         }
         debug!(
@@ -866,7 +917,11 @@ impl Shell {
         };
         let (changed, loads, menu) = {
             let state = receiver.borrow();
-            let (changed, loads) = self.bar.bars.tray.sync(&state.items);
+            let (changed, loads) = self
+                .bar
+                .bars
+                .tray
+                .sync(&state.items, Instant::now());
             (changed, loads, state.menu.clone())
         };
         let icons = self.bar_tray_icons(loads);
@@ -1152,7 +1207,7 @@ impl Shell {
 
     pub(super) fn bar_message(&mut self, id: window::Id, message: bar::Message) -> Task<Message> {
         match message {
-            bar::Message::Redraw => return Task::none(),
+            bar::Message::Redraw => return self.bar_exit_timer(),
             bar::Message::Frame(at) => return self.bar_frame(id, at),
             bar::Message::MaxWidth(width) => return self.bar_max_width(id, width),
             bar::Message::PillInset(pill, edge) => return self.bar_pill_inset(id, pill, edge),
@@ -1794,9 +1849,15 @@ fn system_post(summary: String, body: String, critical: bool) -> Post {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use deskshell_tray::{Menu, MenuEntry};
-    use deskshell_ui::anim::motion::SHORT;
+    use deskshell_ui::anim::motion::{self, SHORT};
     use deskshell_ui::theme;
+    use iced::advanced::renderer::Headless as _;
+    use iced::futures::executor::block_on;
+    use iced_test::runtime::user_interface::{self, UserInterface};
+    use iced_test::runtime::{Action, task::into_stream};
 
     use super::*;
     use crate::bar::Hover;
@@ -2083,10 +2144,10 @@ mod tests {
         }
     }
 
-    fn run_out(surface: &mut Surface, bars: &Bars, from: Instant) {
+    fn run_out(surface: &mut Surface, from: Instant) {
         let mut now = from;
-        while surface.settle_anim(bars, now) {
-            now += std::time::Duration::from_millis(16);
+        while surface.settle_anim(now) {
+            now += Duration::from_millis(16);
         }
     }
 
@@ -2124,7 +2185,7 @@ mod tests {
             "a focus change on DP-1 starts its chips only"
         );
         assert_eq!(framed(&surfaces, &[]).collect::<Vec<_>>(), [dp]);
-        run_out(&mut surfaces[0], &bars, now);
+        run_out(&mut surfaces[0], now);
         assert_eq!(
             framed(&surfaces, &[]).count(),
             0,
@@ -2142,7 +2203,7 @@ mod tests {
             [dp, hdmi]
         );
         for surface in &mut surfaces {
-            run_out(surface, &bars, now);
+            run_out(surface, now);
         }
         assert_eq!(framed(&surfaces, &[]).count(), 0);
 
@@ -2170,5 +2231,237 @@ mod tests {
         assert_eq!(framed(&[], &popups).collect::<Vec<_>>(), [id]);
         assert!(!popups[0].anim.settle(now + 2 * SHORT));
         assert!(popups[0].anim.gone());
+    }
+
+    /// The bar of a shell, drawn frame by frame at made-up instants.
+    struct BarRig {
+        shell: Shell,
+        bar: window::Id,
+        renderer: iced::Renderer,
+        cache: user_interface::Cache,
+    }
+
+    impl BarRig {
+        fn new(boot: Boot) -> Self {
+            let mut shell = Shell::new(boot);
+            shell
+                .outputs
+                .push(crate::shell::Output {
+                    id: 1,
+                    name: Some(String::from("TEST-1")),
+                    logical: Some((3440, 1440)),
+                });
+            let bar = window::Id::unique();
+            shell.bars.push(Surface::new(
+                bar,
+                1,
+                Some(String::from("TEST-1")),
+                48,
+            ));
+            shell.bar.bars.hypr.sync(
+                &deskshell_hypr::State {
+                    connected: true,
+                    monitors: vec![deskshell_hypr::Monitor {
+                        name: String::from("TEST-1"),
+                        focused: true,
+                        active_workspace: Some(workspace_ref(1)),
+                        ..deskshell_hypr::Monitor::default()
+                    }],
+                    ..deskshell_hypr::State::default()
+                },
+                &deskshell_apps::Index::default(),
+            );
+            let renderer = block_on(iced::Renderer::new(
+                deskshell_ui::fonts::PLEX,
+                iced::Pixels(16.0),
+                Some("tiny-skia"),
+            ))
+            .expect("a tiny-skia renderer");
+            Self { shell, bar, renderer, cache: user_interface::Cache::new() }
+        }
+
+        /// Draws one frame and handles its messages. Returns what they changed on screen, how
+        /// many places the bar reported, and whether it wants another frame.
+        fn frame(&mut self, now: Instant) -> (Vec<Change>, usize, bool) {
+            let id = self.bar;
+            if self.shell.bars[0].anim.moving() {
+                let _ = self
+                    .shell
+                    .bar_message(id, bar::Message::Frame(now));
+            }
+            let cache = std::mem::replace(&mut self.cache, user_interface::Cache::new());
+            let mut ui = UserInterface::build(
+                self.shell.view(id),
+                iced::Size::new(3420.0, 48.0),
+                cache,
+                &mut self.renderer,
+            );
+            let mut messages = Vec::new();
+            let (state, _) = ui.update(
+                &[iced::Event::Window(window::Event::RedrawRequested(now))],
+                iced::mouse::Cursor::Unavailable,
+                &mut self.renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut messages,
+            );
+            let user_interface::State::Updated { redraw_request, .. } = state else {
+                panic!("outdated");
+            };
+            ui.draw(
+                &mut self.renderer,
+                &iced::Theme::Dark,
+                &iced::advanced::renderer::Style { text_color: iced::Color::WHITE },
+                iced::mouse::Cursor::Unavailable,
+            );
+            self.cache = ui.into_cache();
+            let mut changes = Vec::new();
+            let mut reports = 0;
+            for message in messages {
+                reports += usize::from(matches!(
+                    message,
+                    Message::Bar(
+                        _,
+                        bar::Message::PillInset(..) | bar::Message::MaxWidth(_)
+                    )
+                ));
+                let task = self.shell.update(message);
+                changes.extend(deliver(&mut self.shell, task));
+            }
+            let more =
+                redraw_request != window::RedrawRequest::Wait || self.shell.bars[0].anim.moving();
+            (changes, reports, more)
+        }
+
+        fn play(&mut self, start: Instant) -> (Vec<(Duration, Change)>, usize, usize) {
+            let (mut changes, mut reports, mut frames) = (Vec::new(), 0, 0);
+            let mut now = start;
+            loop {
+                let (changed, reported, more) = self.frame(now);
+                changes.extend(
+                    changed
+                        .into_iter()
+                        .map(|change| (now - start, change)),
+                );
+                reports += reported;
+                frames += 1;
+                if !more {
+                    return (changes, reports, frames);
+                }
+                assert!(frames < 400, "never rests");
+                now += Duration::from_micros(4_167);
+            }
+        }
+
+        /// Handles a task and the messages it leads to, but draws nothing.
+        async fn run(&mut self, task: Task<Message>) {
+            let mut tasks = vec![task];
+            while let Some(task) = tasks.pop() {
+                let Some(mut stream) = into_stream(task) else {
+                    continue;
+                };
+                while let Some(action) = stream.next().await {
+                    if let Action::Output(message @ (Message::Bar(..) | Message::Bars(_))) = action
+                    {
+                        tasks.push(self.shell.update(message));
+                    }
+                }
+            }
+        }
+    }
+
+    fn playing() -> Players {
+        let player = deskshell_media::Player {
+            bus_name: String::from("org.mpris.MediaPlayer2.test"),
+            identity: String::from("Test"),
+            desktop_entry: String::new(),
+            status: deskshell_media::PlaybackStatus::Playing,
+            track: deskshell_media::mpris::Track::default(),
+            can: deskshell_media::mpris::Caps::default(),
+            position: deskshell_media::mpris::Position::default(),
+        };
+        Players { list: vec![player], active: Some(0), playing_count: 1 }
+    }
+
+    #[test]
+    fn an_open_popover_moves_once_when_its_pill_rests() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut rig = BarRig::new(Boot::inert());
+        let start = Instant::now();
+        rig.shell
+            .bar
+            .bars
+            .media
+            .sync_players(&playing(), start);
+        let task = rig.shell.bar_sync_anims();
+        let _ = deliver(&mut rig.shell, task);
+        rig.play(start);
+        let popover = window::Id::unique();
+        let open = rig
+            .shell
+            .panels
+            .command(Panel::Media, Op::Show, Some(1), || popover)
+            .open
+            .expect("the panel opens");
+        let _ = rig.shell.open_panel(open);
+        let landed = rig
+            .shell
+            .update(Message::MarginSent(popover));
+        assert_eq!(deliver(&mut rig.shell, landed), []);
+        let right = |shell: &Shell| shell.sent_margin.unwrap().1.right;
+        let rest = right(&rig.shell);
+
+        let start = start + Duration::from_secs(1);
+        let recorder = vec![String::from("Recorder")];
+        rig.shell
+            .bar
+            .bars
+            .in_use
+            .set(recorder, Vec::new(), start);
+        let (changes, reports, frames) = rig.play(start);
+        assert!(frames > 40, "{frames} frames at 240 Hz");
+        assert_eq!((changes.len(), reports), (1, 2), "{changes:?}");
+        let (at, _) = changes[0];
+        assert!(
+            at >= motion::ENTER,
+            "{at:?}: only a pill at rest moves it"
+        );
+        let moved = right(&rig.shell);
+        assert!(
+            moved > rest + 10,
+            "{rest} to {moved}: it follows the pill to the left"
+        );
+
+        let start = start + Duration::from_secs(1);
+        rig.shell
+            .bar
+            .bars
+            .in_use
+            .set(Vec::new(), Vec::new(), start);
+        let (changes, reports, frames) = rig.play(start);
+        assert!(frames > 25, "{frames} frames at 240 Hz");
+        assert_eq!((changes.len(), reports), (1, 2), "{changes:?}");
+        assert_eq!(right(&rig.shell), rest);
+    }
+
+    #[tokio::test]
+    async fn an_exit_ends_by_its_timer_without_a_frame() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut boot = Boot::inert();
+        let (players, receiver) = watch::channel(playing());
+        boot.bar.mpris = Some((mpsc::unbounded_channel().0, receiver));
+        let mut rig = BarRig::new(boot);
+        let task = rig.shell.bar_event(Event::Players);
+        rig.run(task).await;
+        let held = |shell: &Shell| shell.bar.bars.next_exit().is_some();
+        assert!(!held(&rig.shell));
+
+        players.send_replace(Players::default());
+        let start = Instant::now();
+        let task = rig.shell.bar_event(Event::Players);
+        assert!(held(&rig.shell), "the pill leaves");
+        rig.run(task).await;
+        assert!(!held(&rig.shell), "its timer drops it");
+        assert!(start.elapsed() >= deskshell_ui::presence::HOLD - Duration::from_millis(1));
+        assert_eq!(rig.shell.bar.exit_timer, None);
     }
 }

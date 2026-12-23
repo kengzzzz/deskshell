@@ -305,10 +305,11 @@ fn in_use(dir: &Path, theme: &Theme, surface: &Surface, busy: &mut Bars, idle: &
             .map(|name| (*name).to_owned())
             .collect()
     };
+    let now = Instant::now();
     busy.osd.showing = false;
     assert!(
         busy.in_use
-            .set(names(&["Discord"]), names(&["Brave"]))
+            .set(names(&["Discord"]), names(&["Brave"]), now)
     );
     render(
         dir,
@@ -326,7 +327,7 @@ fn in_use(dir: &Path, theme: &Theme, surface: &Surface, busy: &mut Bars, idle: &
     );
     assert!(
         busy.in_use
-            .set(names(&["Discord", "Brave"]), Vec::new())
+            .set(names(&["Discord", "Brave"]), Vec::new(), now)
     );
     let width = bar::in_use::tip_width(theme, &busy.in_use);
     render(
@@ -337,7 +338,7 @@ fn in_use(dir: &Path, theme: &Theme, surface: &Surface, busy: &mut Bars, idle: &
     );
     assert!(
         idle.in_use
-            .set(Vec::new(), names(&["Brave"]))
+            .set(Vec::new(), names(&["Brave"]), now)
     );
     render(
         dir,
@@ -356,9 +357,9 @@ fn sync(surface: &mut Surface, bars: &mut Bars, theme: &Theme, now: Instant) -> 
     surface.sync_anim(bars, &place, now)
 }
 
-fn run_out(surface: &mut Surface, bars: &Bars, from: Instant) -> Instant {
+fn run_out(surface: &mut Surface, from: Instant) -> Instant {
     let mut now = from;
-    while surface.settle_anim(bars, now) {
+    while surface.settle_anim(now) {
         now += FRAME;
         assert!(
             now - from < Duration::from_secs(2),
@@ -473,14 +474,14 @@ fn transitions(dir: &Path, theme: &Theme) {
         .sync(&state, &Index::default());
     assert!(sync(&mut surface, &mut bars, theme, start));
     assert!(surface.anim.moving());
-    surface.settle_anim(&bars, start + 70 * MS);
+    surface.settle_anim(start + 70 * MS);
     render(
         dir,
         "focus-mid",
         WIDE,
         view(&bars, &surface, theme),
     );
-    let end = run_out(&mut surface, &bars, start + 70 * MS);
+    let end = run_out(&mut surface, start + 70 * MS);
     let span = end - start;
     assert!(
         span >= 280 * MS && span < 280 * MS + 2 * FRAME,
@@ -509,26 +510,26 @@ fn transitions(dir: &Path, theme: &Theme) {
     let start = end + Duration::from_secs(1);
     surface.hovered = Some(bar::Hover::Chip(0xa1));
     assert!(sync(&mut surface, &mut bars, theme, start));
-    surface.settle_anim(&bars, start + 70 * MS);
+    surface.settle_anim(start + 70 * MS);
     render(
         dir,
         "hover-mid",
         WIDE,
         view(&bars, &surface, theme),
     );
-    let end = run_out(&mut surface, &bars, start + 70 * MS);
+    let end = run_out(&mut surface, start + 70 * MS);
     assert!(end - start < 140 * MS + 2 * FRAME);
     surface.hovered = None;
     assert!(sync(&mut surface, &mut bars, theme, end));
-    let end = run_out(&mut surface, &bars, end);
+    let end = run_out(&mut surface, end);
 
     let start = end + Duration::from_secs(1);
     bars.osd
         .show(&OsdEvent { kind: DeviceKind::Sink, volume: 0.64, muted: false });
     assert!(sync(&mut surface, &mut bars, theme, start));
-    surface.settle_anim(&bars, start + 70 * MS);
+    surface.settle_anim(start + 70 * MS);
     render(dir, "osd-mid", WIDE, view(&bars, &surface, theme));
-    let end = run_out(&mut surface, &bars, start + 70 * MS);
+    let end = run_out(&mut surface, start + 70 * MS);
     render(dir, "osd-end", WIDE, view(&bars, &surface, theme));
     render(
         dir,
@@ -543,14 +544,14 @@ fn transitions(dir: &Path, theme: &Theme) {
         .show(&OsdEvent { kind: DeviceKind::Sink, volume: 0.2, muted: false });
     assert!(bars.osd.hide(generation));
     assert!(sync(&mut surface, &mut bars, theme, start));
-    surface.settle_anim(&bars, start + 70 * MS);
+    surface.settle_anim(start + 70 * MS);
     render(
         dir,
         "osd-back-mid",
         WIDE,
         view(&bars, &surface, theme),
     );
-    let end = run_out(&mut surface, &bars, start + 70 * MS);
+    let end = run_out(&mut surface, start + 70 * MS);
     render(
         dir,
         "osd-back-end",
@@ -565,14 +566,14 @@ fn transitions(dir: &Path, theme: &Theme) {
     bars.hypr
         .sync(&state, &Index::default());
     assert!(sync(&mut surface, &mut bars, theme, start));
-    surface.settle_anim(&bars, start + 70 * MS);
+    surface.settle_anim(start + 70 * MS);
     render(
         dir,
         "workspace-mid",
         WIDE,
         view(&bars, &surface, theme),
     );
-    let end = run_out(&mut surface, &bars, start + 70 * MS);
+    let end = run_out(&mut surface, start + 70 * MS);
     render(
         dir,
         "workspace-end",
@@ -589,7 +590,7 @@ fn transitions(dir: &Path, theme: &Theme) {
 
     let start = end + Duration::from_secs(1);
     surface.anim.flash.restart(start);
-    surface.settle_anim(&bars, start + 120 * MS);
+    surface.settle_anim(start + 120 * MS);
     assert!((surface.anim.flash.value() - 1.0).abs() < 1e-6);
     render(
         dir,
@@ -597,7 +598,7 @@ fn transitions(dir: &Path, theme: &Theme) {
         WIDE,
         view(&bars, &surface, theme),
     );
-    let end = run_out(&mut surface, &bars, start + 120 * MS);
+    let end = run_out(&mut surface, start + 120 * MS);
     assert!(end - start >= 770 * MS && end - start < 770 * MS + FRAME);
 
     let start = Instant::now();
@@ -742,11 +743,12 @@ fn busy_bars() -> Bars {
             Some(square(36, colors[n % 4])),
         );
     }
-    bars.tray.sync(&[
+    let items = [
         tray_item(":1.4/chat", colors[2], TrayStatus::Active),
         tray_item(":1.5/sync", colors[0], TrayStatus::Passive),
         tray_item(":1.6/vpn", colors[1], TrayStatus::NeedsAttention),
-    ]);
+    ];
+    bars.tray.sync(&items, Instant::now());
     bars.media.active = true;
     bars.media.art = Some(square(56, [0xe8, 0xa8, 0x38, 255]));
     bars.media.levels = [0.1, 0.8, 0.55, 0.3, 0.9, 0.0, 0.42, 0.01];
