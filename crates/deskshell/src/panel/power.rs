@@ -178,7 +178,7 @@ impl Power {
         .padding(PADDING)
         .max_width(760)
         .height(218);
-        super::overlay(theme, card)
+        super::overlay(env, card)
     }
 }
 

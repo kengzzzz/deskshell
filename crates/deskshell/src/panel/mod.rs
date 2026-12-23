@@ -17,15 +17,16 @@ use std::sync::OnceLock;
 use deskshell_apps::Snapshot;
 use deskshell_hypr::Client;
 use deskshell_hypr::State;
-use deskshell_ui::Theme;
-use iced::widget::{Space, column, container, mouse_area, opaque};
-use iced::{Background, Element, Length, Subscription, Task};
+use deskshell_ui::{Theme, settle};
+use iced::widget::{Container, Space, column, container, mouse_area, opaque, stack};
+use iced::{Background, Element, Length, Subscription, Task, Vector, padding};
 use tokio::sync::watch;
 
 use crate::capture::Captures;
 use crate::panels::Panel;
 
 const FLOATING_MARGIN: f32 = 40.0;
+const RISE: f32 = 8.0;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -366,16 +367,63 @@ pub fn floating<'a>(card: impl Into<Element<'a, Message>>) -> Element<'a, Messag
     .into()
 }
 
-pub fn overlay<'a>(theme: &Theme, card: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    let backdrop = theme.colors.overlay_backdrop;
-    mouse_area(
-        container(opaque(card))
-            .center(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(backdrop)),
-                ..container::Style::default()
-            }),
+pub fn overlay<'a>(env: &Env<'_>, card: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    dimmed(
+        env.theme,
+        container(rising(env, card)).center(Length::Fill),
     )
+}
+
+/// The dim of a modal panel, which closes it on a press outside `content`.
+pub fn dimmed<'a>(theme: &Theme, content: Container<'a, Message>) -> Element<'a, Message> {
+    let backdrop = theme.colors.overlay_backdrop;
+    mouse_area(content.style(move |_| container::Style {
+        background: Some(Background::Color(backdrop)),
+        ..container::Style::default()
+    }))
     .on_press(Message::Backdrop)
     .into()
+}
+
+/// A modal card that rises into its place, over a dim that does not move.
+pub fn rising<'a>(env: &Env<'_>, card: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    settle(opaque(card), Vector::new(0.0, RISE))
+        .scale_factor(launcher::focused_scale(env).unwrap_or(1.0))
+        .into()
+}
+
+/// A card that drops from the bar over `room` px of its surface, which stay empty at rest.
+pub fn hanging<'a, M: 'a>(
+    card: impl Into<Element<'a, M>>,
+    room: i32,
+    scale_factor: f32,
+    still: bool,
+) -> Element<'a, M> {
+    let room = room as f32;
+    container(
+        settle(opaque(card), Vector::new(0.0, -room))
+            .scale_factor(scale_factor)
+            .still(still),
+    )
+    .padding(padding::top(room))
+    .into()
+}
+
+/// The card lies over the gap, so it takes a press while it still covers a part of it.
+pub fn popover<'a>(
+    card: impl Into<Element<'a, Message>>,
+    room: i32,
+    scale_factor: f32,
+    still: bool,
+) -> Element<'a, Message> {
+    let gap = mouse_area(
+        Space::new()
+            .width(Length::Fill)
+            .height(room as f32),
+    )
+    .on_press(Message::Backdrop);
+    stack![gap, hanging(card, room, scale_factor, still)]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }

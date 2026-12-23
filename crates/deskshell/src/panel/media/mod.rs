@@ -121,8 +121,6 @@ impl Default for Media {
 impl Media {
     pub fn open(&mut self, players: &Players) -> Task<Message> {
         self.focus = None;
-        // A new surface measures again, and its first height must resize it.
-        self.content_height = None;
         self.drag = None;
         self.now = Instant::now();
         self.art.forget_unfinished();

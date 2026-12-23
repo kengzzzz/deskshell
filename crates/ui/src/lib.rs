@@ -24,6 +24,7 @@ mod pressable;
 mod primed;
 pub mod scroll;
 pub mod search_field;
+mod settle;
 mod switch;
 pub mod text;
 pub mod text_input;
@@ -49,6 +50,7 @@ pub use pressable::{FULL_OUTPUT_FADE, Pressable, RowLayer, StateLayer, pressable
 pub use primed::primed;
 pub use scroll::{Scroll, scroll};
 pub use search_field::{SearchField, search_field};
+pub use settle::{Settle, settle};
 pub use switch::switch;
 pub use text_input::{TextInput, text_input};
 pub use theme::Theme;

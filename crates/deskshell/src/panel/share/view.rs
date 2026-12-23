@@ -80,7 +80,7 @@ impl SharePicker {
         .width(geometry.card.0)
         .height(geometry.card.1)
         .clip(true);
-        panel::overlay(theme, card)
+        panel::overlay(env, card)
     }
 
     fn header<'a>(&'a self, theme: &'a Theme) -> Element<'a, panel::Message> {

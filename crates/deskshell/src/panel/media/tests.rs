@@ -534,14 +534,19 @@ fn the_surface_takes_the_content_height() {
 
     let _ = media.open(&NO_PLAYERS);
     assert_eq!(
-        media.content_height(),
-        None,
-        "a new surface measures again"
+        media.surface_height(&theme, Some(1440)),
+        680,
+        "a new surface opens at the last height"
     );
+    assert!(
+        send(&mut media, &NO_PLAYERS, Message::Measured(900.0)).is_empty(),
+        "which its first measure keeps"
+    );
+    let _ = media.open(&NO_PLAYERS);
     assert_eq!(
-        send(&mut media, &NO_PLAYERS, Message::Measured(900.0)),
+        send(&mut media, &NO_PLAYERS, Message::Measured(301.5)),
         [Effect::Resize],
-        "and its first height resizes it"
+        "or corrects"
     );
 }
 

@@ -10,14 +10,14 @@ use deskshell::panel::overview::{Message, Overview, key_message};
 use deskshell::panel::{Effect, Env, Message as PanelMessage, Sources};
 use deskshell_core::overview::{Direction, Rect, lua};
 use deskshell_hypr::{Address, State};
-use deskshell_ui::anim::{Lerp, Smoothed};
+use deskshell_ui::anim::{Lerp, Smoothed, motion};
 use deskshell_ui::{Theme, fonts};
 use iced::advanced::clipboard;
 use iced::advanced::graphics::text::font_system;
 use iced::advanced::renderer::Headless;
 use iced::keyboard::key::{Code, Named, NativeCode, Physical};
 use iced::keyboard::{Key, Modifiers};
-use iced::{Color, Event, Pixels, Point, Size, mouse, window};
+use iced::{Color, Event, Pixels, Point, Size, Vector, mouse, window};
 use iced_test::futures::futures::executor::block_on;
 use iced_test::runtime::user_interface::{self, UserInterface};
 use overview_common::{LEFT, RIGHT, state, workspace_ref};
@@ -1313,6 +1313,72 @@ fn a_press_keeps_the_hover_while_the_strip_moves() {
     assert!(
         frame.is_empty(),
         "Qt sends no hover while the card holds the grab: {frame:?}"
+    );
+}
+
+#[test]
+fn presses_follow_the_cards_while_they_rise() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let desk = Desk::new(state());
+    let mut overview = Overview::default();
+    let _ = desk.open(&mut overview);
+    desk.send(&mut overview, Message::Resized(1280.0, 720.0));
+    let first = card(&overview, B2);
+    let edge = Point::new(first.x + first.width / 2.0, first.y + 4.0);
+    let mut surface = Surface::new();
+    let start = Instant::now();
+    for _ in 0..2 {
+        surface.update(&overview, &desk, &[redraw(start)], edge);
+    }
+    let hover = |surface: &mut Surface, at| surface.update(&overview, &desk, &[moved(at)], at);
+    assert!(
+        hover(&mut surface, edge).is_empty(),
+        "the card starts 8 px lower"
+    );
+    let entered = hover(&mut surface, edge + Vector::new(0.0, 8.0));
+    assert_matches!(
+        entered[..],
+        [Message::Hover(Some(B2))],
+        "{entered:?}"
+    );
+
+    surface.update(
+        &overview,
+        &desk,
+        &[redraw(start + 200 * MS)],
+        Point::ORIGIN,
+    );
+    let button =
+        |event: fn(mouse::Button) -> mouse::Event| Event::Mouse(event(mouse::Button::Left));
+    let clicked = surface.update(
+        &overview,
+        &desk,
+        &[moved(edge), button(mouse::Event::ButtonPressed), button(mouse::Event::ButtonReleased)],
+        edge,
+    );
+    assert!(
+        clicked
+            .iter()
+            .any(|message| matches!(message, Message::Click(B2))),
+        "{clicked:?}"
+    );
+    surface.update(
+        &overview,
+        &desk,
+        &[button(mouse::Event::ButtonPressed)],
+        edge,
+    );
+    let to = edge + Vector::new(30.0, 0.0);
+    let dragged = surface.update(&overview, &desk, &[moved(to)], to);
+    let (x, y) = (first.width / 2.0, 4.0);
+    assert!(
+        dragged.iter().any(|message| matches!(
+            message,
+            Message::DragStart { address: B2, grab, pointer, .. }
+                if (grab.0 - x).abs() < 0.01 && (grab.1 - y).abs() < 0.01
+                    && *pointer == (to.x, to.y)
+        )),
+        "{dragged:?}"
     );
 }
 
