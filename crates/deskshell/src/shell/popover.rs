@@ -18,6 +18,8 @@ impl Default for Room {
 }
 
 impl Room {
+    const NONE: Self = Self { height: 0, scale_factor: 1.0 };
+
     /// As much of the gap as is whole in physical pixels. A fraction would move the card at rest
     /// and leave the buffer between two sizes.
     pub fn at(scale: f64) -> Self {
@@ -30,6 +32,7 @@ impl Room {
         Self { height, scale_factor: parts as f32 / 120.0 }
     }
 
+    /// An unknown monitor gets no room, because 6 px may not be whole at its scale.
     pub fn on(state: &State, monitor: Option<&str>) -> Self {
         let name = monitor.or(state.focused_monitor.as_deref());
         state
@@ -37,7 +40,7 @@ impl Room {
             .iter()
             .find(|known| Some(known.name.as_str()) == name)
             .filter(|known| known.scale > 0.0)
-            .map_or_else(Self::default, |known| Self::at(known.scale))
+            .map_or(Self::NONE, |known| Self::at(known.scale))
     }
 
     pub fn hang(self, card_top: i32) -> Hang {
@@ -245,9 +248,26 @@ mod tests {
             4,
             "the focused one"
         );
-        assert_eq!(Room::on(&state, Some("TEST-3")), Room::default());
+        assert_eq!(Room::on(&state, Some("TEST-3")), Room::NONE);
         state.monitors[1].scale = 0.0;
-        assert_eq!(Room::on(&state, None), Room::default());
+        assert_eq!(Room::on(&state, None), Room::NONE);
+        assert_eq!(Room::on(&State::default(), None), Room::NONE);
+    }
+
+    #[test]
+    fn a_popover_before_the_first_sync_stands_at_its_place() {
+        let _motion = isolate(motion::State::DEFAULT);
+        let mut boot = Boot::inert();
+        let (_sender, state) = watch::channel(State::default());
+        boot.hypr_state = Some(state);
+        let (mut shell, _) = one_output_with(boot);
+        open(&mut shell, Panel::Calendar);
+        let (_, margin) = shell
+            .popover_margin()
+            .expect("a margin");
+        assert_eq!(margin.top, shell.popover_top(Some(1)));
+        assert_eq!(first_row(&shell), 0);
+        assert_eq!(Screen::of(&shell).size.height, 456.0);
     }
 
     #[test]
