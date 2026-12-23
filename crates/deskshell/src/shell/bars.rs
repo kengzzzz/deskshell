@@ -448,7 +448,7 @@ impl Shell {
                 .iter_mut()
                 .find(|surface| surface.id == id)
             {
-                surface.max_width = Some(width);
+                surface.set_max_width(width);
             }
             return self.bar_sync_anims();
         }
@@ -460,11 +460,8 @@ impl Shell {
         else {
             return Task::none();
         };
-        if surface.max_width == Some(width) {
-            return Task::none();
-        }
-        surface.max_width = Some(width);
-        if surface.sync_anim(&self.bar.bars, &place, Instant::now()) {
+        if surface.set_max_width(width) && surface.sync_anim(&self.bar.bars, &place, Instant::now())
+        {
             Self::redraw(id)
         } else {
             Task::none()

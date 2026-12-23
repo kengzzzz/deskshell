@@ -160,6 +160,16 @@ impl Surface {
         }
     }
 
+    /// Takes the width the bar reported and says whether it is a new one.
+    pub fn set_max_width(&mut self, width: f32) -> bool {
+        let new = self.max_width != Some(width);
+        self.max_width = Some(width);
+        if !new {
+            self.anim.keep_width();
+        }
+        new
+    }
+
     pub fn sync_anim(&mut self, bars: &Bars, place: &osd::Place, now: Instant) -> bool {
         let monitor = self
             .monitor

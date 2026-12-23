@@ -17,8 +17,6 @@ use super::{Bars, Hover, hold, osd};
 pub const FLASH_IN: Duration = Duration::from_millis(120);
 pub const FLASH_OUT: Duration = Duration::from_millis(650);
 
-const AFTER_COVER: Duration = Duration::from_millis(100);
-
 pub const DOT: f32 = 8.0;
 pub const DOT_FOCUSED: f32 = 22.0;
 pub const CHIP: f32 = 30.0;
@@ -347,6 +345,10 @@ impl Pill {
         true
     }
 
+    fn rests(&self) -> bool {
+        !self.hugs && !self.rest.moving()
+    }
+
     fn jump(&mut self, holds: f32) -> bool {
         let moved = self.value() != holds || self.rest.moving();
         self.rest.jump(0.0);
@@ -360,7 +362,9 @@ pub struct Anim {
     // Until set, targets apply at once, so a starting bar does not animate into place.
     ready: bool,
     max_width: Option<f32>,
-    uncovered: Option<Instant>,
+    // The next width the bar reports may have changed under the cover, so the titles take it at
+    // once.
+    uncovered: bool,
     // Hyprland sends no frame callbacks under a fullscreen window, so values jump.
     covered: bool,
     dots: Tweens<i64, f32>,
@@ -386,7 +390,7 @@ impl Default for Anim {
         Self {
             ready: false,
             max_width: None,
-            uncovered: None,
+            uncovered: false,
             covered: false,
             dots: Tweens::new(SHORT, Easing::OutCubic),
             present_dots: Vec::new(),
@@ -446,20 +450,13 @@ impl Anim {
         now: Instant,
     ) -> bool {
         let covered = monitor.is_some_and(|monitor| monitor.tabs.fullscreen_covered);
-        if self.covered && !covered {
-            self.uncovered = Some(now);
-        }
+        let mut redraw = self.covered && !covered;
+        self.uncovered = !covered && (self.uncovered || redraw);
         self.covered = covered;
-        // The bar can report a width that changed under a cover only in its next frames.
-        let late = self.max_width != max_width
-            && !self.moving()
-            && self
-                .uncovered
-                .is_some_and(|at| now.saturating_duration_since(at) < AFTER_COVER);
+        let late = self.max_width != max_width && std::mem::take(&mut self.uncovered);
         self.max_width = max_width;
-        let animate = self.ready && !self.covered && !late;
+        let animate = self.ready && !self.covered;
         self.ready |= monitor.is_some() && max_width.is_some();
-        let mut redraw = false;
 
         redraw |= self.sync_dots(&bars.hypr.dots, animate, now);
 
@@ -469,21 +466,14 @@ impl Anim {
         );
         redraw |= self.sync_parts(&bars.widths, monitor, animate, now);
         if let Some(monitor) = monitor {
-            redraw |= self.sync_chips(
-                &bars.widths,
-                monitor,
-                hovered,
-                max_width,
-                animate,
-                now,
-            );
+            redraw |= self.sync_chips(&bars.widths, monitor, hovered, animate, late, now);
         }
         self.drop_gone();
 
         let holds = self.pill_holds();
         let opens = self.parts_move();
         redraw |= match &mut self.pill {
-            Some(pill) if animate => {
+            Some(pill) if animate && !(late && pill.rests()) => {
                 pill.hugs |= opens;
                 pill.ease_to(holds, now)
             }
@@ -643,13 +633,13 @@ impl Anim {
         widths: &Widths,
         monitor: &Monitor,
         hovered: Option<Hover>,
-        max_width: Option<f32>,
         animate: bool,
+        late: bool,
         now: Instant,
     ) -> bool {
         let tabs = &monitor.tabs;
         let title = title_max_width(
-            max_width.unwrap_or(f32::INFINITY),
+            self.max_width.unwrap_or(f32::INFINITY),
             tabs.tiled.len(),
             tabs.floating.len(),
         );
@@ -670,7 +660,7 @@ impl Anim {
                     OFF_SCREEN
                 };
             let focus = if focused { 1.0 } else { 0.0 };
-            redraw |= put(&mut self.chips, key, width, animate, now);
+            redraw |= put(&mut self.chips, key, width, animate && !late, now);
             redraw |= put(&mut self.opacity, key, opacity, animate, now);
             redraw |= put(&mut self.focus, key, focus, animate, now);
         }
@@ -778,6 +768,16 @@ impl Anim {
     /// takes its place at once.
     pub fn still(&self) -> bool {
         !self.ready || self.covered
+    }
+
+    /// Whether the bar must report its width even if that is the old one.
+    pub fn wants_width(&self) -> bool {
+        self.uncovered
+    }
+
+    /// The bar reported the width it had.
+    pub fn keep_width(&mut self) {
+        self.uncovered = false;
     }
 
     pub fn covered(&self) -> bool {

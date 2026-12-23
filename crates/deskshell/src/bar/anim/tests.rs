@@ -570,13 +570,10 @@ fn nothing_replays_when_the_cover_ends() {
     unfullscreen(&mut state);
     bars.hypr
         .sync(&state, &Index::default());
-    assert!(!sync(
-        &mut dp,
-        &bars,
-        "DP-1",
-        None,
-        start + 500 * MS
-    ));
+    assert!(
+        sync(&mut dp, &bars, "DP-1", None, start + 500 * MS),
+        "one frame, in which the bar reports its width"
+    );
     assert!(!dp.moving());
 
     state.active_window = Some(Address(0xa1));

@@ -68,7 +68,7 @@ pub fn view<'a>(
     .on_inset(UPDATE_PILL, |inset| {
         Message::PillInset(Pill::Updates, inset)
     })
-    .report_again(bars.widths.stale(theme))
+    .report_again(bars.widths.stale(theme) || surface.anim.wants_width())
     .into()
 }
 

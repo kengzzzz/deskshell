@@ -294,8 +294,9 @@ impl Rig {
                 Message::MaxWidth(width) => {
                     reports += 1;
                     self.reports.max_width += 1;
-                    self.surface.max_width = Some(width);
-                    self.sync(now);
+                    if self.surface.set_max_width(width) {
+                        self.sync(now);
+                    }
                 }
                 Message::PillInset(pill, inset) => {
                     reports += 1;
@@ -784,8 +785,110 @@ fn a_covered_bar_jumps_and_nothing_plays_when_the_cover_ends() {
     }
 }
 
+const FOCUSED: bar::anim::ChipKey = bar::anim::ChipKey { address: 0xa1, float: false };
+
+/// A narrow bar at rest with a long title, that an update made narrower under a cover.
+fn cut_under_a_cover(start: Instant) -> (Rig, f32) {
+    let mut rig = Rig::new();
+    rig.size.width = 1000.0;
+    rig.state.windows[0].title = "word ".repeat(40);
+    rig.sync(start);
+    rig.play(start);
+    let wide = rig.surface.anim.chip(FOCUSED).unwrap();
+    cover(&mut rig, true, start);
+    rig.play(start);
+    rig.bars
+        .update
+        .set_at(&updating(true), start);
+    rig.event(&Event::Mouse(mouse::Event::CursorLeft));
+    (rig, wide)
+}
+
 #[test]
 fn a_title_cut_shorter_under_a_cover_does_not_ease_when_the_cover_ends() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    for frame in [FRAME, 120 * MS] {
+        let start = Instant::now();
+        let (mut rig, wide) = cut_under_a_cover(start);
+        let start = start + Duration::from_secs(2);
+        cover(&mut rig, false, start);
+        let mut seen = Vec::new();
+        for at in 1..60 {
+            rig.frame(start + at * frame);
+            seen.push(rig.surface.anim.chip(FOCUSED).unwrap());
+        }
+        let cut = *seen.last().unwrap();
+        assert!(cut < wide - 40.0, "{wide} to {cut}");
+        assert!(
+            seen.iter()
+                .all(|&width| width == wide || width == cut),
+            "{frame:?}: {seen:?}"
+        );
+        assert_eq!(rig.reports.max_width, 2, "one for the start");
+
+        let start = start + Duration::from_secs(60);
+        rig.bars
+            .update
+            .set_at(&updating(false), start);
+        let steps = rig.play(start);
+        assert_eq!(rig.surface.anim.chip(FOCUSED), Some(wide));
+        let (end, _) = steps.last().unwrap();
+        assert!(
+            *end > EXIT + SHORT / 2,
+            "{end:?}: without a cover it eases"
+        );
+    }
+}
+
+#[test]
+fn a_title_cut_shorter_under_a_cover_does_not_ease_beside_moving_dots() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let start = Instant::now();
+    let (mut rig, _) = cut_under_a_cover(start);
+    let long = 0xb1;
+    rig.state.windows.push(Window {
+        workspace: workspace_ref(5),
+        title: "word ".repeat(40),
+        ..window(long, 0)
+    });
+    let start = start + Duration::from_secs(2);
+    rig.state.monitors[0].active_workspace = Some(workspace_ref(5));
+    rig.state.active_workspace = Some(5);
+    rig.state.active_window = Some(Address(long));
+    rig.sync(start);
+    let chip = |rig: &Rig| {
+        rig.surface
+            .anim
+            .chip(bar::anim::ChipKey { address: long, float: false })
+            .unwrap()
+    };
+    let wide = chip(&rig);
+    let steps: Vec<_> = (0..60)
+        .map(|at| {
+            rig.frame(start + at * FRAME);
+            (chip(&rig), rig.surface.anim.dot(5, true))
+        })
+        .collect();
+    let (cut, _) = steps[59];
+    assert!(cut < wide - 40.0, "{wide} to {cut}");
+    assert!(
+        steps
+            .iter()
+            .all(|&(width, _)| width == wide || width == cut),
+        "{steps:?}"
+    );
+    assert!(
+        steps
+            .iter()
+            .filter(|(_, dot)| *dot > bar::anim::DOT && *dot < bar::anim::DOT_FOCUSED)
+            .count()
+            > 20,
+        "the dot still eases: {steps:?}"
+    );
+}
+
+#[test]
+fn a_width_that_changes_after_a_cover_eases() {
     let _motion = motion::isolate(motion::State::DEFAULT);
     let start = Instant::now();
     let mut rig = Rig::new();
@@ -793,40 +896,28 @@ fn a_title_cut_shorter_under_a_cover_does_not_ease_when_the_cover_ends() {
     rig.state.windows[0].title = "word ".repeat(40);
     rig.sync(start);
     rig.play(start);
-    let focused = bar::anim::ChipKey { address: 0xa1, float: false };
-    let chip = |rig: &Rig| rig.surface.anim.chip(focused).unwrap();
-    let wide = chip(&rig);
+    let wide = rig.surface.anim.chip(FOCUSED).unwrap();
     cover(&mut rig, true, start);
     rig.play(start);
+    cover(&mut rig, false, start);
+    rig.play(start);
+
+    let start = start + 60 * MS;
     rig.bars
         .update
         .set_at(&updating(true), start);
-    rig.event(&Event::Mouse(mouse::Event::CursorLeft));
-
-    let start = start + Duration::from_secs(2);
-    cover(&mut rig, false, start);
-    let mut seen = Vec::new();
-    for at in 0..60 {
-        rig.frame(start + at * FRAME);
-        seen.push(chip(&rig));
-    }
-    let cut = seen[59];
+    let seen: Vec<_> = (0..120)
+        .map(|at| {
+            rig.frame(start + at * FRAME);
+            rig.surface.anim.chip(FOCUSED).unwrap()
+        })
+        .collect();
+    let cut = seen[119];
     assert!(cut < wide - 40.0, "{wide} to {cut}");
+    let between = |width: &&f32| **width > cut + 1.0 && **width < wide - 1.0;
     assert!(
-        seen.iter()
-            .all(|&width| width == wide || width == cut),
+        seen.iter().filter(between).count() > 15,
         "{seen:?}"
-    );
-
-    rig.bars
-        .update
-        .set_at(&updating(false), start);
-    let steps = rig.play(start + Duration::from_secs(1));
-    assert_eq!(chip(&rig), wide);
-    let (end, _) = steps.last().unwrap();
-    assert!(
-        *end > EXIT + SHORT / 2,
-        "{end:?}: without a cover it eases"
     );
 }
 
