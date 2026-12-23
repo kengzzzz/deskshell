@@ -1795,7 +1795,7 @@ mod tests {
     use super::*;
     use crate::bar::Hover;
     use crate::shell::Boot;
-    use crate::shell::tests::{Change, deliver};
+    use crate::shell::tests::{Change, deliver, holds};
 
     fn tray_menu() -> menu::MenuView {
         menu::MenuView::new(Arc::new(Menu {
@@ -1873,6 +1873,27 @@ mod tests {
             ],
             "the left correction goes out with the resize, not after it"
         );
+    }
+
+    #[test]
+    fn an_activated_tray_menu_presents_nothing_new() {
+        let mut shell = Shell::new(Boot::inert());
+        let id = window::Id::unique();
+        let root = MenuEntry {
+            children: vec![MenuEntry { id: 7, ..MenuEntry::default() }],
+            ..MenuEntry::default()
+        };
+        let view = menu::MenuView::new(Arc::new(Menu {
+            item: String::from(":1.5/StatusNotifierItem"),
+            icon_theme_path: Vec::new(),
+            root,
+        }));
+        shell.bar.menu =
+            Some(MenuSurface { id, output: 1, view, size: (240, 120), top: 54, left: 300 });
+        assert!(!holds(&shell, id));
+        let closed = shell.update(Message::TrayMenu(id, menu::Message::Entry(7)));
+        assert!(holds(&shell, id));
+        assert_eq!(deliver(&mut shell, closed), [Change::Remove(id)]);
     }
 
     #[test]
