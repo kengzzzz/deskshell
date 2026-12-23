@@ -320,6 +320,42 @@ impl Flash {
     }
 }
 
+/// The width of the tabs pill: what it holds, and a rest that eases away after a jump.
+#[derive(Debug, Clone)]
+struct Pill {
+    holds: f32,
+    rest: Tween<f32>,
+    // A part opens or closes, so the pill keeps to its parts instead of trailing them.
+    hugs: bool,
+}
+
+impl Pill {
+    fn new(holds: f32) -> Self {
+        Self { holds, rest: Tween::new(0.0, SHORT, Easing::OutCubic), hugs: false }
+    }
+
+    fn value(&self) -> f32 {
+        self.holds + self.rest.value()
+    }
+
+    fn ease_to(&mut self, holds: f32, now: Instant) -> bool {
+        if holds == self.holds {
+            return false;
+        }
+        self.rest.jump(self.value() - holds);
+        self.rest.set(0.0, now);
+        self.holds = holds;
+        true
+    }
+
+    fn jump(&mut self, holds: f32) -> bool {
+        let moved = self.value() != holds || self.rest.moving();
+        self.rest.jump(0.0);
+        self.holds = holds;
+        moved
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Anim {
     // Until set, targets apply at once, so a starting bar does not animate into place.
@@ -338,7 +374,7 @@ pub struct Anim {
     present: Vec<Part>,
     leaving: Leaving<Part, Part>,
     cells: Vec<Cell>,
-    pill: Option<Tween<f32>>,
+    pill: Option<Pill>,
     osd_here: bool,
     tabs: Tween<f32>,
     osd: Tween<f32>,
@@ -445,11 +481,16 @@ impl Anim {
         }
         self.drop_gone();
 
-        let target = self.pill_target();
+        let holds = self.pill_holds();
+        let opens = self.parts_move();
         redraw |= match &mut self.pill {
-            Some(pill) => put_one(pill, target, animate, now),
+            Some(pill) if animate => {
+                pill.hugs |= opens;
+                pill.ease_to(holds, now)
+            }
+            Some(pill) => pill.jump(holds),
             None => {
-                self.pill = Some(Tween::new(target, SHORT, Easing::OutCubic));
+                self.pill = Some(Pill::new(holds));
                 true
             }
         };
@@ -727,7 +768,13 @@ impl Anim {
         self.covered
     }
 
-    fn pill_target(&self) -> f32 {
+    fn parts_move(&self) -> bool {
+        self.cells
+            .iter()
+            .any(|cell| cell.shown.moving())
+    }
+
+    fn pill_holds(&self) -> f32 {
         if self.osd_here {
             return osd::POPUP_WIDTH;
         }
@@ -740,20 +787,26 @@ impl Anim {
 
     pub fn settle(&mut self, now: Instant) -> bool {
         let mut moving = self.dots.settle(now);
-        moving |= self.chips.settle(now);
+        let mut parts = self.chips.settle(now);
         moving |= self.opacity.settle(now);
         moving |= self.focus.settle(now);
         for cell in &mut self.cells {
-            moving |= cell.shown.settle(now);
+            parts |= cell.shown.settle(now);
         }
+        moving |= parts;
         moving |= self.tabs.settle(now);
         moving |= self.osd.settle(now);
         moving |= self.level.settle(now);
         moving |= self.flash.settle(now);
-        let target = self.pill_target();
+        let holds = self.pill_holds();
         if let Some(pill) = &mut self.pill {
-            pill.set(target, now);
-            moving |= pill.settle(now);
+            if pill.hugs {
+                pill.holds = holds;
+                pill.hugs = parts;
+            } else {
+                pill.ease_to(holds, now);
+            }
+            moving |= pill.rest.settle(now);
         }
         moving
     }
@@ -769,14 +822,11 @@ impl Anim {
             || self.chips.moving()
             || self.opacity.moving()
             || self.focus.moving()
-            || self
-                .cells
-                .iter()
-                .any(|cell| cell.shown.moving())
+            || self.parts_move()
             || self
                 .pill
                 .as_ref()
-                .is_some_and(Tween::moving)
+                .is_some_and(|pill| pill.rest.moving())
             || self.tabs.moving()
             || self.osd.moving()
             || self.level.moving()
@@ -802,7 +852,7 @@ impl Anim {
     }
 
     pub fn pill(&self) -> Option<f32> {
-        self.pill.as_ref().map(Tween::value)
+        self.pill.as_ref().map(Pill::value)
     }
 
     pub fn layers(&self, osd_here: bool) -> (f32, f32) {

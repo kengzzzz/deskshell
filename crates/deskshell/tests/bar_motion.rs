@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
-use deskshell::bar::anim::{CHIP, SPACING};
+use deskshell::bar::anim::{CHIP, PILL_PAD, SPACING};
 use deskshell::bar::{self, Bars, Highlight, Message, Pill, Surface, tray};
 use deskshell_apps::Index;
 use deskshell_hypr::{Address, State, Window, Workspace, WorkspaceRef};
@@ -927,6 +927,8 @@ fn a_minute_draws_one_frame() {
     }
 }
 
+/// The widths of the parts until they rest, and that of the pill then. The pill keeps to its
+/// parts on every frame.
 fn chips(rig: &mut Rig, now: Instant) -> (Vec<(Duration, f32)>, f32) {
     let mut widths = Vec::new();
     let mut at = now;
@@ -942,15 +944,18 @@ fn chips(rig: &mut Rig, now: Instant) -> (Vec<(Duration, f32)>, f32) {
             )
             .map(|piece| piece.gap + piece.width)
             .sum::<f32>();
+        let pill = rig
+            .surface
+            .anim
+            .pill()
+            .unwrap_or_default();
+        assert!(
+            (pill - shown - 2.0 * PILL_PAD).abs() < 0.01,
+            "a pill of {pill} around {shown}"
+        );
         widths.push((at - now, shown));
         if step.redraw == RedrawRequest::Wait && !rig.surface.anim.moving() {
-            return (
-                widths,
-                rig.surface
-                    .anim
-                    .pill()
-                    .unwrap_or_default(),
-            );
+            return (widths, pill);
         }
         assert!(widths.len() < 400, "never rests");
         at += FRAME;
@@ -1005,6 +1010,30 @@ fn a_window_opens_and_closes_its_chip_by_width() {
     assert_eq!(rig.surface.anim.pill(), Some(pill));
     assert!(!rig.surface.anim.moving());
     assert_eq!(rig.reports, Reports::default());
+}
+
+#[test]
+fn a_window_that_opens_with_the_focus_stays_inside_its_pill() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let start = Instant::now();
+    let mut rig = Rig::ready(start);
+    let (_, pill) = chips(&mut rig, start);
+    let start = start + Duration::from_secs(1);
+    rig.state.windows.push(Window {
+        class: String::from("a longer class than the others"),
+        ..window(0xa3, 1400)
+    });
+    rig.state.active_window = Some(Address(0xa3));
+    rig.sync(start);
+    let (_, opened) = chips(&mut rig, start);
+    assert!(opened > pill + CHIP);
+
+    let start = start + Duration::from_secs(1);
+    rig.state.windows.pop();
+    rig.state.active_window = Some(Address(0xa1));
+    rig.sync(start);
+    let (_, closed) = chips(&mut rig, start);
+    assert_eq!(closed, pill);
 }
 
 fn out_dir() -> std::path::PathBuf {
