@@ -11,6 +11,10 @@ use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Task, Theme
 use super::place::Place;
 use super::{Message, SPACING, WIDTH};
 
+/// Clear pixels below the last card. When the surface grows, Hyprland stretches the last row of the
+/// old buffer over the new area until the next buffer, and a card's border would show as a band.
+const EDGE: f32 = 1.0;
+
 pub struct Column<'a> {
     children: Vec<Child<'a>>,
 }
@@ -168,12 +172,10 @@ impl Widget<Message, Theme, Renderer> for Column<'_> {
         state.still = !self.moves(state.at);
         state.rest = (top - SPACING).max(0.0);
         state.space = limits.max().height;
+        let height = state.rest + EDGE;
         // Shrinks once, after the last exit.
-        state.wanted = if self.places().any(Place::leaves) {
-            state.rest.max(state.wanted)
-        } else {
-            state.rest
-        };
+        state.wanted =
+            if self.places().any(Place::leaves) { height.max(state.wanted) } else { height };
         layout::Node::with_children(Size::new(WIDTH, state.rest), nodes)
     }
 

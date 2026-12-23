@@ -226,7 +226,7 @@ impl Stage {
         let visible = |card: &Seen| card.alpha > 0.0 && card.bounds.x < WIDTH;
         for card in seen.iter().filter(|card| visible(card)) {
             assert!(
-                card.bounds.y + card.bounds.height <= self.height as f32,
+                card.bounds.y + card.bounds.height <= self.height as f32 - EDGE,
                 "{} ms: {card:?} is cut at {}",
                 self.now,
                 self.height
