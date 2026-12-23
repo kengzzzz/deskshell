@@ -32,7 +32,7 @@ impl<T> Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for ExWlGlobalSh
                 let Some(unit_index) = unit_index else {
                     return;
                 };
-                state.shells[unit_index].update_size(PhysicalSize { width, height });
+                state.shells[unit_index].configure_layer(PhysicalSize { width, height });
                 state.shells[unit_index].configured = true;
                 state.shells[unit_index].request_refresh(RefreshRequest::NextFrame);
             }
