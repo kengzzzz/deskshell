@@ -75,8 +75,6 @@ impl Fixture {
 
     fn configure(&mut self, height: u32) {
         self.unit.configure_layer(PhysicalSize { height, ..SHOWN });
-        self.unit.configured = true;
-        self.unit.request_refresh(RefreshRequest::NextFrame);
     }
 
     /// Draws and commits like the renderer. Returns the height drawn.
@@ -87,11 +85,8 @@ impl Fixture {
         Some(self.unit.physical_size().height)
     }
 
-    /// The frame callback, as its event handler takes it.
     fn done(&mut self) {
-        self.unit.frame_callback = None;
-        self.unit.present_available_state = PresentAvailableState::Available;
-        self.unit.shrink_presented();
+        self.unit.frame_done(PresentAvailableState::Available);
     }
 
     /// The renderer takes the slot and presents nothing.
@@ -313,6 +308,36 @@ fn an_older_configure_does_not_undo_a_waiting_size() {
     assert_eq!(f.present(), Some(179));
     f.done();
     assert_eq!(f.sent(), ["frame", "commit", "size 179", "commit"]);
+}
+
+#[test]
+fn a_configure_of_the_old_size_does_not_undo_a_drawn_one() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(179));
+    assert_eq!(f.present(), Some(179));
+    // Another layer makes the compositor arrange this one at the size it still asks for.
+    f.configure(262);
+    assert_eq!(f.present(), None, "the callback is out");
+    f.done();
+    assert_eq!(f.sent(), ["frame", "commit", "size 179", "commit"]);
+    assert_eq!(f.present(), Some(179));
+}
+
+#[test]
+fn a_filled_axis_shrinks_on_the_other_one() {
+    let mut f = Fixture::new();
+    f.unit.set_size(LayerSize::fill_width(262));
+    f.sent();
+    f.configure(262);
+    assert_eq!(f.present(), Some(262));
+    f.done();
+    f.sent();
+    f.unit.set_size(LayerSize::fill_width(179));
+    assert_eq!(f.present(), Some(179));
+    assert_eq!(f.unit.physical_size().width, SHOWN.width);
+    assert_eq!(f.sent(), ["frame", "commit"]);
+    f.done();
+    assert_eq!(f.sent(), ["size 179", "commit"]);
 }
 
 #[test]

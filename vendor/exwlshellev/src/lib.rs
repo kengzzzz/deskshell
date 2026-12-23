@@ -1022,6 +1022,14 @@ impl<T> ExWlShellState<T> {
             None => size,
         };
         self.update_size(next);
+        self.configured = true;
+        self.request_refresh(RefreshRequest::NextFrame);
+    }
+
+    fn frame_done(&mut self, state: PresentAvailableState) {
+        self.frame_callback = None;
+        self.present_available_state = state;
+        self.shrink_presented();
     }
 
     fn shrink_presents(&mut self) {
@@ -2904,9 +2912,7 @@ impl<T> Dispatch<WlCallback, (id::Id, PresentAvailableState)> for ExWlGlobalShel
         if let WlCallbackEvent::Done { callback_data: _ } = event
             && let Some(unit) = state.shell_state_mut(data.0)
         {
-            unit.frame_callback = None;
-            unit.present_available_state = data.1;
-            unit.shrink_presented();
+            unit.frame_done(data.1);
         }
     }
 }
