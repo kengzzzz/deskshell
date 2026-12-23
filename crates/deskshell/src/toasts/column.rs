@@ -406,7 +406,7 @@ impl<'a> From<Column<'a>> for Element<'a, Message> {
 
 /// Reads the height from the layout, so the surface grows before the first frame that needs it,
 /// and also while it is covered and gets no frames.
-pub fn measure() -> Task<Message> {
+pub fn read_height() -> Task<Message> {
     widget::operate(Wanted(None)).map(Message::Height)
 }
 

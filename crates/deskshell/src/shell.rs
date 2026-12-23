@@ -975,8 +975,24 @@ impl Shell {
             )
         };
         let surface = self.sync_toast_surface();
-        let redraw = if changed { self.toast_redraw() } else { Task::none() };
-        Task::batch([loads.map(Message::Toasts), surface, redraw])
+        let (height, redraw) = if changed {
+            (self.toast_measure(), self.toast_redraw())
+        } else {
+            (Task::none(), Task::none())
+        };
+        Task::batch([loads.map(Message::Toasts), height, surface, redraw])
+    }
+
+    /// The answer names the surface it was asked for, because the toasts may have moved to another
+    /// one by then.
+    fn toast_measure(&self) -> Task<Message> {
+        match &self.toast_surface {
+            Some(surface) => {
+                let id = surface.id;
+                toasts::read_height().map(move |message| Message::Toast(id, message))
+            }
+            None => Task::none(),
+        }
     }
 
     fn toast_redraw(&self) -> Task<Message> {
@@ -1031,7 +1047,10 @@ impl Shell {
         message: toasts::Message,
     ) -> Task<Message> {
         if let toasts::Message::Height(height) = message {
-            return self.toast_height(from, height);
+            return match from {
+                Some(id) => self.toast_height(id, height),
+                None => Task::none(),
+            };
         }
         let redrawn = from.is_some() && message.redraws();
         let mut requests = std::mem::take(&mut self.toast_requests);
@@ -1078,13 +1097,14 @@ impl Shell {
         }
     }
 
-    fn toast_height(&mut self, from: Option<window::Id>, height: f32) -> Task<Message> {
-        let Some(surface) = &mut self.toast_surface else {
+    fn toast_height(&mut self, from: window::Id, height: f32) -> Task<Message> {
+        let Some(surface) = self
+            .toast_surface
+            .as_mut()
+            .filter(|surface| surface.id == from)
+        else {
             return Task::none();
         };
-        if from.is_some_and(|id| id != surface.id) {
-            return Task::none();
-        }
         let height = (height.ceil() as u32).max(1);
         if surface.height == height {
             return Task::none();
@@ -2799,9 +2819,13 @@ fn card_size(panel: Panel) -> (f32, f32) {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
+    use iced::advanced::widget::operation::Outcome;
     use iced_test::futures::futures::executor::block_on;
     use iced_test::runtime::Action;
     use iced_test::runtime::task::into_stream;
+    use iced_test::runtime::user_interface::{self, UserInterface};
 
     use super::*;
 
@@ -3009,10 +3033,7 @@ mod tests {
 
         motion::set_on(false);
         rig.show(&["b"]).await;
-        assert_eq!(
-            rig.show(&[]).await,
-            [Toasted::Measure, Toasted::Close]
-        );
+        assert_eq!(rig.show(&[]).await, [Toasted::Close]);
     }
 
     fn motion_scale(shell: &mut Shell, scale: f32) -> Task<Message> {
@@ -3126,19 +3147,95 @@ mod tests {
             [Toasted::Size(toast_size(74))]
         );
         assert_eq!(rig.send(height(73.48)).await, []);
-        let task = rig
+    }
+
+    /// Answers the task's height reading from what `id` shows, and gives the message it sends.
+    async fn read_height(shell: &Shell, id: window::Id, task: Task<Message>) -> Message {
+        let mut renderer = <iced::Renderer as iced::advanced::renderer::Headless>::new(
+            fonts::PLEX,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("a tiny-skia renderer");
+        let mut stream = into_stream(task).expect("a task");
+        loop {
+            match stream.next().await.expect("a height") {
+                Action::Widget(operation) => {
+                    let mut ui = UserInterface::build(
+                        shell.view(id),
+                        Size::new(toasts::WIDTH, 400.0),
+                        user_interface::Cache::new(),
+                        &mut renderer,
+                    );
+                    let mut next = Some(operation);
+                    while let Some(mut operation) = next.take() {
+                        ui.operate(&renderer, operation.as_mut());
+                        if let Outcome::Chain(chained) = operation.finish() {
+                            next = Some(chained);
+                        }
+                    }
+                }
+                Action::Output(
+                    message @ (Message::Toast(_, toasts::Message::Height(_))
+                    | Message::Toasts(toasts::Message::Height(_))),
+                ) => return message,
+                _ => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_height_read_from_the_old_surface_changes_nothing() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut rig = ToastRig::new();
+        for (id, name) in [(1, "TEST-1"), (2, "TEST-2")] {
+            rig.shell.outputs.push(Output {
+                id,
+                name: Some(name.to_owned()),
+                logical: Some((1920, 1080)),
+            });
+        }
+        let surface = |shell: &Shell| {
+            shell
+                .toast_surface
+                .as_ref()
+                .map(|surface| (surface.id, surface.height))
+                .expect("a surface")
+        };
+        rig.show(&["a", "b"]).await;
+        rig.set(&["a"]);
+        let task = rig.shell.update(Message::NotifyChanged);
+        let (old, _) = surface(&rig.shell);
+        let late = read_height(&rig.shell, old, task).await;
+
+        let _ = rig
             .shell
-            .update(Message::Toasts(height(157.0)));
+            .update(Message::ToastMonitor(Some(String::from(
+                "TEST-2",
+            ))));
+        let (new, _) = surface(&rig.shell);
+        assert_ne!(new, old, "the toasts moved");
+        assert_eq!(rig.shell.toasts.column().count(), 1);
         assert_eq!(
-            toasted(&mut rig.shell, task).await,
-            [Toasted::Size(toast_size(157))],
-            "read from the layout, before a frame"
+            rig.send(toasts::Message::Height(75.0))
+                .await,
+            [Toasted::Size(toast_size(75))]
         );
-        assert_eq!(
-            rig.send(height(157.0)).await,
-            [],
-            "the frame agrees"
+        let task = rig.shell.update(late);
+        assert_eq!(toasted(&mut rig.shell, task).await, []);
+        assert_eq!(surface(&rig.shell), (new, 75));
+
+        rig.set(&["n", "a"]);
+        let task = rig.shell.update(Message::NotifyChanged);
+        let grown = read_height(&rig.shell, new, task).await;
+        let task = rig.shell.update(grown);
+        assert_matches!(
+            toasted(&mut rig.shell, task).await[..],
+            [Toasted::Size(_)],
+            "its own reading grows it before a frame"
         );
+        assert!(surface(&rig.shell).1 > 120);
     }
 
     #[test]

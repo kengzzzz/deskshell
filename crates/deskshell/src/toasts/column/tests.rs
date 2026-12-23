@@ -127,7 +127,7 @@ impl Stage {
             .toasts
             .sync(popups, &self.theme, &self.apps, at);
         if changed {
-            // What the task from `measure` finds after the rebuild.
+            // What the task from `read_height` finds after the rebuild.
             let node = self.lay_out();
             let mut wanted = Wanted(None);
             view::column(&self.toasts, &self.theme).operate(
