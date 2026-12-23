@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use iced::Color;
 
+pub mod motion;
 mod smoothed;
 pub use smoothed::Smoothed;
 mod expo;
