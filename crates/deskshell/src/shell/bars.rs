@@ -1508,23 +1508,24 @@ impl Shell {
         let id = window::Id::unique();
         debug!(?tip.target, "tooltip opens");
         self.bar.tooltip = Some(TipSurface { id, output, content });
+        let settings = NewLayerShellSettings {
+            size: LayerSize::px(width as u32, tabs::TIP_HEIGHT),
+            layer: Layer::Top,
+            anchor: Anchor::Top | Anchor::Left,
+            exclusive_zone: Some(-1),
+            margin: Some(Margin { top, right: 0, bottom: 0, left }),
+            keyboard_interactivity: KeyboardInteractivity::None,
+            output_option: OutputOption::GlobalName(output),
+            events_transparent: true,
+            namespace: Some(String::from(TOOLTIP_NAMESPACE)),
+            blur_option: BlurOption::FullRegion,
+        };
         Task::batch([
             close,
-            Task::done(Message::NewLayerShell {
-                settings: NewLayerShellSettings {
-                    size: LayerSize::px(width as u32, tabs::TIP_HEIGHT),
-                    layer: Layer::Top,
-                    anchor: Anchor::Top | Anchor::Left,
-                    exclusive_zone: Some(-1),
-                    margin: Some(Margin { top, right: 0, bottom: 0, left }),
-                    keyboard_interactivity: KeyboardInteractivity::None,
-                    output_option: OutputOption::GlobalName(output),
-                    events_transparent: true,
-                    namespace: Some(String::from(TOOLTIP_NAMESPACE)),
-                    blur_option: BlurOption::FullRegion,
-                },
+            self.margins.hold(
                 id,
-            }),
+                Task::done(Message::NewLayerShell { settings, id }),
+            ),
         ])
     }
 
@@ -1535,7 +1536,7 @@ impl Shell {
 
     fn bar_close_tooltip(&mut self) -> Task<Message> {
         match self.bar.tooltip.take() {
-            Some(tip) => Task::done(Message::RemoveWindow(tip.id)),
+            Some(tip) => self.margins.close(tip.id),
             None => Task::none(),
         }
     }
@@ -1699,14 +1700,16 @@ impl Shell {
     }
 
     pub(super) fn bar_output_removed(&mut self, output: u32) -> Task<Message> {
-        if self
+        let tooltip = if self
             .bar
             .tooltip
             .as_ref()
             .is_some_and(|tip| tip.output == output)
         {
-            self.bar.tooltip = None;
-        }
+            self.bar_close_tooltip()
+        } else {
+            Task::none()
+        };
         self.bar
             .osd_popups
             .retain(|popup| popup.output != Some(output));
@@ -1724,7 +1727,7 @@ impl Shell {
                 .iter()
                 .any(|surface| surface.id == *id)
         });
-        close
+        Task::batch([tooltip, close])
     }
 
     pub(super) fn bar_closed(&mut self, id: window::Id) {
@@ -1870,7 +1873,7 @@ mod tests {
     use super::*;
     use crate::bar::Hover;
     use crate::shell::Boot;
-    use crate::shell::tests::{Change, deliver, holds};
+    use crate::shell::tests::{Change, deliver, holds, one_output};
 
     fn tray_menu() -> menu::MenuView {
         menu::MenuView::new(Arc::new(Menu {
@@ -2004,6 +2007,46 @@ mod tests {
             [Change::Remove(id)],
             "the removal follows the creation"
         );
+    }
+
+    #[test]
+    fn a_tooltip_closed_before_it_exists_still_goes_away() {
+        let closes: [fn(&mut Shell) -> Task<Message>; 2] = [
+            |shell| shell.panel_command_on(Panel::Calendar, Op::Show, Some(1)),
+            |shell| shell.bar_output_removed(1),
+        ];
+        for close in closes {
+            let (mut shell, bar) = one_output();
+            shell.bar.bars.in_use.set(
+                vec![String::from("Recorder")],
+                Vec::new(),
+                Instant::now(),
+            );
+            let due = shell
+                .bar
+                .bars
+                .hover(bar, Hover::InUse, true, Rectangle::default())
+                .expect("a tooltip waits");
+            let created = shell.bar_event(Event::TipDue(due));
+            let id = shell
+                .bar
+                .tooltip
+                .as_ref()
+                .expect("the tooltip opens")
+                .id;
+            let closed = close(&mut shell);
+            assert!(shell.bar.tooltip.is_none());
+            assert_eq!(
+                deliver(&mut shell, closed),
+                [],
+                "no removal before the tooltip exists"
+            );
+            assert_eq!(
+                deliver(&mut shell, created),
+                [Change::Remove(id)],
+                "the removal follows the creation"
+            );
+        }
     }
 
     #[test]
