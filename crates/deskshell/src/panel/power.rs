@@ -2,11 +2,11 @@
 
 use std::fs;
 
-use deskshell_ui::{Theme, card, icon, inner_radius, panel_header};
+use deskshell_ui::{FULL_OUTPUT_FADE, Theme, card, icon, inner_radius, panel_header, pressable};
 use iced::font::Weight;
 use iced::keyboard::key::Physical;
 use iced::keyboard::{self, Key, Modifiers, key};
-use iced::widget::{Row, Space, button, column, container, row, stack, text};
+use iced::widget::{Row, Space, column, container, row, stack, text};
 use iced::{Alignment, Background, Border, Color, Element, Event, Length, Subscription};
 
 use super::keybindings::Keys;
@@ -235,20 +235,13 @@ fn tile<'a>(
     )
     .center(Length::Fill);
     let corner = container(row![Space::new().width(Length::Fill), badge]).padding(10);
-    button(stack![body, corner])
-        .padding(0)
+    pressable(stack![body, corner])
         .width(Length::Fill)
         .height(Length::Fill)
+        .fill(base, hovered)
+        .radius(radius)
+        .fade_out(FULL_OUTPUT_FADE)
         .on_press(super::Message::Power(Message::Run(action)))
-        .style(move |_, status| button::Style {
-            background: Some(Background::Color(match status {
-                button::Status::Hovered | button::Status::Pressed => hovered,
-                _ => base,
-            })),
-            text_color: ink,
-            border: Border { radius: radius.into(), ..Border::default() },
-            ..button::Style::default()
-        })
         .into()
 }
 

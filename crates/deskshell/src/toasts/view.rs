@@ -1,13 +1,13 @@
 //! The toast column: each card with its icon box and the shared entry, then the "+N more" pill.
 
 use deskshell_ui::theme::{dim, tint};
-use deskshell_ui::{Picture, Theme, card_style, icon};
+use deskshell_ui::{Picture, Theme, card_fill, card_style, icon, pressable};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::{Tree, Widget};
 use iced::font::Weight;
 use iced::widget::text::LineHeight;
-use iced::widget::{button, container, image, row, stack, text};
+use iced::widget::{container, image, row, stack, text};
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Point, Rectangle,
     Size, color, mouse,
@@ -256,22 +256,16 @@ fn more<'a>(toasts: &'a Toasts, theme: &'a Theme) -> Element<'a, Message> {
     ]
     .spacing(6)
     .align_y(Alignment::Center);
-    let style = card_style(theme, false);
-    let hover = Background::Color(tint(colors.glass_dense, colors.container_high));
-    let pill = button(container(label).center_y(Length::Fill))
+    let edge = card_style(theme, false).border;
+    let pill = pressable(container(label).center_y(Length::Fill))
         .padding(Padding { top: 0.0, right: 12.0, bottom: 0.0, left: 12.0 })
         .height(MORE_HEIGHT)
-        .on_press(Message::More)
-        .style(move |_, status| {
-            let hovered = matches!(
-                status,
-                button::Status::Hovered | button::Status::Pressed
-            );
-            button::Style {
-                background: if hovered { Some(hover) } else { style.background },
-                border: Border { radius: (MORE_HEIGHT / 2.0).into(), ..style.border },
-                ..button::Style::default()
-            }
-        });
+        .fill(
+            card_fill(theme),
+            tint(colors.glass_dense, colors.container_high),
+        )
+        .radius(MORE_HEIGHT / 2.0)
+        .outline(edge.width, edge.color)
+        .on_press(Message::More);
     container(pill).center_x(WIDTH).into()
 }

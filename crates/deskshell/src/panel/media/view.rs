@@ -5,12 +5,10 @@ use std::time::Duration;
 use deskshell_media::mpris::{Player, Players};
 use deskshell_ui::text::{self, Tone};
 use deskshell_ui::theme::dim;
-use deskshell_ui::{Picture, Theme, card_style, clip_x, icon, inner_radius, scroll};
+use deskshell_ui::{Picture, Theme, card_style, clip_x, icon, inner_radius, pressable, scroll};
 use iced::font::Weight;
 use iced::widget::text::{Rich, Wrapping};
-use iced::widget::{
-    Column, Row, Space, Text, button, column, container, image, row, slider, tooltip,
-};
+use iced::widget::{Column, Row, Space, Text, column, container, image, row, slider, tooltip};
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Font, Length, Padding, padding,
 };
@@ -342,8 +340,7 @@ impl Media {
         let enabled = on_press.is_some();
         let ink = if enabled { ink } else { dim(ink, DISABLED) };
         let ring = if self.focus == Some(focus) { 1.0 } else { 0.0 };
-        let ring_color = colors.accent;
-        let face = button(
+        let face = pressable(
             container(
                 Text::new(glyph)
                     .font(Font::with_name(theme.fonts.mono))
@@ -354,18 +351,13 @@ impl Media {
         )
         .width(side)
         .height(side)
-        .padding(0)
-        .on_press_maybe(on_press)
-        .style(move |_, status| button::Style {
-            background: Some(Background::Color(match status {
-                button::Status::Hovered | button::Status::Pressed => hovered,
-                button::Status::Active => base,
-                button::Status::Disabled => dim(base, DISABLED),
-            })),
-            text_color: ink,
-            border: Border { color: ring_color, width: ring, radius: (side / 2.0).into() },
-            ..button::Style::default()
-        });
+        .fill(
+            if enabled { base } else { dim(base, DISABLED) },
+            hovered,
+        )
+        .radius(side / 2.0)
+        .outline(ring, colors.accent)
+        .on_press_maybe(on_press);
         if !enabled {
             return face.into();
         }
@@ -471,26 +463,18 @@ impl Media {
             .spacing(10)
             .height(Length::Fill)
             .align_y(Alignment::Center);
-        let radius = inner_radius(theme, theme.sizes.panel_padding);
-        let (high, highest, base) = (
-            colors.container_high,
-            colors.container_highest,
-            colors.container,
-        );
-        button(content)
+        let (rest, hover) = if selected {
+            (colors.container_highest, colors.container_highest)
+        } else {
+            (colors.container, colors.container_high)
+        };
+        pressable(content)
             .padding([0, 10])
             .width(Length::Fill)
             .height(ROW_HEIGHT)
+            .fill(rest, hover)
+            .radius(inner_radius(theme, theme.sizes.panel_padding))
             .on_press(msg(Message::Select(index)))
-            .style(move |_, status| button::Style {
-                background: Some(Background::Color(match status {
-                    _ if selected => highest,
-                    button::Status::Hovered | button::Status::Pressed => high,
-                    button::Status::Active | button::Status::Disabled => base,
-                })),
-                border: Border { radius: radius.into(), ..Border::default() },
-                ..button::Style::default()
-            })
             .into()
     }
 }

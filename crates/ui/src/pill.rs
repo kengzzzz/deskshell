@@ -2,12 +2,12 @@
 
 use iced::font::Weight;
 use iced::widget::text::{Rich, Span, Wrapping};
-use iced::widget::{Row, button, container, text};
-use iced::{Alignment, Background, Border, Color, Element, Font, Length};
+use iced::widget::{Row, container, text};
+use iced::{Alignment, Color, Element, Font, Length};
 
 use crate::text::{has_thai, thai_runs};
 use crate::theme::{dim, tint};
-use crate::{Theme, clip_x, icon};
+use crate::{Theme, clip_x, icon, pressable};
 
 const HEIGHT: f32 = 32.0;
 const LABEL: f32 = 12.0;
@@ -23,6 +23,7 @@ pub struct PillButton<'a, Message> {
     max_label_width: Option<f32>,
     height: f32,
     width: Option<f32>,
+    fade_out: bool,
     on_press: Option<Message>,
 }
 
@@ -41,6 +42,7 @@ pub fn pill_button<'a, Message>(
         max_label_width: None,
         height: HEIGHT,
         width: None,
+        fade_out: true,
         on_press: None,
     }
 }
@@ -71,6 +73,11 @@ impl<'a, Message: Clone + 'a> PillButton<'a, Message> {
         self
     }
 
+    pub fn fade_out(mut self, fade_out: bool) -> Self {
+        self.fade_out = fade_out;
+        self
+    }
+
     pub fn on_press(mut self, message: Message) -> Self {
         self.on_press = Some(message);
         self
@@ -93,6 +100,7 @@ impl<'a, Message: Clone + 'a> From<PillButton<'a, Message>> for Element<'a, Mess
             max_label_width,
             height,
             width,
+            fade_out,
             on_press,
         } = pill;
         let enabled = on_press.is_some();
@@ -144,24 +152,15 @@ impl<'a, Message: Clone + 'a> From<PillButton<'a, Message>> for Element<'a, Mess
                 Length::Shrink,
             ),
         };
-        button(content)
+        let base = if enabled { base } else { dim(base, DISABLED) };
+        pressable(content)
             .padding([0.0, side])
             .height(height)
             .width(width)
+            .fill(base, tint(base, HOVER))
+            .radius(height / 2.0)
+            .fade_out(fade_out)
             .on_press_maybe(on_press)
-            .style(move |_, status| {
-                let background = match status {
-                    button::Status::Hovered | button::Status::Pressed => tint(base, HOVER),
-                    button::Status::Active => base,
-                    button::Status::Disabled => dim(base, DISABLED),
-                };
-                button::Style {
-                    background: Some(Background::Color(background)),
-                    text_color: ink,
-                    border: Border { radius: (height / 2.0).into(), ..Border::default() },
-                    ..button::Style::default()
-                }
-            })
             .into()
     }
 }

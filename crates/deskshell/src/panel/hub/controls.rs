@@ -6,11 +6,11 @@ use deskshell_net::Command as NetCommand;
 use deskshell_notify::Command as NotifyCommand;
 use deskshell_system::{Command as SystemCommand, Isolation, PowerMode};
 use deskshell_ui::theme::dim;
-use deskshell_ui::{Theme, icon, pill_button};
+use deskshell_ui::{Theme, icon, pill_button, pressable};
 use iced::font::Weight;
 use iced::widget::text::LineHeight;
-use iced::widget::{Row, Space, button, column, container, responsive, row, text};
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
+use iced::widget::{Row, Space, column, container, responsive, row, text};
+use iced::{Alignment, Color, Element, Length, Padding};
 
 use super::connections::{Connections, Tab};
 use super::model::{self, Tone};
@@ -491,7 +491,7 @@ fn power_mode<'a>(theme: &'a Theme, inputs: Inputs<'a>) -> Element<'a, Message> 
         let base = if selected { tone(theme, mode.tone) } else { Color::TRANSPARENT };
         let hover = if selected { base } else { colors.container_high };
         let ink = if selected { colors.accent_text } else { colors.text_secondary };
-        button(
+        pressable(
             container(
                 icon(mode.icon)
                     .size(18.0)
@@ -500,18 +500,11 @@ fn power_mode<'a>(theme: &'a Theme, inputs: Inputs<'a>) -> Element<'a, Message> 
             )
             .center(Length::Fill),
         )
-        .padding(0)
         .width(Length::Fill)
         .height(Length::Fill)
+        .fill(base, hover)
+        .radius(15.0)
         .on_press(Message::CpuMode(mode.mode))
-        .style(move |_, status| button::Style {
-            background: Some(Background::Color(match status {
-                button::Status::Hovered | button::Status::Pressed => hover,
-                _ => base,
-            })),
-            border: Border { radius: 15.0.into(), ..Border::default() },
-            ..button::Style::default()
-        })
         .into()
     }))
     .spacing(4);
@@ -570,19 +563,12 @@ fn isolation<'a>(theme: &'a Theme, state: Isolation) -> Element<'a, Message> {
     ]
     .spacing(8)
     .align_y(Alignment::Center);
-    let switch = button(container(content).center(Length::Fill))
-        .padding(0)
+    let switch = pressable(container(content).center(Length::Fill))
         .width(Length::Fill)
         .height(34)
-        .on_press(Message::Isolation)
-        .style(move |_, status| button::Style {
-            background: Some(Background::Color(match status {
-                button::Status::Hovered | button::Status::Pressed => hover,
-                _ => rest,
-            })),
-            border: Border { radius: 17.0.into(), ..Border::default() },
-            ..button::Style::default()
-        });
+        .fill(rest, hover)
+        .radius(17.0)
+        .on_press(Message::Isolation);
     column![switch, Space::new().height(8)].into()
 }
 

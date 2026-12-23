@@ -6,8 +6,8 @@ use deskshell_ui::follow_height;
 use deskshell_ui::scroll::Current;
 use deskshell_ui::text::{self, Tone};
 use deskshell_ui::{
-    Theme, app_icon, card, clip_x, divider, icon, inner_radius, key_chip, pill_button, scroll,
-    search_field, tip,
+    FULL_OUTPUT_FADE, Theme, app_icon, card, clip_x, divider, icon, inner_radius, key_chip,
+    pill_button, scroll, search_field, tip,
 };
 use iced::font::Weight;
 use iced::keyboard::{Key, Modifiers, key};
@@ -145,6 +145,7 @@ impl Launcher {
                         .height(MODE_SIZE)
                         .base(if marked { colors.container_high } else { Color::TRANSPARENT })
                         .ink(if marked { colors.text_primary } else { colors.text_secondary })
+                        .fade_out(FULL_OUTPUT_FADE)
                         .on_press(msg(Message::SetMode(mode)));
                     tip(theme, face, label, Position::Bottom)
                 }),

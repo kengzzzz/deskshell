@@ -7,7 +7,7 @@ pub mod pixels;
 use deskshell_notify::{Entry, Urgency};
 use deskshell_ui::text::{Tone, mixed};
 use deskshell_ui::theme::dim;
-use deskshell_ui::{Picture, Theme, clip_x, icon, pill_button, scroll, text_input};
+use deskshell_ui::{Picture, Theme, clip_x, icon, pill_button, pressable, scroll, text_input};
 use iced::advanced::text::Paragraph as _;
 use iced::font::{Style as FontStyle, Weight};
 use iced::widget::image::Handle;
@@ -605,29 +605,21 @@ fn round_button<'a>(
     alpha: f32,
     message: Message,
 ) -> Element<'a, Message> {
-    let colors = theme.colors;
+    let colors = &theme.colors;
     let (rest_ink, hover_ink) = match idle {
         Some(_) => (colors.text_primary, colors.text_primary),
         None => (colors.text_muted, colors.text_primary),
     };
-    button(container(icon(name).size(icon_size)).center(side))
-        .padding(0)
+    pressable(container(icon(name).size(icon_size)).center(side))
         .width(side)
         .height(side)
+        .fill(
+            dim(idle.unwrap_or(Color::TRANSPARENT), alpha),
+            dim(colors.container_highest, alpha),
+        )
+        .ink(dim(rest_ink, alpha), dim(hover_ink, alpha))
+        .radius(side / 2.0)
         .on_press(message)
-        .style(move |_, status| {
-            let hovered = matches!(
-                status,
-                button::Status::Hovered | button::Status::Pressed
-            );
-            let background = if hovered { Some(colors.container_highest) } else { idle };
-            button::Style {
-                background: background.map(|color| Background::Color(dim(color, alpha))),
-                text_color: dim(if hovered { hover_ink } else { rest_ink }, alpha),
-                border: Border { radius: (side / 2.0).into(), ..Border::default() },
-                ..button::Style::default()
-            }
-        })
         .into()
 }
 

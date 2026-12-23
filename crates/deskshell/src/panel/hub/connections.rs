@@ -9,7 +9,7 @@ use deskshell_net::view::{self as net_view, BtAction, Selection};
 use deskshell_net::{Command as NetCommand, NetError, Network, Psk};
 use deskshell_system::{Peripheral, Ups};
 use deskshell_ui::text::{Tone, mixed};
-use deskshell_ui::{Theme, icon, pill_button, scroll, switch, text_input};
+use deskshell_ui::{Theme, icon, pill_button, pressable, scroll, switch, text_input};
 use iced::font::Weight;
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{Column, Id, Row, Space, button, column, container, operation, row};
@@ -349,7 +349,7 @@ impl Connections {
                     } else {
                         Length::Fill
                     };
-                    button(
+                    pressable(
                         container(
                             row![
                                 icon(symbol)
@@ -363,18 +363,11 @@ impl Connections {
                         )
                         .center(Length::Fill),
                     )
-                    .padding(0)
                     .width(width)
                     .height(Length::Fill)
+                    .fill(base, hover)
+                    .radius(18.0)
                     .on_press(Message::Tab(tab))
-                    .style(move |_, status| button::Style {
-                        background: Some(Background::Color(match status {
-                            button::Status::Hovered | button::Status::Pressed => hover,
-                            _ => base,
-                        })),
-                        border: Border { radius: 18.0.into(), ..Border::default() },
-                        ..button::Style::default()
-                    })
                     .into()
                 }),
         )
@@ -501,20 +494,10 @@ impl Connections {
         }
         let clickable = model::network_clickable(network);
         let hover = if connected || asks { Color::TRANSPARENT } else { colors.container_high };
-        let radius = nested_radius(theme, 18.0);
-        let mut head = button(container(top).padding([8, 12]))
-            .padding(0)
+        let mut head = pressable(container(top).padding([8, 12]))
             .width(Length::Fill)
-            .style(move |_, status| button::Style {
-                background: match status {
-                    button::Status::Hovered | button::Status::Pressed => {
-                        Some(Background::Color(hover))
-                    }
-                    _ => None,
-                },
-                border: Border { radius: radius.into(), ..Border::default() },
-                ..button::Style::default()
-            });
+            .fill(Color::TRANSPARENT, hover)
+            .radius(nested_radius(theme, 18.0));
         if clickable {
             head = head.on_press_with(|| Message::Network {
                 interface: interface.to_owned(),
@@ -843,19 +826,11 @@ fn bluetooth_row<'a>(
         ));
     }
     if forget {
-        let rest = colors.text_muted;
-        let hover = colors.danger;
         tail = tail.push(
-            button(icon("close").size(18.0))
+            pressable(icon("close").size(18.0))
                 .padding(8)
-                .on_press_with(|| Message::Forget(device.path.clone()))
-                .style(move |_, status| button::Style {
-                    text_color: match status {
-                        button::Status::Hovered | button::Status::Pressed => hover,
-                        _ => rest,
-                    },
-                    ..button::Style::default()
-                }),
+                .ink(colors.text_muted, colors.danger)
+                .on_press_with(|| Message::Forget(device.path.clone())),
         );
     }
     if device.battery.is_some() || forget {
@@ -864,24 +839,16 @@ fn bluetooth_row<'a>(
     let background = if connected { colors.accent_container } else { Color::TRANSPARENT };
     let hover = if connected { background } else { colors.container_high };
     let right = if forget { 4.0 } else { 12.0 };
-    let radius = nested_radius(theme, 14.0);
-    button(
+    pressable(
         container(content)
             .padding(Padding { left: 12.0, right, ..Padding::ZERO })
             .center_y(50),
     )
-    .padding(0)
     .width(Length::Fill)
     .height(50)
+    .fill(background, hover)
+    .radius(nested_radius(theme, 14.0))
     .on_press_with(|| Message::Device(device.path.clone()))
-    .style(move |_, status| button::Style {
-        background: Some(Background::Color(match status {
-            button::Status::Hovered | button::Status::Pressed => hover,
-            _ => background,
-        })),
-        border: Border { radius: radius.into(), ..Border::default() },
-        ..button::Style::default()
-    })
     .into()
 }
 
@@ -1101,19 +1068,13 @@ fn audio_section<'a>(
         let background = if selected { colors.accent_container } else { Color::TRANSPARENT };
         let hover = if selected { background } else { colors.container_high };
         section = section.push(
-            button(container(content).center_y(40))
+            pressable(container(content).center_y(40))
                 .padding([0, 12])
                 .width(Length::Fill)
                 .height(40)
-                .on_press_with(move || Message::Default(kind, device.name.clone()))
-                .style(move |_, status| button::Style {
-                    background: Some(Background::Color(match status {
-                        button::Status::Hovered | button::Status::Pressed => hover,
-                        _ => background,
-                    })),
-                    border: Border { radius: 12.0.into(), ..Border::default() },
-                    ..button::Style::default()
-                }),
+                .fill(background, hover)
+                .radius(12.0)
+                .on_press_with(move || Message::Default(kind, device.name.clone())),
         );
     }
     container(section)

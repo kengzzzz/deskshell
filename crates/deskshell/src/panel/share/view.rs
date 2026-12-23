@@ -3,7 +3,8 @@
 use deskshell_ui::text::{self, Tone};
 use deskshell_ui::theme::{Colors, tint};
 use deskshell_ui::{
-    Theme, app_icon, card, clip_x, icon, key_chip, panel_header, pill_button, scroll, switch,
+    FULL_OUTPUT_FADE, Theme, app_icon, card, clip_x, icon, key_chip, panel_header, pill_button,
+    scroll, switch,
 };
 use iced::font::Weight;
 use iced::widget::image::Handle;
@@ -524,6 +525,7 @@ impl SharePicker {
             pill_button(theme, "", "Cancel")
                 .height(BUTTON)
                 .ink(colors.text_primary)
+                .fade_out(FULL_OUTPUT_FADE)
                 .on_press(msg(Message::Cancel)),
             pill_button(
                 theme,
@@ -533,6 +535,7 @@ impl SharePicker {
             .height(BUTTON)
             .base(colors.accent)
             .ink(colors.accent_text)
+            .fade_out(FULL_OUTPUT_FADE)
             .on_press(msg(Message::Choose)),
         ]
         .spacing(10)

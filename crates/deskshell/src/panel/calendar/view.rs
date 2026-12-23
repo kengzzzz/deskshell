@@ -2,7 +2,7 @@
 
 use deskshell_core::calendar::{self as core, Holiday, PickerCell, View, WEEKDAYS_SHORT};
 use deskshell_ui::text::{self as ui_text, Tone};
-use deskshell_ui::{Theme, clip_x, icon, inner_radius, panel_frame};
+use deskshell_ui::{Theme, clip_x, icon, inner_radius, panel_frame, pressable};
 use iced::alignment::{Horizontal, Vertical};
 use iced::font::Weight;
 use iced::widget::text::{Rich, Wrapping};
@@ -46,12 +46,11 @@ fn header<'a>(calendar: &'a Calendar, theme: &Theme) -> Element<'a, Message> {
         .font(theme.font(Weight::Semibold))
         .size(18)
         .wrapping(Wrapping::None);
-    let (normal, hovered) = (colors.text_primary, colors.info);
     let promote = calendar
         .state()
         .can_promote()
         .then_some(Message::Promote);
-    let title = button(
+    let title = pressable(
         container(title)
             .height(Length::Fill)
             .align_y(Vertical::Center),
@@ -59,15 +58,8 @@ fn header<'a>(calendar: &'a Calendar, theme: &Theme) -> Element<'a, Message> {
     .padding(Padding { left: 8.0, ..Padding::ZERO })
     .width(Length::Fill)
     .height(Length::Fill)
-    .on_press_maybe(promote)
-    .style(move |_, status| button::Style {
-        background: None,
-        text_color: match status {
-            button::Status::Hovered | button::Status::Pressed => hovered,
-            _ => normal,
-        },
-        ..button::Style::default()
-    });
+    .ink(colors.text_primary, colors.info)
+    .on_press_maybe(promote);
     row![
         title,
         round_button(theme, "today", Message::Today),
@@ -83,18 +75,14 @@ fn header<'a>(calendar: &'a Calendar, theme: &Theme) -> Element<'a, Message> {
 fn round_button<'a>(theme: &Theme, name: &'static str, message: Message) -> Element<'a, Message> {
     let colors = &theme.colors;
     let ink = colors.text_primary;
-    button(
+    pressable(
         container(icon(name).color(ink))
             .center_x(36)
             .center_y(36),
     )
-    .padding(0)
+    .fill(colors.container_high, colors.container_highest)
+    .radius(18.0)
     .on_press(message)
-    .style(tile(
-        colors.container_high,
-        colors.container_highest,
-        18.0,
-    ))
     .into()
 }
 
@@ -246,7 +234,7 @@ fn picker_cell<'a>(theme: &Theme, cell: PickerCell, label: &'a str) -> Element<'
     let weight = if cell.today { Weight::Bold } else { Weight::Normal };
     let base = if cell.today { colors.accent } else { Color::TRANSPARENT };
     let hover = if cell.today { colors.accent } else { colors.container_high };
-    button(
+    pressable(
         container(
             text(label)
                 .font(theme.font(weight))
@@ -256,9 +244,9 @@ fn picker_cell<'a>(theme: &Theme, cell: PickerCell, label: &'a str) -> Element<'
         .center_x(PICKER_WIDTH)
         .center_y(PICKER_HEIGHT),
     )
-    .padding(0)
+    .fill(base, hover)
+    .radius(20.0)
     .on_press(Message::Cell(cell))
-    .style(tile(base, hover, 20.0))
     .into()
 }
 
@@ -415,7 +403,7 @@ fn upcoming_row<'a>(
     );
     let base = if selected { colors.container_highest } else { colors.container };
     let hover = if selected { colors.container_highest } else { colors.container_high };
-    button(
+    pressable(
         row![
             badge,
             name,
@@ -429,11 +417,11 @@ fn upcoming_row<'a>(
         .align_y(Alignment::Center)
         .padding(Padding { left: 6.0, right: 12.0, ..Padding::ZERO }),
     )
-    .padding(0)
     .width(Length::Fill)
     .height(46)
+    .fill(base, hover)
+    .radius(pane_radius(theme).min(16.0))
     .on_press(Message::Select(holiday.date))
-    .style(tile(base, hover, pane_radius(theme).min(16.0)))
     .into()
 }
 
@@ -451,19 +439,4 @@ fn filled(color: Color, radius: f32) -> container::Style {
 
 fn surface(color: Color, radius: f32) -> impl Fn(&iced::Theme) -> container::Style {
     move |_| filled(color, radius)
-}
-
-fn tile(
-    base: Color,
-    hover: Color,
-    radius: f32,
-) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
-    move |_, status| button::Style {
-        background: Some(Background::Color(match status {
-            button::Status::Hovered | button::Status::Pressed => hover,
-            _ => base,
-        })),
-        border: Border { radius: radius.into(), ..Border::default() },
-        ..button::Style::default()
-    }
 }
