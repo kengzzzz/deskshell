@@ -671,8 +671,10 @@ pub(super) fn focused_scale(env: &Env<'_>) -> Option<f32> {
         .monitors
         .iter()
         .find(|monitor| monitor.name == focused)
-        .map(|monitor| monitor.scale as f32)
+        .map(|monitor| monitor.scale)
         .filter(|scale| *scale > 0.0)
+        // Hyprland gives two decimals. Wayland counts scales in 120ths.
+        .map(|scale| (scale * 120.0).round().max(1.0) as f32 / 120.0)
 }
 
 fn list_height(rows: usize) -> f32 {
@@ -963,6 +965,11 @@ mod tests {
         let mut launcher = Launcher::default();
         let _ = launcher.open(&env);
         assert_eq!(launcher.scale_factor, Some(1.25));
+        for (given, exact) in [(1.33, 160.0 / 120.0), (1.67, 200.0 / 120.0), (1.07, 128.0 / 120.0)]
+        {
+            sender.send_modify(|state| state.monitors[1].scale = given);
+            assert_eq!(focused_scale(&env), Some(exact), "from {given}");
+        }
         sender.send_modify(|state| state.monitors[1].scale = 0.0);
         assert_eq!(focused_scale(&env), None);
     }
