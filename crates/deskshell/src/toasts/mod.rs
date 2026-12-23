@@ -1,7 +1,9 @@
 //! Notification toasts: the service's popups as cards at the top right of the focused output.
 
 pub mod card;
+mod column;
 pub(crate) mod measure;
+pub mod place;
 mod view;
 pub mod wiring;
 
@@ -12,15 +14,16 @@ use std::time::{Duration, Instant};
 
 use deskshell_apps::{IconTheme, Index, Snapshot};
 use deskshell_notify::{Command, Entry, Image, Urgency};
-use deskshell_ui::Theme;
 use deskshell_ui::anim::{Easing, motion, progress};
 use deskshell_ui::image::{self as ui_image, Cache};
+use deskshell_ui::{Leaving, Theme};
 use iced::Task;
 use iced::widget::image::Handle;
 use tracing::debug;
 
 use crate::notification::{self, Body, Outcome, pixels};
 pub use card::Swipe;
+use place::{Exit, Place};
 pub use view::view;
 
 pub const NAMESPACE: &str = "deskshell-toasts";
@@ -34,6 +37,8 @@ pub const LIFETIME: Duration = Duration::from_secs(6);
 pub const CRITICAL_LIFETIME: Duration = Duration::from_secs(10);
 pub const ENTER: Duration = Duration::from_millis(240);
 pub const SLIDE_BACK: Duration = Duration::from_millis(160);
+/// How long an arrival waits for the surface to grow. Frames end the wait early.
+pub const GROW_WAIT: Duration = Duration::from_millis(100);
 pub const ENTER_SHIFT: f32 = 60.0;
 pub const SWIPE_HIDE: f32 = 0.3;
 pub const AVATAR_PX: u32 = 80;
@@ -56,7 +61,12 @@ pub enum Message {
     More,
     Entry(u64, notification::Message),
     Loaded(Box<Loaded>),
+    /// The height the column wants, with every card at rest.
     Height(f32),
+    /// The surface has room for every card.
+    Room,
+    /// The deadline of a card that leaves.
+    Due(Instant),
     Redraw,
 }
 
@@ -64,7 +74,7 @@ impl Message {
     pub fn redraws(&self) -> bool {
         !matches!(
             self,
-            Self::Tick(_) | Self::Hover(..) | Self::Height(_)
+            Self::Tick(_) | Self::Hover(..) | Self::Height(_) | Self::Due(_)
         )
     }
 }
@@ -128,6 +138,7 @@ pub struct Toast {
     x: f32,
     alpha: f32,
     moving: bool,
+    exit: Option<Exit>,
 }
 
 impl Toast {
@@ -161,6 +172,15 @@ impl Toast {
 
     pub fn alpha(&self) -> f32 {
         self.alpha
+    }
+
+    pub fn leaving(&self) -> bool {
+        self.exit.is_some()
+    }
+
+    pub fn place(&self) -> Place {
+        self.exit
+            .map_or(Place::Arrives(self.shown_at), Place::Leaves)
     }
 
     pub fn label(&self) -> &str {
@@ -211,9 +231,13 @@ impl Toast {
 #[derive(Debug)]
 pub struct Toasts {
     toasts: Vec<Toast>,
+    leaving: Leaving<u64, Toast>,
+    /// Closed here, and still among the popups until the service has heard of it.
+    dismissed: Vec<Arc<Entry>>,
+    timer: Option<Instant>,
     hidden: usize,
     more: String,
-    expanded: Option<String>,
+    expanded: Option<u64>,
     next_key: u64,
     index: Arc<Index>,
     icon_theme: Option<Arc<IconTheme>>,
@@ -227,6 +251,9 @@ impl Default for Toasts {
     fn default() -> Self {
         Self {
             toasts: Vec::new(),
+            leaving: Leaving::new(),
+            dismissed: Vec::new(),
+            timer: None,
             hidden: 0,
             more: String::new(),
             expanded: None,
@@ -246,8 +273,15 @@ impl Toasts {
         &self.toasts
     }
 
+    /// Every card from the top, the leaving ones at their old places.
+    pub fn column(&self) -> impl Iterator<Item = &Toast> {
+        self.leaving
+            .merge(&self.toasts, |toast| &toast.key)
+            .map(|(toast, _)| toast)
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.toasts.is_empty()
+        self.toasts.is_empty() && self.leaving.is_empty()
     }
 
     pub fn hidden(&self) -> usize {
@@ -259,7 +293,7 @@ impl Toasts {
     }
 
     pub fn expanded(&self, toast: &Toast) -> bool {
-        self.expanded.as_deref() == Some(toast.entry.uid.as_str())
+        self.expanded == Some(toast.key)
     }
 
     pub fn ticking(&self) -> bool {
@@ -279,10 +313,37 @@ impl Toasts {
         apps: &Snapshot,
         now: Instant,
     ) -> (bool, Task<Message>) {
-        let mut changed = self.sync_icon_theme(apps);
-        let shown = &popups[..popups.len().min(MAX_VISIBLE)];
+        let mut changed = self.expire(now);
+        changed |= self.sync_icon_theme(apps);
+        self.dismissed.retain(|gone| {
+            popups
+                .iter()
+                .any(|entry| Arc::ptr_eq(entry, gone))
+        });
+        let mut popups = popups.iter().filter(|entry| {
+            !self
+                .dismissed
+                .iter()
+                .any(|gone| Arc::ptr_eq(entry, gone))
+        });
+        let shown: Vec<&Arc<Entry>> = popups
+            .by_ref()
+            .take(MAX_VISIBLE)
+            .collect();
+        let hidden = popups.count();
 
-        let hidden = popups.len() - shown.len();
+        // A hidden toast that comes up takes the place of the pill, so either one closes up.
+        let pill = hidden.max(self.hidden) > 0;
+        for index in (0..self.toasts.len()).rev() {
+            let uid = &self.toasts[index].entry.uid;
+            if !shown
+                .iter()
+                .any(|entry| entry.uid == *uid)
+            {
+                self.leave(index, pill, now);
+                changed = true;
+            }
+        }
         if hidden != self.hidden {
             self.hidden = hidden;
             self.more.clear();
@@ -293,15 +354,9 @@ impl Toasts {
             changed = true;
         }
 
-        let before = self.toasts.len();
-        self.toasts.retain(|toast| {
-            shown
-                .iter()
-                .any(|entry| entry.uid == toast.entry.uid)
-        });
-        changed |= self.toasts.len() != before;
-
-        for (position, entry) in shown.iter().enumerate() {
+        let start = if self.is_empty() || motion::off() { now } else { now + GROW_WAIT };
+        let mut on_top = 0;
+        for (position, entry) in shown.into_iter().enumerate() {
             match self
                 .toasts
                 .iter()
@@ -319,12 +374,16 @@ impl Toasts {
                     }
                 }
                 None => {
-                    let toast = self.create(entry, now);
+                    let toast = self.create(entry, start);
                     self.toasts.insert(position, toast);
+                    if position == on_top {
+                        on_top += 1;
+                    }
                     changed = true;
                 }
             }
         }
+        self.let_in(on_top, now);
         if changed {
             for index in 0..self.toasts.len() {
                 self.relabel(index, theme);
@@ -333,10 +392,99 @@ impl Toasts {
         } else {
             self.refresh_running(now);
         }
-        (changed, self.load_missing())
+        let height = if changed { column::measure() } else { Task::none() };
+        let timer = self
+            .set_timer()
+            .unwrap_or_else(Task::none);
+        (
+            changed,
+            Task::batch([self.load_missing(), height, timer]),
+        )
     }
 
-    fn create(&mut self, entry: &Arc<Entry>, now: Instant) -> Toast {
+    /// From here on the toast is a picture on its way out. It keeps the place and the alpha it was
+    /// last drawn with, because glass that fades loses its frost.
+    fn leave(&mut self, index: usize, pill: bool, now: Instant) {
+        let Toast { key, x, .. } = self.toasts[index];
+        let mut exit = Exit::new(x, now);
+        let below = pill
+            || self
+                .column()
+                .skip_while(|toast| toast.key != key)
+                .skip(1)
+                .any(|toast| {
+                    toast
+                        .exit
+                        .is_none_or(|other| other.outlasts(&exit))
+                });
+        let mut toast = self.toasts.remove(index);
+        if motion::off() {
+            return;
+        }
+        if below {
+            exit.close_up();
+        }
+        toast.exit = Some(exit);
+        let front = index
+            .checked_sub(1)
+            .map(|front| self.toasts[front].key);
+        self.leaving
+            .push(key, toast, front.as_ref(), now, exit.left(now));
+    }
+
+    /// Closes a toast from this side. The service hears of it once, and now.
+    fn dismiss(&mut self, index: usize, now: Instant, requests: &mut Vec<Request>) {
+        let entry = &self.toasts[index].entry;
+        requests.push(Request::Notify(Command::HidePopup(
+            entry.uid.clone(),
+        )));
+        self.dismissed.push(Arc::clone(entry));
+        self.leave(index, self.hidden > 0, now);
+    }
+
+    /// Cards that leave from the top go below the `count` new ones, which then arrive in place.
+    fn let_in(&mut self, count: usize, now: Instant) {
+        let Some(last) = count.checked_sub(1) else {
+            return;
+        };
+        let front = self.column().next().map(Toast::key);
+        if let Some(key) = front
+            && let Some(toast) = self.leaving.take(&key)
+        {
+            let left = toast
+                .exit
+                .map_or(Duration::ZERO, |exit| exit.left(now));
+            let after = self.toasts[last].key;
+            self.leaving
+                .push(key, toast, Some(&after), now, left);
+        }
+    }
+
+    fn expire(&mut self, now: Instant) -> bool {
+        if motion::off() && !self.leaving.is_empty() {
+            self.leaving.clear();
+            return true;
+        }
+        self.leaving.expire(now)
+    }
+
+    /// Wakes the owner when the next card is due, because a covered surface gets no frames.
+    pub fn set_timer(&mut self) -> Option<Task<Message>> {
+        let next = self.leaving.next_deadline()?;
+        if self
+            .timer
+            .is_some_and(|timer| timer <= next)
+        {
+            return None;
+        }
+        self.timer = Some(next);
+        Some(Task::perform(
+            async move { tokio::time::sleep_until(next.into()).await },
+            move |()| Message::Due(next),
+        ))
+    }
+
+    fn create(&mut self, entry: &Arc<Entry>, start: Instant) -> Toast {
         self.next_key += 1;
         let mut toast = Toast {
             key: self.next_key,
@@ -353,11 +501,12 @@ impl Toasts {
             last_tick: None,
             hovered: false,
             swipe: None,
-            shown_at: now,
+            shown_at: start,
             slide: None,
             x: ENTER_SHIFT,
             alpha: 0.0,
             moving: true,
+            exit: None,
         };
         prepare(&self.index, &mut toast);
         toast
@@ -550,11 +699,19 @@ impl Toasts {
         now: Instant,
         requests: &mut Vec<Request>,
     ) -> bool {
+        let dropped = self.expire(now);
+        self.apply(message, theme, now, requests) || dropped
+    }
+
+    fn apply(
+        &mut self,
+        message: Message,
+        theme: &Theme,
+        now: Instant,
+        requests: &mut Vec<Request>,
+    ) -> bool {
         match message {
-            Message::Tick(_) => {
-                self.tick(now, requests);
-                false
-            }
+            Message::Tick(_) => self.tick(now, requests),
             Message::Frame(_) => {
                 self.settle(now);
                 true
@@ -567,9 +724,10 @@ impl Toasts {
                 false
             }
             Message::Swipe(key, swipe) => {
-                let Some(toast) = self.find_mut(key) else {
+                let Some(index) = self.position(key) else {
                     return false;
                 };
+                let toast = &mut self.toasts[index];
                 match swipe {
                     Swipe::Start => {
                         toast.swipe = Some(0.0);
@@ -579,9 +737,8 @@ impl Toasts {
                     Swipe::End(travel) => {
                         toast.swipe = None;
                         if travel > WIDTH * SWIPE_HIDE {
-                            requests.push(Request::Notify(Command::HidePopup(
-                                toast.entry.uid.clone(),
-                            )));
+                            toast.x = travel;
+                            self.dismiss(index, now, requests);
                         } else {
                             toast.slide = Some((travel.max(0.0), now));
                         }
@@ -591,20 +748,20 @@ impl Toasts {
                 true
             }
             Message::Click(key) => {
-                let Some(toast) = self.find(key) else {
+                let Some(index) = self.position(key) else {
                     return false;
                 };
-                let uid = &toast.entry.uid;
+                let toast = &self.toasts[index];
                 if toast.default_action() && toast.entry.live {
                     requests.push(Request::Notify(Command::Invoke(
-                        uid.clone(),
+                        toast.entry.uid.clone(),
                         String::from("default"),
                     )));
                 } else {
                     requests.push(Request::ShowHub);
                 }
-                requests.push(Request::Notify(Command::HidePopup(uid.clone())));
-                false
+                self.dismiss(index, now, requests);
+                true
             }
             Message::More => {
                 requests.push(Request::ShowHub);
@@ -614,6 +771,17 @@ impl Toasts {
             Message::Loaded(loaded) => {
                 self.loaded(*loaded, theme);
                 true
+            }
+            Message::Room => {
+                for toast in &mut self.toasts {
+                    toast.shown_at = toast.shown_at.min(now);
+                }
+                self.settle(now);
+                true
+            }
+            Message::Due(at) => {
+                self.timer = self.timer.filter(|timer| *timer != at);
+                false
             }
             Message::Height(_) | Message::Redraw => false,
         }
@@ -626,11 +794,7 @@ impl Toasts {
         now: Instant,
         requests: &mut Vec<Request>,
     ) -> bool {
-        let Some(index) = self
-            .toasts
-            .iter()
-            .position(|toast| toast.key == key)
-        else {
+        let Some(index) = self.position(key) else {
             return false;
         };
         let toast = &mut self.toasts[index];
@@ -640,12 +804,14 @@ impl Toasts {
         else {
             return true;
         };
-        let uid = toast.entry.uid.clone();
+        let uid = &toast.entry.uid;
         match outcome {
-            Outcome::Close => requests.push(Request::Notify(Command::HidePopup(uid))),
+            Outcome::Close => {
+                self.dismiss(index, now, requests);
+                return true;
+            }
             Outcome::ToggleExpand => {
-                self.expanded =
-                    if self.expanded.as_deref() == Some(uid.as_str()) { None } else { Some(uid) };
+                self.expanded = if self.expanded == Some(key) { None } else { Some(key) };
                 self.refresh_running(now);
                 return true;
             }
@@ -655,17 +821,21 @@ impl Toasts {
                     uid.clone(),
                     identifier,
                 )));
-                requests.push(Request::Notify(Command::HidePopup(uid)));
+                self.dismiss(index, now, requests);
+                return true;
             }
-            Outcome::Reply(text) => requests.push(Request::Notify(Command::Reply(uid, text))),
+            Outcome::Reply(text) => {
+                requests.push(Request::Notify(Command::Reply(uid.clone(), text)))
+            }
             Outcome::OpenLink(url) => requests.push(Request::OpenLink(url)),
         }
         false
     }
 
     /// A card whose pointer stayed behind on a lost surface would never report leaving, so the
-    /// toasts forget hover and swipe, and their countdowns go on.
+    /// toasts forget hover and swipe, and their countdowns go on. What was leaving is gone.
     pub fn surface_lost(&mut self, now: Instant) {
+        self.leaving.clear();
         for toast in &mut self.toasts {
             toast.hovered = false;
             toast.swipe = None;
@@ -673,26 +843,33 @@ impl Toasts {
         self.settle(now);
     }
 
-    fn tick(&mut self, now: Instant, requests: &mut Vec<Request>) {
-        for toast in &mut self.toasts {
+    fn tick(&mut self, now: Instant, requests: &mut Vec<Request>) -> bool {
+        let mut ended = false;
+        for index in (0..self.toasts.len()).rev() {
+            let toast = &mut self.toasts[index];
+            // Without frames the arrival still runs out, so it does not play when they come back.
+            // It goes on asking for one, which draws its end.
+            if toast.moving {
+                toast.settle_visuals(now);
+                toast.moving = true;
+            }
             let Some(last) = toast.last_tick else {
                 continue;
             };
             toast.elapsed += now.saturating_duration_since(last);
             toast.last_tick = Some(now);
             if toast.elapsed >= toast.lifetime() {
-                requests.push(Request::Notify(Command::HidePopup(
-                    toast.entry.uid.clone(),
-                )));
+                self.dismiss(index, now, requests);
+                ended = true;
             }
         }
         self.refresh_running(now);
+        ended
     }
 
     fn refresh_running(&mut self, now: Instant) {
-        let expanded = self.expanded.as_deref();
         for toast in &mut self.toasts {
-            let run = toast.should_run(expanded == Some(toast.entry.uid.as_str()));
+            let run = toast.should_run(self.expanded == Some(toast.key));
             match (run, toast.last_tick) {
                 (true, None) => toast.last_tick = Some(now),
                 (false, Some(_)) => toast.last_tick = None,
@@ -708,10 +885,11 @@ impl Toasts {
         }
     }
 
-    fn find(&self, key: u64) -> Option<&Toast> {
+    // A leaving toast is not found, so nothing that reaches it does anything.
+    fn position(&self, key: u64) -> Option<usize> {
         self.toasts
             .iter()
-            .find(|toast| toast.key == key)
+            .position(|toast| toast.key == key)
     }
 
     fn find_mut(&mut self, key: u64) -> Option<&mut Toast> {
