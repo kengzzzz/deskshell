@@ -3290,7 +3290,7 @@ mod tests {
         );
     }
 
-    fn output(width: i32, height: i32) -> Output {
+    pub(super) fn output(width: i32, height: i32) -> Output {
         Output { id: 1, name: Some(String::from("TEST-1")), logical: Some((width, height)) }
     }
 

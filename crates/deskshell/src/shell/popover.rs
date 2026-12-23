@@ -99,12 +99,12 @@ mod tests {
 
     use super::super::auth_link::tests::place;
     use super::super::tests::{
-        Change, deliver, installing, one_output, one_output_with, open, playing,
+        Change, deliver, installing, one_output, one_output_with, open, output, playing,
     };
     use super::super::{Boot, Message, Shell};
     use super::*;
     use crate::auth::{SheetKind, Surface};
-    use crate::panel;
+    use crate::panel::{self, media};
     use crate::panels::{Op, Panel};
 
     const MS: Duration = Duration::from_millis(1);
@@ -400,6 +400,57 @@ mod tests {
             !still(second, Duration::ZERO),
             "another panel closed"
         );
+    }
+
+    #[test]
+    fn the_media_popover_opens_at_its_last_height() {
+        let mut shell = with_players();
+        let height = |shell: &Shell| {
+            shell
+                .open_place()
+                .expect("open")
+                .2
+                .size
+                .to_set()
+                .1
+        };
+        let measure = |shell: &mut Shell, id, height| {
+            let message = panel::Message::Media(media::Message::Measured(height));
+            let task = shell.update(Message::Panel(id, message));
+            deliver(shell, task)
+        };
+        let id = open(&mut shell, Panel::Media);
+        assert_eq!(height(&shell), 686, "nothing is measured yet");
+        assert_eq!(measure(&mut shell, id, 300.0).len(), 1);
+        let card = height(&shell);
+        assert!(card < 400, "{card}");
+        let _ = shell.close_panel(id);
+        let _ = shell.panels.closed(id);
+
+        let id = open(&mut shell, Panel::Media);
+        assert_eq!(height(&shell), card);
+        assert_eq!(
+            measure(&mut shell, id, 300.0),
+            [],
+            "no second configure"
+        );
+        assert_eq!(
+            measure(&mut shell, id, 320.0).len(),
+            1,
+            "one if it differs"
+        );
+        assert_eq!(height(&shell), card + 20);
+
+        let task = shell.output_changed(output(1280, 300));
+        assert_eq!(deliver(&mut shell, task).len(), 1);
+        assert_eq!(
+            height(&shell),
+            media::max_height(Some(300)) + 6,
+            "a low output clamps it"
+        );
+        let task = shell.output_changed(output(3440, 1440));
+        assert_eq!(deliver(&mut shell, task).len(), 1);
+        assert_eq!(height(&shell), card + 20);
     }
 
     #[test]
