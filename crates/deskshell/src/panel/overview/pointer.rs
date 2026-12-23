@@ -4,7 +4,7 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
-use iced::{Element, Event, Length, Point, Rectangle, Size, Theme, mouse, window};
+use iced::{Element, Event, Length, Point, Rectangle, Size, Theme, Vector, mouse, window};
 
 use super::{Message, Overview};
 use crate::panel;
@@ -28,6 +28,8 @@ struct State {
 struct Press {
     address: u64,
     origin: Point,
+    /// The same place on the surface, which stays put while the cards rise.
+    on_surface: Point,
     grab: (f32, f32),
     size: (f32, f32),
 }
@@ -138,14 +140,15 @@ impl Widget<panel::Message, Theme, iced::Renderer> for Pointer<'_> {
             return;
         }
         let position = cursor.position_in(bounds);
+        let offset = Vector::new(bounds.x, bounds.y);
         match event {
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let Some(point) = position else {
                     return;
                 };
                 if let Some(press) = state.press {
-                    let moved = (point.x - press.origin.x).abs() > DRAG_THRESHOLD
-                        || (point.y - press.origin.y).abs() > DRAG_THRESHOLD;
+                    let way = point + offset - press.on_surface;
+                    let moved = way.x.abs() > DRAG_THRESHOLD || way.y.abs() > DRAG_THRESHOLD;
                     if state.dragging {
                         publish(shell, Message::DragMove(point.x, point.y));
                     } else if moved {
@@ -198,6 +201,7 @@ impl Widget<panel::Message, Theme, iced::Renderer> for Pointer<'_> {
                     .map(|(address, card)| Press {
                         address,
                         origin: point,
+                        on_surface: point + offset,
                         grab: (point.x - card.x, point.y - card.y),
                         size: (card.width, card.height),
                     });

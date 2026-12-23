@@ -1382,6 +1382,60 @@ fn presses_follow_the_cards_while_they_rise() {
     );
 }
 
+#[test]
+fn a_press_on_a_rising_card_is_still_a_click() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let desk = Desk::new(state());
+    let mut overview = Overview::default();
+    let _ = desk.open(&mut overview);
+    desk.send(&mut overview, Message::Resized(1280.0, 720.0));
+    let (x, y) = center(card(&overview, B2));
+    let at = Point::new(x, y);
+    let start = Instant::now();
+    let button =
+        |event: fn(mouse::Button) -> mouse::Event| Event::Mouse(event(mouse::Button::Left));
+    let press = || {
+        let mut surface = Surface::new();
+        for _ in 0..2 {
+            surface.update(&overview, &desk, &[redraw(start)], at);
+        }
+        surface.update(
+            &overview,
+            &desk,
+            &[button(mouse::Event::ButtonPressed)],
+            at,
+        );
+        surface.update(&overview, &desk, &[redraw(start + 200 * MS)], at);
+        surface
+    };
+    let mut surface = press();
+    let near = at + Vector::new(0.0, 3.0);
+    let clicked = surface.update(
+        &overview,
+        &desk,
+        &[moved(near), button(mouse::Event::ButtonReleased)],
+        near,
+    );
+    assert_matches!(clicked[..], [Message::Click(B2)], "{clicked:?}");
+
+    let mut surface = press();
+    let far = at + Vector::new(0.0, 11.0);
+    let dragged = surface.update(&overview, &desk, &[moved(far)], far);
+    assert_matches!(
+        dragged[..],
+        [Message::DragStart { address: B2, .. }],
+        "{dragged:?}"
+    );
+    let mut surface = press();
+    let up = at - Vector::new(0.0, 11.0);
+    let dragged = surface.update(&overview, &desk, &[moved(up)], up);
+    assert_matches!(
+        dragged[..],
+        [Message::DragStart { address: B2, .. }],
+        "the rise takes nothing off the way: {dragged:?}"
+    );
+}
+
 fn moved(position: Point) -> Event {
     Event::Mouse(mouse::Event::CursorMoved { position })
 }
