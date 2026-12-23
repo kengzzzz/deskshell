@@ -72,11 +72,13 @@ mod keyboard_link;
 mod margins;
 mod media;
 mod pick_link;
+mod popover;
 mod screenshot_link;
 mod share_link;
 
+use popover::{Hang, Room};
+
 const LOG_FILTER: &str = "info,wgpu_core=warn,wgpu_hal=warn,naga=warn,usvg=error";
-const POPOVER_GAP: i32 = 6;
 const GPU_POLL: Duration = Duration::from_millis(100);
 const NOTIFY_SHUTDOWN: Duration = Duration::from_secs(3);
 const AUTH_SHUTDOWN: Duration = Duration::from_secs(3);
@@ -614,6 +616,7 @@ struct Shell {
     bars: Vec<bar::Surface>,
     panels: Manager<window::Id>,
     sent_margin: Option<(window::Id, Margin)>,
+    popover: popover::Popover,
     margins: margins::Margins,
     hypr_state: Option<watch::Receiver<State>>,
     hypr_feed: Feed<watch::Receiver<State>>,
@@ -717,6 +720,7 @@ impl Shell {
             outputs: Vec::with_capacity(4),
             bars: Vec::with_capacity(4),
             sent_margin: None,
+            popover: popover::Popover::default(),
             margins: margins::Margins::default(),
             panels: Manager::default(),
             hypr_state: boot.hypr_state,
@@ -1292,11 +1296,19 @@ impl Shell {
             content
         } else if let Some(panel) = self.panels.panel_of(id) {
             match self.contents.view(panel, &self.env()) {
-                Some(content) => Element::from(crate::auth::inert::inert(
-                    content,
-                    self.auth_has_keyboard(),
-                ))
-                .map(move |message| Message::Panel(id, message)),
+                Some(content) => {
+                    let content = if panel.focus_grab() {
+                        let popover::Popover { room, still, .. } = self.popover;
+                        panel::popover(content, room.height, room.scale_factor, still)
+                    } else {
+                        content
+                    };
+                    Element::from(crate::auth::inert::inert(
+                        content,
+                        self.auth_has_keyboard(),
+                    ))
+                    .map(move |message| Message::Panel(id, message))
+                }
                 None => view::panel(&self.theme, panel, card_size(panel)),
             }
         } else if self
@@ -1911,23 +1923,24 @@ impl Shell {
             "panel opens"
         );
         let logical = self.panel_logical(output);
+        if open.panel.focus_grab() {
+            let room = self.bar_room(open.output);
+            self.popover
+                .opens(open.id, room, Instant::now());
+        }
         let settings = panel_settings(
             open.panel,
             open.output,
             logical,
             &self.theme,
-            self.popover_top(open.output),
+            self.popover_hang(open.output),
             self.pill_inset(open.panel, open.output),
+            self.media_height(logical),
         );
         self.sent_margin = settings
             .margin
             .map(|margin| (open.id, margin));
-        self.media_opening(
-            open.panel,
-            open.id,
-            logical,
-            settings.size.to_set(),
-        );
+        self.media_opening(open.panel, open.id, settings.size);
         if open.panel == Panel::Hub {
             self.hub_copy_all();
         }
@@ -1981,7 +1994,28 @@ impl Shell {
     }
 
     fn popover_top(&self, output: Option<u32>) -> i32 {
-        self.bar_bottom(output) + POPOVER_GAP
+        self.bar_bottom(output) + popover::GAP
+    }
+
+    fn popover_hang(&self, output: Option<u32>) -> Hang {
+        self.popover
+            .room
+            .hang(self.popover_top(output))
+    }
+
+    fn bar_room(&self, output: Option<u32>) -> Room {
+        let monitor = output.and_then(|id| {
+            self.outputs
+                .iter()
+                .find(|output| output.id == id)?
+                .name
+                .as_deref()
+        });
+        self.hypr_state
+            .as_ref()
+            .map_or_else(Room::default, |state| {
+                Room::on(&state.borrow(), monitor)
+            })
     }
 
     // A pill reports only a moved edge and may come back unmoved, so a hidden pill's edge is kept.
@@ -2008,12 +2042,14 @@ impl Shell {
                 .iter()
                 .find(|output| output.id == id)
         });
+        let logical = self.panel_logical(output);
         let place = panel_place(
             open.panel,
-            self.panel_logical(output),
+            logical,
             &self.theme,
-            self.popover_top(open.output),
+            self.popover_hang(open.output),
             self.pill_inset(open.panel, open.output),
+            self.media_height(logical),
         );
         Some((open.id, open.panel, place))
     }
@@ -2063,8 +2099,9 @@ impl Shell {
     }
 
     fn close_panel(&mut self, id: window::Id) -> Task<Message> {
-        self.clearance
-            .closing(id, Instant::now(), true);
+        let now = Instant::now();
+        self.clearance.closing(id, now, true);
+        self.popover.closes(id, now);
         self.release_grab();
         self.captures.stop_all();
         self.contents.release(
@@ -2626,12 +2663,12 @@ fn panel_place(
     panel: Panel,
     logical: Option<(i32, i32)>,
     theme: &Theme,
-    top: i32,
+    hang: Hang,
     pill: Option<f32>,
+    media_height: u32,
 ) -> Place {
     let output_width = logical.map(|(width, _)| width);
-    let output_height = logical.map(|(_, height)| height);
-    let below_bar = |right: i32| Margin { top, right, bottom: 0, left: 0 };
+    let below_bar = |right: i32| Margin { top: hang.top, right, bottom: 0, left: 0 };
     let side = bars::bar_side(theme);
     let right_pill = side + bar::widgets::GROUP_MARGIN.round() as i32;
     let at_right = |(width, height): (u32, u32), right: i32| {
@@ -2643,7 +2680,7 @@ fn panel_place(
             right.clamp(0, (output - width as i32 - side).max(0))
         });
         Place {
-            size: LayerSize::px(width, height),
+            size: LayerSize::px(width, height + hang.room),
             anchor: Anchor::Top | Anchor::Right,
             margin: Some(below_bar(right)),
         }
@@ -2659,10 +2696,7 @@ fn panel_place(
         | Panel::SharePicker => fill,
         Panel::Calendar => at_right(framed(theme, calendar::CONTENT), right_pill),
         Panel::Media => at_right(
-            (
-                panel::media::surface_width(theme),
-                panel::media::max_height(output_height),
-            ),
+            (panel::media::surface_width(theme), media_height),
             under_pill,
         ),
         Panel::Hub => {
@@ -2670,7 +2704,7 @@ fn panel_place(
             Place {
                 size: LayerSize::px(
                     clamp(hub_width, output_width.map(|w| w - 40)),
-                    hub_height,
+                    hub_height + hang.room,
                 ),
                 anchor: Anchor::Top,
                 margin: Some(below_bar(0)),
@@ -2685,10 +2719,12 @@ fn panel_settings(
     output: Option<u32>,
     logical: Option<(i32, i32)>,
     theme: &Theme,
-    top: i32,
+    hang: Hang,
     pill: Option<f32>,
+    media_height: u32,
 ) -> NewLayerShellSettings {
-    let Place { size, anchor, margin } = panel_place(panel, logical, theme, top, pill);
+    let Place { size, anchor, margin } =
+        panel_place(panel, logical, theme, hang, pill, media_height);
     NewLayerShellSettings {
         size,
         layer: panel_layer(panel),
@@ -2733,6 +2769,8 @@ mod tests {
     use iced_test::runtime::task::into_stream;
 
     use super::*;
+
+    const HANG: Hang = Hang { top: 54, room: 6 };
 
     #[test]
     fn toast_ticks_redraw_nothing() {
@@ -2818,46 +2856,46 @@ mod tests {
     #[test]
     fn popover_surfaces_follow_the_theme_padding() {
         let size = |panel, logical, theme: &Theme| {
-            panel_settings(panel, None, Some(logical), theme, 60, None).size
+            panel_settings(panel, None, Some(logical), theme, HANG, None, 680).size
         };
         let mut theme = Theme::default();
         let wide = (3440, 1440);
         assert_eq!(
             size(Panel::Hub, wide, &theme),
-            LayerSize::px(1544, 628)
+            LayerSize::px(1544, 634)
         );
         assert_eq!(
             size(Panel::Calendar, wide, &theme),
-            LayerSize::px(828, 456)
+            LayerSize::px(828, 462)
         );
         assert_eq!(
             size(Panel::Updates, wide, &theme),
-            LayerSize::px(560, 186)
+            LayerSize::px(560, 192)
         );
         assert_eq!(
             size(Panel::Media, wide, &theme),
-            LayerSize::px(480, 680)
+            LayerSize::px(480, 686)
         );
         theme.sizes.panel_padding = 24.0;
         assert_eq!(
             size(Panel::Hub, wide, &theme),
-            LayerSize::px(1572, 656)
+            LayerSize::px(1572, 662)
         );
         assert_eq!(
             size(Panel::Calendar, wide, &theme),
-            LayerSize::px(856, 484)
+            LayerSize::px(856, 490)
         );
         assert_eq!(
             size(Panel::Updates, wide, &theme),
-            LayerSize::px(588, 214)
+            LayerSize::px(588, 220)
         );
         assert_eq!(
             size(Panel::Media, wide, &theme),
-            LayerSize::px(508, 680)
+            LayerSize::px(508, 686)
         );
         assert_eq!(
             size(Panel::Hub, (1280, 720), &theme),
-            LayerSize::px(1240, 656),
+            LayerSize::px(1240, 662),
             "a narrow output still caps the Hub's width"
         );
     }
@@ -2874,7 +2912,14 @@ mod tests {
                 let right_pill = bar.left + surface - bar::widgets::GROUP_MARGIN as i32;
 
                 let edges = |panel, pill| {
-                    let place = panel_place(panel, Some((width, height)), &theme, 60, pill);
+                    let place = panel_place(
+                        panel,
+                        Some((width, height)),
+                        &theme,
+                        HANG,
+                        pill,
+                        680,
+                    );
                     let right = width
                         - place
                             .margin
@@ -2912,8 +2957,9 @@ mod tests {
             Panel::Media,
             Some((3440, height)),
             &theme,
-            60,
+            HANG,
             Some(330.0),
+            680,
         );
         assert_eq!(
             (
@@ -2930,8 +2976,9 @@ mod tests {
                 Panel::Media,
                 Some((440, 900)),
                 &theme,
-                60,
+                HANG,
                 Some(90.0),
+                680,
             );
             assert_eq!(
                 (
@@ -2944,11 +2991,11 @@ mod tests {
         }
     }
 
-    fn one_output() -> (Shell, window::Id) {
+    pub(super) fn one_output() -> (Shell, window::Id) {
         one_output_with(Boot::inert())
     }
 
-    fn one_output_with(boot: Boot) -> (Shell, window::Id) {
+    pub(super) fn one_output_with(boot: Boot) -> (Shell, window::Id) {
         let mut shell = Shell::new(boot);
         shell.outputs.push(Output {
             id: 1,
@@ -2976,7 +3023,7 @@ mod tests {
         id
     }
 
-    fn open(shell: &mut Shell, panel: Panel) -> window::Id {
+    pub(super) fn open(shell: &mut Shell, panel: Panel) -> window::Id {
         let id = open_unseen(shell, panel);
         let landed = shell.update(Message::MarginSent(id));
         assert_eq!(deliver(shell, landed), []);
@@ -3022,10 +3069,10 @@ mod tests {
     }
 
     fn below_bar(id: window::Id, right: i32) -> Change {
-        Change::Margin(id, Margin { top: 60, right, bottom: 0, left: 0 })
+        Change::Margin(id, Margin { top: 54, right, bottom: 0, left: 0 })
     }
 
-    fn installing(shell: &mut Shell, active: bool) {
+    pub(super) fn installing(shell: &mut Shell, active: bool) {
         shell.updates.view.active = active;
         let _ = shell.updates_changed();
     }
@@ -3138,7 +3185,7 @@ mod tests {
         );
     }
 
-    fn playing() -> deskshell_media::Players {
+    pub(super) fn playing() -> deskshell_media::Players {
         let player = deskshell_media::Player {
             bus_name: String::from("org.mpris.MediaPlayer2.test"),
             identity: String::from("Test"),
@@ -3237,9 +3284,9 @@ mod tests {
         assert!(
             changes.contains(&Change::Margin(
                 id,
-                Margin { top: 24 + 48 + 6, right: 32, bottom: 0, left: 0 }
+                Margin { top: 24 + 48, right: 32, bottom: 0, left: 0 }
             )),
-            "the popover stays 6 px under the moved bar: {changes:?}"
+            "the popover stays under the moved bar: {changes:?}"
         );
     }
 
@@ -3384,7 +3431,7 @@ mod tests {
             shell.sent_margin,
             Some((
                 id,
-                Margin { top: 60, right: 1976, bottom: 0, left: 0 }
+                Margin { top: 54, right: 1976, bottom: 0, left: 0 }
             ))
         );
     }
@@ -3402,7 +3449,7 @@ mod tests {
         let landed = shell.update(Message::MarginSent(id));
         assert_eq!(
             deliver(&mut shell, landed),
-            [below_bar(id, 10), Change::Size(id, LayerSize::px(780, 456))]
+            [below_bar(id, 10), Change::Size(id, LayerSize::px(780, 462))]
         );
 
         let wide = shell.output_changed(output(3440, 1440));
@@ -3415,9 +3462,9 @@ mod tests {
         assert_eq!(
             deliver(&mut shell, wide),
             [
-                Change::Size(id, LayerSize::px(828, 456)),
+                Change::Size(id, LayerSize::px(828, 462)),
                 below_bar(id, 10),
-                Change::Size(id, LayerSize::px(780, 456)),
+                Change::Size(id, LayerSize::px(780, 462)),
             ],
             "the newest size lands last"
         );
@@ -3441,7 +3488,7 @@ mod tests {
             shell.popover_margin(),
             Some((
                 id,
-                Margin { top: 60, right: 18, bottom: 0, left: 0 }
+                Margin { top: 54, right: 18, bottom: 0, left: 0 }
             ))
         );
         let task = shell.output_changed(Output {
@@ -3470,12 +3517,12 @@ mod tests {
         let task = shell.output_changed(output(800, 600));
         let changes = deliver(&mut shell, task);
         assert_eq!(changes.len(), 2, "{changes:?}");
-        assert!(changes.contains(&Change::Size(id, LayerSize::px(780, 456))));
+        assert!(changes.contains(&Change::Size(id, LayerSize::px(780, 462))));
         assert!(changes.contains(&below_bar(id, 10)));
         let task = shell.output_changed(output(3440, 1440));
         let changes = deliver(&mut shell, task);
         assert_eq!(changes.len(), 2, "{changes:?}");
-        assert!(changes.contains(&Change::Size(id, LayerSize::px(828, 456))));
+        assert!(changes.contains(&Change::Size(id, LayerSize::px(828, 462))));
         assert!(changes.contains(&below_bar(id, 18)));
     }
 
@@ -3534,7 +3581,7 @@ mod tests {
             Some((
                 id,
                 Anchor::Top | Anchor::Right,
-                LayerSize::px(828, 456)
+                LayerSize::px(828, 462)
             ))
         );
         shell.theme.sizes.panel_padding = 24.0;
@@ -3543,7 +3590,7 @@ mod tests {
             Some((
                 id,
                 Anchor::Top | Anchor::Right,
-                LayerSize::px(856, 484)
+                LayerSize::px(856, 490)
             ))
         );
         let _ = shell.panels.command(
@@ -3567,8 +3614,9 @@ mod tests {
             Some(7),
             Some((1280, 720)),
             &theme,
-            60,
+            HANG,
             None,
+            680,
         );
         assert_eq!(share.layer, Layer::Overlay);
         assert_eq!(share.anchor, Anchor::all());
@@ -3581,7 +3629,16 @@ mod tests {
             KeyboardInteractivity::OnDemand
         );
         assert_eq!(
-            panel_settings(Panel::Overview, None, None, &theme, 60, None).layer,
+            panel_settings(
+                Panel::Overview,
+                None,
+                None,
+                &theme,
+                HANG,
+                None,
+                680
+            )
+            .layer,
             Layer::Top,
             "other panels stay on Top"
         );

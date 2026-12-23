@@ -16,10 +16,12 @@ use iced_exwlshell::reexport::{
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
+use super::popover::{Hang, Room};
 use super::{LOCK_UNIT, Message, Shell, changes, session_locked};
 use crate::auth::keyring::service::{self as keyring, Command as KeyringCommand};
 use crate::auth::{self, Auth, Event, Request, Surface, faillock};
 use crate::feed::Feed;
+use crate::panel;
 use crate::panels::{self, Op, Panel};
 use crate::{pickers, screenshot};
 use deskshell_polkit::{Command as PolkitCommand, Event as PolkitEvent, Flow};
@@ -30,6 +32,7 @@ struct Open {
     output: Option<u32>,
     height: u32,
     top: i32,
+    room: Room,
 }
 
 pub struct AuthLink {
@@ -230,9 +233,10 @@ impl Shell {
                     "auth surface opens"
                 );
                 let top = self.popover_top(output);
-                self.auth.surfaces[slot] = Some(Open { id, output, height, top });
+                let room = self.bar_room(output);
+                self.auth.surfaces[slot] = Some(Open { id, output, height, top, room });
                 let shot = if surface.keyboard() { self.screenshot_yield() } else { Task::none() };
-                let settings = auth_settings(surface, output, height, top);
+                let settings = auth_settings(surface, output, height, room.hang(top));
                 Some(Task::batch([
                     shot,
                     self.margins.hold(
@@ -257,7 +261,7 @@ impl Shell {
                 Some(self.margins.layout(
                     open.id,
                     Anchor::Top,
-                    LayerSize::px(surface.width(), height.max(1)),
+                    sheet_size(surface, height, open.room.hang(open.top)),
                 ))
             }
             _ => None,
@@ -266,12 +270,18 @@ impl Shell {
 
     pub(super) fn auth_view(&self, id: window::Id) -> Option<Element<'_, Message>> {
         let surface = self.auth.surface_of(id)?;
-        Some(
-            self.auth
-                .state
-                .view(surface, &self.theme)
-                .map(move |message| Message::Auth(id, message)),
-        )
+        let room = self.auth.surfaces[surface.index()]?.room;
+        let sheet = self
+            .auth
+            .state
+            .view(surface, &self.theme)
+            .map(move |message| Message::Auth(id, message));
+        Some(panel::hanging(
+            sheet,
+            room.height,
+            room.scale_factor,
+            false,
+        ))
     }
 
     /// Panel key subscriptions pause while this holds, since they ignore the window and Enter
@@ -374,7 +384,7 @@ impl Shell {
                 self.auth.surfaces[slot] = Some(Open { top, ..open });
                 tasks.push(
                     self.margins
-                        .margin(open.id, below_bar(top)),
+                        .margin(open.id, below_bar(open.room.hang(top))),
                 );
             }
         }
@@ -475,22 +485,26 @@ fn polkit_events(
     })
 }
 
-fn below_bar(top: i32) -> Margin {
-    Margin { top, right: 0, bottom: 0, left: 0 }
+fn below_bar(hang: Hang) -> Margin {
+    Margin { top: hang.top, right: 0, bottom: 0, left: 0 }
+}
+
+fn sheet_size(surface: Surface, height: u32, hang: Hang) -> LayerSize {
+    LayerSize::px(surface.width(), height.max(1) + hang.room)
 }
 
 fn auth_settings(
     surface: Surface,
     output: Option<u32>,
     height: u32,
-    top: i32,
+    hang: Hang,
 ) -> NewLayerShellSettings {
     NewLayerShellSettings {
-        size: LayerSize::px(surface.width(), height.max(1)),
+        size: sheet_size(surface, height, hang),
         layer: Layer::Top,
         anchor: Anchor::Top,
         exclusive_zone: Some(-1),
-        margin: Some(below_bar(top)),
+        margin: Some(below_bar(hang)),
         keyboard_interactivity: if surface.keyboard() {
             KeyboardInteractivity::Exclusive
         } else {
@@ -507,8 +521,13 @@ fn auth_settings(
 impl Shell {
     pub(super) fn hold_auth_keyboard(&mut self) {
         let slot = Surface::Sheet(auth::SheetKind::Polkit).index();
-        self.auth.surfaces[slot] =
-            Some(Open { id: window::Id::unique(), output: None, height: 220, top: 60 });
+        self.auth.surfaces[slot] = Some(Open {
+            id: window::Id::unique(),
+            output: None,
+            height: 220,
+            top: 60,
+            room: Room::default(),
+        });
     }
 }
 
@@ -545,7 +564,7 @@ pub(super) mod tests {
     pub(in crate::shell) fn place(shell: &mut Shell, surface: Surface) -> window::Id {
         let id = window::Id::unique();
         shell.auth.surfaces[surface.index()] =
-            Some(Open { id, output: None, height: 220, top: 60 });
+            Some(Open { id, output: None, height: 220, top: 60, room: Room::default() });
         id
     }
 
@@ -795,8 +814,13 @@ pub(super) mod tests {
     #[test]
     fn the_touch_prompt_alone_holds_no_keyboard() {
         let mut shell = shell();
-        shell.auth.surfaces[Surface::Touch.index()] =
-            Some(Open { id: window::Id::unique(), output: None, height: 128, top: 60 });
+        shell.auth.surfaces[Surface::Touch.index()] = Some(Open {
+            id: window::Id::unique(),
+            output: None,
+            height: 128,
+            top: 60,
+            room: Room::default(),
+        });
         assert!(!shell.auth_has_keyboard());
         assert!(!shell.auth_refuses_panel(Panel::Launcher, Op::Show));
         hold_keyboard(&mut shell, true);
@@ -812,8 +836,13 @@ pub(super) mod tests {
         let _ = shell.panel_command(Panel::Updates, Op::Show);
         assert_eq!(open_panel(&shell), None);
         hold_keyboard(&mut shell, false);
-        shell.auth.surfaces[Surface::Sheet(SheetKind::Updates).index()] =
-            Some(Open { id: window::Id::unique(), output: None, height: 220, top: 60 });
+        shell.auth.surfaces[Surface::Sheet(SheetKind::Updates).index()] = Some(Open {
+            id: window::Id::unique(),
+            output: None,
+            height: 220,
+            top: 60,
+            room: Room::default(),
+        });
         assert!(shell.auth_refuses_panel(Panel::Updates, Op::Show));
         hold_keyboard(&mut shell, false);
         shell.auth.surfaces[Surface::Sheet(SheetKind::Updates).index()] = None;
@@ -846,6 +875,10 @@ pub(super) mod tests {
         assert!(shell.auth.surfaces[Surface::Touch.index()].is_some());
     }
 
+    fn under_bar(top: i32) -> Margin {
+        Margin { top, right: 0, bottom: 0, left: 0 }
+    }
+
     #[test]
     fn open_auth_surfaces_follow_a_theme_reload() {
         let mut shell = shell();
@@ -870,7 +903,7 @@ pub(super) mod tests {
         );
         assert_eq!(
             deliver(&mut shell, created),
-            [Change::Margin(id, below_bar(24 + 48 + 6))],
+            [Change::Margin(id, under_bar(24 + 48))],
             "the surface moves under the moved bar once it exists"
         );
         theme.sizes.bar_margin_top = 6.0;
@@ -879,7 +912,7 @@ pub(super) mod tests {
         ))));
         assert_eq!(
             deliver(&mut shell, task),
-            [Change::Margin(id, below_bar(60))]
+            [Change::Margin(id, under_bar(6 + 48))]
         );
     }
 
@@ -937,12 +970,12 @@ pub(super) mod tests {
 
     #[test]
     fn auth_surface_settings() {
-        let top = shell().popover_top(Some(3));
+        let hang = Room::default().hang(shell().popover_top(Some(3)));
         let sheet = auth_settings(
             Surface::Sheet(SheetKind::Polkit),
             Some(3),
             220,
-            top,
+            hang,
         );
         assert_eq!(
             sheet.namespace.as_deref(),
@@ -951,22 +984,26 @@ pub(super) mod tests {
         assert_eq!(sheet.layer, Layer::Top);
         assert_eq!(sheet.anchor, Anchor::Top);
         assert_eq!(sheet.exclusive_zone, Some(-1));
-        assert_eq!(sheet.margin.unwrap().top, 60);
+        assert_eq!(
+            sheet.margin.unwrap().top,
+            54,
+            "at the bar's bottom edge, 6 px above the card"
+        );
         assert_eq!(
             sheet.keyboard_interactivity,
             KeyboardInteractivity::Exclusive
         );
-        assert_eq!(sheet.size, LayerSize::px(700, 220));
+        assert_eq!(sheet.size, LayerSize::px(700, 226));
         assert_eq!(sheet.output_option, OutputOption::GlobalName(3));
-        let touch = auth_settings(Surface::Touch, None, 108, top);
+        let touch = auth_settings(Surface::Touch, None, 108, hang);
         assert_eq!(
             touch.keyboard_interactivity,
             KeyboardInteractivity::None
         );
-        assert_eq!(touch.size, LayerSize::px(480, 108));
+        assert_eq!(touch.size, LayerSize::px(480, 114));
         assert_eq!(touch.output_option, OutputOption::Active);
-        let keyring = auth_settings(Surface::Keyring, None, 0, top);
-        assert_eq!(keyring.size, LayerSize::px(700, 1), "never 0");
+        let keyring = auth_settings(Surface::Keyring, None, 0, hang);
+        assert_eq!(keyring.size, LayerSize::px(700, 7), "never 0");
         assert_eq!(
             keyring.keyboard_interactivity,
             KeyboardInteractivity::Exclusive

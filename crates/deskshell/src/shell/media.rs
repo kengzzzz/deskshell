@@ -17,14 +17,7 @@ pub struct MediaLink {
     /// cannot. So this copy is taken on open and on each change of the players.
     pub players: Players,
     feed: Feed<watch::Receiver<Players>>,
-    surface: Option<Surface>,
-}
-
-#[derive(Debug)]
-struct Surface {
-    id: window::Id,
-    screen_height: Option<i32>,
-    size: (u32, u32),
+    surface: Option<(window::Id, LayerSize)>,
 }
 
 impl MediaLink {
@@ -58,19 +51,19 @@ impl Shell {
         refused
     }
 
-    pub(super) fn media_opening(
-        &mut self,
-        panel: Panel,
-        id: window::Id,
-        logical: Option<(i32, i32)>,
-        size: (u32, u32),
-    ) {
+    pub(super) fn media_opening(&mut self, panel: Panel, id: window::Id, size: LayerSize) {
         if panel != Panel::Media {
             return;
         }
         self.copy_players();
-        let screen_height = logical.map(|(_, height)| height);
-        self.media.surface = Some(Surface { id, screen_height, size });
+        self.media.surface = Some((id, size));
+    }
+
+    /// The card's last measured height, or the most it may take before the first one.
+    pub(super) fn media_height(&self, logical: Option<(i32, i32)>) -> u32 {
+        self.contents
+            .media
+            .surface_height(&self.theme, logical.map(|(_, height)| height))
     }
 
     pub(super) fn media_players(&mut self) -> Task<Message> {
@@ -130,26 +123,13 @@ impl Shell {
         else {
             return Task::none();
         };
-        let Some(surface) = self
-            .media
-            .surface
-            .as_mut()
-            .filter(|surface| surface.id == id)
-        else {
-            return Task::none();
-        };
-        let size = (
-            place.size.to_set().0,
-            self.contents
-                .media
-                .surface_height(&self.theme, surface.screen_height),
-        );
-        if size == surface.size {
+        let wanted = Some((id, place.size));
+        if self.media.surface == wanted {
             return Task::none();
         }
-        surface.size = size;
+        self.media.surface = wanted;
         self.margins
-            .layout(id, place.anchor, LayerSize::px(size.0, size.1))
+            .layout(id, place.anchor, place.size)
     }
 
     pub(super) fn media_subscription(&self) -> Subscription<Message> {
@@ -198,14 +178,7 @@ mod tests {
         let _ = shell
             .panels
             .command(Panel::Media, Op::Show, None, || id);
-        shell.media_opening(Panel::Media, id, Some((3440, 1440)), (480, 680));
-        let size = |shell: &Shell| {
-            shell
-                .media
-                .surface
-                .as_ref()
-                .map(|surface| surface.size)
-        };
+        shell.media_opening(Panel::Media, id, LayerSize::px(480, 686));
         assert_eq!(
             layouts(shell.media_resize(id)),
             [],
@@ -216,11 +189,14 @@ mod tests {
             layouts(shell.media_resize(id)),
             [(
                 Anchor::Top | Anchor::Right,
-                LayerSize::px(508, 680)
+                LayerSize::px(508, 686)
             )],
             "it stays anchored under its pill"
         );
-        assert_eq!(size(&shell), Some((508, 680)));
+        assert_eq!(
+            shell.media.surface,
+            Some((id, LayerSize::px(508, 686)))
+        );
         let _ = shell
             .panels
             .command(Panel::Media, Op::Hide, None, window::Id::unique);
