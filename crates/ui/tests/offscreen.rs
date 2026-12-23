@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use cosmic_text::{Attrs, Buffer, Family, FeatureTag, FontFeatures, Metrics, Shaping, Weight};
 use deskshell_ui::text::{self, Tone};
 use deskshell_ui::text_input::{self, TextInput};
-use deskshell_ui::{Theme, clip_x, fonts, icon, key_chip, panel_frame, pill_button, search_field};
+use deskshell_ui::{
+    Theme, clip_x, fonts, hold, icon, key_chip, panel_frame, pill_button, search_field,
+};
 use iced::advanced::graphics::text::{cosmic_text, font_system};
 use iced::widget::text::{Rich, Span};
 use iced::widget::{Space, column, container, row, text as plain};
@@ -103,6 +105,13 @@ fn main() {
     println!(
         "the plain fallback render {} the explicit Thai family render",
         if same(&mixed, &fallback) { "matches" } else { "differs from" }
+    );
+
+    let held = render(&dir, "hold", (64.0, 64.0), hold());
+    let empty = render(&dir, "empty", (64.0, 64.0), Space::new());
+    assert!(
+        same(&held, &empty),
+        "a held view is an empty one offscreen"
     );
 
     let thai_pill = render(
