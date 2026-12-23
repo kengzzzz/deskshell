@@ -94,6 +94,12 @@ impl Fixture {
         self.unit.shrink_presented();
     }
 
+    /// The renderer takes the slot and presents nothing.
+    fn miss(&mut self) {
+        assert!(self.unit.take_present_slot().is_some());
+        assert!(self.unit.reset_present_slot());
+    }
+
     fn sent(&mut self) -> Vec<String> {
         self.connection.flush().unwrap();
         let mut bytes = Vec::new();
@@ -196,6 +202,23 @@ fn a_covered_surface_keeps_the_last_smaller_size() {
 }
 
 #[test]
+fn a_missed_present_draws_a_smaller_size_again() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(179));
+    f.miss();
+    let wait = f.unit.refresh_timeout().expect("a redraw is due");
+    assert!(!wait.is_zero(), "a held surface misses every present");
+    std::thread::sleep(wait);
+    assert_eq!(f.present(), Some(179));
+    f.done();
+    assert_eq!(f.sent(), ["frame", "commit", "size 179", "commit"]);
+
+    f.unit.request_refresh(RefreshRequest::NextFrame);
+    f.miss();
+    assert_eq!(f.unit.refresh_timeout(), None, "nothing waits");
+}
+
+#[test]
 fn a_margin_after_the_smaller_buffer_takes_the_size_along() {
     let mut f = Fixture::new();
     f.unit.set_size(px(179));
@@ -215,9 +238,7 @@ fn the_old_size_comes_back_while_a_smaller_one_waits() {
         if drawn {
             assert_eq!(f.present(), Some(179));
         } else {
-            // The renderer took the slot and skipped the present.
-            assert!(f.unit.take_present_slot().is_some());
-            f.unit.reset_present_slot();
+            f.miss();
         }
         f.sent();
         f.unit.set_size(px(262));

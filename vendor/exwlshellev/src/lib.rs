@@ -692,6 +692,9 @@ struct Shrink {
     drawn: bool,
 }
 
+/// A held surface misses every present, so a retry waits this long to not spin.
+const SHRINK_RETRY: Duration = Duration::from_millis(16);
+
 /// wayland-rs sends nothing on drop.
 /// A destructor request has to be issued, so every object the unit owns is released.
 impl<T> Drop for ExWlShellState<T> {
@@ -1281,6 +1284,10 @@ impl<T> ExWlShellState<T> {
     pub fn reset_present_slot(&mut self) -> bool {
         if self.present_available_state == PresentAvailableState::Taken {
             self.present_available_state = PresentAvailableState::Available;
+            // iced only logs a present that timed out, and nothing else may redraw the surface.
+            if self.shrink.is_some() {
+                self.request_refresh(RefreshRequest::At(Instant::now() + SHRINK_RETRY));
+            }
             true
         } else {
             false
