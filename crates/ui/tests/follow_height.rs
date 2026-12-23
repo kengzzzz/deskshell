@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 use deskshell_ui::anim::motion::{State, isolate};
 use deskshell_ui::anim::{Spring, motion};
 use deskshell_ui::{FollowHeight, follow_height, fonts, scroll};
+use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Headless};
-use iced::advanced::widget::{Id, Operation};
-use iced::advanced::{clipboard, mouse};
+use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
+use iced::advanced::{Clipboard, Shell, clipboard, mouse};
 use iced::widget::{Column, Space, column, container, mouse_area, responsive};
 use iced::window::{self, RedrawRequest};
 use iced::{Background, Color, Element, Event, Length, Pixels, Point, Rectangle, Size};
@@ -84,6 +85,79 @@ fn card(content: impl Into<Element<'static, Message>>, setup: Setup) -> Element<
 
 fn tall(count: usize) -> f32 {
     FIELD + ROW * count as f32
+}
+
+/// Gets a new height on its third frame without a rebuild, and asks for no frame after it.
+struct Grows;
+
+#[derive(Default)]
+struct Grown {
+    frames: u32,
+}
+
+impl Grows {
+    const AT: u32 = 3;
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for Grows {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Grown>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Grown::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Shrink)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        _renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let grown = tree
+            .state
+            .downcast_ref::<Grown>()
+            .frames
+            >= Self::AT;
+        let height = if grown { 2.0 * ROW } else { ROW };
+        layout::Node::new(Size::new(limits.max().width, height))
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        if let Event::Window(window::Event::RedrawRequested(_)) = event {
+            let grown = tree.state.downcast_mut::<Grown>();
+            grown.frames += 1;
+            if grown.frames == Self::AT {
+                shell.invalidate_layout();
+            }
+        }
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        _renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &renderer::Style,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+    }
 }
 
 struct Surface {
@@ -378,6 +452,26 @@ fn it_jumps_with_motion_off_when_still_and_with_a_new_width() {
         (tall(1), RedrawRequest::Wait),
         "motion that goes off on the way lands"
     );
+}
+
+#[test]
+fn a_height_that_the_content_changes_on_its_own_is_followed() {
+    let _motion = isolate(State::DEFAULT);
+    for on in [true, false] {
+        motion::set_on(on);
+        let mut surface = Surface::new();
+        let start = Instant::now();
+        let view = || card(Element::new(Grows), plain);
+        for frame in 1..Grows::AT {
+            let still = surface.frame(view(), start + frame * FRAME);
+            assert_eq!(
+                (still.height, still.redraw),
+                (ROW, RedrawRequest::Wait)
+            );
+        }
+        let end = surface.rest(view, start + Grows::AT * FRAME);
+        assert_eq!(end, 2.0 * ROW, "motion {on}");
+    }
 }
 
 #[test]
