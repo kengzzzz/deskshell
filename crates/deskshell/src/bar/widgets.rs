@@ -40,6 +40,7 @@ pub fn angle(delta: mouse::ScrollDelta) -> f32 {
 
 pub const GROUP_MARGIN: f32 = 8.0;
 
+type OnInset<Message> = fn(f32) -> Message;
 type OnPress<'a, Message> = Box<dyn Fn(Button, Rectangle) -> Option<Message> + 'a>;
 
 pub struct Spot<'a, Message> {
@@ -580,7 +581,7 @@ pub struct Groups<'a, Message> {
     built_for: Option<f32>,
     gap: f32,
     on_max_width: Option<Box<dyn Fn(f32) -> Message + 'a>>,
-    insets: Vec<(Id, fn(f32) -> Message)>,
+    insets: Vec<(Id, OnInset<Message>)>,
     report_again: bool,
 }
 
@@ -624,7 +625,7 @@ impl Report {
 
 /// Finds where the watched spots end. A spot that leaves is not found.
 struct Edges<'a, Message> {
-    watched: &'a [(Id, fn(f32) -> Message)],
+    watched: &'a [(Id, OnInset<Message>)],
     ends: &'a mut [Option<f32>],
 }
 
@@ -673,7 +674,7 @@ impl<'a, Message: 'a> Groups<'a, Message> {
     }
 
     /// Reports how far the spot named `id` in the right group ends from the right edge.
-    pub fn on_inset(mut self, id: Id, on_inset: fn(f32) -> Message) -> Self {
+    pub fn on_inset(mut self, id: Id, on_inset: OnInset<Message>) -> Self {
         self.insets.push((id, on_inset));
         self
     }

@@ -7,7 +7,7 @@ use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use deskshell::bar::anim::{CHIP, SPACING};
-use deskshell::bar::{self, Bars, Highlight, Message, Pill, Surface};
+use deskshell::bar::{self, Bars, Highlight, Message, Pill, Surface, tray};
 use deskshell_apps::Index;
 use deskshell_hypr::{Address, State, Window, Workspace, WorkspaceRef};
 use deskshell_media::{PlaybackStatus, Player, Players, mpris};
@@ -190,6 +190,7 @@ struct Rig {
     surface: Surface,
     reports: Reports,
     cursor: mouse::Cursor,
+    size: Size,
 }
 
 impl Rig {
@@ -225,6 +226,7 @@ impl Rig {
             surface,
             reports: Reports::default(),
             cursor: mouse::Cursor::Unavailable,
+            size: BAR,
         }
     }
 
@@ -249,7 +251,7 @@ impl Rig {
     }
 
     /// One frame, with its messages handled as the shell handles them.
-    fn event(&mut self, event: Event) -> Step {
+    fn event(&mut self, event: &Event) -> Step {
         let cache = std::mem::replace(&mut self.cache, user_interface::Cache::new());
         let mut ui = UserInterface::build(
             bar::view(
@@ -258,13 +260,13 @@ impl Rig {
                 &self.theme,
                 Highlight::default(),
             ),
-            BAR,
+            self.size,
             cache,
             &mut self.renderer,
         );
         let mut messages = Vec::new();
         let (state, _) = ui.update(
-            std::slice::from_ref(&event),
+            std::slice::from_ref(event),
             self.cursor,
             &mut self.renderer,
             &mut clipboard::Null,
@@ -283,7 +285,7 @@ impl Rig {
         );
         self.cache = ui.into_cache();
         let now = match event {
-            Event::Window(window::Event::RedrawRequested(now)) => now,
+            Event::Window(window::Event::RedrawRequested(now)) => *now,
             _ => Instant::now(),
         };
         let mut reports = 0;
@@ -318,7 +320,9 @@ impl Rig {
         if self.surface.anim.moving() {
             self.surface.settle_anim(now);
         }
-        self.event(Event::Window(window::Event::RedrawRequested(now)))
+        self.event(&Event::Window(window::Event::RedrawRequested(
+            now,
+        )))
     }
 
     /// Draws at 240 Hz until nothing asks for a frame, and returns the frames with their times.
@@ -722,7 +726,7 @@ fn a_covered_bar_jumps_and_nothing_plays_when_the_cover_ends() {
         let (closed, open) = (case.rest(false), case.rest(true));
         for (on, rest) in [(true, open), (false, closed), (true, open)] {
             (case.set)(&mut rig, on, start);
-            let step = rig.event(Event::Mouse(mouse::Event::CursorLeft));
+            let step = rig.event(&Event::Mouse(mouse::Event::CursorLeft));
             assert_eq!(
                 case.width(&step),
                 rest,
@@ -739,11 +743,133 @@ fn a_covered_bar_jumps_and_nothing_plays_when_the_cover_ends() {
         rig.frame(start);
         rig.frame(start + EXIT / 2);
         cover(&mut rig, true, start + EXIT / 2);
-        let step = rig.event(Event::Mouse(mouse::Event::CursorLeft));
+        let step = rig.event(&Event::Mouse(mouse::Event::CursorLeft));
         assert_eq!(
             case.width(&step),
             closed,
             "{name}: a cover ends the exit"
+        );
+    }
+}
+
+#[test]
+fn a_title_cut_shorter_under_a_cover_does_not_ease_when_the_cover_ends() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let start = Instant::now();
+    let mut rig = Rig::new();
+    rig.size.width = 1000.0;
+    rig.state.windows[0].title = "word ".repeat(40);
+    rig.sync(start);
+    rig.play(start);
+    let focused = bar::anim::ChipKey { address: 0xa1, float: false };
+    let chip = |rig: &Rig| rig.surface.anim.chip(focused).unwrap();
+    let wide = chip(&rig);
+    cover(&mut rig, true, start);
+    rig.play(start);
+    rig.bars
+        .update
+        .set_at(&updating(true), start);
+    rig.event(&Event::Mouse(mouse::Event::CursorLeft));
+
+    let start = start + Duration::from_secs(2);
+    cover(&mut rig, false, start);
+    let mut seen = Vec::new();
+    for at in 0..60 {
+        rig.frame(start + at * FRAME);
+        seen.push(chip(&rig));
+    }
+    let cut = seen[59];
+    assert!(cut < wide - 40.0, "{wide} to {cut}");
+    assert!(
+        seen.iter()
+            .all(|&width| width == wide || width == cut),
+        "{seen:?}"
+    );
+
+    rig.bars
+        .update
+        .set_at(&updating(false), start);
+    let steps = rig.play(start + Duration::from_secs(1));
+    assert_eq!(chip(&rig), wide);
+    let (end, _) = steps.last().unwrap();
+    assert!(
+        *end > EXIT + SHORT / 2,
+        "{end:?}: without a cover it eases"
+    );
+}
+
+#[test]
+fn a_press_shows_on_every_spot_that_has_an_action() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let start = Instant::now();
+    let mut rig = Rig::ready(start);
+    rig.bars
+        .tray
+        .sync(&[tray_item("a")], start);
+    rig.play(start);
+    let start = start + Duration::from_secs(1);
+    let right = rig.frame(start).right;
+    let clock = BAR.width - MARGIN - right;
+    // Points beside the glyphs, inside the plate of each spot.
+    let spots = [
+        ("the picture", MARGIN + 4.0 + 16.0, 12.0),
+        (
+            "a tray icon",
+            MARGIN
+                + 4.0
+                + 32.0
+                + 10.0
+                + 3.0 * 18.0
+                + 14.0
+                + 10.0
+                + 1.0
+                + 10.0
+                + tray::ICON_PX as f32 / 2.0,
+            13.0,
+        ),
+        (
+            "the mic",
+            clock + 4.0 + 12.0 + 3.0 * 30.0 + 9.0,
+            12.0,
+        ),
+        (
+            "the empty bell",
+            clock + 4.0 + 12.0 + 4.0 * 30.0 + 8.0,
+            14.0,
+        ),
+    ];
+    for (name, x, y) in spots {
+        let look = |rig: &mut Rig| {
+            rig.pixels()
+                .get_pixel(x as u32, y as u32)
+                .0
+        };
+        let rest = look(&mut rig);
+        rig.cursor = mouse::Cursor::Available(Point::new(x, 24.0));
+        rig.event(&Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(x, 24.0),
+        }));
+        rig.play(start);
+        let hovered = look(&mut rig);
+        rig.event(&Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Left,
+        )));
+        rig.play(start);
+        let pressed = look(&mut rig);
+        rig.event(&Event::Mouse(mouse::Event::ButtonReleased(
+            mouse::Button::Left,
+        )));
+        rig.play(start + Duration::from_secs(1));
+        assert_eq!(look(&mut rig), hovered, "{name}: released");
+        rig.cursor = mouse::Cursor::Unavailable;
+        rig.event(&Event::Mouse(mouse::Event::CursorLeft));
+        rig.play(start + Duration::from_secs(1));
+        rig.frame(start + Duration::from_secs(3));
+        rig.play(start + Duration::from_secs(4));
+        assert_eq!(look(&mut rig), rest, "{name}: it rests again");
+        assert!(
+            rest != hovered && hovered != pressed,
+            "{name}: {rest:?} {hovered:?} {pressed:?}"
         );
     }
 }
@@ -755,7 +881,7 @@ fn a_bar_that_starts_takes_its_place_at_once() {
         let now = Instant::now();
         let mut rig = Rig::new();
         assert!(rig.surface.anim.still());
-        rig.event(Event::Mouse(mouse::Event::CursorLeft));
+        rig.event(&Event::Mouse(mouse::Event::CursorLeft));
         (case.set)(&mut rig, true, now);
         let step = rig.frame(now);
         assert_eq!(

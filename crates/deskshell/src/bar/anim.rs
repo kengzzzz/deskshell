@@ -18,6 +18,8 @@ use super::{Bars, Hover, osd};
 pub const FLASH_IN: Duration = Duration::from_millis(120);
 pub const FLASH_OUT: Duration = Duration::from_millis(650);
 
+const AFTER_COVER: Duration = Duration::from_millis(100);
+
 pub const DOT: f32 = 8.0;
 pub const DOT_FOCUSED: f32 = 22.0;
 pub const CHIP: f32 = 30.0;
@@ -322,6 +324,8 @@ impl Flash {
 pub struct Anim {
     // Until set, targets apply at once, so a starting bar does not animate into place.
     ready: bool,
+    max_width: Option<f32>,
+    uncovered: Option<Instant>,
     // Hyprland sends no frame callbacks under a fullscreen window, so values jump.
     covered: bool,
     dots: Tweens<i64, f32>,
@@ -346,6 +350,8 @@ impl Default for Anim {
     fn default() -> Self {
         Self {
             ready: false,
+            max_width: None,
+            uncovered: None,
             covered: false,
             dots: Tweens::new(SHORT, Easing::OutCubic),
             present_dots: Vec::new(),
@@ -404,8 +410,19 @@ impl Anim {
         place: &osd::Place,
         now: Instant,
     ) -> bool {
-        self.covered = monitor.is_some_and(|monitor| monitor.tabs.fullscreen_covered);
-        let animate = self.ready && !self.covered;
+        let covered = monitor.is_some_and(|monitor| monitor.tabs.fullscreen_covered);
+        if self.covered && !covered {
+            self.uncovered = Some(now);
+        }
+        self.covered = covered;
+        // The bar can report a width that changed under a cover only in its next frames.
+        let late = self.max_width != max_width
+            && !self.moving()
+            && self
+                .uncovered
+                .is_some_and(|at| now.saturating_duration_since(at) < AFTER_COVER);
+        self.max_width = max_width;
+        let animate = self.ready && !self.covered && !late;
         self.ready |= monitor.is_some() && max_width.is_some();
         let mut redraw = false;
 
