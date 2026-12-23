@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use deskshell_ui::anim::motion;
 use deskshell_ui::{
-    Leaving, Presence, fonts, presence, presence_column, presence_row, uncover_x, uncover_y,
+    Leaving, Presence, fonts, presence, presence_column, presence_row, pressable, uncover_x,
+    uncover_y,
 };
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Headless};
@@ -496,7 +497,11 @@ fn a_new_key_grows_from_nothing_to_its_natural_length() {
         let own = step.x("b") - 40.0;
         assert!((own - 10.0 * out_cubic(t)).abs() <= 1.0, "{t}");
     }
-    assert_eq!(steps[5].redraw, RedrawRequest::Wait);
+    assert_eq!(
+        steps[5].redraw,
+        RedrawRequest::NextFrame,
+        "one frame follows the last step"
+    );
     assert_eq!(
         [steps[5].x("b"), steps[5].width("b"), steps[5].x("c")],
         [50.0, 60.0, 120.0]
@@ -547,7 +552,7 @@ fn a_leaving_child_shrinks_to_nothing_and_its_drop_moves_nothing() {
             (0.0..=most).contains(&step)
         }));
         let took = end - removed;
-        assert!(took >= motion::EXIT && took < motion::EXIT + FRAME);
+        assert!(took >= motion::EXIT + FRAME && took < motion::EXIT + 2 * FRAME);
         let dropped = surface.redraw(|log| marked(&gone, log), end + FRAME);
         assert_eq!(last.x("end"), dropped.x("end"), "{list:?}");
         assert_eq!(dropped.redraw, RedrawRequest::Wait);
@@ -560,7 +565,7 @@ fn a_leaving_child_eases_in() {
     let start = Instant::now();
     surface.redraw(|log| marked(&[B], log), start);
     let removed = start + 1000 * MS;
-    let times = [0, 30, 60, 90, 120].map(|ms| (frame(removed + ms * MS), AWAY));
+    let times = [0, 30, 60, 90, 120, 124].map(|ms| (frame(removed + ms * MS), AWAY));
     let steps = surface.run(|log| marked(&[leaving(B)], log), &times);
     for (step, t) in steps
         .iter()
@@ -572,7 +577,7 @@ fn a_leaving_child_eases_in() {
         );
     }
     assert_eq!(steps[4].width("b"), 0.0);
-    assert_eq!(steps[4].redraw, RedrawRequest::Wait);
+    assert_eq!(steps[5].redraw, RedrawRequest::Wait);
 }
 
 #[test]
@@ -683,8 +688,8 @@ fn the_length_at_rest_is_published_once_per_change() {
     assert!(steps.len() > 25);
     assert_eq!(
         extents(&steps),
-        [(steps.len() - 1, 60.0)],
-        "at rest when it shrinks"
+        [(steps.len() - 2, 60.0)],
+        "with the last step when it shrinks"
     );
     let dropped = surface.redraw(|log| reporting(&[B], log), end + FRAME);
     assert!(dropped.messages.is_empty());
@@ -693,7 +698,7 @@ fn the_length_at_rest_is_published_once_per_change() {
         |log| reporting(&[leaving(B)], log),
         end + 1000 * MS,
     );
-    assert_eq!(extents(&steps), [(steps.len() - 1, 0.0)]);
+    assert_eq!(extents(&steps), [(steps.len() - 2, 0.0)]);
     let empty = surface.redraw(|log| reporting(&[], log), end + FRAME);
     assert!(empty.messages.is_empty());
 }
@@ -731,7 +736,7 @@ fn a_swap_publishes_its_growth_at_once_and_its_loss_at_rest() {
         |log| reporting(&[leaving(B), C], log),
         end + 1000 * MS,
     );
-    assert_eq!(extents(&steps), [(steps.len() - 1, 30.0)]);
+    assert_eq!(extents(&steps), [(steps.len() - 2, 30.0)]);
 }
 
 #[test]
@@ -1173,14 +1178,20 @@ fn with_motion_off_everything_jumps() {
     let start = Instant::now();
     surface.redraw(|log| reporting(&[A], log), start);
     let added = surface.redraw(|log| reporting(&[A, B], log), start + 1000 * MS);
-    assert_eq!(added.redraw, RedrawRequest::Wait);
+    assert_eq!(added.redraw, RedrawRequest::NextFrame);
     assert_eq!(added.x("end"), 110.0);
     assert_eq!(added.messages, [Message::Extent(110.0)]);
+    let after = surface.redraw(
+        |log| reporting(&[A, B], log),
+        start + 1000 * MS + FRAME,
+    );
+    assert_eq!(after.redraw, RedrawRequest::Wait);
+    assert!(after.messages.is_empty());
     let removed = surface.redraw(
         |log| reporting(&[A, leaving(B)], log),
         start + 2000 * MS,
     );
-    assert_eq!(removed.redraw, RedrawRequest::Wait);
+    assert_eq!(removed.redraw, RedrawRequest::NextFrame);
     assert_eq!(removed.x("end"), 40.0);
     assert_eq!(removed.messages, [Message::Extent(40.0)]);
 
@@ -1208,8 +1219,9 @@ fn motion_that_goes_off_lands_on_the_next_frame() {
     assert_eq!(half.redraw, RedrawRequest::NextFrame);
     motion::set_on(false);
     let landed = surface.redraw(|log| marked(&list, log), changed + 54 * MS);
-    assert_eq!(landed.redraw, RedrawRequest::Wait);
     assert_eq!(landed.x("end"), 110.0);
+    let after = surface.redraw(|log| marked(&list, log), changed + 58 * MS);
+    assert_eq!(after.redraw, RedrawRequest::Wait);
 }
 
 #[test]
@@ -1221,7 +1233,7 @@ fn the_scale_stretches_an_exit_and_its_hold() {
     let removed = start + 1000 * MS;
     let (_, end) = surface.rest(|log| marked(&[A, leaving(B)], log), removed);
     let took = end - removed;
-    assert!(took >= 240 * MS && took < 240 * MS + FRAME);
+    assert!(took >= 240 * MS + FRAME && took < 240 * MS + 2 * FRAME);
     assert_eq!(motion::length(presence::HOLD), 340 * MS);
 }
 
@@ -1345,6 +1357,50 @@ fn a_pill_is_revealed_at_full_alpha_with_its_content_cut() {
         "the plate keeps its full alpha"
     );
     println!("presence renders in {}", dir.display());
+}
+
+#[test]
+fn a_button_that_moves_off_a_still_pointer_loses_its_hover() {
+    fn view<'a>(list: &[Item], log: &'a RefCell<Log>) -> Element<'a, Message> {
+        let button = pressable(Space::new().width(40).height(20))
+            .fill(PLATE, DOT)
+            .on_press(Message::Activated("button"));
+        items(list, log)
+            .push("button", false, button)
+            .into()
+    }
+    let start = Instant::now();
+    let changed = start + 1000 * MS;
+    // The button is under the pointer until the last step of the reveal, then beside it.
+    for (before, after, x, times, end) in
+        [(&[][..], [B], 69.5, [0, 130, 180], 90), (&[A][..], [leaving(A)], 40.5, [0, 115, 120], 20)]
+    {
+        let mut surface = Surface::new();
+        let color = |surface: &mut Surface| {
+            let rgba = surface
+                .renderer
+                .screenshot(Size::new(400, 20), 1.0, BACK);
+            rgba.as_chunks::<4>().0[10 * 400 + end]
+        };
+        surface.redraw(|log| view(before, log), start);
+        let mut now = changed;
+        let mut redraw = RedrawRequest::Wait;
+        for ms in times {
+            now = changed + ms * MS;
+            redraw = surface
+                .step(|log| view(&after, log), frame(now), at(x, 10.0))
+                .redraw;
+        }
+        assert_eq!(color(&mut surface), DOT.into_rgba8());
+        while redraw != RedrawRequest::Wait {
+            now += FRAME;
+            assert!(now < changed + 1000 * MS, "never rests");
+            redraw = surface
+                .step(|log| view(&after, log), frame(now), at(x, 10.0))
+                .redraw;
+        }
+        assert_eq!(color(&mut surface), PLATE.into_rgba8(), "at {x}");
+    }
 }
 
 #[test]

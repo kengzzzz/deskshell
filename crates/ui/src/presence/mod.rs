@@ -493,7 +493,9 @@ where
         if changed {
             shell.invalidate_layout();
         }
-        if moving {
+        // The children saw this frame at their old places, so the last step needs a frame after it
+        // for what is hovered there now.
+        if moving || changed {
             shell.request_redraw();
         }
 
