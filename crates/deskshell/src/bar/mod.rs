@@ -320,6 +320,16 @@ impl Bars {
             | self.in_use.leaving.expire(now)
     }
 
+    /// Drops every item that leaves and says whether there was one.
+    pub fn end_exits(&mut self) -> bool {
+        let any = self.next_exit().is_some();
+        self.tray.leaving.clear();
+        self.media.leaving.clear();
+        self.update.leaving.clear();
+        self.in_use.leaving.clear();
+        any
+    }
+
     pub fn icon_loads(&mut self) -> Vec<String> {
         let names = self
             .hypr

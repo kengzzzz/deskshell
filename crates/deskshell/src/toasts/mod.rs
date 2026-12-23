@@ -461,11 +461,14 @@ impl Toasts {
     }
 
     fn expire(&mut self, now: Instant) -> bool {
-        if motion::off() && !self.leaving.is_empty() {
-            self.leaving.clear();
-            return true;
-        }
-        self.leaving.expire(now)
+        if motion::off() { self.end_exits() } else { self.leaving.expire(now) }
+    }
+
+    /// Drops every card that leaves and says whether there was one.
+    pub fn end_exits(&mut self) -> bool {
+        let any = !self.leaving.is_empty();
+        self.leaving.clear();
+        any
     }
 
     /// Wakes the owner when the next card is due, because a covered surface gets no frames.

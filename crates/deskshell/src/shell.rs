@@ -813,6 +813,7 @@ impl Shell {
             Message::Theme(update) => {
                 let before = self.popover_layout();
                 let bar_before = bars::bar_margin(&self.theme);
+                let motion_before = motion::current();
                 if update.apply(&mut self.theme) {
                     motion::set_scale(self.theme.motion.scale);
                     info!("theme applied");
@@ -824,6 +825,7 @@ impl Shell {
                     self.sync_popover_margin(),
                     self.auth_sync_margins(),
                     self.bar_sync_menu_margin(),
+                    self.motion_changed(motion_before),
                 ])
             }
             Message::Escape(id) if self.selector.is_surface(id) => {
@@ -922,11 +924,31 @@ impl Shell {
             }
             Message::Animations(on) => {
                 info!(on, "Hyprland's animation switch");
+                let before = motion::current();
                 motion::set_on(on);
-                Task::none()
+                self.motion_changed(before)
             }
             Message::ConfigReloaded => self.animation_query(),
             _ => Task::none(),
+        }
+    }
+
+    /// An exit keeps the deadline it started with, which is wrong for any other motion, so a
+    /// change ends every exit at once.
+    fn motion_changed(&mut self, before: motion::State) -> Task<Message> {
+        if motion::current() == before {
+            return Task::none();
+        }
+        Task::batch([self.end_toast_exits(), self.bar_end_exits()])
+    }
+
+    fn end_toast_exits(&mut self) -> Task<Message> {
+        if !self.toasts.end_exits() {
+            Task::none()
+        } else if self.toasts.is_empty() {
+            self.sync_toast_surface()
+        } else {
+            self.toast_redraw()
         }
     }
 
@@ -2924,7 +2946,7 @@ mod tests {
             Self { shell: Shell::new(boot), popups, commands: heard, _effects: sender }
         }
 
-        async fn show(&mut self, uids: &[&str]) -> Vec<Toasted> {
+        fn set(&self, uids: &[&str]) {
             self.popups.send_modify(|state| {
                 let shown = std::mem::take(&mut state.popups);
                 state.popups = uids
@@ -2937,6 +2959,10 @@ mod tests {
                     })
                     .collect();
             });
+        }
+
+        async fn show(&mut self, uids: &[&str]) -> Vec<Toasted> {
+            self.set(uids);
             let task = self
                 .shell
                 .update(Message::NotifyChanged);
@@ -2987,6 +3013,60 @@ mod tests {
             rig.show(&[]).await,
             [Toasted::Measure, Toasted::Close]
         );
+    }
+
+    fn motion_scale(shell: &mut Shell, scale: f32) -> Task<Message> {
+        let mut theme = shell.theme.clone();
+        theme.motion.scale = scale;
+        shell.update(Message::Theme(theme::Update::Changed(Box::new(
+            theme,
+        ))))
+    }
+
+    #[tokio::test]
+    async fn an_exit_does_not_outlive_its_motion() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut rig = ToastRig::new();
+        let changes: [fn(&mut Shell) -> Task<Message>; 3] = [
+            |shell| shell.update(Message::Animations(false)),
+            |shell| motion_scale(shell, 0.0),
+            |shell| motion_scale(shell, 1.0),
+        ];
+        for change in changes {
+            let _ = rig
+                .shell
+                .update(Message::Animations(true));
+            let _ = motion_scale(&mut rig.shell, 100.0);
+            rig.show(&["a", "b"]).await;
+            let leave = |rig: &mut ToastRig, uids: &[&str]| {
+                rig.set(uids);
+                // Its timer would take seconds.
+                let _ = rig.shell.update(Message::NotifyChanged);
+            };
+            leave(&mut rig, &["a"]);
+            let same = motion_scale(&mut rig.shell, 100.0);
+            assert_eq!(toasted(&mut rig.shell, same).await, []);
+            assert_eq!(rig.shell.toasts.column().count(), 2);
+            let changed = change(&mut rig.shell);
+            assert_eq!(
+                toasted(&mut rig.shell, changed).await,
+                [Toasted::Redraw]
+            );
+            assert_eq!(rig.shell.toasts.column().count(), 1);
+
+            let _ = rig
+                .shell
+                .update(Message::Animations(true));
+            let _ = motion_scale(&mut rig.shell, 100.0);
+            leave(&mut rig, &[]);
+            assert!(rig.shell.toast_surface.is_some());
+            let changed = change(&mut rig.shell);
+            assert_eq!(
+                toasted(&mut rig.shell, changed).await,
+                [Toasted::Close]
+            );
+            assert!(rig.shell.toast_surface.is_none());
+        }
     }
 
     #[tokio::test]
