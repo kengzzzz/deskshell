@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use deskshell_ui::anim::motion::{State, isolate};
 use deskshell_ui::scroll::Current;
 use deskshell_ui::scroll::wheel::{NOTCH, STEP};
 use deskshell_ui::{fonts, scroll};
@@ -356,6 +357,21 @@ fn a_notch_eases_72_px_and_then_rests() {
     let after = surface.redraw(list(), begun + STEP + FRAME);
     assert_eq!(after.redraw, RedrawRequest::Wait);
     assert!(after.messages.is_empty());
+}
+
+#[test]
+fn with_motion_off_two_notches_before_a_frame_both_count() {
+    let _motion = isolate(State { scale: 1.0, on: false });
+    let mut surface = Surface::new(Size::new(100.0, 200.0));
+    let start = Instant::now();
+    surface.redraw(list(), start);
+    for _ in 0..2 {
+        let wheel = surface.wheel(list(), Point::new(50.0, 100.0), lines(-1.0));
+        assert_eq!(wheel.redraw, RedrawRequest::NextFrame);
+    }
+    let frame = surface.redraw(list(), start + FRAME);
+    assert_eq!(surface.offset(list(), OUTER), 2.0 * NOTCH);
+    assert_eq!(frame.messages, [Message::Scrolled(2.0 * NOTCH)]);
 }
 
 #[test]
