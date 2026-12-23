@@ -10,7 +10,7 @@ use deskshell_ui::{
 use iced::font::Weight;
 use iced::keyboard::{Key, Modifiers, key};
 use iced::widget::text::{Shaping, Wrapping};
-use iced::widget::{Column, Row, Space, column, container, mouse_area, opaque, row, stack};
+use iced::widget::{Column, Row, Space, column, container, row, stack};
 use iced::{Alignment, Background, Border, Element, Length, Padding};
 
 use super::{BODY, Keybindings, Message};
@@ -30,7 +30,6 @@ fn msg(message: Message) -> panel::Message {
 impl Keybindings {
     pub fn view<'a>(&'a self, env: &Env<'a>) -> Element<'a, panel::Message> {
         let theme = env.theme;
-        let colors = &theme.colors;
 
         let card_padding = theme.sizes.card_padding;
         let field = search_field(theme, &self.query)
@@ -98,18 +97,12 @@ impl Keybindings {
         .max_width(CARD_WIDTH)
         .height(card_height(card_padding, inset, self.tallest));
 
-        let backdrop = colors.overlay_backdrop;
-        mouse_area(
-            container(opaque(card))
+        panel::dimmed(
+            theme,
+            container(panel::rising(env, card))
                 .padding(CARD_MARGIN)
-                .center(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(backdrop)),
-                    ..container::Style::default()
-                }),
+                .center(Length::Fill),
         )
-        .on_press(panel::Message::Backdrop)
-        .into()
     }
 
     fn group<'a>(

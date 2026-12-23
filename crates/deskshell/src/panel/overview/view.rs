@@ -38,16 +38,16 @@ struct Look {
 impl Overview {
     pub fn view<'a>(&'a self, env: &Env<'a>) -> Element<'a, panel::Message> {
         let env = *env;
-        Pointer::new(
+        // The pointer's geometry is in the coordinates of its own layout, so it rises too.
+        let cards = Pointer::new(
             self,
             responsive(move |size| self.sized(&env, (size.width, size.height))),
-        )
-        .into()
+        );
+        panel::dimmed(env.theme, container(panel::rising(&env, cards)))
     }
 
     fn sized<'a>(&'a self, env: &Env<'a>, surface: (f32, f32)) -> Element<'a, panel::Message> {
         let theme = env.theme;
-        let colors = &theme.colors;
         let fresh;
         let layout = if self.size == Some(surface) && self.layout.surface == surface {
             &self.layout
@@ -99,17 +99,7 @@ impl Overview {
             .width(layout.panel.width)
             .height(layout.panel.height)
             .style(move |_| style);
-        let backdrop = colors.overlay_backdrop;
-        let mut root = stack![
-            container(card)
-                .center(Length::Fill)
-                .style(move |_| {
-                    container::Style {
-                        background: Some(Background::Color(backdrop)),
-                        ..container::Style::default()
-                    }
-                })
-        ];
+        let mut root = stack![container(card).center(Length::Fill)];
         if let Some(drag) = &self.drag {
             root = root.push(self.preview(env, drag));
         }

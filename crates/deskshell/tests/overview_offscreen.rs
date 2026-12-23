@@ -14,6 +14,7 @@ use deskshell::panel::launcher::Usage;
 use deskshell::panel::overview::{self, Message as OverviewMessage, Overview};
 use deskshell::panel::{Effect, Env, Sources};
 use deskshell_hypr::State;
+use deskshell_ui::anim::motion;
 use deskshell_ui::{Theme, fonts};
 use iced::advanced::graphics::text::font_system;
 use iced::widget::{column, container};
@@ -253,6 +254,7 @@ fn on_wallpaper<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
 }
 
 fn snapshot(dir: &Path, name: &str, size: (f32, f32), element: Element<'_, Message>) {
+    let _motion = motion::isolate(motion::State { on: false, ..motion::State::DEFAULT });
     let settings = Settings {
         fonts: fonts::all()
             .iter()
