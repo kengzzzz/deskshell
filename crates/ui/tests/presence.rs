@@ -793,6 +793,103 @@ fn a_moving_child_is_laid_out_once_a_frame() {
 }
 
 #[test]
+fn a_frame_that_moves_no_pixel_lays_nothing_out() {
+    let place = |step: &Step| [step.width("b"), step.x("c"), step.x("end")];
+    let changed = Duration::from_secs(1);
+    for (before, after, length) in [
+        ([A, leaving(B), C], [A, B, C], motion::ENTER),
+        ([A, B, C], [A, leaving(B), C], motion::EXIT),
+    ] {
+        let mut surface = Surface::new();
+        let start = Instant::now();
+        surface.redraw(|log| marked(&before, log), start);
+        let frames = length.div_duration_f32(FRAME).ceil() as u32;
+        let times: Vec<_> = (0..=frames + 1)
+            .map(|at| (frame(start + changed + at * FRAME), AWAY))
+            .collect();
+        let steps = surface.run(|log| marked(&after, log), &times);
+        let (last, run) = steps
+            .split_last()
+            .expect("a last frame");
+        assert_eq!(last.redraw, RedrawRequest::Wait);
+        assert!(
+            run.iter()
+                .all(|step| step.redraw == RedrawRequest::NextFrame),
+            "it asks for frames until it rests"
+        );
+        let idle: Vec<_> = steps
+            .windows(2)
+            .filter(|pair| place(&pair[0]) == place(&pair[1]))
+            .map(|pair| pair[1].layouts)
+            .collect();
+        assert!(idle.len() > 5, "{idle:?}");
+        // The end of a growth gets the layout of a child at rest.
+        let landing = usize::from(length == motion::ENTER);
+        let laid_out = idle
+            .iter()
+            .filter(|&&layouts| layouts > 0)
+            .count();
+        assert_eq!(laid_out, landing, "{idle:?}");
+    }
+}
+
+#[test]
+fn padding_and_a_gap_that_move_are_laid_out() {
+    fn view<'a>(
+        list: &[Item],
+        [spacing, padding]: [f32; 2],
+        log: &'a RefCell<Log>,
+    ) -> Element<'a, Message> {
+        let list = items(list, log)
+            .spacing(spacing)
+            .padding([0.0, padding]);
+        row![list, Probe::new("end", 5.0, 20.0, log)].into()
+    }
+    let thin = Item("thin", false, 1.0);
+    let start = Instant::now();
+    for (before, after, space, [from, to]) in [
+        (vec![], vec![thin], [0.0, 30.0], [0.0, 61.0]),
+        (vec![A], vec![A, thin], [60.0, 0.0], [40.0, 101.0]),
+    ] {
+        let mut surface = Surface::new();
+        surface.redraw(|log| view(&before, space, log), start);
+        let times = [1000, 1020, 1040, 1060, 1180].map(|ms| (frame(start + ms * MS), AWAY));
+        let ends: Vec<_> = surface
+            .run(|log| view(&after, space, log), &times)
+            .iter()
+            .map(|step| step.x("end"))
+            .collect();
+        assert_eq!([ends[0], ends[4]], [from, to]);
+        assert!(ends.is_sorted_by(|a, b| a < b), "{ends:?}");
+    }
+}
+
+#[test]
+fn a_child_lands_in_its_layout_at_rest() {
+    /// At rest each half keeps its own width. In a given width they share it.
+    fn halves<'a>(shown: bool, log: &'a RefCell<Log>) -> Element<'a, Message> {
+        let half = |name, width| container(Probe::new(name, width, 20.0, log)).width(Length::Fill);
+        let mut list = presence_row();
+        if shown {
+            list = list.push(
+                "both",
+                false,
+                row![half("wide", 50.0), half("thin", 10.0)],
+            );
+        }
+        list.into()
+    }
+    let start = Instant::now();
+    let fresh = Surface::new().redraw(|log| halves(true, log), start);
+    let mut surface = Surface::new();
+    surface.redraw(|log| halves(false, log), start);
+    let times = [1000, 1175, 1180].map(|ms| (frame(start + ms * MS), AWAY));
+    let steps = surface.run(|log| halves(true, log), &times);
+    assert_ne!(steps[1].x("thin"), fresh.x("thin"));
+    assert_eq!(steps[2].x("thin"), fresh.x("thin"));
+}
+
+#[test]
 fn a_tree_stays_with_its_key() {
     let born = |step: &Step| -> Vec<(&str, &str)> {
         step.drawn

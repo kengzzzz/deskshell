@@ -5,10 +5,11 @@ mod uncover;
 
 pub use uncover::{Uncover, uncover_x, uncover_y};
 
+use std::any::Any;
 use std::time::{Duration, Instant};
 
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Renderer as _, Shell, overlay, renderer};
 use iced::{
     Alignment, Element, Event, Length, Padding, Pixels, Rectangle, Renderer, Size, Theme, Vector,
@@ -131,6 +132,7 @@ struct State<K> {
     slots: Vec<Slot<K>>,
     drawn: bool,
     max_cross: f32,
+    most: f32,
     rest: f32,
     reported: Option<f32>,
 }
@@ -141,6 +143,8 @@ struct Slot<K> {
     leaving: bool,
     reveal: Reveal,
     natural: Option<Size>,
+    // As laid out, the gap in front and the length.
+    gap: f32,
     extent: f32,
 }
 
@@ -151,6 +155,7 @@ impl<K: Clone> Slot<K> {
             leaving: child.leaving,
             reveal: Reveal::at(shown),
             natural: None,
+            gap: 0.0,
             extent: 0.0,
         }
     }
@@ -225,6 +230,29 @@ impl Reveal {
     }
 }
 
+/// Finds a presence that still moves. Between two of its pixels it leaves the layout valid, so
+/// an owner that waits for rest has to ask with this.
+#[derive(Debug, Default)]
+pub struct Moving(bool);
+
+impl Moving {
+    pub fn found(&self) -> bool {
+        self.0
+    }
+}
+
+impl Operation for Moving {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn custom(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Any) {
+        self.0 |= state
+            .downcast_ref::<Self>()
+            .is_some_and(|inner| inner.0);
+    }
+}
+
 /// The hidden rest is whole pixels, so the texts next to it keep their subpixel phase.
 fn part(whole: f32, shown: f32) -> f32 {
     if shown <= 0.0 {
@@ -250,6 +278,7 @@ where
                 .collect(),
             drawn: false,
             max_cross: 0.0,
+            most: 0.0,
             rest: 0.0,
             reported: None,
         })
@@ -311,9 +340,9 @@ where
             .width(size.width)
             .height(size.height);
         if self.children.is_empty() {
-            tree.state
-                .downcast_mut::<State<K>>()
-                .rest = 0.0;
+            let state = tree.state.downcast_mut::<State<K>>();
+            state.most = 0.0;
+            state.rest = 0.0;
             return layout::Node::new(limits.resolve(size.width, size.height, Size::ZERO));
         }
 
@@ -333,6 +362,7 @@ where
             .fold(0.0, |most: f32, slot| {
                 most.max(slot.reveal.value())
             });
+        state.most = most;
         let mut along = part(lead, most);
         let mut cross = if compress { 0.0 } else { max_cross };
         let mut rest = 0.0;
@@ -369,7 +399,8 @@ where
                 content.layout(tree, renderer, &given)
             };
             // A gap needs a child on both sides. With this it is gone when either one is.
-            along += part(self.spacing, shown.min(before));
+            slot.gap = part(self.spacing, shown.min(before));
+            along += slot.gap;
             before = before.max(shown);
             node.move_to_mut(axis.point(along, over));
             along += slot.extent;
@@ -420,6 +451,13 @@ where
         operation: &mut dyn Operation,
     ) {
         operation.container(None, layout.bounds());
+        let moving = tree
+            .state
+            .downcast_ref::<State<K>>()
+            .slots
+            .iter()
+            .any(|slot| slot.reveal.run.moving());
+        operation.custom(None, layout.bounds(), &mut Moving(moving));
         operation.traverse(&mut |operation| {
             for ((child, tree), layout) in self
                 .children
@@ -447,8 +485,7 @@ where
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        let Tree { state, children: trees, .. } = tree;
-        let state = state.downcast_mut::<State<K>>();
+        let state = tree.state.downcast_mut::<State<K>>();
 
         // The children get their own shell, so that only their own layout changes are seen here.
         let mut messages = Vec::new();
@@ -459,7 +496,7 @@ where
         for (((child, tree), slot), layout) in self
             .children
             .iter_mut()
-            .zip(trees)
+            .zip(&mut tree.children)
             .zip(&state.slots)
             .zip(layout.children())
         {
@@ -486,12 +523,24 @@ where
         state.drawn = true;
         let mut moving = false;
         let mut changed = false;
+        let mut before: f32 = 0.0;
         for slot in &mut state.slots {
-            let shown = slot.reveal.value();
+            let last = slot.reveal.value();
             slot.reveal.aim(!slot.leaving, *now);
             moving |= slot.reveal.settle(*now);
-            changed |= slot.reveal.value() != shown;
+            let shown = slot.reveal.value();
+            // A child at rest is laid out without a given length, so it can differ inside.
+            changed |= (shown == 1.0 && last < 1.0)
+                || part(self.spacing, shown.min(before)) != slot.gap
+                || slot
+                    .natural
+                    .is_some_and(|size| part(self.axis.main(size), shown) != slot.extent);
+            before = before.max(shown);
         }
+        let [lead, trail, ..] = self.axis.padding(self.padding);
+        changed |= [lead, trail]
+            .into_iter()
+            .any(|side| part(side, before) != part(side, state.most));
         if changed {
             shell.invalidate_layout();
         }
@@ -511,8 +560,26 @@ where
             .reported
             .is_none_or(|reported| state.rest > reported || (state.rest < reported && !moving))
         {
-            state.reported = Some(state.rest);
-            shell.publish(on_extent(state.rest));
+            let rest = state.rest;
+            let mut inside = Moving::default();
+            for ((child, tree), layout) in self
+                .children
+                .iter_mut()
+                .zip(&mut tree.children)
+                .zip(layout.children())
+                .filter(|((child, _), _)| !child.leaving)
+            {
+                child
+                    .content
+                    .as_widget_mut()
+                    .operate(tree, layout, renderer, &mut inside);
+            }
+            if !inside.found() {
+                tree.state
+                    .downcast_mut::<State<K>>()
+                    .reported = Some(rest);
+                shell.publish(on_extent(rest));
+            }
         }
     }
 

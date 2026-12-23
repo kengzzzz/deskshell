@@ -1,8 +1,11 @@
 //! The bar's own widgets: hover spots, the bracket, the group layout and clip boxes.
 
+use std::any::Any;
+
 use deskshell_ui::StateLayer;
 use deskshell_ui::anim::motion::SHORT;
 use deskshell_ui::anim::{Easing, Lerp, Tween};
+use deskshell_ui::presence::Moving;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::widget::{Id, Operation, Tree, tree};
@@ -672,10 +675,12 @@ impl Report {
     }
 }
 
-/// Finds the watched spots. A spot that leaves is not found.
+/// Finds the watched spots, and whether an item still opens or closes. A spot that leaves is
+/// not found.
 struct Spots<'a, Message> {
     watched: &'a [Watch<Message>],
     found: &'a mut [Option<Rectangle>],
+    moving: bool,
 }
 
 impl<Message> Operation for Spots<'_, Message> {
@@ -691,6 +696,12 @@ impl<Message> Operation for Spots<'_, Message> {
         {
             self.found[at] = Some(bounds);
         }
+    }
+
+    fn custom(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Any) {
+        self.moving |= state
+            .downcast_ref::<Moving>()
+            .is_some_and(Moving::found);
     }
 }
 
@@ -748,10 +759,11 @@ impl<'a, Message: 'a> Groups<'a, Message> {
         renderer: &iced::Renderer,
         shell: &mut Shell<'_, Message>,
     ) {
+        let moving = self.find_spots(tree, layout, renderer);
         let state = tree.state.downcast_mut::<GroupsState>();
         let first = !std::mem::replace(&mut state.drawn, true);
         // `layout` is that of the last frame. Something on the bar moves on in this one.
-        if shell.is_layout_invalid() {
+        if moving || shell.is_layout_invalid() {
             shell.request_redraw();
             return;
         }
@@ -766,8 +778,6 @@ impl<'a, Message: 'a> Groups<'a, Message> {
                 Next::Nothing | Next::Send => shell.publish(on_max_width(state.max_width)),
             }
         }
-        self.find_spots(tree, layout, renderer);
-        let state = tree.state.downcast_mut::<GroupsState>();
         for ((spot, report), watch) in state
             .spots
             .iter()
@@ -820,7 +830,12 @@ impl<'a, Message: 'a> Groups<'a, Message> {
         }
     }
 
-    fn find_spots(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &iced::Renderer) {
+    fn find_spots(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+    ) -> bool {
         let state = tree.state.downcast_mut::<GroupsState>();
         state.spots.clear();
         state
@@ -829,7 +844,7 @@ impl<'a, Message: 'a> Groups<'a, Message> {
         state
             .places
             .resize(self.watched.len(), Report::default());
-        let mut spots = Spots { watched: &self.watched, found: &mut state.spots };
+        let mut spots = Spots { watched: &self.watched, found: &mut state.spots, moving: false };
         for (at, group) in [(0, &mut self.left), (2, &mut self.right)] {
             if let Some(layout) = layout.children().nth(at) {
                 group.as_widget_mut().operate(
@@ -840,6 +855,7 @@ impl<'a, Message: 'a> Groups<'a, Message> {
                 );
             }
         }
+        spots.moving
     }
 
     fn parts(&self) -> [&Element<'a, Message>; 3] {
