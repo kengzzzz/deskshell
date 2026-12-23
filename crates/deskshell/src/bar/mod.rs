@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use deskshell_apps::IconTheme;
 use deskshell_core::bar::{self as core, lua};
@@ -26,6 +26,8 @@ use deskshell_media::audio::Command as AudioCommand;
 use deskshell_media::mpris::Command as MprisCommand;
 use deskshell_notify::Command as NotifyCommand;
 use deskshell_tray::{Command as TrayCommand, Orientation};
+use deskshell_ui::anim::motion::{self, EXIT};
+use deskshell_ui::presence::HOLD;
 use iced::widget::image::Handle;
 use iced::{Rectangle, window};
 use jiff::ZonedDateTime;
@@ -38,7 +40,13 @@ use crate::panels::Panel;
 pub const NAMESPACE: &str = "deskshell-bar";
 pub const APP_ICON_PX: u32 = 36;
 pub const FALLBACK_ICON: &str = "application-x-executable";
-pub const TIP_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
+pub const TIP_DELAY: Duration = Duration::from_millis(400);
+
+/// How long the bar keeps what leaves. The rest of `HOLD` waits for frames, which no motion
+/// scale makes shorter.
+fn hold() -> Duration {
+    if motion::off() { Duration::ZERO } else { motion::length(EXIT) + HOLD.saturating_sub(EXIT) }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Hover {

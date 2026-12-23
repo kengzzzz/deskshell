@@ -8,9 +8,7 @@ use std::time::Instant;
 use deskshell_apps::IconTheme;
 use deskshell_tray::{Icon, Item, Pixmap, Status};
 use deskshell_ui::Leaving;
-use deskshell_ui::anim::motion;
 use deskshell_ui::image::{self as ui_image, Error, guarded};
-use deskshell_ui::presence::HOLD;
 use iced::widget::image::Handle;
 use image::{ImageBuffer, Rgba, imageops};
 use tracing::debug;
@@ -87,7 +85,7 @@ impl Tray {
                     at.checked_sub(1)
                         .map(|front| &old[front].key),
                     now,
-                    motion::length(HOLD),
+                    super::hold(),
                 );
             }
         }
@@ -275,6 +273,8 @@ mod tests {
     use std::assert_matches;
 
     use deskshell_tray::{Category, Tooltip};
+    use deskshell_ui::anim::motion;
+    use deskshell_ui::presence::HOLD;
 
     use super::*;
 

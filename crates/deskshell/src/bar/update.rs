@@ -4,8 +4,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use deskshell_ui::Leaving;
-use deskshell_ui::anim::{Easing, Tween, motion};
-use deskshell_ui::presence::HOLD;
+use deskshell_ui::anim::{Easing, Tween};
 use iced::advanced::image::{self as advanced_image, Allocation, Renderer as _};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Tree, Widget, tree};
@@ -44,7 +43,7 @@ impl Update {
             let ends = std::mem::take(&mut self.active);
             if ends {
                 self.leaving
-                    .push((), (), None, now, motion::length(HOLD));
+                    .push((), (), None, now, super::hold());
             }
             return ends;
         }

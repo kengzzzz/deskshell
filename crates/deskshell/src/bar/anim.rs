@@ -7,13 +7,12 @@ use std::time::{Duration, Instant};
 use deskshell_core::bar::title_max_width;
 use deskshell_ui::anim::motion::{self, ENTER, EXIT, QUICK, SHORT};
 use deskshell_ui::anim::{Easing, Tween, Tweens, progress};
-use deskshell_ui::presence::HOLD;
 use deskshell_ui::theme::Fonts;
 use deskshell_ui::{Leaving, Theme};
 use iced::font::Weight;
 
 use super::hypr::{Dot, Hypr, Monitor, Place};
-use super::{Bars, Hover, osd};
+use super::{Bars, Hover, hold, osd};
 
 pub const FLASH_IN: Duration = Duration::from_millis(120);
 pub const FLASH_OUT: Duration = Duration::from_millis(650);
@@ -534,7 +533,7 @@ impl Anim {
                         at.checked_sub(1)
                             .map(|front| &self.present_dots[front].id),
                         now,
-                        motion::length(HOLD),
+                        hold(),
                     );
                     redraw = true;
                 }
@@ -593,7 +592,7 @@ impl Anim {
                         at.checked_sub(1)
                             .map(|front| &before[front]),
                         now,
-                        if swapped { Duration::ZERO } else { motion::length(HOLD) },
+                        if swapped { Duration::ZERO } else { hold() },
                     );
                 }
             }

@@ -5,9 +5,7 @@ use std::time::{Duration, Instant};
 
 use deskshell_media::{Frame, Players};
 use deskshell_ui::Leaving;
-use deskshell_ui::anim::motion;
 use deskshell_ui::image::{self as ui_image, Error, Kind};
-use deskshell_ui::presence::HOLD;
 use iced::widget::image::Handle;
 
 pub const ART_PX: u32 = 56;
@@ -51,7 +49,7 @@ impl Media {
         } else if changed {
             let gone = Gone { art: self.art.clone(), levels: self.levels };
             self.leaving
-                .push((), gone, None, now, motion::length(HOLD));
+                .push((), gone, None, now, super::hold());
         }
         if url == self.art_url {
             return (changed, None);
@@ -170,6 +168,8 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
 mod tests {
     use deskshell_media::mpris::{Caps, Position, Track};
     use deskshell_media::{PlaybackStatus, Player};
+    use deskshell_ui::anim::motion;
+    use deskshell_ui::presence::HOLD;
 
     use super::*;
 

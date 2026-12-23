@@ -705,6 +705,38 @@ fn a_leave_without_frames_ends_at_its_deadline() {
     }
 }
 
+#[test]
+fn an_exit_at_a_low_scale_ends_before_its_deadline() {
+    const SLOW_FRAME: Duration = Duration::from_micros(16_667);
+    for scale in [0.05, 0.18, 0.5] {
+        let _motion = motion::isolate(motion::State { scale, on: true });
+        for case in cases() {
+            let name = case.name;
+            let start = Instant::now();
+            let mut rig = case.ready(true, start);
+            let start = start + Duration::from_secs(10);
+            (case.set)(&mut rig, false, start);
+            let Some(due) = rig.deadline() else {
+                continue;
+            };
+            let closed = case.rest(false);
+            let mut now = start;
+            let end = loop {
+                now += SLOW_FRAME;
+                if case.width(&rig.frame(now)) == closed {
+                    break now;
+                }
+            };
+            assert!(
+                end <= due,
+                "{name} at {scale}: closed at {:?}, dropped at {:?}",
+                end - start,
+                due - start
+            );
+        }
+    }
+}
+
 fn cover(rig: &mut Rig, on: bool, now: Instant) {
     rig.state.windows[0].fullscreen = if on { 2 } else { 0 };
     for workspace in &mut rig.state.workspaces {
