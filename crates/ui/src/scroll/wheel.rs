@@ -108,13 +108,18 @@ impl Wheel {
                 accepted = false;
             }
         }
+        let length = motion::length(STEP);
         self.run = Some(Run {
             start: now,
             from: value,
-            segment: Segment { to, length: motion::length(STEP), curve: Curve::OutExpo },
+            segment: Segment { to, length, curve: Curve::OutExpo },
             next: None,
             fixup: true,
         });
+        // With motion off the next notch can come before a frame, so the step ends here.
+        if length.is_zero() {
+            self.settle(now);
+        }
         accepted
     }
 
@@ -333,6 +338,30 @@ mod tests {
         wheel.notch(-1.0, start + 4 * MS);
         wheel.settle(start + 400 * MS);
         assert_eq!(wheel.position(), 72.0);
+    }
+
+    #[test]
+    fn with_motion_off_each_notch_starts_where_the_last_one_ended() {
+        let _motion = isolate(State { scale: 1.0, on: false });
+        let start = Instant::now();
+        let mut wheel = list(1000.0, 10.6);
+        wheel.notch(-1.0, start);
+        assert!(!wheel.moving());
+        assert_eq!(wheel.position(), 82.0, "rounded as a rest is");
+        wheel.notch(-1.0, start);
+        assert_eq!(wheel.position(), 154.0);
+
+        let mut bottom = list(300.0, 200.0);
+        assert!(bottom.notch(-1.0, start));
+        assert!(!bottom.notch(-1.0, start), "the second is cut");
+        assert_eq!(bottom.position(), 300.0);
+
+        let mut over = Wheel::new(Bounds::Overshoot);
+        over.set_max(300.0);
+        over.jump(30.0);
+        over.notch(1.0, start);
+        assert_eq!(over.position(), 0.0, "past the bound and back");
+        assert!(!over.moving());
     }
 
     #[test]

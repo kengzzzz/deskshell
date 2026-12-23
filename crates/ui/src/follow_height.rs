@@ -237,8 +237,13 @@ impl<Message> Widget<Message, Theme, Renderer> for FollowHeight<'_, Message> {
                 viewport,
             );
         }
+        let resized = shell.is_layout_invalid();
+        if resized {
+            // The content's new height is known only after the layout, so the next frame follows it.
+            shell.request_redraw();
+        }
         if moved {
-            self.edge_only = !shell.is_layout_invalid();
+            self.edge_only = !resized;
             shell.invalidate_layout();
         }
     }
