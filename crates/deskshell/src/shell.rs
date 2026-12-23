@@ -24,7 +24,7 @@ use deskshell_ui::fonts;
 use deskshell_ui::theme::{self, Theme};
 use iced::futures::{Stream, StreamExt, stream};
 use iced::keyboard::{self, key};
-use iced::widget::{Space, stack};
+use iced::widget::stack;
 use iced::{Color, Element, Event, Size, Subscription, Task, window};
 use iced_exwlshell::build_pattern::daemon;
 use iced_exwlshell::redraw::Scope;
@@ -1314,7 +1314,8 @@ impl Shell {
         } else if let Some(content) = self.auth_view(id) {
             content
         } else {
-            Space::new().into()
+            let hold = deskshell_ui::hold();
+            return if probe::enabled() { stack![hold, probe::held(id)].into() } else { hold };
         };
         let content =
             if probe::enabled() { stack![content, probe::probe(id)].into() } else { content };
@@ -2989,6 +2990,13 @@ mod tests {
         Remove(window::Id),
     }
 
+    pub(super) fn holds(shell: &Shell, id: window::Id) -> bool {
+        shell.view(id).as_widget().tag()
+            == deskshell_ui::hold::<Message>()
+                .as_widget()
+                .tag()
+    }
+
     pub(super) fn deliver(shell: &mut Shell, task: Task<Message>) -> Vec<Change> {
         let Some(stream) = into_stream(task) else {
             return Vec::new();
@@ -3278,12 +3286,55 @@ mod tests {
             [],
             "no removal before the popover exists"
         );
+        assert!(holds(&shell, id), "nor a frame");
         let landed = shell.update(Message::MarginSent(id));
         assert_eq!(
             deliver(&mut shell, landed),
             [Change::Remove(id)],
             "the removal follows the creation, without the held size and margin"
         );
+    }
+
+    #[test]
+    fn a_panel_that_closes_itself_presents_nothing_new() {
+        let (mut shell, _) = one_output();
+        for panel in Panel::ALL {
+            let id = open(&mut shell, panel);
+            assert!(!holds(&shell, id), "{panel:?} is open");
+            assert_eq!(shell.contents.hub.is_open(), panel == Panel::Hub);
+            let closed = shell.update(Message::Panel(id, panel::Message::Backdrop));
+            assert!(holds(&shell, id), "{panel:?} closed itself");
+            assert!(
+                !shell.contents.hub.is_open(),
+                "the contents go at once"
+            );
+            assert_eq!(
+                deliver(&mut shell, closed),
+                [Change::Remove(id)],
+                "{panel:?} still goes away"
+            );
+        }
+    }
+
+    #[test]
+    fn panels_replaced_in_a_row_present_nothing_new() {
+        let (mut shell, _) = one_output();
+        let mut old = vec![open(&mut shell, Panel::Launcher)];
+        for next in [Panel::PowerMenu, Panel::Hub, Panel::Hub, Panel::Launcher] {
+            let id = *old.last().expect("an open panel");
+            let _ = shell.run_effect(id, Effect::Close);
+            let _ = shell.run_effect(id, Effect::Show(next));
+            assert!(
+                old.iter().all(|id| holds(&shell, *id)),
+                "every panel before {next:?} keeps its last frame"
+            );
+            let open = shell
+                .panels
+                .current()
+                .expect("the next panel");
+            assert!(!holds(&shell, open.id), "{next:?} is open");
+            old.push(open.id);
+        }
     }
 
     #[test]

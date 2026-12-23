@@ -525,8 +525,9 @@ pub(super) mod tests {
 
     use super::*;
     use crate::auth::SheetKind;
+    use crate::auth::keyring::service::{Kind, State as KeyringState, test_prompt, test_state};
     use crate::screenshot::flow::Mode;
-    use crate::shell::tests::{Change, deliver};
+    use crate::shell::tests::{Change, deliver, holds};
     use crate::shell::{Boot, screenshot_link};
 
     fn shell() -> Shell {
@@ -914,6 +915,24 @@ pub(super) mod tests {
             [],
             "nothing else is held"
         );
+    }
+
+    #[test]
+    fn a_closed_auth_surface_presents_nothing_new() {
+        let mut shell = shell();
+        let prompt = test_state(test_prompt(Kind::Password, 1));
+        let created = shell.update(Message::AuthEvent(Event::Keyring(prompt)));
+        let id = shell.auth.surfaces[Surface::Keyring.index()]
+            .expect("the prompt opens")
+            .id;
+        assert_eq!(deliver(&mut shell, created), []);
+        assert!(!holds(&shell, id));
+        let _ = shell.update(Message::Auth(id, auth::Message::Escape));
+        let closed = shell.update(Message::AuthEvent(Event::Keyring(
+            KeyringState::default(),
+        )));
+        assert!(holds(&shell, id));
+        assert_eq!(deliver(&mut shell, closed), [Change::Remove(id)]);
     }
 
     #[test]

@@ -243,6 +243,11 @@ pub fn present(
     background_color: Color,
     on_pre_present: impl FnOnce(),
 ) -> Result<(), compositor::SurfaceError> {
+    // deskshell: `on_pre_present` asks for a frame callback, which never comes without a commit.
+    if renderer.held {
+        return Ok(());
+    }
+
     match surface.get_current_texture() {
         Ok(frame) => {
             let view = &frame

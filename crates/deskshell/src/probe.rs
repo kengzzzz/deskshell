@@ -28,6 +28,28 @@ pub fn probe<'a, Message: 'a>(surface: window::Id) -> Element<'a, Message> {
         .into()
 }
 
+/// Logs each frame a closed surface holds back. A held frame that is presented all the same
+/// also counts as a frame.
+pub fn held<'a, Message: 'a>(surface: window::Id) -> Element<'a, Message> {
+    Shader::new(Held(surface))
+        .width(1)
+        .height(1)
+        .into()
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Held(window::Id);
+
+impl<Message> shader::Program<Message> for Held {
+    type State = ();
+    type Primitive = Primitive;
+
+    fn draw(&self, _state: &(), _cursor: mouse::Cursor, _bounds: Rectangle) -> Primitive {
+        info!(target: "deskshell::probe", surface = ?self.0, "held");
+        Primitive(self.0)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Probe(window::Id);
 
