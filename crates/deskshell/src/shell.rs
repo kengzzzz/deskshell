@@ -813,6 +813,7 @@ impl Shell {
             Message::Theme(update) => {
                 let before = self.popover_layout();
                 let bar_before = bars::bar_margin(&self.theme);
+                let motion_before = motion::current();
                 if update.apply(&mut self.theme) {
                     motion::set_scale(self.theme.motion.scale);
                     info!("theme applied");
@@ -824,6 +825,7 @@ impl Shell {
                     self.sync_popover_margin(),
                     self.auth_sync_margins(),
                     self.bar_sync_menu_margin(),
+                    self.motion_changed(motion_before),
                 ])
             }
             Message::Escape(id) if self.selector.is_surface(id) => {
@@ -922,11 +924,31 @@ impl Shell {
             }
             Message::Animations(on) => {
                 info!(on, "Hyprland's animation switch");
+                let before = motion::current();
                 motion::set_on(on);
-                Task::none()
+                self.motion_changed(before)
             }
             Message::ConfigReloaded => self.animation_query(),
             _ => Task::none(),
+        }
+    }
+
+    /// An exit keeps the deadline it started with, which is wrong for any other motion, so a
+    /// change ends every exit at once.
+    fn motion_changed(&mut self, before: motion::State) -> Task<Message> {
+        if motion::current() == before {
+            return Task::none();
+        }
+        Task::batch([self.end_toast_exits(), self.bar_end_exits()])
+    }
+
+    fn end_toast_exits(&mut self) -> Task<Message> {
+        if !self.toasts.end_exits() {
+            Task::none()
+        } else if self.toasts.is_empty() {
+            self.sync_toast_surface()
+        } else {
+            self.toast_redraw()
         }
     }
 
@@ -953,8 +975,24 @@ impl Shell {
             )
         };
         let surface = self.sync_toast_surface();
-        let redraw = if changed { self.toast_redraw() } else { Task::none() };
-        Task::batch([loads.map(Message::Toasts), surface, redraw])
+        let (height, redraw) = if changed {
+            (self.toast_measure(), self.toast_redraw())
+        } else {
+            (Task::none(), Task::none())
+        };
+        Task::batch([loads.map(Message::Toasts), height, surface, redraw])
+    }
+
+    /// The answer names the surface it was asked for, because the toasts may have moved to another
+    /// one by then.
+    fn toast_measure(&self) -> Task<Message> {
+        match &self.toast_surface {
+            Some(surface) => {
+                let id = surface.id;
+                toasts::read_height().map(move |message| Message::Toast(id, message))
+            }
+            None => Task::none(),
+        }
     }
 
     fn toast_redraw(&self) -> Task<Message> {
@@ -1009,7 +1047,10 @@ impl Shell {
         message: toasts::Message,
     ) -> Task<Message> {
         if let toasts::Message::Height(height) = message {
-            return self.toast_height(from, height);
+            return match from {
+                Some(id) => self.toast_height(id, height),
+                None => Task::none(),
+            };
         }
         let redrawn = from.is_some() && message.redraws();
         let mut requests = std::mem::take(&mut self.toast_requests);
@@ -1056,13 +1097,14 @@ impl Shell {
         }
     }
 
-    fn toast_height(&mut self, from: Option<window::Id>, height: f32) -> Task<Message> {
-        let Some(surface) = &mut self.toast_surface else {
+    fn toast_height(&mut self, from: window::Id, height: f32) -> Task<Message> {
+        let Some(surface) = self
+            .toast_surface
+            .as_mut()
+            .filter(|surface| surface.id == from)
+        else {
             return Task::none();
         };
-        if from.is_some_and(|id| id != surface.id) {
-            return Task::none();
-        }
         let height = (height.ceil() as u32).max(1);
         if surface.height == height {
             return Task::none();
@@ -1757,12 +1799,6 @@ impl Shell {
     }
 
     fn panel_command(&mut self, panel: Panel, op: Op) -> Task<Message> {
-        if self.media_refused(panel, op)
-            || self.updates_refused(panel, op)
-            || self.auth_refuses_panel(panel, op)
-        {
-            return Task::none();
-        }
         let output = {
             let state = self
                 .hypr_state
@@ -1777,6 +1813,20 @@ impl Shell {
                     .map(|output| (output.id, output.name.as_deref())),
             )
         };
+        self.panel_command_on(panel, op, output)
+    }
+
+    fn panel_command_on(&mut self, panel: Panel, op: Op, output: Option<u32>) -> Task<Message> {
+        if self.media_refused(panel, op)
+            || self.updates_refused(panel, op)
+            || self.auth_refuses_panel(panel, op)
+        {
+            return Task::none();
+        }
+        let replaces = self
+            .panels
+            .current()
+            .is_some_and(|open| open.panel.focus_grab());
         let actions = self
             .panels
             .command(panel, op, output, window::Id::unique);
@@ -1785,7 +1835,7 @@ impl Shell {
             .map(|id| self.close_panel(id));
         let open = actions
             .open
-            .map(|open| self.open_panel(open));
+            .map(|open| self.open_panel(open, replaces));
         Task::batch(close.into_iter().chain(open))
     }
 
@@ -1919,7 +1969,8 @@ impl Shell {
         }
     }
 
-    fn open_panel(&mut self, open: Open<window::Id>) -> Task<Message> {
+    /// A popover that `replaces` another opens at its place, as if one popover had changed.
+    fn open_panel(&mut self, open: Open<window::Id>, replaces: bool) -> Task<Message> {
         let pick = self.pick_cancel_waiting("a panel opened");
         if let Some(command) = wiring::panel_opened(open.panel) {
             self.send_notify(command);
@@ -1937,8 +1988,7 @@ impl Shell {
         let logical = self.panel_logical(output);
         if open.panel.focus_grab() {
             let room = self.bar_room(open.output);
-            self.popover
-                .opens(open.id, room, Instant::now());
+            self.popover = popover::Popover { room, still: replaces };
         }
         let settings = panel_settings(
             open.panel,
@@ -2112,9 +2162,8 @@ impl Shell {
     }
 
     fn close_panel(&mut self, id: window::Id) -> Task<Message> {
-        let now = Instant::now();
-        self.clearance.closing(id, now, true);
-        self.popover.closes(id, now);
+        self.clearance
+            .closing(id, Instant::now(), true);
         self.release_grab();
         self.captures.stop_all();
         self.contents.release(
@@ -2777,9 +2826,13 @@ fn card_size(panel: Panel) -> (f32, f32) {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
+    use iced::advanced::widget::operation::Outcome;
     use iced_test::futures::futures::executor::block_on;
     use iced_test::runtime::Action;
     use iced_test::runtime::task::into_stream;
+    use iced_test::runtime::user_interface::{self, UserInterface};
 
     use super::*;
 
@@ -2924,7 +2977,7 @@ mod tests {
             Self { shell: Shell::new(boot), popups, commands: heard, _effects: sender }
         }
 
-        async fn show(&mut self, uids: &[&str]) -> Vec<Toasted> {
+        fn set(&self, uids: &[&str]) {
             self.popups.send_modify(|state| {
                 let shown = std::mem::take(&mut state.popups);
                 state.popups = uids
@@ -2937,6 +2990,10 @@ mod tests {
                     })
                     .collect();
             });
+        }
+
+        async fn show(&mut self, uids: &[&str]) -> Vec<Toasted> {
+            self.set(uids);
             let task = self
                 .shell
                 .update(Message::NotifyChanged);
@@ -2983,10 +3040,107 @@ mod tests {
 
         motion::set_on(false);
         rig.show(&["b"]).await;
-        assert_eq!(
-            rig.show(&[]).await,
-            [Toasted::Measure, Toasted::Close]
-        );
+        assert_eq!(rig.show(&[]).await, [Toasted::Close]);
+    }
+
+    /// Runs the tasks side by side, and gives the deadlines their timers woke for.
+    async fn deadlines(shell: &mut Shell, tasks: [Task<Message>; 2]) -> Vec<Instant> {
+        let mut running: stream::SelectAll<_> = tasks
+            .into_iter()
+            .filter_map(into_stream)
+            .collect();
+        let mut woke = Vec::new();
+        while let Some(action) = running.next().await {
+            let Action::Output(message) = action else {
+                continue;
+            };
+            if let Message::Toasts(toasts::Message::Due(at)) = message {
+                woke.push(at);
+            }
+            running.extend(into_stream(shell.update(message)));
+        }
+        woke
+    }
+
+    #[tokio::test]
+    async fn two_exits_each_end_by_the_timer() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        // The last card has nothing to close up, so its exit is the shorter one.
+        for (kept, second_is_shorter) in [(["b", "c"], true), (["a", "b"], false)] {
+            let mut rig = ToastRig::new();
+            rig.show(&["a", "b", "c"]).await;
+            rig.set(&kept);
+            let one = rig.shell.update(Message::NotifyChanged);
+            rig.set(&["b"]);
+            let two = rig.shell.update(Message::NotifyChanged);
+            let mut woke = deadlines(&mut rig.shell, [one, two]).await;
+            let left: Vec<_> = rig
+                .shell
+                .toasts
+                .column()
+                .map(|toast| toast.entry().uid.as_str())
+                .collect();
+            assert_eq!(left, ["b"], "after {kept:?}");
+            woke.dedup();
+            if second_is_shorter {
+                assert_eq!(woke.len(), 2, "the second exit is due first");
+                assert!(woke[0] < woke[1]);
+            }
+        }
+    }
+
+    fn motion_scale(shell: &mut Shell, scale: f32) -> Task<Message> {
+        let mut theme = shell.theme.clone();
+        theme.motion.scale = scale;
+        shell.update(Message::Theme(theme::Update::Changed(Box::new(
+            theme,
+        ))))
+    }
+
+    #[tokio::test]
+    async fn an_exit_does_not_outlive_its_motion() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut rig = ToastRig::new();
+        let changes: [fn(&mut Shell) -> Task<Message>; 3] = [
+            |shell| shell.update(Message::Animations(false)),
+            |shell| motion_scale(shell, 0.0),
+            |shell| motion_scale(shell, 1.0),
+        ];
+        for change in changes {
+            let _ = rig
+                .shell
+                .update(Message::Animations(true));
+            let _ = motion_scale(&mut rig.shell, 100.0);
+            rig.show(&["a", "b"]).await;
+            let leave = |rig: &mut ToastRig, uids: &[&str]| {
+                rig.set(uids);
+                // Its timer would take seconds.
+                let _ = rig.shell.update(Message::NotifyChanged);
+            };
+            leave(&mut rig, &["a"]);
+            let same = motion_scale(&mut rig.shell, 100.0);
+            assert_eq!(toasted(&mut rig.shell, same).await, []);
+            assert_eq!(rig.shell.toasts.column().count(), 2);
+            let changed = change(&mut rig.shell);
+            assert_eq!(
+                toasted(&mut rig.shell, changed).await,
+                [Toasted::Redraw]
+            );
+            assert_eq!(rig.shell.toasts.column().count(), 1);
+
+            let _ = rig
+                .shell
+                .update(Message::Animations(true));
+            let _ = motion_scale(&mut rig.shell, 100.0);
+            leave(&mut rig, &[]);
+            assert!(rig.shell.toast_surface.is_some());
+            let changed = change(&mut rig.shell);
+            assert_eq!(
+                toasted(&mut rig.shell, changed).await,
+                [Toasted::Close]
+            );
+            assert!(rig.shell.toast_surface.is_none());
+        }
     }
 
     #[tokio::test]
@@ -3046,19 +3200,95 @@ mod tests {
             [Toasted::Size(toast_size(74))]
         );
         assert_eq!(rig.send(height(73.48)).await, []);
-        let task = rig
+    }
+
+    /// Answers the task's height reading from what `id` shows, and gives the message it sends.
+    async fn read_height(shell: &Shell, id: window::Id, task: Task<Message>) -> Message {
+        let mut renderer = <iced::Renderer as iced::advanced::renderer::Headless>::new(
+            fonts::PLEX,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("a tiny-skia renderer");
+        let mut stream = into_stream(task).expect("a task");
+        loop {
+            match stream.next().await.expect("a height") {
+                Action::Widget(operation) => {
+                    let mut ui = UserInterface::build(
+                        shell.view(id),
+                        Size::new(toasts::WIDTH, 400.0),
+                        user_interface::Cache::new(),
+                        &mut renderer,
+                    );
+                    let mut next = Some(operation);
+                    while let Some(mut operation) = next.take() {
+                        ui.operate(&renderer, operation.as_mut());
+                        if let Outcome::Chain(chained) = operation.finish() {
+                            next = Some(chained);
+                        }
+                    }
+                }
+                Action::Output(
+                    message @ (Message::Toast(_, toasts::Message::Height(_))
+                    | Message::Toasts(toasts::Message::Height(_))),
+                ) => return message,
+                _ => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_height_read_from_the_old_surface_changes_nothing() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut rig = ToastRig::new();
+        for (id, name) in [(1, "TEST-1"), (2, "TEST-2")] {
+            rig.shell.outputs.push(Output {
+                id,
+                name: Some(name.to_owned()),
+                logical: Some((1920, 1080)),
+            });
+        }
+        let surface = |shell: &Shell| {
+            shell
+                .toast_surface
+                .as_ref()
+                .map(|surface| (surface.id, surface.height))
+                .expect("a surface")
+        };
+        rig.show(&["a", "b"]).await;
+        rig.set(&["a"]);
+        let task = rig.shell.update(Message::NotifyChanged);
+        let (old, _) = surface(&rig.shell);
+        let late = read_height(&rig.shell, old, task).await;
+
+        let _ = rig
             .shell
-            .update(Message::Toasts(height(157.0)));
+            .update(Message::ToastMonitor(Some(String::from(
+                "TEST-2",
+            ))));
+        let (new, _) = surface(&rig.shell);
+        assert_ne!(new, old, "the toasts moved");
+        assert_eq!(rig.shell.toasts.column().count(), 1);
         assert_eq!(
-            toasted(&mut rig.shell, task).await,
-            [Toasted::Size(toast_size(157))],
-            "read from the layout, before a frame"
+            rig.send(toasts::Message::Height(75.0))
+                .await,
+            [Toasted::Size(toast_size(75))]
         );
-        assert_eq!(
-            rig.send(height(157.0)).await,
-            [],
-            "the frame agrees"
+        let task = rig.shell.update(late);
+        assert_eq!(toasted(&mut rig.shell, task).await, []);
+        assert_eq!(surface(&rig.shell), (new, 75));
+
+        rig.set(&["n", "a"]);
+        let task = rig.shell.update(Message::NotifyChanged);
+        let grown = read_height(&rig.shell, new, task).await;
+        let task = rig.shell.update(grown);
+        assert_matches!(
+            toasted(&mut rig.shell, task).await[..],
+            [Toasted::Size(_)],
+            "its own reading grows it before a frame"
         );
+        assert!(surface(&rig.shell).1 > 120);
     }
 
     #[test]
@@ -3249,7 +3479,7 @@ mod tests {
             .command(panel, Op::Show, Some(1), || id)
             .open
             .expect("the panel opens");
-        let _ = shell.open_panel(open);
+        let _ = shell.open_panel(open, false);
         id
     }
 
@@ -3778,7 +4008,7 @@ mod tests {
             .command(Panel::Updates, Op::Show, None, || id)
             .open
             .expect("the panel opens");
-        let _ = shell.open_panel(open);
+        let _ = shell.open_panel(open, false);
         let landed = shell.update(Message::MarginSent(id));
         assert_eq!(deliver(&mut shell, landed), []);
         let task = shell.bar_message(

@@ -23,6 +23,7 @@ use tracing::debug;
 
 use crate::notification::{self, Body, Outcome, pixels};
 pub use card::Swipe;
+pub(crate) use column::read_height;
 use place::{Exit, Place};
 pub use view::view;
 
@@ -392,14 +393,10 @@ impl Toasts {
         } else {
             self.refresh_running(now);
         }
-        let height = if changed { column::measure() } else { Task::none() };
         let timer = self
             .set_timer()
             .unwrap_or_else(Task::none);
-        (
-            changed,
-            Task::batch([self.load_missing(), height, timer]),
-        )
+        (changed, Task::batch([self.load_missing(), timer]))
     }
 
     /// From here on the toast is a picture on its way out. It keeps the place and the alpha it was
@@ -461,11 +458,14 @@ impl Toasts {
     }
 
     fn expire(&mut self, now: Instant) -> bool {
-        if motion::off() && !self.leaving.is_empty() {
-            self.leaving.clear();
-            return true;
-        }
-        self.leaving.expire(now)
+        if motion::off() { self.end_exits() } else { self.leaving.expire(now) }
+    }
+
+    /// Drops every card that leaves and says whether there was one.
+    pub fn end_exits(&mut self) -> bool {
+        let any = !self.leaving.is_empty();
+        self.leaving.clear();
+        any
     }
 
     /// Wakes the owner when the next card is due, because a covered surface gets no frames.

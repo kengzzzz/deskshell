@@ -24,7 +24,7 @@ use tracing::{debug, info};
 use super::{Message, Shell};
 use crate::bar::{self, Bars, Highlight, Request, Surface, anim, menu, osd, tabs};
 use crate::feed::Feed;
-use crate::panels::{Op, Panel};
+use crate::panels::Op;
 use crate::services::Links;
 
 #[derive(Debug, Clone)]
@@ -404,6 +404,14 @@ impl Shell {
         } else {
             self.bar_exit_timer()
         }
+    }
+
+    pub(super) fn bar_end_exits(&mut self) -> Task<Message> {
+        let mut ended = self.bar.bars.end_exits();
+        for surface in &mut self.bars {
+            ended |= surface.anim.end_exits();
+        }
+        if ended { Task::batch([self.redraw_bars(), self.bar_sync_anims()]) } else { Task::none() }
     }
 
     fn bar_frame(&mut self, id: window::Id, at: Instant) -> Task<Message> {
@@ -1321,30 +1329,6 @@ impl Shell {
         }
     }
 
-    pub(super) fn panel_command_on(
-        &mut self,
-        panel: Panel,
-        op: Op,
-        output: Option<u32>,
-    ) -> Task<Message> {
-        if self.media_refused(panel, op)
-            || self.updates_refused(panel, op)
-            || self.auth_refuses_panel(panel, op)
-        {
-            return Task::none();
-        }
-        let actions = self
-            .panels
-            .command(panel, op, output, window::Id::unique);
-        let close = actions
-            .close
-            .map(|id| self.close_panel(id));
-        let open = actions
-            .open
-            .map(|open| self.open_panel(open));
-        Task::batch(close.into_iter().chain(open))
-    }
-
     pub(super) fn bar_highlights(&mut self) -> Task<Message> {
         let open = self
             .panels
@@ -1500,23 +1484,24 @@ impl Shell {
         let id = window::Id::unique();
         debug!(?tip.target, "tooltip opens");
         self.bar.tooltip = Some(TipSurface { id, output, content });
+        let settings = NewLayerShellSettings {
+            size: LayerSize::px(width as u32, tabs::TIP_HEIGHT),
+            layer: Layer::Top,
+            anchor: Anchor::Top | Anchor::Left,
+            exclusive_zone: Some(-1),
+            margin: Some(Margin { top, right: 0, bottom: 0, left }),
+            keyboard_interactivity: KeyboardInteractivity::None,
+            output_option: OutputOption::GlobalName(output),
+            events_transparent: true,
+            namespace: Some(String::from(TOOLTIP_NAMESPACE)),
+            blur_option: BlurOption::FullRegion,
+        };
         Task::batch([
             close,
-            Task::done(Message::NewLayerShell {
-                settings: NewLayerShellSettings {
-                    size: LayerSize::px(width as u32, tabs::TIP_HEIGHT),
-                    layer: Layer::Top,
-                    anchor: Anchor::Top | Anchor::Left,
-                    exclusive_zone: Some(-1),
-                    margin: Some(Margin { top, right: 0, bottom: 0, left }),
-                    keyboard_interactivity: KeyboardInteractivity::None,
-                    output_option: OutputOption::GlobalName(output),
-                    events_transparent: true,
-                    namespace: Some(String::from(TOOLTIP_NAMESPACE)),
-                    blur_option: BlurOption::FullRegion,
-                },
+            self.margins.hold(
                 id,
-            }),
+                Task::done(Message::NewLayerShell { settings, id }),
+            ),
         ])
     }
 
@@ -1527,7 +1512,7 @@ impl Shell {
 
     fn bar_close_tooltip(&mut self) -> Task<Message> {
         match self.bar.tooltip.take() {
-            Some(tip) => Task::done(Message::RemoveWindow(tip.id)),
+            Some(tip) => self.margins.close(tip.id),
             None => Task::none(),
         }
     }
@@ -1691,14 +1676,16 @@ impl Shell {
     }
 
     pub(super) fn bar_output_removed(&mut self, output: u32) -> Task<Message> {
-        if self
+        let tooltip = if self
             .bar
             .tooltip
             .as_ref()
             .is_some_and(|tip| tip.output == output)
         {
-            self.bar.tooltip = None;
-        }
+            self.bar_close_tooltip()
+        } else {
+            Task::none()
+        };
         self.bar
             .osd_popups
             .retain(|popup| popup.output != Some(output));
@@ -1716,7 +1703,7 @@ impl Shell {
                 .iter()
                 .any(|surface| surface.id == *id)
         });
-        close
+        Task::batch([tooltip, close])
     }
 
     pub(super) fn bar_closed(&mut self, id: window::Id) {
@@ -1861,8 +1848,9 @@ mod tests {
 
     use super::*;
     use crate::bar::Hover;
+    use crate::panels::Panel;
     use crate::shell::Boot;
-    use crate::shell::tests::{Change, deliver, holds};
+    use crate::shell::tests::{Change, deliver, holds, one_output};
 
     fn tray_menu() -> menu::MenuView {
         menu::MenuView::new(Arc::new(Menu {
@@ -1996,6 +1984,46 @@ mod tests {
             [Change::Remove(id)],
             "the removal follows the creation"
         );
+    }
+
+    #[test]
+    fn a_tooltip_closed_before_it_exists_still_goes_away() {
+        let closes: [fn(&mut Shell) -> Task<Message>; 2] = [
+            |shell| shell.panel_command_on(Panel::Calendar, Op::Show, Some(1)),
+            |shell| shell.bar_output_removed(1),
+        ];
+        for close in closes {
+            let (mut shell, bar) = one_output();
+            shell.bar.bars.in_use.set(
+                vec![String::from("Recorder")],
+                Vec::new(),
+                Instant::now(),
+            );
+            let due = shell
+                .bar
+                .bars
+                .hover(bar, Hover::InUse, true, Rectangle::default())
+                .expect("a tooltip waits");
+            let created = shell.bar_event(Event::TipDue(due));
+            let id = shell
+                .bar
+                .tooltip
+                .as_ref()
+                .expect("the tooltip opens")
+                .id;
+            let closed = close(&mut shell);
+            assert!(shell.bar.tooltip.is_none());
+            assert_eq!(
+                deliver(&mut shell, closed),
+                [],
+                "no removal before the tooltip exists"
+            );
+            assert_eq!(
+                deliver(&mut shell, created),
+                [Change::Remove(id)],
+                "the removal follows the creation"
+            );
+        }
     }
 
     #[test]
@@ -2258,19 +2286,11 @@ mod tests {
                 Some(String::from("TEST-1")),
                 48,
             ));
-            shell.bar.bars.hypr.sync(
-                &deskshell_hypr::State {
-                    connected: true,
-                    monitors: vec![deskshell_hypr::Monitor {
-                        name: String::from("TEST-1"),
-                        focused: true,
-                        active_workspace: Some(workspace_ref(1)),
-                        ..deskshell_hypr::Monitor::default()
-                    }],
-                    ..deskshell_hypr::State::default()
-                },
-                &deskshell_apps::Index::default(),
-            );
+            shell
+                .bar
+                .bars
+                .hypr
+                .sync(&one_monitor(), &deskshell_apps::Index::default());
             let renderer = block_on(iced::Renderer::new(
                 deskshell_ui::fonts::PLEX,
                 iced::Pixels(16.0),
@@ -2369,6 +2389,40 @@ mod tests {
         }
     }
 
+    fn one_monitor() -> deskshell_hypr::State {
+        deskshell_hypr::State {
+            connected: true,
+            monitors: vec![deskshell_hypr::Monitor {
+                name: String::from("TEST-1"),
+                focused: true,
+                active_workspace: Some(workspace_ref(1)),
+                ..deskshell_hypr::Monitor::default()
+            }],
+            ..deskshell_hypr::State::default()
+        }
+    }
+
+    fn scaled(shell: &Shell, scale: f32) -> theme::Update {
+        let mut theme = shell.theme.clone();
+        theme.motion.scale = scale;
+        theme::Update::Changed(Box::new(theme))
+    }
+
+    fn redraws(task: Task<Message>) -> usize {
+        let Some(stream) = into_stream(task) else {
+            return 0;
+        };
+        block_on(stream.collect::<Vec<_>>())
+            .iter()
+            .filter(|action| {
+                matches!(
+                    action,
+                    Action::Output(Message::Bar(_, bar::Message::Redraw))
+                )
+            })
+            .count()
+    }
+
     fn playing() -> Players {
         let player = deskshell_media::Player {
             bus_name: String::from("org.mpris.MediaPlayer2.test"),
@@ -2402,7 +2456,7 @@ mod tests {
             .command(Panel::Media, Op::Show, Some(1), || popover)
             .open
             .expect("the panel opens");
-        let _ = rig.shell.open_panel(open);
+        let _ = rig.shell.open_panel(open, false);
         let landed = rig
             .shell
             .update(Message::MarginSent(popover));
@@ -2463,5 +2517,64 @@ mod tests {
         assert!(!held(&rig.shell), "its timer drops it");
         assert!(start.elapsed() >= deskshell_ui::presence::HOLD - Duration::from_millis(1));
         assert_eq!(rig.shell.bar.exit_timer, None);
+    }
+
+    #[test]
+    fn a_change_of_motion_ends_every_exit() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut boot = Boot::inert();
+        let (players, receiver) = watch::channel(Players::default());
+        boot.bar.mpris = Some((mpsc::unbounded_channel().0, receiver));
+        let mut rig = BarRig::new(boot);
+        let desk = |workspaces: &[i64]| deskshell_hypr::State {
+            workspaces: workspaces
+                .iter()
+                .map(|&id| deskshell_hypr::Workspace {
+                    id: Some(id),
+                    name: id.to_string(),
+                    ..deskshell_hypr::Workspace::default()
+                })
+                .collect(),
+            ..one_monitor()
+        };
+        let index = deskshell_apps::Index::default();
+        rig.play(Instant::now());
+        for scale in [0.0, 1.0] {
+            let _ = rig
+                .shell
+                .update(Message::Theme(scaled(&rig.shell, 100.0)));
+            players.send_replace(playing());
+            let _ = rig.shell.bar_event(Event::Players);
+            rig.shell
+                .bar
+                .bars
+                .hypr
+                .sync(&desk(&[1, 2]), &index);
+            let _ = rig.shell.bar_sync_anims();
+            players.send_replace(Players::default());
+            let _ = rig.shell.bar_event(Event::Players);
+            rig.shell
+                .bar
+                .bars
+                .hypr
+                .sync(&desk(&[1]), &index);
+            let _ = rig.shell.bar_sync_anims();
+            let exits = |shell: &Shell| {
+                [shell.bar.bars.next_exit(), shell.bars[0].anim.next_exit()]
+                    .map(|exit| exit.is_some())
+            };
+            assert_eq!(exits(&rig.shell), [true, true]);
+            let same = rig
+                .shell
+                .update(Message::Theme(scaled(&rig.shell, 100.0)));
+            assert_eq!(redraws(same), 0);
+            assert_eq!(exits(&rig.shell), [true, true]);
+
+            let changed = rig
+                .shell
+                .update(Message::Theme(scaled(&rig.shell, scale)));
+            assert_eq!(exits(&rig.shell), [false, false]);
+            assert!(redraws(changed) > 0, "the bar draws without them");
+        }
     }
 }

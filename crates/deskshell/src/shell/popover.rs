@@ -1,15 +1,8 @@
 //! How popovers and auth sheets hang under the bar, and which popovers settle.
 
-use std::time::{Duration, Instant};
-
 use deskshell_hypr::State;
-use iced::window;
 
 pub(super) const GAP: i32 = 6;
-
-/// The focus grab takes the click that closes the first popover, so the press that opens the
-/// second one comes in a later turn.
-const REPLACED: Duration = Duration::from_millis(250);
 
 /// The part of the gap that belongs to the surface, so the card can start above its place.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -25,6 +18,8 @@ impl Default for Room {
 }
 
 impl Room {
+    const NONE: Self = Self { height: 0, scale_factor: 1.0 };
+
     /// As much of the gap as is whole in physical pixels. A fraction would move the card at rest
     /// and leave the buffer between two sizes.
     pub fn at(scale: f64) -> Self {
@@ -37,6 +32,7 @@ impl Room {
         Self { height, scale_factor: parts as f32 / 120.0 }
     }
 
+    /// An unknown monitor gets no room, because 6 px may not be whole at its scale.
     pub fn on(state: &State, monitor: Option<&str>) -> Self {
         let name = monitor.or(state.focused_monitor.as_deref());
         state
@@ -44,7 +40,7 @@ impl Room {
             .iter()
             .find(|known| Some(known.name.as_str()) == name)
             .filter(|known| known.scale > 0.0)
-            .map_or_else(Self::default, |known| Self::at(known.scale))
+            .map_or(Self::NONE, |known| Self::at(known.scale))
     }
 
     pub fn hang(self, card_top: i32) -> Hang {
@@ -62,37 +58,21 @@ pub(super) struct Hang {
 /// The open popover, beyond what the panel manager knows.
 #[derive(Debug, Default)]
 pub(super) struct Popover {
-    open: Option<window::Id>,
-    closed: Option<Instant>,
+    /// It stays for as long as the popover is open, so its view and its surface agree.
     pub room: Room,
     pub still: bool,
 }
 
-impl Popover {
-    /// The room stays for as long as the popover is open, so its view and its surface agree.
-    pub fn opens(&mut self, id: window::Id, room: Room, now: Instant) {
-        self.still = self
-            .closed
-            .is_some_and(|closed| now.saturating_duration_since(closed) < REPLACED);
-        self.open = Some(id);
-        self.room = room;
-    }
-
-    pub fn closes(&mut self, id: window::Id, now: Instant) {
-        if self.open == Some(id) {
-            self.open = None;
-            self.closed = Some(now);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
+    use std::time::{Duration, Instant};
+
     use deskshell_hypr::Monitor;
     use deskshell_ui::anim::motion::{self, isolate};
     use iced::advanced::renderer::{self, Headless};
     use iced::advanced::{clipboard, mouse};
-    use iced::{Color, Event, Pixels, Point, Size};
+    use iced::{Color, Event, Pixels, Point, Size, window};
     use iced_test::futures::futures::executor::block_on;
     use iced_test::runtime::user_interface::{self, UserInterface};
     use tokio::sync::{mpsc, watch};
@@ -101,7 +81,7 @@ mod tests {
     use super::super::tests::{
         Change, deliver, installing, one_output, one_output_with, open, output, playing,
     };
-    use super::super::{Boot, Message, Shell};
+    use super::super::{Boot, Effect, Message, Shell};
     use super::*;
     use crate::auth::{SheetKind, Surface};
     use crate::bar;
@@ -116,6 +96,7 @@ mod tests {
         cache: user_interface::Cache,
         id: window::Id,
         size: Size,
+        scale: f32,
         now: Instant,
     }
 
@@ -132,6 +113,7 @@ mod tests {
                 cache: user_interface::Cache::new(),
                 id,
                 size: Size::new(width as f32, height as f32),
+                scale: 1.0,
                 now: Instant::now(),
             }
         }
@@ -147,15 +129,40 @@ mod tests {
         fn top(&mut self, shell: &Shell, ms: u32) -> usize {
             let event = redraw(self.now + ms * MS);
             let (_, pixels) = self.run(shell, event, mouse::Cursor::Unavailable);
-            pixels
-                .chunks_exact(self.size.width as usize * 4)
-                .position(|row| {
-                    row.as_chunks::<4>()
-                        .0
-                        .iter()
-                        .any(|pixel| pixel[3] != 0)
-                })
+            self.rows(&pixels)
+                .position(|row| drawn(row).next().is_some())
                 .expect("a card")
+        }
+
+        /// The physical pixels of a card at rest: its first row, its columns, and the row below
+        /// its last one.
+        fn rest(&mut self, shell: &Shell) -> (usize, Range<usize>, usize) {
+            self.map(shell);
+            let event = redraw(self.now + motion::ENTER);
+            let (_, pixels) = self.run(shell, event, mouse::Cursor::Unavailable);
+            let mut card: Option<(usize, Range<usize>, usize)> = None;
+            for (y, row) in self.rows(&pixels).enumerate() {
+                let mut row = drawn(row);
+                let Some(first) = row.next() else {
+                    continue;
+                };
+                let end = row.last().unwrap_or(first) + 1;
+                let (_, columns, bottom) = card.get_or_insert((y, first..end, y + 1));
+                *columns = columns.start.min(first)..columns.end.max(end);
+                *bottom = y + 1;
+            }
+            card.expect("a card")
+        }
+
+        fn rows<'a>(&self, pixels: &'a [u8]) -> impl Iterator<Item = &'a [u8]> + use<'a> {
+            pixels.chunks_exact(self.physical().width as usize * 4)
+        }
+
+        fn physical(&self) -> Size<u32> {
+            Size::new(
+                (self.size.width * self.scale).round() as u32,
+                (self.size.height * self.scale).round() as u32,
+            )
         }
 
         fn map(&mut self, shell: &Shell) {
@@ -179,7 +186,12 @@ mod tests {
         ) -> (Vec<Message>, Vec<u8>) {
             let cache = std::mem::take(&mut self.cache);
             let view = shell.view(self.id);
-            let mut ui = UserInterface::build(view, self.size, cache, &mut self.renderer);
+            let size = self.physical();
+            let logical = Size::new(
+                size.width as f32 / self.scale,
+                size.height as f32 / self.scale,
+            );
+            let mut ui = UserInterface::build(view, logical, cache, &mut self.renderer);
             let mut messages = Vec::new();
             let _ = ui.update(
                 &[event],
@@ -195,12 +207,20 @@ mod tests {
                 cursor,
             );
             self.cache = ui.into_cache();
-            let size = Size::new(self.size.width as u32, self.size.height as u32);
             let pixels = self
                 .renderer
-                .screenshot(size, 1.0, Color::TRANSPARENT);
+                .screenshot(size, self.scale, Color::TRANSPARENT);
             (messages, pixels)
         }
+    }
+
+    fn drawn(row: &[u8]) -> impl Iterator<Item = usize> {
+        row.as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, pixel)| pixel[3] != 0)
+            .map(|(x, _)| x)
     }
 
     fn redraw(now: Instant) -> Event {
@@ -217,17 +237,15 @@ mod tests {
     }
 
     fn with_players() -> Shell {
-        let mut boot = Boot::inert();
+        with_players_in(Boot::inert())
+    }
+
+    fn with_players_in(mut boot: Boot) -> Shell {
         let (_, receiver) = watch::channel(playing());
         boot.bar.mpris = Some((mpsc::unbounded_channel().0, receiver));
         let (mut shell, _) = one_output_with(boot);
         installing(&mut shell, true);
         shell
-    }
-
-    /// Long enough ago that the next popover replaces nothing.
-    fn forget_closed(shell: &mut Shell) {
-        shell.popover.closed = None;
     }
 
     #[test]
@@ -274,9 +292,26 @@ mod tests {
             4,
             "the focused one"
         );
-        assert_eq!(Room::on(&state, Some("TEST-3")), Room::default());
+        assert_eq!(Room::on(&state, Some("TEST-3")), Room::NONE);
         state.monitors[1].scale = 0.0;
-        assert_eq!(Room::on(&state, None), Room::default());
+        assert_eq!(Room::on(&state, None), Room::NONE);
+        assert_eq!(Room::on(&State::default(), None), Room::NONE);
+    }
+
+    #[test]
+    fn a_popover_before_the_first_sync_stands_at_its_place() {
+        let _motion = isolate(motion::State::DEFAULT);
+        let mut boot = Boot::inert();
+        let (_sender, state) = watch::channel(State::default());
+        boot.hypr_state = Some(state);
+        let (mut shell, _) = one_output_with(boot);
+        open(&mut shell, Panel::Calendar);
+        let (_, margin) = shell
+            .popover_margin()
+            .expect("a margin");
+        assert_eq!(margin.top, shell.popover_top(Some(1)));
+        assert_eq!(first_row(&shell), 0);
+        assert_eq!(Screen::of(&shell).size.height, 456.0);
     }
 
     #[test]
@@ -301,7 +336,45 @@ mod tests {
             assert_eq!(margin.top + 6, shell.popover_top(Some(1)));
             let _ = shell.close_panel(id);
             let _ = shell.panels.closed(id);
-            forget_closed(&mut shell);
+        }
+    }
+
+    #[test]
+    fn every_card_fills_its_surface_below_the_gap() {
+        let _motion = isolate(motion::State::DEFAULT);
+        for (scale, gap) in [(1.0, 6), (1.25, 5)] {
+            let mut boot = Boot::inert();
+            let monitor = Monitor { name: String::from("TEST-1"), scale, ..Monitor::default() };
+            let (_sender, state) =
+                watch::channel(State { monitors: vec![monitor], ..State::default() });
+            boot.hypr_state = Some(state);
+            let mut shell = with_players_in(boot);
+            for panel in POPOVERS {
+                let id = open(&mut shell, panel);
+                let on_output = |shell: &Shell| {
+                    let mut screen = Screen::of(shell);
+                    screen.scale = scale as f32;
+                    screen
+                };
+                // The media popover takes its height from the first measure.
+                let (measured, _) = on_output(&shell).run(
+                    &shell,
+                    redraw(Instant::now()),
+                    mouse::Cursor::Unavailable,
+                );
+                for message in measured {
+                    let _ = shell.update(message);
+                }
+                let mut screen = on_output(&shell);
+                let Size { width, height } = screen.physical();
+                assert_eq!(
+                    screen.rest(&shell),
+                    (gap, 0..width as usize, height as usize),
+                    "{panel:?} at {scale}"
+                );
+                let _ = shell.close_panel(id);
+                let _ = shell.panels.closed(id);
+            }
         }
     }
 
@@ -330,7 +403,6 @@ mod tests {
                 changes.extend(deliver(&mut shell, task));
             }
             assert_eq!(changes, [Change::Remove(id)]);
-            forget_closed(&mut shell);
         }
     }
 
@@ -348,59 +420,70 @@ mod tests {
         }
     }
 
+    fn first_row(shell: &Shell) -> usize {
+        Screen::of(shell).top(shell, 0)
+    }
+
+    fn current(shell: &Shell) -> window::Id {
+        shell
+            .panels
+            .current()
+            .expect("an open panel")
+            .id
+    }
+
     #[test]
     fn a_popover_that_replaces_another_opens_at_its_place() {
         let _motion = isolate(motion::State::DEFAULT);
         let mut shell = with_players();
-        let first = |shell: &Shell| Screen::of(shell).top(shell, 0);
         open(&mut shell, Panel::Calendar);
-        assert_eq!(first(&shell), 0);
+        assert_eq!(first_row(&shell), 0);
         let _ = shell.panel_command(Panel::Hub, Op::Toggle);
-        assert_eq!(first(&shell), 6, "in one turn");
-        let id = shell
-            .panels
-            .current()
-            .expect("the Hub")
-            .id;
+        assert_eq!(first_row(&shell), 6, "by a command");
+        let _ = shell.panel_command_on(Panel::Media, Op::Toggle, Some(1));
+        assert_eq!(first_row(&shell), 6, "from the bar");
+        let id = current(&shell);
+        let _ = shell.run_effect(id, Effect::Show(Panel::Updates));
+        assert_eq!(first_row(&shell), 6, "by its own message");
+    }
+
+    #[test]
+    fn a_popover_that_replaces_nothing_settles() {
+        let _motion = isolate(motion::State::DEFAULT);
+        let mut shell = with_players();
+        let reopen = |shell: &mut Shell, panel| {
+            assert!(shell.panels.current().is_none());
+            let _ = shell.panel_command(panel, Op::Toggle);
+            first_row(shell)
+        };
+        open(&mut shell, Panel::Calendar);
+        let id = current(&shell);
+        let _ = shell.update(Message::Escape(id));
+        assert_eq!(reopen(&mut shell, Panel::Hub), 0, "after Esc");
+        let id = current(&shell);
         assert_eq!(shell.panels.dismiss(id), Some(id));
         let _ = shell.close_panel(id);
-        let _ = shell.panel_command(Panel::Calendar, Op::Toggle);
         assert_eq!(
-            first(&shell),
-            6,
+            reopen(&mut shell, Panel::Media),
+            0,
             "after the grab closed the first"
         );
-
-        let _ = shell.panel_command(Panel::PowerMenu, Op::Show);
-        forget_closed(&mut shell);
-        let _ = shell.panel_command(Panel::Hub, Op::Show);
+        let _ = shell.panel_command(Panel::Media, Op::Toggle);
         assert_eq!(
-            first(&shell),
+            reopen(&mut shell, Panel::Media),
             0,
-            "a modal panel leaves no popover to replace"
+            "off and on again"
         );
     }
 
     #[test]
-    fn only_a_popover_that_just_closed_is_replaced() {
-        let (first, second) = (window::Id::unique(), window::Id::unique());
-        let start = Instant::now();
-        let mut popover = Popover::default();
-        let mut still = |closed: window::Id, wait: Duration| {
-            popover.closed = None;
-            popover.opens(first, Room::default(), start);
-            assert!(!popover.still);
-            popover.closes(closed, start);
-            popover.opens(second, Room::default(), start + wait);
-            popover.still
-        };
-        assert!(still(first, Duration::ZERO));
-        assert!(still(first, 249 * MS));
-        assert!(!still(first, 250 * MS));
-        assert!(
-            !still(second, Duration::ZERO),
-            "another panel closed"
-        );
+    fn a_modal_panel_leaves_no_popover_to_replace() {
+        let _motion = isolate(motion::State::DEFAULT);
+        let mut shell = with_players();
+        open(&mut shell, Panel::Calendar);
+        let _ = shell.panel_command(Panel::PowerMenu, Op::Show);
+        let _ = shell.panel_command(Panel::Hub, Op::Show);
+        assert_eq!(first_row(&shell), 0);
     }
 
     #[test]

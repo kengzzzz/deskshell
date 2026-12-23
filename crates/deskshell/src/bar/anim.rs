@@ -713,6 +713,15 @@ impl Anim {
         dropped
     }
 
+    /// Drops every dot and part that leaves and says whether there was one.
+    pub fn end_exits(&mut self) -> bool {
+        let any = self.next_exit().is_some();
+        self.leaving_dots.clear();
+        self.leaving.clear();
+        self.drop_gone();
+        any
+    }
+
     /// The dots with those that leave at their old places.
     pub fn dots<'a>(&'a self, dots: &'a [Dot]) -> impl Iterator<Item = (&'a Dot, bool)> {
         self.leaving_dots

@@ -32,6 +32,8 @@ Drop the copy when none of the changes is needed.
 
 To update: copy the new release from the cargo registry, apply `iced_wgpu.patch`, and add the `LICENSE` file (MIT, from the iced repository at the release tag).
 
+After an update, check the held frame by hand. No test in the gate fails when it stops working, because the tests draw offscreen, where the mark is ignored. Three parts can get lost: the skip in `present`, the clear in `reset` and the mark in `Hold::draw`. In a guest from `dev/vm`, close a panel by its own message, for example with Esc, and see that it fades out. Without the skip or the mark it vanishes at once. A lost clear does not show there, because every surface has its own renderer and does not come back after its close, so look for that line in the diff.
+
 ## exwlshellev 0.21.4
 
 A copy of the crates.io release with two changes, kept in `exwlshellev.patch`. The root `Cargo.toml` swaps it in through `[patch.crates-io]`, so iced_exwlshell builds against it.
