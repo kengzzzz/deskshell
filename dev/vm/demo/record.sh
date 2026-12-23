@@ -7,7 +7,7 @@ root=$(cd -- "$here/../../.." && pwd)
 vm=$root/dev/vm/vm
 out=${1:-$root/assets/readme-demo.gif}
 profile=${DEMO_PROFILE:-debug}
-width=${DEMO_WIDTH:-960}
+width=${DEMO_WIDTH:-1280}
 fps=${DEMO_FPS:-20}
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/deskshell-demo/pkg
 packages=(papirus-icon-theme libqalculate htop less)
@@ -43,12 +43,12 @@ flags=()
     && cargo build -q "${flags[@]}" -p deskshell --example media_guest_player)
 bin=/work/$profile
 
-magick -size 1600x900 -define gradient:angle=120 gradient:'#0a0f2a-#251a55' \
+magick -size 2100x900 -define gradient:angle=120 gradient:'#0a0f2a-#251a55' \
     \( -size 160x90 xc:none \
        -fill '#3d6bff' -draw 'circle 33,22 33,57' \
        -fill '#8a4dff' -draw 'circle 132,75 132,112' \
        -fill '#1fb5c9' -draw 'circle 110,5 110,27' \
-       -blur 0x17 -filter Gaussian -resize 1600x900! -channel A -evaluate multiply 0.5 +channel \) \
+       -blur 0x17 -filter Gaussian -resize 2100x900! -channel A -evaluate multiply 0.5 +channel \) \
     -compose screen -composite -depth 8 -type TrueColor "$work/wallpaper.png"
 
 note "booting a guest with $DESKSHELL_VM_CPUS vCPUs"
@@ -111,8 +111,12 @@ guest as-tester busctl --user call org.freedesktop.Notifications /org/freedeskto
 hold 1.3
 
 ipc hub show
-hold 1.7
+hold 1.2
+ipc isolation on
+hold 1.5
 ipc hub hide
+hold 1.2
+ipc notifications clear
 
 guest as-tester systemd-run --user --quiet --unit=demo-player "$bin/examples/media_guest_player" --name Music \
     --title "'Ambient Study No.'" --artist "'Sample Artist'" --art file
@@ -151,7 +155,7 @@ slot=''
 
 note "assembling"
 python3 -I "$here/frames.py" "$work/capture.vcap" "$marks" "$fps" \
-    | ffmpeg -loglevel error -f rawvideo -pixel_format bgr0 -video_size 1600x900 -framerate "$fps" -i - \
+    | ffmpeg -loglevel error -f rawvideo -pixel_format bgr0 -video_size 2100x900 -framerate "$fps" -i - \
         -c:v ffv1 "$work/demo.mkv"
 filters="scale=$width:-2:flags=lanczos"
 ffmpeg -loglevel error -i "$work/demo.mkv" -vf "$filters,palettegen=stats_mode=diff" -y "$work/palette.png"

@@ -140,7 +140,7 @@ Docker keeps the build cache, including the package cache mount `deskshell-vm-pa
 
 ## The README demo
 
-`dev/vm/demo/record.sh [OUT.gif]` records `assets/readme-demo.gif` in one guest with 6 vCPUs, in about 45 s once the build and packages are cached. It sets the output to 1600x900, installs a few packages with `pacman -Sy` (cached in `~/.cache/deskshell-demo/pkg`), seeds generic apps, windows and notes, and drives the shell over IPC, QMP and D-Bus. `vnc-capture.py` logs wayvnc's updates with timestamps, and `frames.py` replays them at a fixed rate with idle waits trimmed. `DEMO_KEEP=1` keeps the work dir. `DEMO_PROFILE=release`, `DEMO_WIDTH` and `DEMO_FPS` change the build and the GIF.
+`dev/vm/demo/record.sh [OUT.gif]` records `assets/readme-demo.gif` in one guest with 6 vCPUs, in about 45 s once the build and packages are cached. It sets the output to 2100x900, gives the guest a made-up V-cache CPU for the isolation switch, installs a few packages with `pacman -Sy` (cached in `~/.cache/deskshell-demo/pkg`), seeds generic apps, windows and notes, and drives the shell over IPC, QMP and D-Bus. `vnc-capture.py` logs wayvnc's updates with timestamps, and `frames.py` replays them at a fixed rate with idle waits trimmed. `DEMO_KEEP=1` keeps the work dir. `DEMO_PROFILE=release`, `DEMO_WIDTH` and `DEMO_FPS` change the build and the GIF.
 
 ## Probes
 

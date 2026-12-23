@@ -67,13 +67,38 @@ Weekend plan
 EOF
 chown -R tester:tester $h/.config $h/.local $h/notes.txt
 
+# Core isolation needs a CPU with one larger L3 cache, and the rights to limit both slices.
+install -d /run/demo-l3 /etc/systemd/system/user@1000.service.d
+last=$(($(nproc) - 1))
+half=$(($(nproc) / 2))
+echo 98304K > /run/demo-l3/size0
+echo 32768K > /run/demo-l3/size1
+echo "0-$((half - 1))" > /run/demo-l3/cpus0
+echo "$half-$last" > /run/demo-l3/cpus1
+for cpu in $(seq 0 "$last"); do
+    cache=/sys/devices/system/cpu/cpu$cpu/cache/index3
+    mount --bind "/run/demo-l3/size$((cpu / half))" "$cache/size"
+    mount --bind "/run/demo-l3/cpus$((cpu / half))" "$cache/shared_cpu_list"
+done
+printf '[Service]\nDelegate=cpuset\n' > /etc/systemd/system/user@1000.service.d/cpuset.conf
+cat > /etc/polkit-1/rules.d/50-demo.rules <<'EOF'
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") == "system-docker.slice" && subject.user == "tester") {
+        return polkit.Result.YES;
+    }
+});
+EOF
+systemctl daemon-reload
+systemctl stop user@1000.service
+
 restart-session > /dev/null
 wait-hyprland 30 > /dev/null
 t() { as-tester "$@"; }
 t systemctl --user daemon-reload
 t systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE NODEVICE_SELECT XDG_CURRENT_DESKTOP
-t systemd-run --user --quiet --unit=deskshell-wallpaper -p Type=notify -p NotifyAccess=main "$BIN/deskshell-wallpaper"
-t systemd-run --user --quiet --unit=deskshell-demo -p StandardOutput=truncate:/tmp/shell.log \
+t systemd-run --user --quiet --unit=deskshell-wallpaper --slice=session.slice -p Type=notify -p NotifyAccess=main "$BIN/deskshell-wallpaper"
+t systemd-run --user --quiet --unit=deskshell-demo --slice=session.slice -p StandardOutput=truncate:/tmp/shell.log \
     -p StandardError=append:/tmp/shell.log -E RUST_LOG=info "$BIN/deskshell"
 for _ in $(seq 100); do t "$BIN/deskshell" ipc notifications count > /dev/null 2>&1 && break; sleep 0.1; done
 t "$BIN/deskshell" ipc notifications count > /dev/null
