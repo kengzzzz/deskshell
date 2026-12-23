@@ -1,5 +1,6 @@
 //! The bar's own widgets: hover spots, the bracket, the group layout and clip boxes.
 
+use deskshell_ui::StateLayer;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::widget::{Operation, Tree, tree};
@@ -56,6 +57,8 @@ pub struct Spot<'a, Message> {
 #[derive(Debug, Default)]
 struct SpotState {
     hovered: bool,
+    held: Option<mouse::Button>,
+    layer: StateLayer,
     reported: Option<(Rectangle, Rectangle)>,
 }
 
@@ -129,8 +132,15 @@ impl<'a, Message> Spot<'a, Message> {
         self
     }
 
-    fn background(&self, hovered: bool) -> Option<Color> {
-        if hovered { self.hover.or(self.base) } else { self.base }
+    fn hover_shows(&self) -> bool {
+        self.hover
+            .is_some_and(|hover| self.base != Some(hover))
+    }
+
+    fn background(&self, layer: &StateLayer) -> Option<Color> {
+        let hover = self.hover.or(self.base)?;
+        let color = layer.tint(self.base.unwrap_or(Color::TRANSPARENT), hover);
+        (color.a > 0.0).then_some(color)
     }
 }
 
@@ -211,18 +221,13 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
         }
         if state.hovered != hovered {
             state.hovered = hovered;
-            if self.background(true) != self.background(false) {
-                shell.request_redraw();
-            }
             if let Some(on_hover) = &self.on_hover {
                 shell.publish(on_hover(hovered, bounds));
             }
         }
-        if shell.is_event_captured() || !hovered {
-            return;
-        }
+        let reaches = hovered && !shell.is_event_captured();
         match event {
-            Event::Mouse(mouse::Event::ButtonPressed(button)) => {
+            Event::Mouse(mouse::Event::ButtonPressed(button)) if reaches => {
                 let message = Button::from_mouse(*button).and_then(|button| {
                     self.on_press
                         .as_ref()
@@ -231,15 +236,33 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
                 if let Some(message) = message {
                     shell.publish(message);
                     shell.capture_event();
+                    state.held = Some(*button);
                 }
             }
-            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+            Event::Mouse(mouse::Event::ButtonReleased(button)) => {
+                state
+                    .held
+                    .take_if(|held| held == button);
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if reaches => {
                 if let Some(on_scroll) = &self.on_scroll {
                     shell.publish(on_scroll(angle(*delta)));
                     shell.capture_event();
                 }
             }
             _ => {}
+        }
+        if !hovered {
+            state.held = None;
+        }
+        let pressed = state.held.is_some() && (self.hover.is_some() || self.base.is_some());
+        if state.layer.update(
+            event,
+            hovered && self.hover_shows(),
+            pressed,
+            true,
+        ) {
+            shell.request_redraw();
         }
     }
 
@@ -281,11 +304,8 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let hovered = tree
-            .state
-            .downcast_ref::<SpotState>()
-            .hovered;
-        if let Some(background) = self.background(hovered) {
+        let state = tree.state.downcast_ref::<SpotState>();
+        if let Some(background) = self.background(&state.layer) {
             let outer = layout.bounds();
             let bounds = match self.inset {
                 Some(size) => Rectangle {
@@ -891,7 +911,218 @@ impl<'a, Message: 'a> From<Clip<'a, Message>> for Element<'a, Message> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
+    use deskshell_ui::anim::motion::QUICK;
+    use iced::advanced::clipboard;
+    use iced::advanced::renderer::Headless;
+    use iced::widget::Space;
+    use iced::window::RedrawRequest;
+
     use super::*;
+
+    const BASE: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.05 };
+    const TINT: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.1 };
+    const INSIDE: Point = Point::new(20.0, 10.0);
+    const OUTSIDE: Point = Point::new(20.0, 50.0);
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Msg {
+        Pressed(Button),
+        Hover(bool),
+        Bounds,
+    }
+
+    struct Rig {
+        renderer: iced::Renderer,
+        tree: Tree,
+    }
+
+    fn plain<'a>() -> Spot<'a, Msg> {
+        spot(Space::new().width(40).height(20)).on_press(|button, _| match button {
+            Button::Left | Button::Right => Some(Msg::Pressed(button)),
+            Button::Middle => None,
+        })
+    }
+
+    fn tinted<'a>() -> Spot<'a, Msg> {
+        plain().base(BASE).hover(TINT)
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+                iced::Font::DEFAULT,
+                iced::Pixels(14.0),
+                Some("tiny-skia"),
+            ))
+            .expect("a headless renderer");
+            Self { renderer, tree: Tree::new(&tinted() as &dyn Widget<_, _, _>) }
+        }
+
+        fn send(
+            &mut self,
+            mut spot: Spot<'_, Msg>,
+            event: &Event,
+            at: Point,
+        ) -> (RedrawRequest, Vec<Msg>) {
+            let viewport = Rectangle::new(Point::ORIGIN, Size::new(100.0, 100.0));
+            let limits = layout::Limits::new(Size::ZERO, viewport.size());
+            let node = spot.layout(&mut self.tree, &self.renderer, &limits);
+            let mut messages = Vec::new();
+            let mut shell = Shell::new(&mut messages);
+            spot.update(
+                &mut self.tree,
+                event,
+                Layout::new(&node),
+                mouse::Cursor::Available(at),
+                &self.renderer,
+                &mut clipboard::Null,
+                &mut shell,
+                &viewport,
+            );
+            (shell.redraw_request(), messages)
+        }
+
+        fn frame(&mut self, now: Instant, at: Point) -> (RedrawRequest, f32) {
+            let event = Event::Window(window::Event::RedrawRequested(now));
+            let (redraw, _) = self.send(tinted(), &event, at);
+            let state = self
+                .tree
+                .state
+                .downcast_ref::<SpotState>();
+            let color = tinted()
+                .background(&state.layer)
+                .expect("a base");
+            (redraw, color.a)
+        }
+    }
+
+    fn moved(position: Point) -> Event {
+        Event::Mouse(mouse::Event::CursorMoved { position })
+    }
+
+    fn press(button: mouse::Button) -> Event {
+        Event::Mouse(mouse::Event::ButtonPressed(button))
+    }
+
+    fn release(button: mouse::Button) -> Event {
+        Event::Mouse(mouse::Event::ButtonReleased(button))
+    }
+
+    #[test]
+    fn a_spot_tints_at_once_and_fades_when_the_pointer_leaves() {
+        let mut rig = Rig::new();
+        let (redraw, _) = rig.send(tinted(), &moved(INSIDE), INSIDE);
+        assert_eq!(redraw, RedrawRequest::NextFrame);
+        assert_eq!(
+            rig.frame(Instant::now(), INSIDE),
+            (RedrawRequest::Wait, TINT.a)
+        );
+        let before = Instant::now();
+        let (redraw, _) = rig.send(tinted(), &moved(OUTSIDE), OUTSIDE);
+        let after = Instant::now();
+        assert_eq!(redraw, RedrawRequest::NextFrame);
+        let (redraw, first) = rig.frame(before, OUTSIDE);
+        assert_eq!(
+            (redraw, first),
+            (RedrawRequest::NextFrame, TINT.a)
+        );
+        let (redraw, half) = rig.frame(after + QUICK / 2, OUTSIDE);
+        assert_eq!(redraw, RedrawRequest::NextFrame);
+        assert!(half > BASE.a && half < TINT.a, "{half}");
+        assert_eq!(
+            rig.frame(after + QUICK, OUTSIDE),
+            (RedrawRequest::Wait, BASE.a)
+        );
+    }
+
+    #[test]
+    fn a_spot_fires_on_the_press_and_shows_it_until_the_release() {
+        let mut rig = Rig::new();
+        rig.send(tinted(), &moved(INSIDE), INSIDE);
+        for (mouse, button) in
+            [(mouse::Button::Left, Button::Left), (mouse::Button::Right, Button::Right)]
+        {
+            let (redraw, messages) = rig.send(tinted(), &press(mouse), INSIDE);
+            assert_eq!(
+                (redraw, messages),
+                (
+                    RedrawRequest::NextFrame,
+                    vec![Msg::Pressed(button)]
+                )
+            );
+            let (redraw, held) = rig.frame(Instant::now(), INSIDE);
+            assert_eq!(redraw, RedrawRequest::Wait, "a held press rests");
+            assert!(held > TINT.a + 0.05, "{held}");
+            let (redraw, messages) = rig.send(tinted(), &release(mouse), INSIDE);
+            assert_eq!(
+                (redraw, messages),
+                (RedrawRequest::NextFrame, Vec::new())
+            );
+            assert_eq!(
+                rig.frame(Instant::now() + QUICK, INSIDE),
+                (RedrawRequest::Wait, TINT.a)
+            );
+        }
+    }
+
+    #[test]
+    fn a_press_ends_when_the_pointer_leaves() {
+        let mut rig = Rig::new();
+        rig.send(tinted(), &moved(INSIDE), INSIDE);
+        rig.send(tinted(), &press(mouse::Button::Left), INSIDE);
+        rig.send(tinted(), &moved(OUTSIDE), OUTSIDE);
+        assert_eq!(
+            rig.frame(Instant::now() + QUICK, OUTSIDE),
+            (RedrawRequest::Wait, BASE.a)
+        );
+        rig.send(tinted(), &moved(INSIDE), INSIDE);
+        assert_eq!(rig.frame(Instant::now(), INSIDE).1, TINT.a);
+    }
+
+    #[test]
+    fn a_button_the_spot_ignores_shows_no_press() {
+        let mut rig = Rig::new();
+        rig.send(tinted(), &moved(INSIDE), INSIDE);
+        rig.frame(Instant::now(), INSIDE);
+        let (redraw, messages) = rig.send(tinted(), &press(mouse::Button::Middle), INSIDE);
+        assert_eq!(
+            (redraw, messages),
+            (RedrawRequest::Wait, Vec::new())
+        );
+        assert_eq!(rig.frame(Instant::now(), INSIDE).1, TINT.a);
+    }
+
+    #[test]
+    fn a_spot_with_no_colors_reports_and_asks_for_no_frame() {
+        let mut rig = Rig::new();
+        let bare = || {
+            plain()
+                .on_hover(|entered, _| Msg::Hover(entered))
+                .on_bounds(|_, _| Msg::Bounds)
+        };
+        let frame = Event::Window(window::Event::RedrawRequested(Instant::now()));
+        let steps = [
+            (frame.clone(), OUTSIDE, vec![Msg::Bounds]),
+            (moved(INSIDE), INSIDE, vec![Msg::Hover(true)]),
+            (
+                press(mouse::Button::Left),
+                INSIDE,
+                vec![Msg::Pressed(Button::Left)],
+            ),
+            (release(mouse::Button::Left), INSIDE, vec![]),
+            (frame, INSIDE, vec![]),
+            (moved(OUTSIDE), OUTSIDE, vec![Msg::Hover(false)]),
+        ];
+        for (event, at, expected) in steps {
+            assert_eq!(
+                rig.send(bare(), &event, at),
+                (RedrawRequest::Wait, expected),
+                "{event:?}"
+            );
+        }
+    }
 
     #[test]
     fn the_center_gets_what_the_wider_group_leaves() {

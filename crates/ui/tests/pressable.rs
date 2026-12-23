@@ -1,0 +1,419 @@
+//! The pressable's tints and clicks, driven as iced_exwlshell drives a surface.
+
+use std::time::{Duration, Instant};
+
+use deskshell_ui::anim::motion::QUICK;
+use deskshell_ui::{fonts, pill_button, pressable, primed};
+use iced::advanced::renderer::{self, Headless};
+use iced::advanced::{clipboard, mouse};
+use iced::event::Status;
+use iced::widget::{Space, button, column, container};
+use iced::window::{self, RedrawRequest};
+use iced::{Color, Element, Event, Length, Pixels, Point, Size, touch};
+use iced_test::futures::futures::executor::block_on;
+use iced_test::runtime::user_interface::{self, UserInterface};
+
+const SIZE: Size = Size::new(200.0, 80.0);
+const FRAME: Duration = Duration::from_micros(4_167);
+const BASE: Color = Color::from_rgb8(0x20, 0x20, 0x28);
+const HOVER: Color = Color::from_rgb8(0x60, 0x60, 0x68);
+const INSIDE: Point = Point::new(100.0, 20.0);
+const OUTSIDE: Point = Point::new(100.0, 60.0);
+
+#[derive(Debug, Clone, PartialEq)]
+enum Message {
+    Clicked,
+}
+
+struct Surface {
+    renderer: iced::Renderer,
+    cache: user_interface::Cache,
+}
+
+#[derive(Debug, PartialEq)]
+struct Outcome {
+    redraw: RedrawRequest,
+    interaction: mouse::Interaction,
+    status: Status,
+    messages: Vec<Message>,
+}
+
+impl Surface {
+    fn new() -> Self {
+        let renderer = block_on(iced::Renderer::new(
+            fonts::PLEX,
+            Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("a tiny-skia renderer");
+        Self { renderer, cache: user_interface::Cache::new() }
+    }
+
+    /// Builds the view again for each event, as a message to another surface does.
+    fn send(&mut self, view: Element<'_, Message>, event: Event, at: Point) -> Outcome {
+        self.run(view, event, mouse::Cursor::Available(at), false)
+            .0
+    }
+
+    fn frame(&mut self, view: Element<'_, Message>, now: Instant, at: Point) -> (Outcome, [u8; 3]) {
+        let event = Event::Window(window::Event::RedrawRequested(now));
+        self.run(view, event, mouse::Cursor::Available(at), true)
+    }
+
+    fn run(
+        &mut self,
+        view: Element<'_, Message>,
+        event: Event,
+        cursor: mouse::Cursor,
+        draw: bool,
+    ) -> (Outcome, [u8; 3]) {
+        let cache = std::mem::take(&mut self.cache);
+        let mut ui = UserInterface::build(view, SIZE, cache, &mut self.renderer);
+        let mut messages = Vec::new();
+        let (state, statuses) = ui.update(
+            &[event],
+            cursor,
+            &mut self.renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        let user_interface::State::Updated { redraw_request, mouse_interaction, .. } = state else {
+            panic!("the layout does not change");
+        };
+        let mut color = [0; 3];
+        if draw {
+            ui.draw(
+                &mut self.renderer,
+                &iced::Theme::TokyoNight,
+                &renderer::Style { text_color: Color::WHITE },
+                cursor,
+            );
+            let (width, height) = (SIZE.width as u32, SIZE.height as u32);
+            let rgba = self
+                .renderer
+                .screenshot(Size::new(width, height), 1.0, Color::BLACK);
+            let at = ((INSIDE.y as u32 * width + INSIDE.x as u32) * 4) as usize;
+            color.copy_from_slice(&rgba[at..at + 3]);
+        }
+        self.cache = ui.into_cache();
+        let outcome = Outcome {
+            redraw: redraw_request,
+            interaction: mouse_interaction,
+            status: statuses[0],
+            messages,
+        };
+        (outcome, color)
+    }
+}
+
+fn view<'a>(enabled: bool) -> Element<'a, Message> {
+    column![
+        pressable(
+            Space::new()
+                .width(Length::Fill)
+                .height(40)
+        )
+        .width(Length::Fill)
+        .fill(BASE, HOVER)
+        .on_press_maybe(enabled.then_some(Message::Clicked))
+    ]
+    .into()
+}
+
+fn moved(position: Point) -> Event {
+    Event::Mouse(mouse::Event::CursorMoved { position })
+}
+
+fn pressed() -> Event {
+    Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+}
+
+fn released() -> Event {
+    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+}
+
+fn rgb(color: Color) -> [u8; 3] {
+    let [r, g, b, _] = color.into_rgba8();
+    [r, g, b]
+}
+
+/// Draws frames until the surface asks for no more. Returns the red of each and the count.
+fn fade(surface: &mut Surface, at: Point) -> Vec<u8> {
+    let mut now = Instant::now();
+    let mut reds = Vec::new();
+    loop {
+        let (outcome, [red, ..]) = surface.frame(view(true), now, at);
+        reds.push(red);
+        if outcome.redraw == RedrawRequest::Wait {
+            return reds;
+        }
+        assert_eq!(outcome.redraw, RedrawRequest::NextFrame);
+        assert!(
+            outcome.messages.is_empty(),
+            "a frame sends no message"
+        );
+        assert!(reds.len() < 60, "the fade never rests");
+        now += FRAME;
+    }
+}
+
+#[test]
+fn entering_shows_the_whole_tint_in_the_next_frame() {
+    let mut surface = Surface::new();
+    let (rest, color) = surface.frame(view(true), Instant::now(), OUTSIDE);
+    assert_eq!(
+        (rest.redraw, color),
+        (RedrawRequest::Wait, rgb(BASE))
+    );
+    let entered = surface.send(view(true), moved(INSIDE), INSIDE);
+    assert_eq!(entered.redraw, RedrawRequest::NextFrame);
+    assert_eq!(entered.interaction, mouse::Interaction::Pointer);
+    let (outcome, color) = surface.frame(view(true), Instant::now(), INSIDE);
+    assert_eq!(
+        (outcome.redraw, color),
+        (RedrawRequest::Wait, rgb(HOVER)),
+        "full at once, and no frame after it"
+    );
+    let still = surface.send(
+        view(true),
+        moved(INSIDE + iced::Vector::new(3.0, 0.0)),
+        INSIDE,
+    );
+    assert_eq!(
+        still.redraw,
+        RedrawRequest::Wait,
+        "a move inside asks for nothing"
+    );
+}
+
+#[test]
+fn leaving_fades_the_tint_and_then_rests() {
+    let mut surface = Surface::new();
+    surface.frame(view(true), Instant::now(), INSIDE);
+    let left = surface.send(view(true), moved(OUTSIDE), OUTSIDE);
+    assert_eq!(left.redraw, RedrawRequest::NextFrame);
+    let reds = fade(&mut surface, OUTSIDE);
+    assert!(
+        reds.is_sorted_by(|a, b| a >= b),
+        "it only goes down: {reds:?}"
+    );
+    assert!(
+        reds[0] > rgb(HOVER)[0] - 8,
+        "from the full tint: {reds:?}"
+    );
+    assert_eq!(reds.last(), Some(&rgb(BASE)[0]));
+    let expected = QUICK.as_micros() / FRAME.as_micros();
+    let frames = reds.len() as u128;
+    assert!(
+        (expected - 1..=expected + 2).contains(&frames),
+        "{frames} frames for {QUICK:?}"
+    );
+    let (after, color) = surface.frame(view(true), Instant::now() + QUICK, OUTSIDE);
+    assert_eq!(
+        (after.redraw, color),
+        (RedrawRequest::Wait, rgb(BASE))
+    );
+}
+
+#[test]
+fn a_click_shows_the_press_fires_once_and_fades_back() {
+    let mut surface = Surface::new();
+    surface.frame(view(true), Instant::now(), INSIDE);
+    let press = surface.send(view(true), pressed(), INSIDE);
+    assert_eq!(press.redraw, RedrawRequest::NextFrame);
+    assert_eq!(
+        press.messages,
+        [],
+        "it fires on release, as iced's button"
+    );
+    let (held, [red, ..]) = surface.frame(view(true), Instant::now(), INSIDE);
+    assert_eq!(held.redraw, RedrawRequest::Wait);
+    assert!(red > rgb(HOVER)[0] + 5, "{red}");
+    let release = surface.send(view(true), released(), INSIDE);
+    assert_eq!(release.messages, [Message::Clicked]);
+    assert_eq!(release.redraw, RedrawRequest::NextFrame);
+    let reds = fade(&mut surface, INSIDE);
+    assert!(reds.is_sorted_by(|a, b| a >= b), "{reds:?}");
+    assert_eq!(
+        reds.last(),
+        Some(&rgb(HOVER)[0]),
+        "back to the hover tint"
+    );
+    let again = surface.send(view(true), released(), INSIDE);
+    assert_eq!(again.messages, []);
+}
+
+#[test]
+fn a_release_outside_fires_nothing() {
+    let mut surface = Surface::new();
+    surface.frame(view(true), Instant::now(), INSIDE);
+    surface.send(view(true), pressed(), INSIDE);
+    surface.send(view(true), moved(OUTSIDE), OUTSIDE);
+    let reds = fade(&mut surface, OUTSIDE);
+    assert_eq!(
+        reds.last(),
+        Some(&rgb(BASE)[0]),
+        "the press fades with the hover"
+    );
+    let release = surface.send(view(true), released(), OUTSIDE);
+    assert_eq!(release.messages, []);
+    let later = surface.send(view(true), released(), INSIDE);
+    assert_eq!(later.messages, [], "and the press is over");
+}
+
+#[test]
+fn a_disabled_pressable_shows_and_fires_nothing() {
+    let mut surface = Surface::new();
+    surface.frame(view(false), Instant::now(), OUTSIDE);
+    for event in [moved(INSIDE), pressed(), released()] {
+        let outcome = surface.send(view(false), event, INSIDE);
+        assert_eq!(
+            outcome,
+            Outcome {
+                redraw: RedrawRequest::Wait,
+                interaction: mouse::Interaction::None,
+                status: Status::Ignored,
+                messages: Vec::new(),
+            }
+        );
+        let (_, color) = surface.frame(view(false), Instant::now(), INSIDE);
+        assert_eq!(color, rgb(BASE));
+    }
+}
+
+#[test]
+fn a_tint_drops_at_once_when_the_pressable_is_disabled() {
+    let mut surface = Surface::new();
+    surface.frame(view(true), Instant::now(), INSIDE);
+    surface.send(view(true), pressed(), INSIDE);
+    let (outcome, color) = surface.frame(view(false), Instant::now(), INSIDE);
+    assert_eq!(
+        (outcome.redraw, color),
+        (RedrawRequest::Wait, rgb(BASE))
+    );
+    let release = surface.send(view(false), released(), INSIDE);
+    assert_eq!(release.messages, []);
+    let later = surface.send(view(true), released(), INSIDE);
+    assert_eq!(
+        later.messages,
+        [],
+        "a release it ignored still ends the press"
+    );
+}
+
+#[test]
+fn a_lost_release_leaves_no_press_behind() {
+    let mut surface = Surface::new();
+    surface.frame(view(true), Instant::now(), INSIDE);
+    surface.send(view(true), pressed(), INSIDE);
+    surface.run(
+        view(true),
+        Event::Mouse(mouse::Event::CursorLeft),
+        mouse::Cursor::Unavailable,
+        false,
+    );
+    fade(&mut surface, OUTSIDE);
+    surface.send(view(true), moved(INSIDE), INSIDE);
+    let (_, color) = surface.frame(view(true), Instant::now(), INSIDE);
+    assert_eq!(color, rgb(HOVER), "hovered and not pressed");
+}
+
+#[test]
+fn a_primed_root_fires_only_for_a_press_it_saw() {
+    let mut surface = Surface::new();
+    let early = surface.send(primed(view(true)), released(), INSIDE);
+    assert_eq!(
+        early.messages,
+        [],
+        "the press began before the surface was there"
+    );
+    assert_eq!(early.redraw, RedrawRequest::NextFrame);
+    let press = surface.send(primed(view(true)), pressed(), INSIDE);
+    assert_eq!(press.messages, []);
+    let release = surface.send(primed(view(true)), released(), INSIDE);
+    assert_eq!(release.messages, [Message::Clicked]);
+}
+
+#[test]
+fn a_hover_no_one_sees_asks_for_no_frame() {
+    let theme = deskshell_ui::Theme::default();
+    let pill = || -> Element<'_, Message> {
+        container(
+            pill_button(&theme, "check", "")
+                .width(200.0)
+                .height(40.0)
+                .on_press(Message::Clicked),
+        )
+        .into()
+    };
+    let mut surface = Surface::new();
+    surface.frame(pill(), Instant::now(), OUTSIDE);
+    let entered = surface.send(pill(), moved(INSIDE), INSIDE);
+    assert_eq!(entered.redraw, RedrawRequest::Wait);
+    let press = surface.send(pill(), pressed(), INSIDE);
+    assert_eq!(
+        press.redraw,
+        RedrawRequest::NextFrame,
+        "but its press shows"
+    );
+}
+
+/// What a click does must not differ from the iced button the pressable replaced.
+#[test]
+fn clicks_match_the_iced_button() {
+    let iced = |enabled: bool| -> Element<'_, Message> {
+        column![
+            button(
+                Space::new()
+                    .width(Length::Fill)
+                    .height(40)
+            )
+            .padding(0)
+            .width(Length::Fill)
+            .on_press_maybe(enabled.then_some(Message::Clicked))
+        ]
+        .into()
+    };
+    let finger = touch::Finger(0);
+    let touch_down = |position| Event::Touch(touch::Event::FingerPressed { id: finger, position });
+    let touch_up = |position| Event::Touch(touch::Event::FingerLifted { id: finger, position });
+    let touch_lost = |position| Event::Touch(touch::Event::FingerLost { id: finger, position });
+    let right = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right));
+    let steps = [
+        (moved(INSIDE), INSIDE, true),
+        (pressed(), INSIDE, true),
+        (released(), INSIDE, true),
+        (pressed(), INSIDE, true),
+        (moved(OUTSIDE), OUTSIDE, true),
+        (moved(INSIDE), INSIDE, true),
+        (released(), INSIDE, true),
+        (pressed(), INSIDE, true),
+        (moved(OUTSIDE), OUTSIDE, true),
+        (released(), OUTSIDE, true),
+        (pressed(), OUTSIDE, true),
+        (moved(INSIDE), INSIDE, true),
+        (released(), INSIDE, true),
+        (right, INSIDE, true),
+        (touch_down(INSIDE), INSIDE, true),
+        (touch_up(INSIDE), INSIDE, true),
+        (touch_down(INSIDE), INSIDE, true),
+        (touch_lost(INSIDE), INSIDE, true),
+        (touch_up(INSIDE), INSIDE, true),
+        (pressed(), INSIDE, false),
+        (released(), INSIDE, false),
+        (pressed(), INSIDE, true),
+        (moved(INSIDE), INSIDE, false),
+        (released(), INSIDE, true),
+    ];
+    let mut old = Surface::new();
+    let mut new = Surface::new();
+    for (index, (event, at, enabled)) in steps.into_iter().enumerate() {
+        let before = old.send(iced(enabled), event.clone(), at);
+        let after = new.send(view(enabled), event.clone(), at);
+        assert_eq!(
+            (before.messages, before.status, before.interaction),
+            (after.messages, after.status, after.interaction),
+            "step {index}, {event:?}"
+        );
+    }
+}

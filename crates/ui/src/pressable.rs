@@ -491,3 +491,264 @@ impl<'a, Message: Clone + 'a> From<Pressable<'a, Message>> for Element<'a, Messa
         Element::new(pressable)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use iced::Point;
+
+    use super::*;
+
+    const MS: Duration = Duration::from_millis(1);
+    const HOVER: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.1 };
+    const SELECTED: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.2 };
+    const MOVED: Event = Event::Mouse(mouse::Event::CursorMoved { position: Point::ORIGIN });
+    const LEFT: Event = Event::Mouse(mouse::Event::CursorLeft);
+    const PRESSED: Event = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    const RELEASED: Event = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+
+    fn frame(now: Instant) -> Event {
+        Event::Window(window::Event::RedrawRequested(now))
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn hover_comes_on_at_once_and_fades_out() {
+        let start = Instant::now();
+        let mut layer = StateLayer::default();
+        let at = |layer: &mut StateLayer, hovered, ms| {
+            let asks = layer.update(&frame(start + ms * MS), hovered, false, true);
+            (layer.tint(Color::TRANSPARENT, HOVER).a, asks)
+        };
+        assert_eq!(
+            at(&mut layer, true, 0),
+            (0.1, false),
+            "full in one frame"
+        );
+        assert_eq!(
+            at(&mut layer, false, 100),
+            (0.1, true),
+            "the fade starts full"
+        );
+        let (half, asks) = at(&mut layer, false, 145);
+        assert!(
+            close(half, 0.05) && asks,
+            "linear, {half} half way"
+        );
+        assert_eq!(
+            at(&mut layer, false, 190),
+            (0.0, false),
+            "and then rests"
+        );
+        assert_eq!(at(&mut layer, false, 200), (0.0, false));
+    }
+
+    #[test]
+    fn a_return_during_the_fade_is_full_again() {
+        let start = Instant::now();
+        let mut layer = StateLayer::default();
+        layer.update(&frame(start), true, false, true);
+        layer.update(&frame(start), false, false, true);
+        layer.update(&frame(start + 60 * MS), false, false, true);
+        assert!(
+            layer.update(&MOVED, true, false, true),
+            "the return asks for a frame"
+        );
+        assert_eq!(layer.tint(Color::TRANSPARENT, HOVER), HOVER);
+        assert!(!layer.update(&frame(start + 61 * MS), true, false, true));
+    }
+
+    #[test]
+    fn press_comes_on_at_once_and_fades_back_to_hover() {
+        let start = Instant::now();
+        let mut layer = StateLayer::default();
+        layer.update(&frame(start), true, false, true);
+        assert!(
+            layer.update(&PRESSED, true, true, true),
+            "a press asks for a frame"
+        );
+        let pressed = layer.tint(Color::TRANSPARENT, HOVER).a;
+        assert!(close(pressed, 0.1 + 0.07 * 0.9), "{pressed}");
+        assert!(
+            !layer.update(&frame(start), true, true, true),
+            "a held press rests"
+        );
+        assert!(layer.update(&frame(start), true, false, true));
+        assert!(!layer.update(&frame(start + 90 * MS), true, false, true));
+        assert_eq!(layer.tint(Color::TRANSPARENT, HOVER), HOVER);
+    }
+
+    #[test]
+    fn a_leave_without_frames_is_over_when_they_resume() {
+        let mut layer = StateLayer::default();
+        layer.update(&MOVED, true, true, true);
+        assert!(layer.update(&LEFT, false, false, true));
+        let resumed = Instant::now() + motion::QUICK;
+        assert!(!layer.update(&frame(resumed), false, false, true));
+        assert_eq!(
+            layer.tint(Color::TRANSPARENT, HOVER),
+            Color::TRANSPARENT
+        );
+    }
+
+    #[test]
+    fn without_the_fade_out_one_frame_ends_it() {
+        let mut layer = StateLayer::default();
+        layer.update(&MOVED, true, true, false);
+        assert!(layer.update(&LEFT, false, false, false));
+        assert!(!layer.update(&frame(Instant::now()), false, false, false));
+        assert_eq!(
+            layer.tint(Color::TRANSPARENT, HOVER),
+            Color::TRANSPARENT
+        );
+    }
+
+    #[test]
+    fn a_press_lightens_glass_and_darkens_a_bright_fill() {
+        let mut layer = StateLayer::default();
+        layer.update(&PRESSED, true, true, true);
+        let colors = crate::Theme::default().colors;
+        for glass in [
+            colors.container,
+            colors.container_high,
+            colors.container_highest,
+            colors.accent_container,
+            colors.danger_container,
+            colors.glass_dense,
+        ] {
+            let pressed = layer.tint(glass, glass);
+            assert!(pressed.a > glass.a, "{glass:?}");
+            assert!(
+                pressed.r >= glass.r && pressed.g >= glass.g,
+                "{glass:?}"
+            );
+        }
+        for bright in [colors.accent, colors.danger, colors.warning, colors.success] {
+            let pressed = layer.tint(bright, bright);
+            assert!(pressed.g < bright.g - 0.05, "{bright:?}");
+            assert!(pressed.a >= bright.a, "{bright:?}");
+        }
+    }
+
+    #[test]
+    fn a_half_faded_tint_keeps_its_hue() {
+        let red = Color { r: 1.0, g: 0.4, b: 0.5, a: 0.2 };
+        let half = mix(Color::TRANSPARENT, red, 0.5);
+        assert!(close(half.r, 1.0) && close(half.g, 0.4) && close(half.a, 0.1));
+        assert_eq!(mix(HOVER, red, 0.0), HOVER);
+        assert_eq!(mix(HOVER, red, 1.0), red);
+        assert_eq!(over(red, PRESS, 0.0), red);
+    }
+
+    #[test]
+    fn a_hover_that_looks_the_same_does_not_count() {
+        let glass = crate::Theme::default()
+            .colors
+            .container_high;
+        let white = Color { a: 0.12, ..Color::WHITE };
+        assert!(same_look([
+            glass,
+            crate::theme::tint(glass, white)
+        ]));
+        assert!(same_look([
+            Color::TRANSPARENT,
+            Color { a: 0.0, ..Color::WHITE }
+        ]));
+        assert!(!same_look([Color::TRANSPARENT, HOVER]));
+    }
+
+    fn row_alpha(row: &RowLayer, selected: bool) -> f32 {
+        row.fill(selected, SELECTED, HOVER).a
+    }
+
+    #[test]
+    fn a_row_the_pointer_leaves_fades_out() {
+        let start = Instant::now();
+        let mut row = RowLayer::default();
+        assert!(row.update(&MOVED, true, false, true));
+        assert_eq!(row_alpha(&row, false), 0.1);
+        assert!(row.update(&MOVED, false, false, true));
+        let left = Instant::now();
+        assert!(row.update(&frame(start), false, false, true));
+        assert_eq!(row_alpha(&row, false), 0.1);
+        assert!(!row.update(&frame(left + motion::QUICK), false, false, true));
+        assert_eq!(row_alpha(&row, false), 0.0);
+    }
+
+    #[test]
+    fn a_selection_that_follows_the_pointer_fades_on_the_row_it_left() {
+        let start = Instant::now();
+        let mut row = RowLayer::default();
+        row.update(&MOVED, true, false, true);
+        row.update(&frame(start), true, true, true);
+        assert_eq!(row_alpha(&row, true), 0.2);
+        assert!(row.update(&MOVED, false, true, true));
+        assert!(row.update(&frame(start), false, false, true));
+        assert_eq!(
+            row_alpha(&row, false),
+            0.2,
+            "from the selection colour"
+        );
+        let end = Instant::now() + motion::QUICK;
+        assert!(!row.update(&frame(end), false, false, true));
+        assert_eq!(row_alpha(&row, false), 0.0);
+    }
+
+    #[test]
+    fn a_selection_moved_by_a_key_jumps() {
+        let start = Instant::now();
+        let mut away = RowLayer::default();
+        assert!(!away.update(&frame(start), false, true, true));
+        assert_eq!(row_alpha(&away, true), 0.2);
+        assert!(!away.update(&frame(start), false, false, true));
+        assert_eq!(
+            row_alpha(&away, false),
+            0.0,
+            "away from the pointer"
+        );
+
+        let mut under = RowLayer::default();
+        under.update(&MOVED, true, false, true);
+        under.update(&frame(start), true, true, true);
+        assert!(!under.update(&frame(start), true, false, true));
+        assert_eq!(row_alpha(&under, false), 0.1, "under the pointer");
+    }
+
+    #[test]
+    fn a_still_selected_row_does_not_fade_under_its_selection() {
+        let start = Instant::now();
+        let mut row = RowLayer::default();
+        row.update(&MOVED, true, true, true);
+        row.update(&frame(start), true, true, true);
+        assert!(row.update(&LEFT, false, true, true));
+        assert!(!row.update(&frame(start), false, true, true));
+        assert_eq!(row_alpha(&row, true), 0.2);
+        assert_eq!(
+            row_alpha(&row, false),
+            0.0,
+            "a key right after shows no rest"
+        );
+    }
+
+    #[test]
+    fn a_row_shows_a_press_while_it_is_held() {
+        let start = Instant::now();
+        let mut row = RowLayer::default();
+        row.update(&MOVED, true, true, true);
+        assert!(row.update(&PRESSED, true, true, true));
+        assert!(row_alpha(&row, true) > 0.25);
+        assert!(!row.update(&frame(start), true, true, true));
+        assert!(row.update(&RELEASED, true, true, true));
+        let end = Instant::now() + motion::QUICK;
+        assert!(!row.update(&frame(end), true, true, true));
+        assert_eq!(row_alpha(&row, true), 0.2);
+        assert!(
+            !row.update(&PRESSED, false, true, true),
+            "a press elsewhere"
+        );
+    }
+}
