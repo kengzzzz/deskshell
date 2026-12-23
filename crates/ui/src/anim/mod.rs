@@ -10,6 +10,7 @@ mod expo;
 pub use expo::out_expo;
 mod sine;
 pub use sine::in_out_sine;
+pub mod motion;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Easing {
@@ -64,9 +65,17 @@ impl Lerp for Color {
 pub struct Tween<T> {
     value: T,
     target: T,
-    run: Option<(T, Instant)>,
+    run: Option<Run<T>>,
     duration: Duration,
     easing: Easing,
+}
+
+/// `length` is scaled at the start, so a new scale never moves a running value back.
+#[derive(Debug, Clone, Copy)]
+struct Run<T> {
+    from: T,
+    start: Instant,
+    length: Duration,
 }
 
 impl<T: Lerp> Tween<T> {
@@ -86,6 +95,9 @@ impl<T: Lerp> Tween<T> {
         self.run.is_some()
     }
 
+    /// True when the value will change, so the surface must draw. With motion off the value is
+    /// the target at once, but it still counts as moving until the next `settle`, because
+    /// owners act on that end.
     pub fn set(&mut self, target: T, now: Instant) -> bool {
         if target == self.target {
             return false;
@@ -97,7 +109,10 @@ impl<T: Lerp> Tween<T> {
             self.value = target;
             return false;
         }
-        self.run = Some((from, now));
+        if motion::off() {
+            self.value = target;
+        }
+        self.run = Some(Run { from, start: now, length: motion::length(self.duration) });
         true
     }
 
@@ -116,11 +131,15 @@ impl<T: Lerp> Tween<T> {
     }
 
     fn at(&self, now: Instant) -> T {
-        let Some((from, start)) = self.run else {
+        let Some(Run { from, start, length }) = self.run else {
             return self.value;
         };
-        let t = progress(now, start, self.duration);
-        if t >= 1.0 { self.target } else { from.lerp(self.target, self.easing.apply(t)) }
+        let t = progress(now, start, length);
+        if t >= 1.0 || motion::off() {
+            self.target
+        } else {
+            from.lerp(self.target, self.easing.apply(t))
+        }
     }
 }
 
@@ -206,6 +225,7 @@ impl<K: PartialEq, T: Lerp> Tweens<K, T> {
 
 #[cfg(test)]
 mod tests {
+    use super::motion::{State, isolate};
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
@@ -261,6 +281,67 @@ mod tests {
             );
             assert_eq!(Easing::InOutSine.apply(t), in_out_sine(t));
         }
+    }
+
+    #[test]
+    fn the_scale_stretches_a_tween() {
+        let start = Instant::now();
+        let _motion = isolate(State { scale: 2.0, on: true });
+        let mut width = Tween::new(0.0, 100 * MS, Easing::Linear);
+        width.set(100.0, start);
+        assert!(width.settle(start + 100 * MS));
+        assert!(close(width.value(), 50.0));
+        motion::set_scale(0.5);
+        assert!(width.settle(start + 101 * MS));
+        assert!(
+            close(width.value(), 50.5),
+            "a running one keeps its length"
+        );
+        assert!(!width.settle(start + 200 * MS));
+        width.set(0.0, start + 200 * MS);
+        assert!(width.settle(start + 225 * MS));
+        assert!(close(width.value(), 50.0));
+        assert!(!width.settle(start + 250 * MS));
+    }
+
+    #[test]
+    fn a_running_tween_lands_when_motion_goes_off() {
+        for off in [State { scale: 0.0, on: true }, State { scale: 1.0, on: false }] {
+            let _motion = isolate(State::DEFAULT);
+            let start = Instant::now();
+            let mut width = Tween::new(0.0, 100 * MS, Easing::Linear);
+            let mut dots = Tweens::new(100 * MS, Easing::Linear);
+            dots.set(1, 0.0, start);
+            width.set(100.0, start);
+            dots.set(1, 100.0, start);
+            width.settle(start + 10 * MS);
+            dots.settle(start + 10 * MS);
+            motion::set_scale(off.scale);
+            motion::set_on(off.on);
+            assert!(close(width.value(), 10.0) && width.moving());
+            assert!(!width.settle(start + 11 * MS) && !dots.settle(start + 11 * MS));
+            assert_eq!(
+                (width.value(), dots.value(&1)),
+                (100.0, Some(100.0))
+            );
+            assert!(!width.moving() && !dots.moving());
+        }
+    }
+
+    #[test]
+    fn with_motion_off_a_new_target_shows_at_once() {
+        let _motion = isolate(State { scale: 1.0, on: false });
+        let start = Instant::now();
+        let mut opacity = Tween::new(1.0, 100 * MS, Easing::OutCubic);
+        assert!(opacity.set(0.0, start), "its surface must draw");
+        assert_eq!(opacity.value(), 0.0);
+        assert!(opacity.moving(), "the next frame tells the owner");
+        assert!(opacity.set(0.5, start));
+        assert_eq!(opacity.value(), 0.5);
+        motion::set_on(true);
+        assert!(!opacity.settle(start));
+        assert_eq!(opacity.value(), 0.5);
+        assert!(!opacity.moving());
     }
 
     #[test]

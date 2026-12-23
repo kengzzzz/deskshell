@@ -2,6 +2,8 @@
 
 use std::time::{Duration, Instant};
 
+use super::motion;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Smoothed {
     velocity: f64,
@@ -9,12 +11,19 @@ pub struct Smoothed {
     maximum_easing: Option<f64>,
     to: f64,
     value: f64,
-    run: Option<Instant>,
+    run: Option<Run>,
     initial_value: f64,
     initial_velocity: f64,
     track_velocity: f64,
     invert: bool,
     curve: Curve,
+}
+
+/// The motion scale stretches the clock, not the curve, so Qt's math stays as it is.
+#[derive(Debug, Clone, Copy)]
+struct Run {
+    start: Instant,
+    pace: f64,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -88,6 +97,9 @@ impl Smoothed {
         }
         self.initial_velocity = self.track_velocity;
         self.init(now);
+        if motion::off() {
+            self.value = self.to;
+        }
         self.run.is_some()
     }
 
@@ -119,12 +131,16 @@ impl Smoothed {
     }
 
     fn advance(&mut self, now: Instant) {
-        let Some(start) = self.run else {
+        let Some(Run { start, pace }) = self.run else {
             return;
         };
-        let time = now
-            .saturating_duration_since(start)
-            .as_secs_f64();
+        let time = if pace == 0.0 || motion::off() {
+            f64::INFINITY
+        } else {
+            now.saturating_duration_since(start)
+                .as_secs_f64()
+                / pace
+        };
         let offset = self.ease_follow(time);
         if time >= self.curve.tf {
             self.value = self.to;
@@ -136,7 +152,7 @@ impl Smoothed {
 
     fn init(&mut self, now: Instant) {
         self.initial_value = self.value;
-        self.run = Some(now);
+        self.run = Some(Run { start: now, pace: motion::current().pace() });
         if self.to == self.initial_value {
             self.run = None;
             return;
@@ -223,6 +239,7 @@ impl Smoothed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim::motion::{State, isolate};
 
     const VELOCITY: f32 = 1100.0;
     const EASING: Option<Duration> = Some(Duration::from_millis(180));
@@ -297,6 +314,42 @@ mod tests {
         );
         assert!(!scroll.settle(at(start, 1.0)));
         assert_eq!(scroll.value(), 1100.0);
+    }
+
+    #[test]
+    fn the_scale_stretches_the_move() {
+        let _motion = isolate(State { scale: 2.0, on: true });
+        let start = Instant::now();
+        let mut scroll = Smoothed::new(0.0, VELOCITY, EASING);
+        scroll.set(100.0, start);
+        check(&mut scroll, start, 0.04, 9.68, 968.0);
+        motion::set_scale(1.0);
+        check(&mut scroll, start, 0.1, 59.5, 1980.0);
+        assert!(!scroll.settle(at(start, 0.2)));
+        assert_eq!(scroll.value(), 100.0);
+    }
+
+    #[test]
+    fn motion_off_lands_and_jumps() {
+        let _motion = isolate(State::DEFAULT);
+        let start = Instant::now();
+        let mut scroll = Smoothed::new(0.0, VELOCITY, EASING);
+        scroll.set(1100.0, start);
+        assert!(scroll.settle(at(start, 0.5)));
+        motion::set_on(false);
+        assert!(!scroll.settle(at(start, 0.5)));
+        assert_eq!(
+            (scroll.value(), scroll.track_velocity),
+            (1100.0, 0.0)
+        );
+        assert!(scroll.set(300.0, at(start, 0.6)));
+        assert_eq!(scroll.value(), 300.0);
+        assert!(scroll.moving(), "the next frame tells the owner");
+        motion::set_on(true);
+        assert!(!scroll.settle(at(start, 0.6)));
+        assert_eq!(scroll.value(), 300.0);
+        assert!(scroll.set(400.0, at(start, 0.7)));
+        assert!(close(scroll.curve.vi, 0.0), "from rest");
     }
 
     #[test]
