@@ -11,6 +11,8 @@ pub use expo::out_expo;
 mod sine;
 pub use sine::in_out_sine;
 pub mod motion;
+mod spring;
+pub use spring::Spring;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Easing {
