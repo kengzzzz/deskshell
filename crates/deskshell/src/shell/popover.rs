@@ -104,6 +104,7 @@ mod tests {
     use super::super::{Boot, Message, Shell};
     use super::*;
     use crate::auth::{SheetKind, Surface};
+    use crate::bar;
     use crate::panel::{self, media};
     use crate::panels::{Op, Panel};
 
@@ -451,6 +452,32 @@ mod tests {
         let task = shell.output_changed(output(3440, 1440));
         assert_eq!(deliver(&mut shell, task).len(), 1);
         assert_eq!(height(&shell), card + 20);
+    }
+
+    #[test]
+    fn a_panel_cancels_the_waiting_tooltip() {
+        let (mut shell, bar) = one_output();
+        let bounds = iced::Rectangle::default();
+        let waiting = shell
+            .bar
+            .bars
+            .hover(bar, bar::Hover::Stack, true, bounds)
+            .expect("a tooltip waits");
+        assert!(
+            shell
+                .bar
+                .bars
+                .tip_due(waiting, false)
+                .is_some()
+        );
+        open(&mut shell, Panel::Calendar);
+        assert!(
+            shell
+                .bar
+                .bars
+                .tip_due(waiting, false)
+                .is_none()
+        );
     }
 
     #[test]

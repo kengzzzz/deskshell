@@ -1465,6 +1465,11 @@ impl Shell {
         ])
     }
 
+    pub(super) fn bar_cancel_tooltip(&mut self) -> Task<Message> {
+        self.bar.bars.hide_tip();
+        self.bar_close_tooltip()
+    }
+
     fn bar_close_tooltip(&mut self) -> Task<Message> {
         match self.bar.tooltip.take() {
             Some(tip) => Task::done(Message::RemoveWindow(tip.id)),

@@ -1978,6 +1978,7 @@ impl Shell {
             content,
             self.bar_highlights(),
             self.bar_dismiss_menu(),
+            self.bar_cancel_tooltip(),
         ])
     }
 
