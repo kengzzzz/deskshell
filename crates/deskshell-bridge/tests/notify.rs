@@ -211,7 +211,12 @@ async fn another_uid_is_refused() {
         Timing::default(),
     )
     .await;
-    send(&socket, "app", "summary", "body");
+    // The receiver may refuse and close before the write lands.
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    let _ = write_fields(
+        &mut stream,
+        &["app".as_bytes(), "summary".as_bytes(), "body".as_bytes()],
+    );
     nothing_within(&mut calls, Duration::from_millis(500)).await;
 }
 
