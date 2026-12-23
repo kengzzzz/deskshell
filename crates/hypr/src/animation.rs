@@ -1,4 +1,4 @@
-//! How long Hyprland animates a closed layer out, from its animation tree.
+//! Hyprland's animation switch, and how long it animates a closed layer out.
 
 use std::time::Duration;
 
@@ -75,6 +75,15 @@ fn duration(deciseconds: f64) -> Duration {
 }
 
 impl Client {
+    /// The global `animations:enabled`, which [`Client::layer_close_time`] cannot tell from a
+    /// turned off fade.
+    pub async fn animations_enabled(&self) -> Result<bool, Error> {
+        let toggle: Toggle = self
+            .json("getoption animations:enabled")
+            .await?;
+        Ok(toggle.on)
+    }
+
     /// How long a closed layer stays on screen, zero when animations are off. `None` when
     /// the length cannot be told. A missing `animations:enabled` counts as on.
     pub async fn layer_close_time(&self) -> Result<Option<Duration>, Error> {

@@ -211,3 +211,52 @@ async fn layer_close_time_counts_an_unknown_toggle_as_on() {
         Some(Duration::from_millis(500))
     );
 }
+
+#[tokio::test]
+async fn the_animation_switch_is_not_a_turned_off_fade() {
+    let dir = TestDir::new();
+    let replies = Replies::default();
+    let on = common::fixture("animations_enabled");
+    replies.set("j/getoption animations:enabled", &on);
+    let mut tree: serde_json::Value = serde_json::from_str(&common::fixture("animations")).unwrap();
+    for node in tree[0].as_array_mut().unwrap() {
+        if node["name"] == "fade" {
+            assert_eq!(node["enabled"], true);
+            node["enabled"] = false.into();
+        }
+    }
+    replies.set("j/animations", &tree.to_string());
+    let server = RequestServer::start(&dir.paths(), replies.clone());
+    let client = Client::new(dir.paths());
+
+    assert!(
+        client
+            .animations_enabled()
+            .await
+            .unwrap()
+    );
+    assert_eq!(server.log(), ["j/getoption animations:enabled"]);
+    assert_eq!(
+        client.layer_close_time().await.unwrap(),
+        Some(Duration::ZERO)
+    );
+
+    replies.set(
+        "j/getoption animations:enabled",
+        &on.replace("true, \"set\"", "false, \"set\""),
+    );
+    assert!(
+        !client
+            .animations_enabled()
+            .await
+            .unwrap()
+    );
+    for unreadable in ["no such option", ""] {
+        replies.set("j/getoption animations:enabled", unreadable);
+        let err = client
+            .animations_enabled()
+            .await
+            .unwrap_err();
+        assert_matches!(err, Error::Json(_), "{err:?}");
+    }
+}

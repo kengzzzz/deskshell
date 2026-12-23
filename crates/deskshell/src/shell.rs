@@ -232,7 +232,7 @@ pub fn run() -> ExitCode {
                 shell.prewarm_launcher(),
                 shell.prewarm(Panel::Keybindings),
                 shell.bar_boot(),
-                shell.layer_fade_query(),
+                shell.animation_query(),
             ]);
             (shell, prewarm)
         },
@@ -551,6 +551,7 @@ pub enum Message {
     ShareHangup(u64),
     Pick(pick_link::Event),
     LayerFade(Fade),
+    Animations(bool),
     ConfigReloaded,
 }
 
@@ -915,7 +916,12 @@ impl Shell {
                 self.layer_fade(fade);
                 Task::none()
             }
-            Message::ConfigReloaded => self.layer_fade_query(),
+            Message::Animations(on) => {
+                info!(on, "Hyprland's animation switch");
+                motion::set_on(on);
+                Task::none()
+            }
+            Message::ConfigReloaded => self.animation_query(),
             _ => Task::none(),
         }
     }
