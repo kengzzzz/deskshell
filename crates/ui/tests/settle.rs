@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use deskshell_ui::anim::motion::{self, State, isolate};
 use deskshell_ui::anim::{Easing, progress};
-use deskshell_ui::{Settle, fonts, settle};
+use deskshell_ui::{Settle, fonts, scroll, settle};
 use iced::advanced::renderer::{self, Headless};
 use iced::advanced::widget::{Id, Operation};
 use iced::advanced::{clipboard, mouse};
@@ -32,6 +32,7 @@ const TIP: Color = Color::from_rgb8(200, 50, 50);
 enum Message {
     Pressed,
     Missed,
+    Scrolled(f32, Size),
 }
 
 type Setup = fn(Settle<'static, Message>) -> Settle<'static, Message>;
@@ -477,6 +478,53 @@ fn presses_follow_the_card() {
     };
     assert_eq!(send(above), [Message::Missed]);
     assert!(send(bottom).contains(&Message::Pressed));
+}
+
+#[test]
+fn a_scroll_area_in_a_moving_card_reports_only_what_changed() {
+    let view = |rows: f32| {
+        let list = scroll(
+            Space::new()
+                .width(Length::Fill)
+                .height(rows),
+        )
+        .on_scroll(|viewport| {
+            Message::Scrolled(
+                viewport.absolute_offset().y,
+                viewport.content_bounds().size(),
+            )
+        });
+        let card = container(list).id(NAME).height(CARD);
+        below(settle(card, Vector::new(0.0, -6.0)))
+    };
+    let _motion = isolate(State::DEFAULT);
+    let at = |offset, rows| [Message::Scrolled(offset, Size::new(SIZE.width, rows))];
+    let mut surface = Surface::new();
+    let start = Instant::now();
+    let first = surface.frame(view(300.0), start - MS);
+    assert_eq!(first.messages, at(0.0, 300.0));
+    let mut steps = 0;
+    let mut now = start;
+    loop {
+        let update = surface.frame(view(300.0), now);
+        assert_eq!(update.messages, [], "at {}", update.shift.y);
+        let RedrawRequest::At(at) = update.redraw else {
+            break;
+        };
+        steps += 1;
+        now = at + Duration::from_micros(50);
+    }
+    assert!(steps >= 6, "{steps}");
+
+    let longer = surface.frame(view(400.0), now);
+    assert_eq!(longer.messages, at(0.0, 400.0));
+    motion::set_on(false);
+    let wheel = Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+    });
+    surface.send(view(400.0), wheel, Point::new(20.0, TOP + 5.0));
+    let scrolled = surface.frame(view(400.0), now + MS);
+    assert_eq!(scrolled.messages, at(72.0, 400.0));
 }
 
 fn rows(pixels: &[u8], color: Color) -> Vec<usize> {

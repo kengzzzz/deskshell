@@ -39,8 +39,22 @@ pub fn scroll<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Scro
     }
 }
 
+/// What the scrollable publishes. Its own reports are marked, so that `Eased` can drop some.
+enum Sent<Message> {
+    Content(Message),
+    Report(Viewport, Message),
+}
+
+impl<Message> Sent<Message> {
+    fn message(self) -> Message {
+        match self {
+            Self::Content(message) | Self::Report(_, message) => message,
+        }
+    }
+}
+
 pub struct Scroll<'a, Message> {
-    scrollable: scrollable::Scrollable<'a, Message>,
+    scrollable: scrollable::Scrollable<'a, Sent<Message>>,
     current: Option<Current>,
 }
 
@@ -57,8 +71,11 @@ impl<'a, Message: 'a> Scroll<'a, Message> {
         Self { scrollable: self.scrollable.height(height), ..self }
     }
 
+    /// Publishes a new offset or size. A list that only moves on its surface publishes nothing,
+    /// so the place in `Viewport::bounds` can be old.
     pub fn on_scroll(self, f: impl Fn(Viewport) -> Message + 'a) -> Self {
-        Self { scrollable: self.scrollable.on_scroll(f), ..self }
+        let report = move |viewport| Sent::Report(viewport, f(viewport));
+        Self { scrollable: self.scrollable.on_scroll(report), ..self }
     }
 
     pub fn scrollbar(self, scrollbar: Scrollbar) -> Self {
@@ -90,7 +107,7 @@ impl<'a, Message: 'a> From<Scroll<'a, Message>> for Element<'a, Message> {
 }
 
 struct Eased<'a, Message> {
-    inner: Element<'a, Message>,
+    inner: Element<'a, Sent<Message>>,
     current: Option<Current>,
 }
 
@@ -140,6 +157,14 @@ struct State {
     written: Option<f32>,
     operated: bool,
     redraw: RedrawRequest,
+    reported: Option<Reported>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Reported {
+    offset: AbsoluteOffset,
+    size: Size,
+    content: Size,
 }
 
 impl State {
@@ -150,7 +175,17 @@ impl State {
             written: None,
             operated: false,
             redraw: RedrawRequest::Wait,
+            reported: None,
         }
+    }
+
+    fn is_news(&mut self, viewport: &Viewport) -> bool {
+        let seen = Reported {
+            offset: viewport.absolute_offset(),
+            size: viewport.bounds().size(),
+            content: viewport.content_bounds().size(),
+        };
+        self.reported.replace(seen) != Some(seen)
     }
 
     fn track(&mut self, current: Option<Current>, now: Instant) {
@@ -337,85 +372,73 @@ impl<Message> Widget<Message, Theme, Renderer> for Eased<'_, Message> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        match event {
-            Event::Window(window::Event::RedrawRequested(now)) => {
-                self.sync(tree, layout, renderer, Some(*now));
-                self.inner.as_widget_mut().update(
-                    &mut tree.children[0],
-                    event,
-                    layout,
-                    cursor,
-                    renderer,
-                    clipboard,
-                    shell,
-                    viewport,
-                );
-                match tree
-                    .state
-                    .downcast_ref::<State>()
-                    .redraw
-                {
-                    RedrawRequest::NextFrame => shell.request_redraw(),
-                    RedrawRequest::At(at) => shell.request_redraw_at(at),
-                    RedrawRequest::Wait => {}
-                }
+        if let Event::Window(window::Event::RedrawRequested(now)) = event {
+            self.sync(tree, layout, renderer, Some(*now));
+        }
+        let wheel = matches!(
+            event,
+            Event::Mouse(mouse::Event::WheelScrolled { .. })
+        );
+        let mut sent = Vec::new();
+        let mut inner = Shell::new(&mut sent);
+        if shell.is_event_captured() && !wheel {
+            inner.capture_event();
+        }
+        self.inner.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            &mut inner,
+            viewport,
+        );
+        let caught = take_caught(&mut tree.children[0]);
+        let captured = inner.is_event_captured();
+        pass_on(&inner, shell, true);
+        drop(inner);
+        let state = tree.state.downcast_mut::<State>();
+        for sent in sent {
+            if let Sent::Report(viewport, _) = &sent
+                && !state.is_news(viewport)
+            {
+                continue;
             }
-            Event::Mouse(mouse::Event::WheelScrolled { .. }) => {
-                let mut messages = Vec::new();
-                let mut inner = Shell::new(&mut messages);
-                self.inner.as_widget_mut().update(
-                    &mut tree.children[0],
-                    event,
-                    layout,
-                    cursor,
-                    renderer,
-                    clipboard,
-                    &mut inner,
-                    viewport,
-                );
-                let caught = take_caught(&mut tree.children[0]);
-                let content_captured = caught.is_none() && inner.is_event_captured();
-                pass_on(&inner, shell, true);
-                drop(inner);
-                for message in messages {
-                    shell.publish(message);
-                }
-                if content_captured {
-                    shell.capture_event();
-                }
-                let Some(delta) = caught else {
-                    return;
-                };
-                if !cursor.is_over(layout.bounds()) {
-                    return;
-                }
-                self.sync(tree, layout, renderer, None);
-                let state = tree.state.downcast_mut::<State>();
-                let wheel = &mut state.wheel;
-                let before = (wheel.position(), wheel.target());
-                let accepted = match delta {
-                    mouse::ScrollDelta::Lines { y, .. } => wheel.notch(y, Instant::now()),
-                    mouse::ScrollDelta::Pixels { y, .. } => wheel.drag(y),
-                };
-                if (wheel.position(), wheel.target()) != before {
-                    // `viewportMoved` while moving sets `moveReason` to `Mouse`.
-                    state.unfollow();
-                    shell.request_redraw();
-                }
-                if accepted {
-                    shell.capture_event();
-                }
+            shell.publish(sent.message());
+        }
+        if captured && caught.is_none() {
+            shell.capture_event();
+        }
+        if let Event::Window(window::Event::RedrawRequested(_)) = event {
+            match state.redraw {
+                RedrawRequest::NextFrame => shell.request_redraw(),
+                RedrawRequest::At(at) => shell.request_redraw_at(at),
+                RedrawRequest::Wait => {}
             }
-            _ => self.inner.as_widget_mut().update(
-                &mut tree.children[0],
-                event,
-                layout,
-                cursor,
-                renderer,
-                clipboard,
-                shell,
-                viewport,
-            ),
+        }
+
+        let Some(delta) = caught else {
+            return;
+        };
+        if !cursor.is_over(layout.bounds()) {
+            return;
+        }
+        self.sync(tree, layout, renderer, None);
+        let state = tree.state.downcast_mut::<State>();
+        let wheel = &mut state.wheel;
+        let before = (wheel.position(), wheel.target());
+        let accepted = match delta {
+            mouse::ScrollDelta::Lines { y, .. } => wheel.notch(y, Instant::now()),
+            mouse::ScrollDelta::Pixels { y, .. } => wheel.drag(y),
+        };
+        if (wheel.position(), wheel.target()) != before {
+            // `viewportMoved` while moving sets `moveReason` to `Mouse`.
+            state.unfollow();
+            shell.request_redraw();
+        }
+        if accepted {
+            shell.capture_event();
         }
     }
 
@@ -467,19 +490,22 @@ impl<Message> Widget<Message, Theme, Renderer> for Eased<'_, Message> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        self.inner.as_widget_mut().overlay(
-            &mut tree.children[0],
-            layout,
-            renderer,
-            viewport,
-            translation,
-        )
+        self.inner
+            .as_widget_mut()
+            .overlay(
+                &mut tree.children[0],
+                layout,
+                renderer,
+                viewport,
+                translation,
+            )
+            .map(|overlay| overlay.map(&Sent::message))
     }
 }
 
 // iced's capture is one way, so the scrollable runs on a shell of its own. Its capture is
 // passed on only when the content captured or the wheel was accepted.
-fn pass_on<Message>(inner: &Shell<'_, Message>, shell: &mut Shell<'_, Message>, next_frame: bool) {
+fn pass_on<A, B>(inner: &Shell<'_, A>, shell: &mut Shell<'_, B>, next_frame: bool) {
     match inner.redraw_request() {
         RedrawRequest::NextFrame if next_frame => shell.request_redraw(),
         RedrawRequest::At(at) => shell.request_redraw_at(at),
@@ -626,7 +652,7 @@ struct Caught {
     held: bool,
 }
 
-impl<Message> Widget<Message, Theme, Renderer> for Catch<'_, Message> {
+impl<Message> Widget<Sent<Message>, Theme, Renderer> for Catch<'_, Message> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<Caught>()
     }
@@ -682,7 +708,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Catch<'_, Message> {
         cursor: mouse::Cursor,
         renderer: &Renderer,
         clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, Message>,
+        shell: &mut Shell<'_, Sent<Message>>,
         viewport: &Rectangle,
     ) {
         let caught = tree.state.downcast_mut::<Caught>();
@@ -726,11 +752,16 @@ impl<Message> Widget<Message, Theme, Renderer> for Catch<'_, Message> {
                     pass_on(&inner, shell, false);
                     drop(inner);
                     for message in messages {
-                        shell.publish(message);
+                        shell.publish(Sent::Content(message));
                     }
                 }
             }
             _ => {}
+        }
+        let mut messages = Vec::new();
+        let mut inner = Shell::new(&mut messages);
+        if shell.is_event_captured() {
+            inner.capture_event();
         }
         self.content.as_widget_mut().update(
             &mut tree.children[0],
@@ -739,9 +770,10 @@ impl<Message> Widget<Message, Theme, Renderer> for Catch<'_, Message> {
             cursor,
             renderer,
             clipboard,
-            shell,
+            &mut inner,
             viewport,
         );
+        shell.merge(inner, Sent::Content);
         if let Event::Mouse(mouse::Event::WheelScrolled { delta }) = event
             && !shell.is_event_captured()
         {
@@ -799,13 +831,16 @@ impl<Message> Widget<Message, Theme, Renderer> for Catch<'_, Message> {
         renderer: &Renderer,
         viewport: &Rectangle,
         translation: Vector,
-    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        self.content.as_widget_mut().overlay(
-            &mut tree.children[0],
-            layout,
-            renderer,
-            viewport,
-            translation,
-        )
+    ) -> Option<overlay::Element<'b, Sent<Message>, Theme, Renderer>> {
+        self.content
+            .as_widget_mut()
+            .overlay(
+                &mut tree.children[0],
+                layout,
+                renderer,
+                viewport,
+                translation,
+            )
+            .map(|overlay| overlay.map(&Sent::Content))
     }
 }
