@@ -118,6 +118,8 @@ impl<'a, K, Message> Presence<'a, K, Message> {
 
     /// Publishes the length at rest: on the first frame, when it grows, and once the motion has
     /// rested when it shrinks.
+    /// A surface without frames reports when its frames return, so an owner must not need the
+    /// length before that.
     pub fn on_extent(mut self, on_extent: impl Fn(f32) -> Message + 'a) -> Self {
         self.on_extent = Some(Box::new(on_extent));
         self
