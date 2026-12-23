@@ -2,7 +2,7 @@
 
 ## iced_wgpu 0.14.0
 
-A copy of the crates.io release with two changes, kept in `iced_wgpu.patch`. The root `Cargo.toml` swaps it in through `[patch.crates-io]`, so iced and `iced_exwlshell` build against it.
+A copy of the crates.io release with three changes, kept in `iced_wgpu.patch`. The root `Cargo.toml` swaps it in through `[patch.crates-io]`, so iced and `iced_exwlshell` build against it.
 
 ### Device hook
 
@@ -20,7 +20,15 @@ The change: the worker's jobs run on the calling thread, which is the presenting
 
 Drop this change when wgpu takes the queue lock in surface drop and configure, or iced stops submitting from its worker.
 
-Drop the copy when neither change is needed.
+### Held frames
+
+Why: a surface that closes itself was redrawn once more before it was removed, with a view that was already empty. That blank buffer reached Hyprland right before the layer was destroyed, so its fade-out had nothing to show and the panel vanished at once.
+
+The change: `Renderer::hold` marks the frame being drawn, and `window::compositor::present` returns before it takes a surface texture when the mark is set. Nothing is committed, so the surface keeps its last buffer. The pre-present callback is not called either, because it asks for a frame callback that would never come without a commit. The next draw clears the mark. `deskshell_ui::hold` is the widget that calls it, and the shell shows it for every surface that is closed but not gone yet. Offscreen rendering ignores the mark, and so does the tiny-skia renderer.
+
+Drop this change when iced lets an application skip a present.
+
+Drop the copy when none of the changes is needed.
 
 To update: copy the new release from the cargo registry, apply `iced_wgpu.patch`, and add the `LICENSE` file (MIT, from the iced repository at the release tag).
 

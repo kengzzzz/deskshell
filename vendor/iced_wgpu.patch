@@ -205,6 +205,46 @@
                  }
              }
          }
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -93,6 +93,8 @@
+     image_cache: std::cell::RefCell<image::Cache>,
+ 
+     staging_belt: wgpu::util::StagingBelt,
++
++    held: bool,
+ }
+ 
+ impl Renderer {
+@@ -127,10 +129,20 @@
+                 buffer::MAX_WRITE_SIZE as u64,
+             ),
+ 
++            held: false,
++
+             engine,
+         }
+     }
+ 
++    /// Keeps the frame being drawn from being presented, so its surface
++    /// keeps the last buffer. Offscreen rendering ignores it.
++    ///
++    /// Not part of upstream iced.
++    pub fn hold(&mut self) {
++        self.held = true;
++    }
++
+     fn draw(
+         &mut self,
+         clear_color: Option<Color>,
+@@ -697,6 +709,7 @@
+     }
+ 
+     fn reset(&mut self, new_bounds: Rectangle) {
++        self.held = false;
+         self.layers.reset(new_bounds);
+     }
+ 
 --- a/src/window/compositor.rs
 +++ b/src/window/compositor.rs
 @@ -7,6 +7,23 @@
@@ -268,3 +308,15 @@
  
              match result {
                  Ok((device, queue)) => {
+@@ -222,6 +243,11 @@
+     background_color: Color,
+     on_pre_present: impl FnOnce(),
+ ) -> Result<(), compositor::SurfaceError> {
++    // deskshell: `on_pre_present` asks for a frame callback, which never comes without a commit.
++    if renderer.held {
++        return Ok(());
++    }
++
+     match surface.get_current_texture() {
+         Ok(frame) => {
+             let view = &frame

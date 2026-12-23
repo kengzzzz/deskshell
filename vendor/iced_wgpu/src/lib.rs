@@ -93,6 +93,8 @@ pub struct Renderer {
     image_cache: std::cell::RefCell<image::Cache>,
 
     staging_belt: wgpu::util::StagingBelt,
+
+    held: bool,
 }
 
 impl Renderer {
@@ -127,8 +129,18 @@ impl Renderer {
                 buffer::MAX_WRITE_SIZE as u64,
             ),
 
+            held: false,
+
             engine,
         }
+    }
+
+    /// Keeps the frame being drawn from being presented, so its surface
+    /// keeps the last buffer. Offscreen rendering ignores it.
+    ///
+    /// Not part of upstream iced.
+    pub fn hold(&mut self) {
+        self.held = true;
     }
 
     fn draw(
@@ -697,6 +709,7 @@ impl core::Renderer for Renderer {
     }
 
     fn reset(&mut self, new_bounds: Rectangle) {
+        self.held = false;
         self.layers.reset(new_bounds);
     }
 
