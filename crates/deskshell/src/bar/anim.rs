@@ -54,11 +54,11 @@ pub enum Part {
 }
 
 impl Part {
-    // A window that floats or tiles swaps its chip at once.
-    fn swapped(self, parts: &[Self]) -> bool {
+    // The other chip of the same window. A window that floats or tiles swaps them at once.
+    fn twin(self) -> Option<Self> {
         match self {
-            Self::Chip(key) => parts.contains(&Self::Chip(ChipKey { float: !key.float, ..key })),
-            _ => false,
+            Self::Chip(key) => Some(Self::Chip(ChipKey { float: !key.float, ..key })),
+            _ => None,
         }
     }
 }
@@ -583,20 +583,27 @@ impl Anim {
         };
         if let Some(before) = &before {
             for (at, &part) in before.iter().enumerate() {
-                if animate && !self.present.contains(&part) && !part.swapped(&self.present) {
+                if animate && !self.present.contains(&part) {
+                    let swapped = part
+                        .twin()
+                        .is_some_and(|twin| self.present.contains(&twin));
                     self.leaving.push(
                         part,
                         part,
                         at.checked_sub(1)
                             .map(|front| &before[front]),
                         now,
-                        motion::length(HOLD),
+                        if swapped { Duration::ZERO } else { motion::length(HOLD) },
                     );
                 }
             }
         }
         for &part in &self.present {
             self.leaving.take(&part);
+            let twin = part.twin();
+            if let Some(twin) = &twin {
+                self.leaving.end(twin);
+            }
             let at = match self
                 .cells
                 .iter()
@@ -604,12 +611,13 @@ impl Anim {
             {
                 Some(at) => at,
                 None => {
-                    let opens = animate
-                        && before
-                            .as_ref()
-                            .is_some_and(|before| !part.swapped(before));
-                    self.cells
-                        .push(Cell::new(part, if opens { 0.0 } else { 1.0 }));
+                    let shown = if animate && before.is_some() {
+                        twin.and_then(|twin| self.cell(twin))
+                            .map_or(0.0, |cell| cell.shown.value())
+                    } else {
+                        1.0
+                    };
+                    self.cells.push(Cell::new(part, shown));
                     self.cells.len() - 1
                 }
             };

@@ -662,6 +662,83 @@ fn a_window_that_turns_floating_gets_a_new_chip() {
     assert!(!anim.chips.moving());
 }
 
+fn update(anim: &mut Anim, bars: &mut Bars, state: &State, now: Instant) {
+    bars.hypr.sync(state, &Index::default());
+    sync(anim, bars, "DP-1", None, now);
+}
+
+fn row(anim: &Anim) -> Vec<(Part, bool)> {
+    anim.pieces(&anim.present)
+        .map(|piece| (piece.part, piece.leaving))
+        .collect()
+}
+
+#[test]
+fn a_window_that_tiles_while_its_chip_closes_shows_one_chip() {
+    let mut state = state();
+    state.windows[0].floating = true;
+    let mut bars = bars(&state);
+    let start = Instant::now();
+    let mut anim = ready(&bars, "DP-1", start);
+    let float = Part::Chip(ChipKey { address: 0xa1, float: true });
+    let tiled = |address| Part::Chip(key(address));
+    state.active_window = Some(Address(0xa2));
+    update(&mut anim, &mut bars, &state, start);
+    assert!(row(&anim).contains(&(float, true)));
+
+    let now = start + 60 * MS;
+    assert!(anim.settle(now));
+    let shown = anim.cell(float).unwrap().shown.value();
+    assert!(shown > 0.0 && shown < 1.0, "{shown}");
+    state.windows[0].floating = false;
+    update(&mut anim, &mut bars, &state, now);
+    let chips: Vec<_> = row(&anim)
+        .into_iter()
+        .filter(|(part, _)| matches!(part, Part::Chip(_)))
+        .collect();
+    assert_eq!(
+        chips,
+        [(tiled(0xa3), false), (tiled(0xa1), false), (tiled(0xa2), false)]
+    );
+    assert_eq!(
+        anim.cell(tiled(0xa1))
+            .unwrap()
+            .shown
+            .value(),
+        shown,
+        "the new chip opens from what the old one still showed"
+    );
+    run_out(&mut anim, now);
+    assert_eq!(anim.chip(key(0xa1)), Some(CHIP));
+}
+
+#[test]
+fn a_closing_chip_keeps_its_place_when_the_one_in_front_floats() {
+    let mut state = state();
+    let mut bars = bars(&state);
+    let start = Instant::now();
+    let mut anim = ready(&bars, "DP-1", start);
+    let closed = state.windows.remove(1);
+    assert_eq!(closed.address, Address(0xa2));
+    state
+        .windows
+        .push(window(0xa4, 2, 1400, "five"));
+    update(&mut anim, &mut bars, &state, start);
+    state.windows[0].floating = true;
+    update(&mut anim, &mut bars, &state, start + 10 * MS);
+    let chip = |address, float| Part::Chip(ChipKey { address, float });
+    assert_eq!(
+        row(&anim),
+        [
+            (chip(0xa3, false), false),
+            (chip(0xa2, false), true),
+            (chip(0xa4, false), false),
+            (Part::Separator, false),
+            (chip(0xa1, true), false),
+        ]
+    );
+}
+
 #[test]
 fn a_new_font_family_makes_the_widths_stale() {
     let bars = bars(&state());
