@@ -2306,17 +2306,28 @@ mod tests {
                     .shell
                     .bar_message(id, bar::Message::Frame(now));
             }
+            self.event(
+                &iced::Event::Window(window::Event::RedrawRequested(now)),
+                iced::mouse::Cursor::Unavailable,
+            )
+        }
+
+        fn event(
+            &mut self,
+            event: &iced::Event,
+            cursor: iced::mouse::Cursor,
+        ) -> (Vec<Change>, usize, bool) {
             let cache = std::mem::replace(&mut self.cache, user_interface::Cache::new());
             let mut ui = UserInterface::build(
-                self.shell.view(id),
+                self.shell.view(self.bar),
                 iced::Size::new(3420.0, 48.0),
                 cache,
                 &mut self.renderer,
             );
             let mut messages = Vec::new();
             let (state, _) = ui.update(
-                &[iced::Event::Window(window::Event::RedrawRequested(now))],
-                iced::mouse::Cursor::Unavailable,
+                std::slice::from_ref(event),
+                cursor,
                 &mut self.renderer,
                 &mut iced::advanced::clipboard::Null,
                 &mut messages,
@@ -2328,7 +2339,7 @@ mod tests {
                 &mut self.renderer,
                 &iced::Theme::Dark,
                 &iced::advanced::renderer::Style { text_color: iced::Color::WHITE },
-                iced::mouse::Cursor::Unavailable,
+                cursor,
             );
             self.cache = ui.into_cache();
             let mut changes = Vec::new();
@@ -2492,6 +2503,67 @@ mod tests {
         assert!(frames > 25, "{frames} frames at 240 Hz");
         assert_eq!((changes.len(), reports), (1, 2), "{changes:?}");
         assert_eq!(right(&rig.shell), rest);
+    }
+
+    #[test]
+    fn a_popover_opens_under_a_pill_that_still_grows() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let inset = |rig: &BarRig| {
+            rig.shell.bars[0]
+                .pill_insets
+                .get(bar::Pill::Media)
+        };
+        let start = Instant::now();
+        let mut rest = BarRig::new(Boot::inert());
+        rest.shell
+            .bar
+            .bars
+            .media
+            .sync_players(&playing(), start);
+        rest.play(start);
+        let rest = inset(&rest).expect("a pill at rest");
+
+        let mut boot = Boot::inert();
+        let (_players, receiver) = watch::channel(playing());
+        boot.bar.mpris = Some((mpsc::unbounded_channel().0, receiver));
+        let mut rig = BarRig::new(boot);
+        rig.play(start);
+        rig.shell
+            .bar
+            .bars
+            .media
+            .sync_players(&playing(), start);
+        for at in 0..20 {
+            rig.frame(start + at * Duration::from_micros(4_167));
+        }
+        assert_eq!(inset(&rig), None, "the pill still grows");
+        rig.event(
+            &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Left,
+            )),
+            iced::mouse::Cursor::Available(iced::Point::new(3420.0 - rest - 4.0, 24.0)),
+        );
+        let open = rig
+            .shell
+            .panels
+            .current()
+            .expect("the click opens a panel");
+        assert_eq!(open.panel, Panel::Media);
+        let popover = open.id;
+        let right = |rig: &BarRig| rig.shell.sent_margin.unwrap().1.right;
+        let place = bar_side(&rig.shell.theme) + rest.round() as i32;
+        let opened = right(&rig);
+        assert!(
+            (place - 8..=place).contains(&opened),
+            "{opened} of {place}: only the rule beside the pill has yet to open"
+        );
+        let landed = rig
+            .shell
+            .update(Message::MarginSent(popover));
+        assert_eq!(deliver(&mut rig.shell, landed), []);
+        let (changes, ..) = rig.play(start + Duration::from_millis(80));
+        assert!(changes.len() <= 1, "{changes:?}");
+        assert_eq!(right(&rig), place);
     }
 
     #[tokio::test]

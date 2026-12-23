@@ -590,7 +590,7 @@ struct GroupsState {
     drawn: bool,
     max_width: f32,
     width: Report,
-    ends: Vec<Option<f32>>,
+    spots: Vec<Option<Rectangle>>,
     insets: Vec<Report>,
 }
 
@@ -623,13 +623,13 @@ impl Report {
     }
 }
 
-/// Finds where the watched spots end. A spot that leaves is not found.
-struct Edges<'a, Message> {
+/// Finds the watched spots. A spot that leaves is not found.
+struct Spots<'a, Message> {
     watched: &'a [(Id, OnInset<Message>)],
-    ends: &'a mut [Option<f32>],
+    found: &'a mut [Option<Rectangle>],
 }
 
-impl<Message> Operation for Edges<'_, Message> {
+impl<Message> Operation for Spots<'_, Message> {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
         operate(self);
     }
@@ -640,7 +640,7 @@ impl<Message> Operation for Edges<'_, Message> {
             .iter()
             .position(|(watched, _)| Some(watched) == id)
         {
-            self.ends[at] = Some(bounds.x + bounds.width);
+            self.found[at] = Some(bounds);
         }
     }
 }
@@ -661,6 +661,10 @@ pub fn groups<'a, Message: 'a>(
         insets: Vec::new(),
         report_again: false,
     }
+}
+
+fn inset(bar: Rectangle, spot: Rectangle) -> f32 {
+    bar.x + bar.width - (spot.x + spot.width)
 }
 
 pub fn center_width(width: f32, left: f32, right: f32, gap: f32) -> f32 {
@@ -709,30 +713,18 @@ impl<'a, Message: 'a> Groups<'a, Message> {
                 Next::Nothing | Next::Send => shell.publish(on_max_width(state.max_width)),
             }
         }
-        state.ends.clear();
-        state
-            .ends
-            .resize(self.insets.len(), None);
-        state
-            .insets
-            .resize(self.insets.len(), Report::default());
-        if let Some(right) = layout.children().nth(2) {
-            let mut edges = Edges { watched: &self.insets, ends: &mut state.ends };
-            self.right
-                .as_widget_mut()
-                .operate(&mut tree.children[2], right, renderer, &mut edges);
-        }
-        let bar = layout.bounds();
-        for ((end, report), (_, on_inset)) in state
-            .ends
+        self.find_spots(tree, layout, renderer);
+        let state = tree.state.downcast_mut::<GroupsState>();
+        for ((spot, report), (_, on_inset)) in state
+            .spots
             .iter()
             .zip(&mut state.insets)
             .zip(&self.insets)
         {
-            let Some(end) = end else {
+            let Some(spot) = spot else {
                 continue;
             };
-            let inset = bar.x + bar.width - end;
+            let inset = inset(layout.bounds(), *spot);
             match report.check(inset, first) {
                 Next::Nothing => {}
                 Next::Look => look = true,
@@ -741,6 +733,52 @@ impl<'a, Message: 'a> Groups<'a, Message> {
         }
         if look {
             shell.request_redraw();
+        }
+    }
+
+    // A press can open a popover under a spot that still moves, so its place goes out first.
+    fn report_pressed(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        cursor: Point,
+        renderer: &iced::Renderer,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        self.find_spots(tree, layout, renderer);
+        let state = tree.state.downcast_mut::<GroupsState>();
+        for ((spot, report), (_, on_inset)) in state
+            .spots
+            .iter()
+            .zip(&mut state.insets)
+            .zip(&self.insets)
+        {
+            if let Some(spot) = spot
+                && (spot.x..spot.x + spot.width).contains(&cursor.x)
+            {
+                let inset = inset(layout.bounds(), *spot);
+                if report.sent != Some(inset) {
+                    report.sent = Some(inset);
+                    shell.publish(on_inset(inset));
+                }
+            }
+        }
+    }
+
+    fn find_spots(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &iced::Renderer) {
+        let state = tree.state.downcast_mut::<GroupsState>();
+        state.spots.clear();
+        state
+            .spots
+            .resize(self.insets.len(), None);
+        state
+            .insets
+            .resize(self.insets.len(), Report::default());
+        if let Some(right) = layout.children().nth(2) {
+            let mut spots = Spots { watched: &self.insets, found: &mut state.spots };
+            self.right
+                .as_widget_mut()
+                .operate(&mut tree.children[2], right, renderer, &mut spots);
         }
     }
 
@@ -869,6 +907,11 @@ impl<'a, Message: 'a> Widget<Message, Theme, iced::Renderer> for Groups<'a, Mess
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        if let Event::Mouse(mouse::Event::ButtonPressed(_)) = event
+            && let Some(cursor) = cursor.position_in(layout.bounds())
+        {
+            self.report_pressed(tree, layout, cursor, renderer, shell);
+        }
         for ((child, state), layout) in self
             .parts_mut()
             .into_iter()
