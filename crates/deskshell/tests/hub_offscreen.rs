@@ -358,6 +358,11 @@ fn main() {
         ("isolation-failed", Isolation::Failed),
     ] {
         boost.system.isolation = Some(isolation);
+        assert_matches!(
+            clicks(&boosted, &env, boost.inputs(), "Isolation").as_slice(),
+            [Message::Controls(ControlsMessage::Isolation)],
+            "{name}"
+        );
         render(
             &dir,
             name,
@@ -367,6 +372,17 @@ fn main() {
             surface().width,
         );
     }
+    boost.system.isolation = None;
+    assert!(
+        Simulator::with_size(
+            settings(),
+            surface(),
+            boosted.view(&env, boost.inputs())
+        )
+        .find("Isolation")
+        .is_err(),
+        "no button without two caches"
+    );
     slide(&dir, &env, &full);
     println!("offscreen renders in {}", dir.display());
 }

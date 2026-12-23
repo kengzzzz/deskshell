@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{EmptyUpdates, PrivateBus, TempDir, cpufreq_tree, until, write};
-use deskshell_system::isolation::{APPS, Config as Isolate, Cpus, DOCKER, Msg, Split, Switch};
+use deskshell_system::isolation::{APPS, Config as Isolate, Cpus, DOCKER, Split, Switch};
 use deskshell_system::systemd::{Systemd, unit_path};
 use deskshell_system::{
     Backends, Command, Config, Effect, Isolation, NoGpu, PowerMode, Service, State,
@@ -67,7 +67,8 @@ struct Systemctl {
 
 type Shared = Arc<Mutex<Systemctl>>;
 
-struct Manager(Shared);
+/// systemd handles the calls of one client in order, also while polkit thinks about one.
+struct Manager(Shared, tokio::sync::Mutex<()>);
 
 #[derive(Debug, zbus::DBusError)]
 #[zbus(prefix = "org.freedesktop.DBus.Error")]
@@ -90,6 +91,7 @@ impl Manager {
         runtime: bool,
         properties: Vec<(String, OwnedVariant)>,
     ) -> Result<(), Refused> {
+        let _turn = self.1.lock().await;
         let delay = self.0.lock().unwrap().delay;
         tokio::time::sleep(delay).await;
         assert!(runtime, "a limit never outlives the boot");
@@ -195,7 +197,10 @@ impl Bus {
             .name("org.freedesktop.systemd1")
             .serve_at(
                 "/org/freedesktop/systemd1",
-                Manager(Arc::clone(&systemd)),
+                Manager(
+                    Arc::clone(&systemd),
+                    tokio::sync::Mutex::default(),
+                ),
             )
             .serve_at(
                 unit_path(slice),
@@ -213,6 +218,31 @@ impl Bus {
             .await
             .unwrap();
         Self { systemd, client, _server: server, _bus: bus }
+    }
+
+    fn delay(&self, delay: Duration) {
+        self.systemd.lock().unwrap().delay = delay;
+    }
+
+    fn slice(&self, slice: &str, change: impl FnOnce(&mut Slice)) {
+        change(
+            self.systemd
+                .lock()
+                .unwrap()
+                .slices
+                .get_mut(slice)
+                .unwrap(),
+        );
+    }
+
+    async fn turns(&self, slice: &str, list: &str) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while self.effective(slice) != list {
+                tokio::time::sleep(TICK).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{slice} is on {}", self.effective(slice)));
     }
 
     fn changes(&self) -> Vec<String> {
@@ -296,6 +326,9 @@ struct Setup {
     games: bool,
     /// The fake games belong to the desktop user.
     own_games: bool,
+    system_bus: bool,
+    /// Between two game scans.
+    interval: Duration,
 }
 
 impl Setup {
@@ -312,6 +345,8 @@ impl Setup {
             docker: Slice::running(),
             games: true,
             own_games: false,
+            system_bus: true,
+            interval: TICK,
         }
     }
 
@@ -326,10 +361,12 @@ impl Setup {
         let mut config = Config::new();
         config.proc_root = self.root.path().join("proc");
         config.sys_root = self.root.path().join("sys");
-        config.boost_interval = TICK;
+        config.boost_interval = self.interval;
         config.isolation = Some(Isolate {
             user: user.client.clone(),
-            system: Some(system.client.clone()),
+            system: self
+                .system_bus
+                .then(|| system.client.clone()),
             games: self.games,
             uid: if self.own_games { uid } else { uid + 1 },
         });
@@ -407,23 +444,15 @@ impl Fixture {
             .collect()
     }
 
-    /// The CPUs of the apps and of Docker.
-    fn effective(&self) -> (String, String) {
-        (
-            self.user.effective(APPS),
-            self.system.effective(DOCKER),
-        )
+    /// Docker follows the apps, so the state can be ahead of it.
+    async fn limited(&self) {
+        self.user.turns(APPS, REST).await;
+        self.system.turns(DOCKER, REST).await;
     }
 
-    fn assert_limited(&self) {
-        assert_eq!(
-            self.effective(),
-            (REST.to_owned(), REST.to_owned())
-        );
-    }
-
-    fn assert_free(&self) {
-        assert_eq!(self.effective(), (ALL.to_owned(), ALL.to_owned()));
+    async fn free(&self) {
+        self.user.turns(APPS, ALL).await;
+        self.system.turns(DOCKER, ALL).await;
     }
 }
 
@@ -510,10 +539,10 @@ fn three_caches_with_a_tie_below_the_largest() {
 fn the_switch_goes_back_to_how_it_was_before_the_game() {
     for before in [false, true] {
         let mut switch = Switch::start(false);
-        switch.pick(Msg::Set(before));
+        switch.set(before);
         switch.game(true);
         assert!(switch.on(), "a game turns it on");
-        switch.pick(Msg::Toggle);
+        switch.set(false);
         switch.game(true);
         assert!(!switch.on(), "off holds during the game");
         switch.game(false);
@@ -545,13 +574,13 @@ async fn a_game_turns_it_on_for_as_long_as_it_runs() {
     );
     game(fixture.path(), 4242);
     fixture.becomes(Isolation::On).await;
-    fixture.assert_limited();
+    fixture.limited().await;
     game(fixture.path(), 4243);
     end(fixture.path(), 4242);
     fixture.stays(Isolation::On).await;
     end(fixture.path(), 4243);
     fixture.becomes(Isolation::Off).await;
-    fixture.assert_free();
+    fixture.free().await;
     assert_eq!(fixture.user.changes(), [REST, ALL]);
     assert_eq!(fixture.system.changes(), [REST, ALL]);
     assert_eq!(fixture.answers(), [], "a game posts nothing");
@@ -565,6 +594,7 @@ async fn off_lasts_until_the_last_game_exits() {
         .await;
     game(fixture.path(), 4242);
     fixture.becomes(Isolation::On).await;
+    fixture.limited().await;
     assert_eq!(
         fixture
             .switch(Command::ToggleIsolation)
@@ -574,7 +604,7 @@ async fn off_lasts_until_the_last_game_exits() {
             "Apps and builds use all CPUs until the next game."
         )
     );
-    fixture.assert_free();
+    fixture.free().await;
     game(fixture.path(), 4243);
     end(fixture.path(), 4242);
     fixture.stays(Isolation::Off).await;
@@ -582,7 +612,7 @@ async fn off_lasts_until_the_last_game_exits() {
     fixture.stays(Isolation::Off).await;
     game(fixture.path(), 4244);
     fixture.becomes(Isolation::On).await;
-    fixture.assert_limited();
+    fixture.limited().await;
     fixture.service.shutdown().await;
 }
 
@@ -621,7 +651,7 @@ async fn it_goes_back_to_on_after_a_game() {
         .await;
     end(fixture.path(), 4242);
     fixture.becomes(Isolation::On).await;
-    fixture.assert_limited();
+    fixture.limited().await;
     assert_eq!(
         fixture
             .switch(Command::ToggleIsolation)
@@ -640,10 +670,7 @@ async fn presses_during_a_change_end_in_one_answer() {
     fixture.becomes(Isolation::Off).await;
     fixture
         .user
-        .systemd
-        .lock()
-        .unwrap()
-        .delay = Duration::from_millis(100);
+        .delay(Duration::from_millis(100));
     for _ in 0..2 {
         fixture
             .service
@@ -657,7 +684,7 @@ async fn presses_during_a_change_end_in_one_answer() {
     );
     fixture.stays(Isolation::On).await;
     assert_eq!(fixture.answers(), []);
-    fixture.assert_limited();
+    fixture.limited().await;
     fixture.service.shutdown().await;
 }
 
@@ -672,6 +699,7 @@ async fn a_stop_during_a_game_clears_the_limits() {
         [REST],
         "a game found at start turns it on at once"
     );
+    fixture.limited().await;
     let Fixture { user, system, service, .. } = fixture;
     service.shutdown().await;
     assert_eq!(user.effective(APPS), ALL);
@@ -685,7 +713,7 @@ async fn a_start_clears_what_a_crash_left() {
     setup.docker = Slice::limited(REST);
     let mut fixture = setup.start().await;
     fixture.becomes(Isolation::Off).await;
-    fixture.assert_free();
+    fixture.free().await;
     fixture.service.shutdown().await;
 }
 
@@ -766,7 +794,7 @@ async fn a_cpu_mode_pick_during_a_game_keeps_it() {
     })
     .await;
     fixture.stays(Isolation::On).await;
-    fixture.assert_limited();
+    fixture.limited().await;
     fixture.service.shutdown().await;
 }
 
@@ -889,18 +917,9 @@ async fn a_limit_the_kernel_keeps_shows_as_on() {
     fixture
         .switch(Command::ToggleIsolation)
         .await;
-    let stick = |fixture: &Fixture, stuck| {
-        fixture
-            .user
-            .systemd
-            .lock()
-            .unwrap()
-            .slices
-            .get_mut(APPS)
-            .unwrap()
-            .stuck = stuck;
-    };
-    stick(&fixture, true);
+    fixture
+        .user
+        .slice(APPS, |apps| apps.stuck = true);
     assert_eq!(
         fixture
             .switch(Command::ToggleIsolation)
@@ -912,20 +931,94 @@ async fn a_limit_the_kernel_keeps_shows_as_on() {
         )
     );
     fixture.stays(Isolation::On).await;
-    stick(&fixture, false);
+    fixture
+        .user
+        .slice(APPS, |apps| apps.stuck = false);
     assert_eq!(
         fixture
             .switch(Command::ToggleIsolation)
             .await,
         answer("Isolation off", "Apps and builds use all CPUs.")
     );
-    fixture.assert_free();
+    fixture.free().await;
     fixture.service.shutdown().await;
 }
 
 #[tokio::test]
-async fn a_stuck_system_bus_does_not_keep_the_apps_limited() {
-    let mut fixture = Setup::new("isolation-stuck-bus")
+async fn a_clear_that_failed_at_the_games_exit_repeats_until_it_works() {
+    let mut fixture = Setup::new("isolation-retry")
+        .start()
+        .await;
+    fixture.becomes(Isolation::Off).await;
+    game(fixture.path(), 4242);
+    fixture.limited().await;
+    let deny = |fixture: &Fixture, denied| {
+        fixture
+            .user
+            .slice(APPS, |apps| apps.denied = denied);
+        fixture
+            .system
+            .slice(DOCKER, |docker| docker.denied = denied);
+    };
+    deny(&fixture, true);
+    end(fixture.path(), 4242);
+    fixture.stays(Isolation::On).await;
+    fixture.limited().await;
+    deny(&fixture, false);
+    fixture.becomes(Isolation::Off).await;
+    fixture.free().await;
+    assert_eq!(fixture.answers(), [], "a game posts nothing");
+    fixture.service.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_game_after_a_failed_clear_goes_back_to_off() {
+    let mut fixture = Setup::new("isolation-retry-game")
+        .start()
+        .await;
+    game(fixture.path(), 4242);
+    fixture.becomes(Isolation::On).await;
+    fixture
+        .user
+        .slice(APPS, |apps| apps.denied = true);
+    end(fixture.path(), 4242);
+    fixture.stays(Isolation::On).await;
+    game(fixture.path(), 4243);
+    fixture.scans().await;
+    fixture
+        .user
+        .slice(APPS, |apps| apps.denied = false);
+    end(fixture.path(), 4243);
+    fixture.becomes(Isolation::Off).await;
+    fixture.user.turns(APPS, ALL).await;
+    fixture.service.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_docker_without_an_answer_changes_nothing_for_the_apps() {
+    let mut fixture = Setup::new("isolation-stuck-docker")
+        .start()
+        .await;
+    fixture.becomes(Isolation::Off).await;
+    fixture
+        .system
+        .delay(Duration::from_mins(1));
+    assert_eq!(
+        fixture
+            .switch(Command::ToggleIsolation)
+            .await,
+        answer(
+            "Isolation on",
+            "Apps stay on CPUs 8-15,24-31. Docker is not limited: systemd did not answer in time."
+        )
+    );
+    fixture.stays(Isolation::On).await;
+    assert_eq!(fixture.user.changes(), [REST]);
+}
+
+#[tokio::test]
+async fn off_frees_the_apps_while_docker_does_not_answer() {
+    let mut fixture = Setup::new("isolation-stuck-docker-off")
         .start()
         .await;
     fixture.becomes(Isolation::Off).await;
@@ -934,20 +1027,170 @@ async fn a_stuck_system_bus_does_not_keep_the_apps_limited() {
         .await;
     fixture
         .system
-        .systemd
-        .lock()
-        .unwrap()
-        .delay = Duration::from_mins(1);
+        .delay(Duration::from_mins(1));
     fixture
         .service
         .send(Command::ToggleIsolation);
-    for _ in 0..100 {
-        tokio::time::sleep(TICK).await;
-        if fixture.user.effective(APPS) == ALL {
-            return;
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        fixture.becomes(Isolation::Off),
+    )
+    .await
+    .expect("the apps do not wait for Docker");
+    assert_eq!(fixture.user.effective(APPS), ALL);
+    let toast = loop {
+        if let Effect::Notify { summary, body, .. } = fixture.effect().await {
+            break (summary, body);
         }
-    }
-    panic!("the apps wait for Docker");
+    };
+    assert_eq!(
+        toast,
+        (
+            String::from("Isolation off"),
+            String::from(
+                "Apps use all CPUs. Docker may still be limited: systemd did not answer in time."
+            )
+        )
+    );
+    fixture.stays(Isolation::Off).await;
+}
+
+#[tokio::test]
+async fn a_limit_that_lands_after_its_timeout_is_cleared() {
+    let mut fixture = Setup::new("isolation-late-write")
+        .start()
+        .await;
+    fixture.becomes(Isolation::Off).await;
+    fixture
+        .user
+        .delay(Duration::from_secs(6));
+    assert_eq!(
+        fixture
+            .switch(Command::ToggleIsolation)
+            .await,
+        (
+            "Isolation failed",
+            String::from("systemd did not answer in time."),
+            true
+        )
+    );
+    assert_eq!(fixture.user.changes(), [""; 0]);
+    fixture.user.delay(Duration::ZERO);
+    fixture.user.turns(APPS, ALL).await;
+    fixture.stays(Isolation::Failed).await;
+    assert_eq!(fixture.user.changes(), [REST, ALL]);
+    assert_eq!(fixture.user.effective(APPS), ALL);
+    fixture.service.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stop_clears_the_apps_while_docker_does_not_answer() {
+    let mut fixture = Setup::new("isolation-stuck-stop")
+        .start()
+        .await;
+    fixture.becomes(Isolation::Off).await;
+    fixture
+        .system
+        .delay(Duration::from_mins(1));
+    fixture
+        .service
+        .send(Command::ToggleIsolation);
+    fixture.becomes(Isolation::On).await;
+    let Fixture { user, service, .. } = fixture;
+    // The shell waits this long.
+    let _ = tokio::time::timeout(Duration::from_secs(2), service.shutdown()).await;
+    assert_eq!(user.effective(APPS), ALL);
+}
+
+#[tokio::test]
+async fn without_a_system_bus_docker_is_never_called_free() {
+    let mut setup = Setup::new("isolation-no-system-bus");
+    setup.system_bus = false;
+    setup.docker = Slice::limited(REST);
+    let mut fixture = setup.start().await;
+    fixture.becomes(Isolation::Off).await;
+    assert_eq!(
+        fixture
+            .switch(Command::SetIsolation(false))
+            .await,
+        answer(
+            "Isolation off",
+            "Apps use all CPUs. Docker may still be limited: no connection to the system bus."
+        )
+    );
+    assert_eq!(
+        fixture
+            .switch(Command::SetIsolation(true))
+            .await,
+        answer(
+            "Isolation on",
+            "Apps stay on CPUs 8-15,24-31. Docker is not limited: no connection to the system bus."
+        )
+    );
+    fixture.service.shutdown().await;
+}
+
+#[tokio::test]
+async fn off_names_a_limit_set_by_hand_meanwhile() {
+    let mut fixture = Setup::new("isolation-by-hand-later")
+        .start()
+        .await;
+    fixture.becomes(Isolation::Off).await;
+    fixture
+        .switch(Command::ToggleIsolation)
+        .await;
+    fixture.user.slice(APPS, |apps| {
+        *apps = Slice::limited("0-3");
+    });
+    assert_eq!(
+        fixture
+            .switch(Command::ToggleIsolation)
+            .await,
+        answer(
+            "Isolation off",
+            "app.slice keeps another limit, CPUs 0-3."
+        )
+    );
+    fixture.stays(Isolation::Off).await;
+    assert_eq!(fixture.answers(), []);
+    fixture.service.shutdown().await;
+    assert_eq!(fixture.user.effective(APPS), "0-3");
+}
+
+#[tokio::test]
+async fn a_press_between_two_scans_sees_the_games_start_and_exit() {
+    let mut setup = Setup::new("isolation-press-scan");
+    setup.interval = Duration::from_mins(5);
+    let mut fixture = setup.start().await;
+    fixture.becomes(Isolation::Off).await;
+    game(fixture.path(), 4242);
+    assert_eq!(
+        fixture
+            .switch(Command::ToggleIsolation)
+            .await,
+        answer("Isolation on", ON),
+        "the press goes by what the button showed"
+    );
+    assert_eq!(
+        fixture
+            .switch(Command::ToggleIsolation)
+            .await,
+        answer(
+            "Isolation off",
+            "Apps and builds use all CPUs until the next game."
+        )
+    );
+    fixture
+        .switch(Command::ToggleIsolation)
+        .await;
+    end(fixture.path(), 4242);
+    assert_eq!(
+        fixture
+            .switch(Command::ToggleIsolation)
+            .await,
+        answer("Isolation off", "Apps and builds use all CPUs.")
+    );
+    fixture.service.shutdown().await;
 }
 
 #[tokio::test]

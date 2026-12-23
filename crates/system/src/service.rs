@@ -149,6 +149,7 @@ impl Service {
                 uid = Some(isolation.uid);
                 tasks.push(tokio::spawn(isolation::run(
                     isolation,
+                    config.proc_root.clone(),
                     config.sys_root.clone(),
                     state.clone(),
                     effects.clone(),
@@ -296,6 +297,22 @@ async fn wait<T>(run: &mut Option<Task<T>>) -> T {
 }
 
 type Task<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// The shell's runtime has 2 blocking threads, and a slow network can hold both for a while, so
+/// each scan gets its own thread.
+pub(crate) async fn on_thread<T: Send + 'static>(
+    name: &str,
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(move || {
+            let _ = tx.send(job());
+        })
+        .ok()?;
+    rx.await.ok()
+}
 
 /// A trigger while a read runs queues one more run, so a read that started before an action
 /// never has the last word.
@@ -582,16 +599,7 @@ impl Power {
                     .and_then(cpufreq::read_saved);
                 Scan { scanner, games, live, saved }
             };
-            // The shell's runtime has 2 blocking threads, and a slow network can hold both for a
-            // while, so each scan gets its own thread.
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            std::thread::Builder::new()
-                .name("game-scan".into())
-                .spawn(move || {
-                    let _ = tx.send(job());
-                })
-                .ok()?;
-            rx.await.ok()
+            on_thread("game-scan", job).await
         })
     }
 

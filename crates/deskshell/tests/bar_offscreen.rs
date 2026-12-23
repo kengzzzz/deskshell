@@ -106,23 +106,30 @@ fn main() {
         ),
         bar::tabs::popup(&busy.osd, &theme, 1.0, busy.osd.level),
     );
-    busy.osd
-        .show_text("memory", "Isolation on");
-    assert_eq!(
-        busy.osd_place(),
-        bar::osd::Place::Hidden,
-        "a toast shows there"
-    );
-    assert!(!busy.osd_in_pill("Virtual-1"));
-    render(
-        &dir,
-        "osd-text",
-        (
+    for (name, text) in [
+        ("osd-text", "Isolation on"),
+        ("osd-text-off", "Isolation off"),
+        ("osd-text-failed", "Isolation failed"),
+    ] {
+        busy.osd.show_text("memory", text);
+        assert_eq!(
+            busy.osd_place(),
+            bar::osd::Place::Hidden,
+            "a toast shows there"
+        );
+        assert!(!busy.osd_in_pill("Virtual-1"));
+        let size = (
             bar::osd::POPUP_WIDTH,
             bar::osd::POPUP_HEIGHT as f32,
-        ),
-        bar::tabs::popup(&busy.osd, &theme, 1.0, busy.osd.level),
-    );
+        );
+        let popup = || bar::tabs::popup(&busy.osd, &theme, 1.0, busy.osd.level);
+        let line = find_text(&mut simulator(size, popup()), text);
+        assert!(
+            line.x > 0.0 && line.x + line.width < size.0,
+            "{text:?} does not fit: {line:?}"
+        );
+        render(&dir, name, size, popup());
+    }
 
     render(
         &dir,
