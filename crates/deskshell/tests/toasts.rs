@@ -4,8 +4,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use deskshell::notification;
+use deskshell::toasts::place::Place;
 use deskshell::toasts::{
-    CRITICAL_LIFETIME, LIFETIME, Message, Request, Swipe, TICK, Toasts, WIDTH,
+    CRITICAL_LIFETIME, GROW_WAIT, LIFETIME, Message, Request, Swipe, TICK, Toast, Toasts, WIDTH,
 };
 use deskshell_apps::Snapshot;
 use deskshell_notify::{Action, Command, Entry, Urgency};
@@ -86,13 +87,19 @@ impl Rig {
         let step = TICK.as_millis() as u64;
         let mut ms = from + step;
         while ms <= to {
+            let cards = self.toasts.column().count();
             let redrew = self.send(Message::Tick(self.at(ms)), ms);
-            assert!(!redrew, "a tick changes nothing that shows");
-            if self
+            let ended = self
                 .requests
                 .iter()
-                .any(|request| matches!(request, Request::Notify(Command::HidePopup(_))))
-            {
+                .any(|request| matches!(request, Request::Notify(Command::HidePopup(_))));
+            let dropped = self.toasts.column().count() < cards;
+            assert_eq!(
+                redrew,
+                ended || dropped,
+                "a tick shows only an end"
+            );
+            if ended {
                 return Some(ms);
             }
             ms += step;
@@ -102,6 +109,42 @@ impl Rig {
 
     fn take(&mut self) -> Vec<Request> {
         std::mem::take(&mut self.requests)
+    }
+
+    fn due(&mut self, ms: u64) -> bool {
+        self.send(Message::Due(self.at(ms)), ms)
+    }
+
+    fn uids(&self) -> Vec<&str> {
+        self.toasts
+            .column()
+            .map(|toast| toast.entry().uid.as_str())
+            .collect()
+    }
+
+    fn card(&self, uid: &str) -> &Toast {
+        self.toasts
+            .column()
+            .find(|toast| toast.entry().uid == uid)
+            .expect("a card")
+    }
+
+    fn room(&self, uid: &str, ms: u64) -> f32 {
+        self.card(uid)
+            .place()
+            .room(Place::Stays, self.at(ms))
+    }
+
+    /// Settled toasts, the first one on top.
+    fn settled(&mut self, uids: &[&str]) -> Vec<Arc<Entry>> {
+        let popups: Vec<_> = uids
+            .iter()
+            .map(|uid| Arc::new(entry(uid, "Hello")))
+            .collect();
+        self.sync(&popups, 0);
+        self.send(Message::Frame(self.at(300)), 300);
+        assert!(!self.toasts.animating());
+        popups
     }
 }
 
@@ -359,9 +402,12 @@ fn entry_buttons() {
         ],
         "an action hides the toast, as actionTriggered does"
     );
+
+    let mut rig = Rig::new();
+    rig.settled(&["a"]);
     rig.send(
-        Message::Entry(key, notification::Message::Close),
-        200,
+        Message::Entry(rig.key(0), notification::Message::Close),
+        400,
     );
     assert_eq!(rig.take(), [hide("a")]);
 }
@@ -526,14 +572,483 @@ fn with_motion_off_a_toast_is_in_place_at_once() {
     let toast = &rig.toasts.toasts()[0];
     assert_eq!((toast.x(), toast.alpha()), (0.0, 1.0));
     assert!(!rig.toasts.animating());
-    assert_eq!(
-        rig.tick(0, 6100),
-        Some(6000),
-        "the timeout keeps its length"
-    );
     let key = rig.key(0);
-    rig.send(Message::Swipe(key, Swipe::Start), 7000);
-    rig.send(Message::Swipe(key, Swipe::End(40.0)), 7100);
+    rig.send(Message::Swipe(key, Swipe::Start), 1000);
+    rig.send(Message::Swipe(key, Swipe::End(40.0)), 1100);
     assert_eq!(rig.toasts.toasts()[0].x(), 0.0);
     assert!(!rig.toasts.animating());
+    assert_eq!(
+        rig.tick(1100, 7200),
+        Some(7100),
+        "the timeout keeps its length"
+    );
+    assert!(rig.toasts.is_empty(), "nothing slides");
+}
+
+const EXITS: [&str; 6] = ["timeout", "close", "action", "click", "swipe", "sender"];
+
+fn busy(uid: &str) -> Arc<Entry> {
+    let mut entry = with_default(entry(uid, "Hello"));
+    entry
+        .actions
+        .push(Action { identifier: String::from("mark"), label: String::from("Mark") });
+    Arc::new(entry)
+}
+
+fn without(popups: &[Arc<Entry>], uid: &str) -> Vec<Arc<Entry>> {
+    popups
+        .iter()
+        .filter(|entry| entry.uid != uid)
+        .cloned()
+        .collect()
+}
+
+/// Ends the toast "b" and gives back when, and what the service hears.
+fn end(rig: &mut Rig, popups: &[Arc<Entry>], how: &str) -> (u64, Vec<Request>) {
+    let at = if how == "timeout" { LIFETIME.as_millis() as u64 } else { 1000 };
+    let key = rig.card("b").key();
+    let drew = match how {
+        "timeout" => {
+            for index in 0..popups.len() {
+                let other = rig.key(index);
+                if other != key {
+                    rig.send(Message::Hover(other, true), 1000);
+                }
+            }
+            rig.send(Message::Tick(rig.at(at)), at)
+        }
+        "close" => rig.send(
+            Message::Entry(key, notification::Message::Close),
+            at,
+        ),
+        "action" => rig.send(
+            Message::Entry(key, notification::Message::Action(1)),
+            at,
+        ),
+        "click" => rig.send(Message::Click(key), at),
+        "swipe" => {
+            rig.send(Message::Swipe(key, Swipe::Start), at);
+            rig.send(Message::Swipe(key, Swipe::Move(180.0)), at);
+            rig.send(Message::Swipe(key, Swipe::End(180.0)), at)
+        }
+        "sender" => rig.sync(&without(popups, "b"), at),
+        _ => unreachable!(),
+    };
+    assert!(drew, "{how} draws the surface once");
+    (at, rig.take())
+}
+
+fn asked(how: &str) -> Vec<Request> {
+    let invoke = |action: &str| {
+        Request::Notify(Command::Invoke(
+            String::from("b"),
+            action.to_owned(),
+        ))
+    };
+    match how {
+        "sender" => Vec::new(),
+        "action" => vec![invoke("mark"), hide("b")],
+        "click" => vec![invoke("default"), hide("b")],
+        _ => vec![hide("b")],
+    }
+}
+
+#[test]
+fn every_way_out_is_one_exit_that_asks_once() {
+    let _motion = isolate(State::DEFAULT);
+    for how in EXITS {
+        let mut rig = Rig::new();
+        let popups = [busy("a"), busy("b"), busy("c")];
+        rig.sync(&popups, 0);
+        rig.send(Message::Frame(rig.at(300)), 300);
+        let key = rig.card("b").key();
+        let (at, requests) = end(&mut rig, &popups, how);
+        assert_eq!(
+            requests,
+            asked(how),
+            "{how}, as it starts to leave"
+        );
+        assert_eq!(rig.uids(), ["a", "b", "c"], "it keeps its place");
+        assert!(rig.card("b").leaving());
+        assert_eq!(rig.toasts.toasts().len(), 2);
+
+        if how != "sender" {
+            assert!(
+                !rig.sync(&popups, at + 1),
+                "{how}: the service has yet to hear of it"
+            );
+        }
+        rig.sync(&without(&popups, "b"), at + 2);
+
+        for message in [
+            Message::Hover(key, true),
+            Message::Click(key),
+            Message::Swipe(key, Swipe::Start),
+            Message::Swipe(key, Swipe::Move(20.0)),
+            Message::Swipe(key, Swipe::End(400.0)),
+            Message::Entry(key, notification::Message::Close),
+            Message::Entry(key, notification::Message::Action(1)),
+            Message::Entry(key, notification::Message::ToggleExpand),
+            Message::Tick(rig.at(at + 40)),
+        ] {
+            assert!(
+                !rig.send(message, at + 40),
+                "{how}: input does nothing"
+            );
+        }
+        assert!(
+            rig.take().is_empty(),
+            "{how}: nothing is asked twice"
+        );
+        let end = at + if how == "swipe" { 211 } else { 300 };
+        assert!(!rig.due(end - 1), "{how}: too early");
+        assert!(
+            rig.due(end),
+            "{how}: dropped on time with no frame"
+        );
+        assert_eq!(rig.uids(), ["a", "c"]);
+        assert!(rig.take().is_empty());
+    }
+}
+
+#[test]
+fn a_frame_past_the_deadline_drops_the_card_too() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::new();
+    let popups = rig.settled(&["a", "b", "c"]);
+    end(&mut rig, &popups, "close");
+    for ms in (1000..1300).step_by(4) {
+        rig.send(Message::Frame(rig.at(ms)), ms);
+        assert_eq!(rig.uids(), ["a", "b", "c"], "at {ms} ms");
+    }
+    rig.send(Message::Frame(rig.at(1300)), 1300);
+    assert_eq!(rig.uids(), ["a", "c"]);
+}
+
+#[test]
+fn the_cards_below_close_up_once_the_card_is_out() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::new();
+    let popups = rig.settled(&["a", "b", "c"]);
+    end(&mut rig, &popups, "sender");
+    let x = |rig: &Rig, ms| rig.card("b").place().x(rig.at(ms));
+    assert_eq!((x(&rig, 1000), rig.room("b", 1000)), (0.0, 1.0));
+    assert!(x(&rig, 1100) > 200.0);
+    assert_eq!(
+        rig.room("b", 1119),
+        1.0,
+        "they wait for the slide"
+    );
+    assert_eq!((x(&rig, 1120), rig.room("b", 1120)), (WIDTH, 1.0));
+    assert_eq!(rig.room("b", 1210), 0.5);
+    assert_eq!(rig.room("b", 1300), 0.0, "and land with the drop");
+    assert_eq!(rig.card("b").alpha(), 1.0, "glass does not fade");
+}
+
+#[test]
+fn the_last_card_leaves_when_it_is_out() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::new();
+    let popups = rig.settled(&["a", "b"]);
+    end(&mut rig, &popups, "sender");
+    assert!(!rig.due(1169));
+    assert!(rig.due(1170), "nothing below has to close up");
+
+    rig.sync(&[], 2000);
+    assert!(
+        !rig.toasts.is_empty(),
+        "the surface stays for the slide"
+    );
+    assert!(!rig.due(2169));
+    assert!(rig.due(2170));
+    assert!(rig.toasts.is_empty());
+}
+
+#[test]
+fn cards_that_leave_together_go_together() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::new();
+    rig.settled(&["a", "b", "c"]);
+    assert!(rig.sync(&[], 1000));
+    assert_eq!(rig.uids(), ["a", "b", "c"]);
+    assert!(rig.toasts.toasts().is_empty());
+    assert!(rig.due(1170));
+    assert!(rig.toasts.is_empty());
+}
+
+#[test]
+fn a_swiped_card_goes_on_from_the_swipe() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::new();
+    rig.settled(&["a", "b"]);
+    let key = rig.key(0);
+    rig.send(Message::Swipe(key, Swipe::Start), 1000);
+    rig.send(Message::Swipe(key, Swipe::Move(200.0)), 1050);
+    let alpha = rig.toasts.toasts()[0].alpha();
+    rig.send(Message::Swipe(key, Swipe::End(200.0)), 1060);
+    let mut last = 199.9;
+    for ms in 1060..1100 {
+        let x = rig.card("a").place().x(rig.at(ms));
+        assert!(x >= last, "{x} after {last}");
+        if ms == 1060 {
+            assert!((x - 200.0).abs() < 0.1, "{x}");
+        }
+        last = x;
+    }
+    assert_eq!(last, WIDTH, "out after the rest of the way");
+    assert_eq!(
+        rig.card("a").alpha(),
+        alpha,
+        "no step in its alpha"
+    );
+}
+
+#[test]
+fn older_toasts_make_room_once_the_surface_has_it() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::new();
+    let mut popups = rig.settled(&["a", "b"]);
+    popups.insert(0, Arc::new(entry("n", "New")));
+    assert!(rig.sync(&popups, 1000));
+    assert_eq!(rig.uids(), ["n", "a", "b"]);
+    rig.send(Message::Frame(rig.at(1010)), 1010);
+    assert_eq!(
+        (rig.room("n", 1010), rig.card("n").alpha()),
+        (0.0, 0.0)
+    );
+    assert!(
+        rig.toasts.animating(),
+        "frames go on while it waits"
+    );
+
+    assert!(rig.send(Message::Room, 1012));
+    assert_eq!(rig.room("n", 1012), 0.0);
+    assert_eq!(rig.room("n", 1102), 0.875);
+    assert_eq!(rig.room("n", 1192), 1.0);
+    rig.send(Message::Room, 1100);
+    assert_eq!(rig.room("n", 1102), 0.875, "it starts once");
+    rig.send(Message::Frame(rig.at(1252)), 1252);
+    let toast = rig.card("n");
+    assert_eq!((toast.x(), toast.alpha()), (0.0, 1.0));
+    assert!(!rig.toasts.animating());
+
+    // A covered surface never says that it has room.
+    let wait = GROW_WAIT.as_millis() as u64;
+    popups.insert(0, Arc::new(entry("m", "Newer")));
+    popups.pop();
+    rig.sync(&popups, 2000);
+    assert_eq!(rig.room("m", 2000 + wait), 0.0);
+    assert_eq!(rig.room("m", 2180 + wait), 1.0);
+}
+
+#[test]
+fn toasts_that_arrive_together_or_first_do_not_wait() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::new();
+    rig.sync(
+        &[Arc::new(entry("a", "One")), Arc::new(entry("b", "Two"))],
+        0,
+    );
+    let (a, b) = (rig.card("a").place(), rig.card("b").place());
+    assert!(!a.waits(rig.at(0)));
+    assert_eq!(
+        a.room(b, rig.at(0)),
+        1.0,
+        "each has its own place"
+    );
+}
+
+#[test]
+fn a_fourth_toast_pushes_the_oldest_out() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::new();
+    let mut popups = rig.settled(&["a", "b", "c"]);
+    popups.insert(0, Arc::new(entry("n", "New")));
+    rig.sync(&popups, 1000);
+    assert_eq!(rig.uids(), ["n", "a", "b", "c"]);
+    assert!(rig.card("c").leaving());
+    assert!(
+        !rig.card("c")
+            .place()
+            .is_out(rig.at(1000))
+    );
+    assert_eq!(rig.toasts.hidden(), 1);
+    assert!(!rig.due(1170), "the pill below closes up");
+    assert!(rig.due(1300));
+
+    // The new one goes, and the hidden one comes up below what leaves.
+    rig.sync(&popups[1..], 2000);
+    assert_eq!(rig.uids(), ["n", "a", "b", "c"]);
+    assert!(rig.card("n").leaving() && !rig.card("c").leaving());
+    assert!(!rig.due(2170));
+    assert!(rig.due(2300));
+}
+
+#[test]
+fn a_new_toast_goes_above_the_one_that_leaves() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::new();
+    let popups = rig.settled(&["a", "b", "c"]);
+    rig.sync(&popups[1..], 1000);
+    rig.sync(&popups[2..], 1010);
+    let new = Arc::new(entry("n", "New"));
+    rig.sync(&[Arc::clone(&new), Arc::clone(&popups[2])], 1050);
+    assert_eq!(rig.uids(), ["n", "a", "b", "c"]);
+    assert!(rig.due(1300), "the deadlines stay");
+    assert_eq!(rig.uids(), ["n", "b", "c"]);
+    assert!(rig.due(1310));
+    assert_eq!(rig.uids(), ["n", "c"]);
+
+    // The sender closes one and posts the next at once.
+    rig.sync(&[Arc::new(entry("m", "Next"))], 2000);
+    assert_eq!(rig.uids(), ["m", "n", "c"]);
+    rig.due(2300);
+    assert_eq!(rig.uids(), ["m"]);
+}
+
+#[test]
+fn the_same_id_again_is_a_new_toast() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::new();
+    rig.settled(&["a"]);
+    let old = rig.key(0);
+    rig.send(
+        Message::Entry(old, notification::Message::ToggleExpand),
+        900,
+    );
+    rig.sync(&[], 1000);
+    let again = [Arc::new(entry("a", "Again"))];
+    assert!(rig.sync(&again, 1050));
+    assert_eq!(rig.uids(), ["a", "a"]);
+    let new = rig.key(0);
+    assert_ne!(new, old);
+    let toast = &rig.toasts.toasts()[0];
+    assert_eq!(
+        (toast.elapsed(), toast.alpha()),
+        (Duration::ZERO, 0.0)
+    );
+    assert!(!rig.toasts.expanded(toast));
+
+    rig.send(Message::Click(old), 1060);
+    assert!(rig.take().is_empty());
+    rig.due(1170);
+    assert_eq!(rig.uids(), ["a"]);
+    assert_eq!(rig.key(0), new);
+
+    // Closed here, and posted again before the service has taken the first one away.
+    rig.send(
+        Message::Entry(new, notification::Message::Close),
+        2000,
+    );
+    assert_eq!(rig.take(), [hide("a")]);
+    rig.sync(&[Arc::new(entry("a", "Once more"))], 2001);
+    assert_eq!(
+        rig.toasts.toasts()[0].entry().summary,
+        "Once more"
+    );
+}
+
+#[test]
+fn a_closed_toast_does_not_return_with_the_next_change() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::new();
+    let mut popups = rig.settled(&["a", "b"]);
+    let key = rig.key(0);
+    rig.send(
+        Message::Entry(key, notification::Message::Close),
+        1000,
+    );
+    rig.due(1300);
+    assert_eq!(rig.uids(), ["b"]);
+    popups.insert(0, Arc::new(entry("n", "New")));
+    rig.sync(&popups, 1400);
+    assert_eq!(rig.uids(), ["n", "b"], "the service is late");
+    assert_eq!(rig.toasts.hidden(), 0);
+}
+
+#[test]
+fn without_frames_nothing_is_left_to_play() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::new();
+    let mut popups = rig.settled(&["a", "b", "c"]);
+    let later = LIFETIME.as_millis() as u64 - 1000;
+    for index in [0, 2] {
+        rig.send(Message::Hover(rig.key(index), true), 500);
+    }
+    popups.insert(0, Arc::new(entry("n", "New")));
+    popups.pop();
+    rig.sync(&popups, later);
+    let ended = rig
+        .tick(later, later + 2000)
+        .expect("b ends");
+    assert_eq!(rig.take(), [hide("b")]);
+    rig.sync(&without(&popups, "b"), ended);
+    rig.tick(ended, ended + 300);
+    rig.due(ended + 300);
+    assert_eq!(rig.uids(), ["n", "a"]);
+    for toast in rig.toasts.column() {
+        assert_eq!((toast.x(), toast.alpha()), (0.0, 1.0));
+        let at = rig.at(ended + 300);
+        assert!(
+            !toast
+                .place()
+                .moves([Place::Stays].into_iter(), at)
+        );
+    }
+}
+
+#[test]
+fn a_lost_surface_ends_every_exit() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::new();
+    let popups = rig.settled(&["a", "b"]);
+    rig.sync(&popups[..1], 1000);
+    rig.toasts.surface_lost(rig.at(1010));
+    assert_eq!(rig.uids(), ["a"]);
+    rig.sync(&[], 1020);
+    rig.toasts.surface_lost(rig.at(1030));
+    assert!(rig.toasts.is_empty(), "no surface opens for it");
+}
+
+#[test]
+fn with_motion_off_toasts_come_and_go_at_once() {
+    for off in [State { scale: 0.0, on: true }, State { scale: 1.0, on: false }] {
+        let _motion = isolate(off);
+        for how in EXITS {
+            let mut rig = Rig::new();
+            let popups = [busy("a"), busy("b"), busy("c")];
+            rig.sync(&popups, 0);
+            let (at, requests) = end(&mut rig, &popups, how);
+            assert_eq!(requests, asked(how));
+            assert_eq!(rig.uids(), ["a", "c"], "{how}");
+            rig.sync(&[busy("n"), busy("a")], at + 100);
+            assert_eq!(rig.uids(), ["n", "a"]);
+            assert_eq!(rig.room("n", at + 100), 1.0);
+            let toast = rig.card("n");
+            assert_eq!((toast.x(), toast.alpha()), (0.0, 1.0));
+            assert!(!rig.toasts.animating());
+        }
+    }
+}
+
+#[test]
+fn motion_that_goes_off_ends_the_exits() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::new();
+    let popups = rig.settled(&["a", "b", "c"]);
+    end(&mut rig, &popups, "close");
+    motion::set_on(false);
+    assert!(rig.send(Message::Tick(rig.at(1040)), 1040));
+    assert_eq!(rig.uids(), ["a", "c"]);
+}
+
+#[test]
+fn the_scale_stretches_the_exit_and_not_the_timeout() {
+    let _motion = isolate(State { scale: 2.0, on: true });
+    let mut rig = Rig::new();
+    let popups = [busy("a"), busy("b"), busy("c")];
+    rig.sync(&popups, 0);
+    let (at, _) = end(&mut rig, &popups, "timeout");
+    assert!(!rig.due(at + 599));
+    assert!(rig.due(at + 600));
 }

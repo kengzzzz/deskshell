@@ -1007,6 +1007,7 @@ impl Shell {
         if let toasts::Message::Height(height) = message {
             return self.toast_height(from, height);
         }
+        let redrawn = from.is_some() && message.redraws();
         let mut requests = std::mem::take(&mut self.toast_requests);
         let changed = self.toasts.update(
             message,
@@ -1014,13 +1015,21 @@ impl Shell {
             Instant::now(),
             &mut requests,
         );
-        let redraw = if from.is_none() && changed { self.toast_redraw() } else { Task::none() };
-        if requests.is_empty() {
+        let surface = if self.toasts.is_empty() {
+            self.sync_toast_surface()
+        } else if changed && !redrawn {
+            self.toast_redraw()
+        } else {
+            Task::none()
+        };
+        let timer = self.toasts.set_timer();
+        if requests.is_empty() && timer.is_none() {
             self.toast_requests = requests;
-            return redraw;
+            return surface;
         }
-        let mut tasks = Vec::with_capacity(requests.len() + 1);
-        tasks.push(redraw);
+        let mut tasks = Vec::with_capacity(requests.len() + 2);
+        tasks.push(surface);
+        tasks.extend(timer.map(|timer| timer.map(Message::Toasts)));
         for request in requests.drain(..) {
             tasks.push(self.toast_request(request));
         }
@@ -1081,6 +1090,9 @@ impl Shell {
         }
         info!(monitor, "the toasts follow the focused monitor");
         self.toasts.surface_lost(Instant::now());
+        if self.toasts.is_empty() {
+            return self.sync_toast_surface();
+        }
         let old = surface.id;
         let height = surface.height;
         let id = window::Id::unique();
@@ -2744,6 +2756,7 @@ mod tests {
             Scope::None
         );
         assert_eq!(scope(toasts::Message::Height(120.0)), Scope::None);
+        assert_eq!(scope(toasts::Message::Due(now)), Scope::None);
         assert_eq!(
             scope(toasts::Message::Frame(now)),
             Scope::Window(id)
@@ -2790,6 +2803,222 @@ mod tests {
         );
         let margin = settings.margin.unwrap();
         assert_eq!((margin.top, margin.right), (60, 12));
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Toasted {
+        Open(LayerSize),
+        Size(LayerSize),
+        Measure,
+        Redraw,
+        Close,
+    }
+
+    fn toast_entry(uid: &str) -> Arc<deskshell_notify::Entry> {
+        Arc::new(deskshell_notify::Entry {
+            uid: uid.to_owned(),
+            server_id: 1,
+            received_at: 1,
+            app_name: String::from("Chat"),
+            app_icon: String::new(),
+            desktop_entry: String::new(),
+            category: String::new(),
+            summary: String::from("Hello"),
+            body: String::new(),
+            image: None,
+            urgency: deskshell_notify::Urgency::Normal,
+            actions: Vec::new(),
+            inline_reply: None,
+            live: true,
+        })
+    }
+
+    /// Runs a task to its end, timers too, with what each message leads to.
+    async fn toasted(shell: &mut Shell, task: Task<Message>) -> Vec<Toasted> {
+        let mut seen = Vec::new();
+        let mut tasks = vec![task];
+        while let Some(task) = tasks.pop() {
+            let Some(mut stream) = into_stream(task) else {
+                continue;
+            };
+            while let Some(action) = stream.next().await {
+                match action {
+                    Action::Output(Message::NewLayerShell { settings, .. }) => {
+                        seen.push(Toasted::Open(settings.size));
+                    }
+                    Action::Output(Message::LayoutChange { size, .. }) => {
+                        seen.push(Toasted::Size(size));
+                    }
+                    Action::Output(Message::RemoveWindow(_)) => seen.push(Toasted::Close),
+                    Action::Widget(_) => seen.push(Toasted::Measure),
+                    Action::Output(message) => {
+                        if matches!(
+                            message,
+                            Message::Toast(_, toasts::Message::Redraw)
+                        ) {
+                            seen.push(Toasted::Redraw);
+                        }
+                        tasks.push(shell.update(message));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        seen
+    }
+
+    struct ToastRig {
+        shell: Shell,
+        popups: watch::Sender<NotifyState>,
+        commands: mpsc::UnboundedReceiver<NotifyCommand>,
+        _effects: mpsc::UnboundedSender<NotifyEffect>,
+    }
+
+    impl ToastRig {
+        fn new() -> Self {
+            let (popups, state) = watch::channel(NotifyState::default());
+            let (commands, heard) = mpsc::unbounded_channel();
+            let (sender, effects) = mpsc::unbounded_channel();
+            let mut boot = Boot::inert();
+            boot.notify = Some(NotifyLink { commands, state, effects });
+            Self { shell: Shell::new(boot), popups, commands: heard, _effects: sender }
+        }
+
+        async fn show(&mut self, uids: &[&str]) -> Vec<Toasted> {
+            self.popups.send_modify(|state| {
+                let shown = std::mem::take(&mut state.popups);
+                state.popups = uids
+                    .iter()
+                    .map(|uid| {
+                        shown
+                            .iter()
+                            .find(|entry| entry.uid == *uid)
+                            .map_or_else(|| toast_entry(uid), Arc::clone)
+                    })
+                    .collect();
+            });
+            let task = self
+                .shell
+                .update(Message::NotifyChanged);
+            toasted(&mut self.shell, task).await
+        }
+
+        async fn send(&mut self, message: toasts::Message) -> Vec<Toasted> {
+            let id = self
+                .shell
+                .toast_surface
+                .as_ref()
+                .unwrap()
+                .id;
+            let task = self
+                .shell
+                .update(Message::Toast(id, message));
+            toasted(&mut self.shell, task).await
+        }
+    }
+
+    const fn toast_size(height: u32) -> LayerSize {
+        LayerSize::px(toasts::WIDTH as u32, height)
+    }
+
+    #[tokio::test]
+    async fn the_toasts_surface_goes_when_the_last_card_is_out() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut rig = ToastRig::new();
+        assert_eq!(
+            rig.show(&["a"]).await,
+            [Toasted::Measure, Toasted::Open(toast_size(100)), Toasted::Redraw]
+        );
+        let start = Instant::now();
+        assert_eq!(
+            rig.show(&[]).await,
+            [Toasted::Measure, Toasted::Redraw, Toasted::Close],
+            "one draw starts the slide, and a timer ends it with no frame"
+        );
+        assert!(
+            start.elapsed() >= Duration::from_millis(100),
+            "the rest of the way from its arrival"
+        );
+        assert!(rig.shell.toast_surface.is_none());
+
+        motion::set_on(false);
+        rig.show(&["b"]).await;
+        assert_eq!(
+            rig.show(&[]).await,
+            [Toasted::Measure, Toasted::Close]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_closed_toast_tells_the_service_once() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut rig = ToastRig::new();
+        rig.show(&["a", "b"]).await;
+        let key = rig.shell.toasts.toasts()[1].key();
+        let close = crate::notification::Message::Close;
+        let seen = rig
+            .send(toasts::Message::Entry(key, close.clone()))
+            .await;
+        assert_eq!(seen, [Toasted::Redraw], "the drop");
+        assert_eq!(rig.shell.toasts.column().count(), 1);
+        assert_eq!(
+            rig.commands.try_recv(),
+            Ok(NotifyCommand::HidePopup(String::from("b")))
+        );
+        rig.send(toasts::Message::Entry(key, close))
+            .await;
+        assert!(rig.commands.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_toast_that_times_out_draws_its_exit() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut rig = ToastRig::new();
+        let shell = &mut rig.shell;
+        let _ = shell.toasts.sync(
+            &[toast_entry("a")],
+            &shell.theme,
+            &shell.apps,
+            Instant::now() - toasts::LIFETIME,
+        );
+        let _ = shell.sync_toast_surface();
+        let tick = toasts::Message::Tick(Instant::now());
+        assert_eq!(
+            rig.send(tick).await,
+            [Toasted::Redraw, Toasted::Close],
+            "a tick draws nothing by itself"
+        );
+        assert_eq!(
+            rig.commands.try_recv(),
+            Ok(NotifyCommand::HidePopup(String::from("a")))
+        );
+        assert!(rig.commands.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn the_toasts_surface_resizes_once_for_each_height() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut rig = ToastRig::new();
+        rig.show(&["a"]).await;
+        let height = |height| toasts::Message::Height(height);
+        assert_eq!(
+            rig.send(height(73.48)).await,
+            [Toasted::Size(toast_size(74))]
+        );
+        assert_eq!(rig.send(height(73.48)).await, []);
+        let task = rig
+            .shell
+            .update(Message::Toasts(height(157.0)));
+        assert_eq!(
+            toasted(&mut rig.shell, task).await,
+            [Toasted::Size(toast_size(157))],
+            "read from the layout, before a frame"
+        );
+        assert_eq!(
+            rig.send(height(157.0)).await,
+            [],
+            "the frame agrees"
+        );
     }
 
     #[test]

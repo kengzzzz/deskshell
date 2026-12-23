@@ -7,17 +7,17 @@ use iced::advanced::renderer;
 use iced::advanced::widget::{Tree, Widget};
 use iced::font::Weight;
 use iced::widget::text::LineHeight;
-use iced::widget::{button, container, image, keyed, row, stack, text};
+use iced::widget::{button, container, image, row, stack, text};
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Point, Rectangle,
     Size, color, mouse,
 };
 
 use super::card::Card;
-use super::measure::Measure;
+use super::column::Column;
+use super::place::Place;
 use super::{
-    BADGE_PX, ICON_BOX, ICON_GAP, ICON_PX, Message, PAD_LEFT, PAD_RIGHT, SPACING, Toast, Toasts,
-    WIDTH,
+    BADGE_PX, ICON_BOX, ICON_GAP, ICON_PX, Message, PAD_LEFT, PAD_RIGHT, Toast, Toasts, WIDTH,
 };
 use crate::notification::{self, Content, Settings};
 
@@ -26,16 +26,22 @@ const MORE_HEIGHT: f32 = 30.0;
 const RADIUS: f32 = 22.0;
 
 pub fn view<'a>(toasts: &'a Toasts, theme: &'a Theme) -> Element<'a, Message> {
-    let mut column = keyed::Column::with_capacity(toasts.toasts().len() + 1)
-        .spacing(SPACING)
-        .width(WIDTH);
-    for toast in toasts.toasts() {
-        column = column.push(toast.key(), card(toasts, toast, theme));
+    column(toasts, theme).into()
+}
+
+pub(super) fn column<'a>(toasts: &'a Toasts, theme: &'a Theme) -> Column<'a> {
+    let mut column = Column::with_capacity(toasts.toasts().len() + 2);
+    for toast in toasts.column() {
+        column = column.push(
+            toast.key(),
+            toast.place(),
+            card(toasts, toast, theme),
+        );
     }
     if toasts.hidden() > 0 {
-        column = column.push(0, more(toasts, theme));
+        column = column.push(0, Place::Stays, more(toasts, theme));
     }
-    Measure::new(column, Message::Height).into()
+    column
 }
 
 fn card<'a>(toasts: &'a Toasts, toast: &'a Toast, theme: &'a Theme) -> Element<'a, Message> {
@@ -88,9 +94,11 @@ fn card<'a>(toasts: &'a Toasts, toast: &'a Toast, theme: &'a Theme) -> Element<'
     .width(WIDTH)
     .clip(true)
     .style(move |_| style);
+    // The column moves a card that leaves.
+    let offset = if toast.leaving() { 0.0 } else { toast.x() };
     Card::new(
         content,
-        toast.x(),
+        offset,
         move |hovered| Message::Hover(key, hovered),
         move |swipe| Message::Swipe(key, swipe),
         Message::Click(key),
