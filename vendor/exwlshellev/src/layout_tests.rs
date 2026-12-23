@@ -185,6 +185,32 @@ fn a_size_before_the_first_configure_or_with_a_new_anchor_goes_out_at_once() {
 }
 
 #[test]
+fn a_new_anchor_keeps_a_smaller_buffer_that_is_drawn() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(179));
+    assert_eq!(f.present(), Some(179));
+    f.sent();
+    f.unit.set_anchor(Anchor::Bottom);
+    assert_eq!(f.sent(), ["size 179", "commit"]);
+    f.done();
+    assert!(f.sent().is_empty());
+    // The box already fits the smaller buffer, so no configure comes.
+    f.unit.request_refresh(RefreshRequest::NextFrame);
+    assert_eq!(f.present(), Some(179));
+}
+
+#[test]
+fn a_new_anchor_before_the_smaller_buffer_waits_for_the_configure() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(179));
+    f.unit.set_anchor(Anchor::Bottom);
+    assert_eq!(f.sent(), ["size 179", "commit"]);
+    assert_eq!(f.unit.physical_size(), SHOWN);
+    f.configure(179);
+    assert_eq!(f.present(), Some(179));
+}
+
+#[test]
 fn a_covered_surface_keeps_the_last_smaller_size() {
     let mut f = Fixture::new();
     f.unit.present_available_state = PresentAvailableState::Requested;

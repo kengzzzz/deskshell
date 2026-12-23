@@ -980,10 +980,10 @@ impl<T> ExWlShellState<T> {
         if !matches!(self.shell, Shell::LayerShell(_)) {
             return;
         }
-        let from = self
-            .shrink
-            .take()
-            .map_or(self.physical_size, |shrink| shrink.from);
+        let (from, drawn) = match self.shrink.take() {
+            Some(shrink) => (shrink.from, shrink.drawn),
+            None => (self.physical_size, false),
+        };
         let moved = size.resolve_anchor(anchor) != self.layer_size.resolve_anchor(self.anchor);
         self.anchor = anchor;
         self.layer_size = size;
@@ -993,8 +993,11 @@ impl<T> ExWlShellState<T> {
             self.request_refresh(RefreshRequest::NextFrame);
             return;
         }
-        if self.physical_size != from {
-            self.update_size(from);
+        // Hyprland already fits the box to a drawn buffer and may send no configure. Drawing at
+        // the old size would bring the old box back.
+        let back = if drawn { size.within(from) } else { from };
+        if self.physical_size != back {
+            self.update_size(back);
             self.request_refresh(RefreshRequest::NextFrame);
         }
         self.send_layout();
