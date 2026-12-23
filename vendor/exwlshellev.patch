@@ -1,17 +1,26 @@
 --- a/src/layershell.rs
 +++ b/src/layershell.rs
-@@ -32,7 +32,7 @@
+@@ -1,5 +1,5 @@
+ use super::{
+-    ExWlGlobalShellState, ExWlShellStateBuilder, Margin, RefreshRequest, Shell, dpi::PhysicalSize,
++    ExWlGlobalShellState, ExWlShellStateBuilder, Margin, Shell, dpi::PhysicalSize,
+     warn_if_exclusive_zone_ignored,
+ };
+ use crate::NewLayerShellSettings;
+@@ -32,9 +32,7 @@
                  let Some(unit_index) = unit_index else {
                      return;
                  };
 -                state.shells[unit_index].update_size(PhysicalSize { width, height });
+-                state.shells[unit_index].configured = true;
+-                state.shells[unit_index].request_refresh(RefreshRequest::NextFrame);
 +                state.shells[unit_index].configure_layer(PhysicalSize { width, height });
-                 state.shells[unit_index].configured = true;
-                 state.shells[unit_index].request_refresh(RefreshRequest::NextFrame);
              }
+             zwlr_layer_surface_v1::Event::Closed => {
+                 if let Some(i) = unit_index {
 --- /dev/null
 +++ b/src/layout_tests.rs
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,359 @@
 +//! The requests a layer resize sends, read back from the other end of the socket.
 +use std::io::Read;
 +use std::os::unix::net::UnixStream;
@@ -89,8 +98,6 @@
 +
 +    fn configure(&mut self, height: u32) {
 +        self.unit.configure_layer(PhysicalSize { height, ..SHOWN });
-+        self.unit.configured = true;
-+        self.unit.request_refresh(RefreshRequest::NextFrame);
 +    }
 +
 +    /// Draws and commits like the renderer. Returns the height drawn.
@@ -101,11 +108,14 @@
 +        Some(self.unit.physical_size().height)
 +    }
 +
-+    /// The frame callback, as its event handler takes it.
 +    fn done(&mut self) {
-+        self.unit.frame_callback = None;
-+        self.unit.present_available_state = PresentAvailableState::Available;
-+        self.unit.shrink_presented();
++        self.unit.frame_done(PresentAvailableState::Available);
++    }
++
++    /// The renderer takes the slot and presents nothing.
++    fn miss(&mut self) {
++        assert!(self.unit.take_present_slot().is_some());
++        assert!(self.unit.reset_present_slot());
 +    }
 +
 +    fn sent(&mut self) -> Vec<String> {
@@ -193,6 +203,32 @@
 +}
 +
 +#[test]
++fn a_new_anchor_keeps_a_smaller_buffer_that_is_drawn() {
++    let mut f = Fixture::new();
++    f.unit.set_size(px(179));
++    assert_eq!(f.present(), Some(179));
++    f.sent();
++    f.unit.set_anchor(Anchor::Bottom);
++    assert_eq!(f.sent(), ["size 179", "commit"]);
++    f.done();
++    assert!(f.sent().is_empty());
++    // The box already fits the smaller buffer, so no configure comes.
++    f.unit.request_refresh(RefreshRequest::NextFrame);
++    assert_eq!(f.present(), Some(179));
++}
++
++#[test]
++fn a_new_anchor_before_the_smaller_buffer_waits_for_the_configure() {
++    let mut f = Fixture::new();
++    f.unit.set_size(px(179));
++    f.unit.set_anchor(Anchor::Bottom);
++    assert_eq!(f.sent(), ["size 179", "commit"]);
++    assert_eq!(f.unit.physical_size(), SHOWN);
++    f.configure(179);
++    assert_eq!(f.present(), Some(179));
++}
++
++#[test]
 +fn a_covered_surface_keeps_the_last_smaller_size() {
 +    let mut f = Fixture::new();
 +    f.unit.present_available_state = PresentAvailableState::Requested;
@@ -210,6 +246,23 @@
 +}
 +
 +#[test]
++fn a_missed_present_draws_a_smaller_size_again() {
++    let mut f = Fixture::new();
++    f.unit.set_size(px(179));
++    f.miss();
++    let wait = f.unit.refresh_timeout().expect("a redraw is due");
++    assert!(!wait.is_zero(), "a held surface misses every present");
++    std::thread::sleep(wait);
++    assert_eq!(f.present(), Some(179));
++    f.done();
++    assert_eq!(f.sent(), ["frame", "commit", "size 179", "commit"]);
++
++    f.unit.request_refresh(RefreshRequest::NextFrame);
++    f.miss();
++    assert_eq!(f.unit.refresh_timeout(), None, "nothing waits");
++}
++
++#[test]
 +fn a_margin_after_the_smaller_buffer_takes_the_size_along() {
 +    let mut f = Fixture::new();
 +    f.unit.set_size(px(179));
@@ -219,6 +272,20 @@
 +    let mut sent = f.sent();
 +    sent.sort();
 +    assert_eq!(sent, ["commit", "margin", "size 179"]);
++    f.done();
++    assert!(f.sent().is_empty(), "sent once");
++}
++
++#[test]
++fn a_size_after_the_margin_starts_from_the_size_it_took_along() {
++    let mut f = Fixture::new();
++    f.unit.set_size(px(179));
++    assert_eq!(f.present(), Some(179));
++    f.unit.set_margin(Margin::default());
++    f.sent();
++    f.unit.set_size(px(200));
++    assert_eq!(f.sent(), ["size 200", "commit"], "a grow goes out at once");
++    assert_eq!(f.unit.physical_size().height, 179);
 +}
 +
 +#[test]
@@ -229,9 +296,7 @@
 +        if drawn {
 +            assert_eq!(f.present(), Some(179));
 +        } else {
-+            // The renderer took the slot and skipped the present.
-+            assert!(f.unit.take_present_slot().is_some());
-+            f.unit.reset_present_slot();
++            f.miss();
 +        }
 +        f.sent();
 +        f.unit.set_size(px(262));
@@ -266,6 +331,36 @@
 +    assert_eq!(f.present(), Some(179));
 +    f.done();
 +    assert_eq!(f.sent(), ["frame", "commit", "size 179", "commit"]);
++}
++
++#[test]
++fn a_configure_of_the_old_size_does_not_undo_a_drawn_one() {
++    let mut f = Fixture::new();
++    f.unit.set_size(px(179));
++    assert_eq!(f.present(), Some(179));
++    // Another layer makes the compositor arrange this one at the size it still asks for.
++    f.configure(262);
++    assert_eq!(f.present(), None, "the callback is out");
++    f.done();
++    assert_eq!(f.sent(), ["frame", "commit", "size 179", "commit"]);
++    assert_eq!(f.present(), Some(179));
++}
++
++#[test]
++fn a_filled_axis_shrinks_on_the_other_one() {
++    let mut f = Fixture::new();
++    f.unit.set_size(LayerSize::fill_width(262));
++    f.sent();
++    f.configure(262);
++    assert_eq!(f.present(), Some(262));
++    f.done();
++    f.sent();
++    f.unit.set_size(LayerSize::fill_width(179));
++    assert_eq!(f.present(), Some(179));
++    assert_eq!(f.unit.physical_size().width, SHOWN.width);
++    assert_eq!(f.sent(), ["frame", "commit"]);
++    f.done();
++    assert_eq!(f.sent(), ["size 179", "commit"]);
 +}
 +
 +#[test]
@@ -321,7 +416,7 @@
      shell: Shell,
      parent: Option<id::Id>,
      fractional_scale: Option<WpFractionalScaleV1>,
-@@ -672,6 +678,18 @@
+@@ -672,8 +678,23 @@
      request_flag: WindowStateUnitRequestFlag,
      present_available_state: PresentAvailableState,
      frame_callback: Option<WlCallback>,
@@ -339,23 +434,27 @@
 +    drawn: bool,
  }
  
++/// A held surface misses every present, so a retry waits this long to not spin.
++const SHRINK_RETRY: Duration = Duration::from_millis(16);
++
  /// wayland-rs sends nothing on drop.
-@@ -956,14 +974,77 @@
+ /// A destructor request has to be issued, so every object the unit owns is released.
+ impl<T> Drop for ExWlShellState<T> {
+@@ -956,14 +977,88 @@
  
      /// commit anchor and size, while adding required edges for size
      fn commit_layout(&mut self, anchor: Anchor, size: LayerSize) {
 -        let Shell::LayerShell(layer_shell) = &self.shell else {
 +        if !matches!(self.shell, Shell::LayerShell(_)) {
              return;
--        };
++        }
++        let (from, drawn) = match self.shrink.take() {
++            Some(shrink) => (shrink.from, shrink.drawn),
++            None => (self.physical_size, false),
+         };
 -        let (width, height) = size.to_set();
 -        layer_shell.set_anchor(size.resolve_anchor(anchor));
 -        layer_shell.set_size(width, height);
-+        }
-+        let from = self
-+            .shrink
-+            .take()
-+            .map_or(self.physical_size, |shrink| shrink.from);
 +        let moved = size.resolve_anchor(anchor) != self.layer_size.resolve_anchor(self.anchor);
          self.anchor = anchor;
          self.layer_size = size;
@@ -365,8 +464,11 @@
 +            self.request_refresh(RefreshRequest::NextFrame);
 +            return;
 +        }
-+        if self.physical_size != from {
-+            self.update_size(from);
++        // Hyprland already fits the box to a drawn buffer and may send no configure. Drawing at
++        // the old size would bring the old box back.
++        let back = if drawn { size.within(from) } else { from };
++        if self.physical_size != back {
++            self.update_size(back);
 +            self.request_refresh(RefreshRequest::NextFrame);
 +        }
 +        self.send_layout();
@@ -391,6 +493,14 @@
 +            None => size,
 +        };
 +        self.update_size(next);
++        self.configured = true;
++        self.request_refresh(RefreshRequest::NextFrame);
++    }
++
++    fn frame_done(&mut self, state: PresentAvailableState) {
++        self.frame_callback = None;
++        self.present_available_state = state;
++        self.shrink_presented();
 +    }
 +
 +    fn shrink_presents(&mut self) {
@@ -416,14 +526,23 @@
 +
 +    /// Any layer state makes the compositor arrange the layer again, so a size that is already
 +    /// drawn goes along.
-+    fn commit_layer(&self) {
-+        if self.shrink.as_ref().is_some_and(|shrink| shrink.drawn) {
++    fn commit_layer(&mut self) {
++        if self.shrink.take_if(|shrink| shrink.drawn).is_some() {
 +            self.send_layout();
 +        }
          self.window.wl_surface.commit();
      }
  
-@@ -984,7 +1065,7 @@
+@@ -974,7 +1069,7 @@
+ 
+     /// you can reset the margin which bind to the surface
+     pub fn set_margin(
+-        &self,
++        &mut self,
+         Margin {
+             top,
+             right,
+@@ -984,15 +1079,15 @@
      ) {
          if let Shell::LayerShell(layer_shell) = &self.shell {
              layer_shell.set_margin(top, right, bottom, left);
@@ -432,8 +551,9 @@
          }
      }
  
-@@ -992,7 +1073,7 @@
-     pub fn set_layer(&self, layer: Layer) {
+     /// set the layer
+-    pub fn set_layer(&self, layer: Layer) {
++    pub fn set_layer(&mut self, layer: Layer) {
          if let Shell::LayerShell(layer_shell) = &self.shell {
              layer_shell.set_layer(layer);
 -            self.window.wl_surface.commit();
@@ -441,7 +561,12 @@
          }
      }
  
-@@ -1012,7 +1093,7 @@
+@@ -1008,19 +1103,19 @@
+     }
+ 
+     /// set current exclusive_zone
+-    pub fn set_exclusive_zone(&self, zone: i32) {
++    pub fn set_exclusive_zone(&mut self, zone: i32) {
          if let Shell::LayerShell(layer_shell) = &self.shell {
              warn_if_exclusive_zone_ignored(zone, self.get_effective_anchor());
              layer_shell.set_exclusive_zone(zone);
@@ -450,8 +575,9 @@
          }
      }
  
-@@ -1020,7 +1101,7 @@
-     pub fn set_keyboard_interactivity(&self, keyboard_interactivity: KeyboardInteractivity) {
+     /// set keyboard interactivity
+-    pub fn set_keyboard_interactivity(&self, keyboard_interactivity: KeyboardInteractivity) {
++    pub fn set_keyboard_interactivity(&mut self, keyboard_interactivity: KeyboardInteractivity) {
          if let Shell::LayerShell(layer_shell) = &self.shell {
              layer_shell.set_keyboard_interactivity(keyboard_interactivity);
 -            self.window.wl_surface.commit();
@@ -459,7 +585,18 @@
          }
      }
  
-@@ -1209,6 +1290,7 @@
+@@ -1200,6 +1295,10 @@
+     pub fn reset_present_slot(&mut self) -> bool {
+         if self.present_available_state == PresentAvailableState::Taken {
+             self.present_available_state = PresentAvailableState::Available;
++            // iced only logs a present that timed out, and nothing else may redraw the surface.
++            if self.shrink.is_some() {
++                self.request_refresh(RefreshRequest::At(Instant::now() + SHRINK_RETRY));
++            }
+             true
+         } else {
+             false
+@@ -1209,6 +1308,7 @@
  
  impl<T: 'static> ExWlShellState<T> {
      pub fn request_next_present(&mut self) {
@@ -467,7 +604,7 @@
          match self.present_available_state {
              PresentAvailableState::Taken => {
                  self.present_available_state = PresentAvailableState::Requested;
-@@ -1636,6 +1718,30 @@
+@@ -1636,6 +1736,30 @@
          }
      }
  
@@ -498,15 +635,17 @@
      /// remove a shell, destroy the surface
      fn remove_shell(&mut self, id: id::Id) -> Option<()> {
          let index = self.shells.iter().position(|unit| unit.id == id)?;
-@@ -2790,6 +2896,7 @@
+@@ -2788,8 +2912,7 @@
+         if let WlCallbackEvent::Done { callback_data: _ } = event
+             && let Some(unit) = state.shell_state_mut(data.0)
          {
-             unit.frame_callback = None;
-             unit.present_available_state = data.1;
-+            unit.shrink_presented();
+-            unit.frame_callback = None;
+-            unit.present_available_state = data.1;
++            unit.frame_done(data.1);
          }
      }
  }
-@@ -3502,6 +3609,9 @@
+@@ -3502,6 +3625,9 @@
                      .collect_descendants_then_self(root, &mut to_be_closed_ids);
              }
              for id in to_be_closed_ids {
