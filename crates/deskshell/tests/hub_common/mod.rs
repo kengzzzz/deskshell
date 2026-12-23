@@ -301,6 +301,7 @@ pub fn system() -> deskshell_system::State {
         },
         peripherals: Vec::new(),
         ups: None,
+        isolation: Some(deskshell_system::Isolation::Off),
     }
 }
 

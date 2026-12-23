@@ -24,8 +24,8 @@ fn window(address: u64, x: i32, floating: bool) -> Window {
     }
 }
 
-fn bars() -> Bars {
-    let state = State {
+fn state() -> State {
+    State {
         connected: true,
         monitors: vec![deskshell_hypr::Monitor {
             name: String::from("DP-1"),
@@ -50,11 +50,39 @@ fn bars() -> Bars {
         focused_monitor: Some(String::from("DP-1")),
         active_window: Some(Address(0xb2)),
         keyboard_layout: String::from("English (US)"),
-    };
+    }
+}
+
+fn bars() -> Bars {
+    bars_of(&state())
+}
+
+fn bars_of(state: &State) -> Bars {
     let mut bars = Bars::default();
-    bars.hypr
-        .sync(&state, &Index::default());
+    bars.hypr.sync(state, &Index::default());
     bars
+}
+
+#[test]
+fn a_line_of_text_shows_only_over_a_fullscreen_window() {
+    let mut bars = bars();
+    bars.osd
+        .show_text("memory", "Isolation on");
+    assert!(!bars.covered());
+    assert_eq!(bars.osd_place(), osd::Place::Hidden);
+    assert!(!bars.osd_in_pill("DP-1"));
+
+    let mut state = state();
+    state.windows[1].fullscreen = 2;
+    state.workspaces[1].has_fullscreen = true;
+    let mut bars = bars_of(&state);
+    bars.osd
+        .show_text("memory", "Isolation on");
+    assert!(bars.covered());
+    assert_eq!(
+        bars.osd_place(),
+        osd::Place::Popup(String::from("DP-1"))
+    );
 }
 
 fn update(bars: &Bars, message: Message) -> Option<Request> {

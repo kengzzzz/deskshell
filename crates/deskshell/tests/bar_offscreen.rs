@@ -106,6 +106,23 @@ fn main() {
         ),
         bar::tabs::popup(&busy.osd, &theme, 1.0, busy.osd.level),
     );
+    busy.osd
+        .show_text("memory", "Isolation on");
+    assert_eq!(
+        busy.osd_place(),
+        bar::osd::Place::Hidden,
+        "a toast shows there"
+    );
+    assert!(!busy.osd_in_pill("Virtual-1"));
+    render(
+        &dir,
+        "osd-text",
+        (
+            bar::osd::POPUP_WIDTH,
+            bar::osd::POPUP_HEIGHT as f32,
+        ),
+        bar::tabs::popup(&busy.osd, &theme, 1.0, busy.osd.level),
+    );
 
     render(
         &dir,

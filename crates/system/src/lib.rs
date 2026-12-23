@@ -8,6 +8,7 @@ pub mod gpu;
 mod helpers;
 pub mod hwmon;
 pub mod install;
+pub mod isolation;
 pub mod keepalive;
 mod model;
 pub mod nvml;
@@ -25,8 +26,8 @@ pub use helpers::{
     reboot_packages, split_updates, update_counts,
 };
 pub use model::{
-    Brightness, Charge, Command, CpuPower, Display, Effect, NightLight, Package, Peripheral,
-    PeripheralKind, PowerMode, State, Stats, Updates, Ups, UpsStatus,
+    Brightness, Charge, Command, CpuPower, Display, Effect, Isolation, NightLight, Package,
+    Peripheral, PeripheralKind, PowerMode, State, Stats, Updates, Ups, UpsStatus,
 };
 pub use nvml::Nvml;
 pub use peripherals::{PeripheralSource, SysPeripherals};

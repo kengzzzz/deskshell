@@ -28,6 +28,7 @@ const ANCESTORS: usize = 64;
 #[derive(Debug)]
 pub struct Scanner {
     proc_root: PathBuf,
+    uid: u32,
     path: PathBuf,
     dents: Vec<u8>,
     buf: Vec<u8>,
@@ -37,10 +38,16 @@ impl Scanner {
     pub fn new(proc_root: &Path) -> Self {
         Self {
             proc_root: proc_root.to_owned(),
+            uid: rustix::process::getuid().as_raw(),
             path: PathBuf::new(),
             dents: Vec::with_capacity(16 * 1024),
             buf: Vec::with_capacity(4096),
         }
+    }
+
+    /// The desktop user, whose games do not count as another user's.
+    pub fn desktop_user(self, uid: u32) -> Self {
+        Self { uid, ..self }
     }
 
     pub fn game_running(&mut self) -> bool {
@@ -51,7 +58,7 @@ impl Scanner {
     /// Fails only when the process list itself cannot be read. A process that cannot be read is
     /// no game.
     pub fn scan(&mut self) -> io::Result<Games> {
-        let Self { proc_root, path, dents, buf } = self;
+        let Self { proc_root, uid, path, dents, buf } = self;
         let mut games = Games::default();
         let dir = rustix::fs::open(
             proc_root.as_path(),
@@ -65,10 +72,15 @@ impl Scanner {
             if pid.is_empty() || !pid.iter().all(u8::is_ascii_digit) {
                 continue;
             }
-            match game(proc_root, OsStr::from_bytes(pid), path, buf) {
-                Some(true) => return Ok(Games { any: true, boost: true }),
-                Some(false) => games.any = true,
-                None => {}
+            let Some(boost) = game(proc_root, OsStr::from_bytes(pid), path, buf) else {
+                continue;
+            };
+            games.any = true;
+            games.boost |= boost;
+            path.pop();
+            games.other_user |= fs::metadata(&path).is_ok_and(|meta| meta.uid() != *uid);
+            if games.boost && games.other_user {
+                break;
             }
         }
         Ok(games)
@@ -131,6 +143,8 @@ pub struct Games {
     pub any: bool,
     /// One of them takes the boost.
     pub boost: bool,
+    /// One of them belongs to another user than the desktop's.
+    pub other_user: bool,
 }
 
 /// `None` for no game, else whether the game takes the boost.

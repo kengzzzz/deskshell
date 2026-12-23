@@ -325,6 +325,16 @@ pub fn level<'a, M: 'a>(osd: &'a Osd, theme: &'a Theme, fill: f32, alpha: f32) -
         border: Border { radius: 15.0.into(), ..Border::default() },
         ..container::Style::default()
     });
+    if osd.text {
+        let line = text::label(theme, &osd.label, Tone::Primary, Weight::Semibold)
+            .size(14)
+            .color(fade(colors.text_primary, alpha))
+            .wrapping(Wrapping::None);
+        return row![badge, line]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into();
+    }
     let (track, accent) = (
         fade(colors.container_highest, alpha),
         fade(colors.accent, alpha),

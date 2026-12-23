@@ -19,6 +19,7 @@ use crate::ddc::{I2cBuses, Timing};
 use crate::display::{self, DisplayBackend, DisplayControl};
 use crate::gpu::GpuSensor;
 use crate::helpers::{is_reboot_package, update_counts};
+use crate::isolation;
 use crate::keepalive;
 use crate::model::{Command, Effect, NightLight, Peripheral, PowerMode, State, Stats};
 use crate::nvml::Nvml;
@@ -43,6 +44,8 @@ pub struct Config {
     pub ups_power_off_timeout: Duration,
     /// The GPU keepalive while a game runs. `None` starts no helper.
     pub keepalive: Option<keepalive::Config>,
+    /// Keeps apps off the CPUs with the large cache. `None` leaves the switch out.
+    pub isolation: Option<isolation::Config>,
 }
 
 impl Config {
@@ -61,6 +64,7 @@ impl Config {
             ups_battery_interval: Duration::from_secs(2),
             ups_power_off_timeout: Duration::from_secs(10),
             keepalive: None,
+            isolation: None,
         }
     }
 }
@@ -136,6 +140,25 @@ impl Service {
             tx
         });
 
+        let mut uid = None;
+        let (isolation_tx, isolation) = config
+            .isolation
+            .map(|isolation| {
+                let (tx, rx) = mpsc::unbounded_channel();
+                let (games_tx, games) = watch::channel(None);
+                uid = Some(isolation.uid);
+                tasks.push(tokio::spawn(isolation::run(
+                    isolation,
+                    config.sys_root.clone(),
+                    state.clone(),
+                    effects.clone(),
+                    games,
+                    rx,
+                )));
+                (tx, games_tx)
+            })
+            .unzip();
+
         let (power_tx, power_rx) = mpsc::unbounded_channel();
         let power = Power {
             freq: backends
@@ -148,6 +171,8 @@ impl Service {
             effects: effects.clone(),
             stats: stats_tx.clone(),
             keepalive,
+            isolation,
+            uid,
         };
         tasks.push(tokio::spawn(power.run(power_rx)));
 
@@ -215,6 +240,7 @@ impl Service {
         let router = Router {
             stats: stats_tx,
             power: power_tx,
+            isolation: isolation_tx,
             updates: updates_tx,
             display: display_tx,
             brightness: brightness_tx,
@@ -442,9 +468,21 @@ struct Power {
     effects: mpsc::UnboundedSender<Effect>,
     stats: mpsc::UnboundedSender<StatsMsg>,
     keepalive: Option<watch::Sender<bool>>,
+    /// Whether another user's game runs, `None` until the first scan.
+    isolation: Option<watch::Sender<Option<bool>>>,
+    /// The desktop user, when it is not this process's.
+    uid: Option<u32>,
 }
 
 impl Power {
+    fn scanner(&self) -> Scanner {
+        let scanner = Scanner::new(&self.proc_root);
+        match self.uid {
+            Some(uid) => scanner.desktop_user(uid),
+            None => scanner,
+        }
+    }
+
     fn read(&self) -> Task<Option<Reading>> {
         let freq = Arc::clone(&self.freq);
         Box::pin(async move {
@@ -518,16 +556,21 @@ impl Power {
     fn scan(&self, mut scanner: Scanner, start: bool, game: bool) -> Task<Option<Scan>> {
         let freq = Arc::clone(&self.freq);
         let keepalive = self.keepalive.clone();
+        let isolation = self.isolation.clone();
         let state_file = start
             .then(|| self.state_file.clone())
             .flatten();
         Box::pin(async move {
             let job = move || {
                 let games = scanner.scan();
-                // Before the CPU reads, which can block, and the sender drops here, so they hold up
-                // neither the helper nor the service's end.
+                // Before the CPU reads, which can block, and the senders drop here, so they hold up
+                // neither the parts nor the service's end.
                 if let (Ok(games), Some(keepalive)) = (&games, keepalive) {
                     keepalive.send_if_modified(|on| std::mem::replace(on, games.any) != games.any);
+                }
+                if let (Ok(games), Some(isolation)) = (&games, isolation) {
+                    let other = games.other_user;
+                    isolation.send_if_modified(|game| game.replace(other) != Some(other));
                 }
                 let live = games
                     .as_ref()
@@ -574,7 +617,7 @@ impl Power {
         // decides nothing, since its live mode may be from before the change.
         let mut changes: u64 = 0;
         let mut scan_changes = changes;
-        let mut scanning = Some(self.scan(Scanner::new(&self.proc_root), true, false));
+        let mut scanning = Some(self.scan(self.scanner(), true, false));
         let mut scanner = None;
         let mut unlisted = false;
         let mut timer = tokio::time::interval_at(
@@ -621,7 +664,7 @@ impl Power {
                     scanning = None;
                     let Some(Scan { scanner: done, games, live, saved }) = scan else {
                         tracing::warn!("the game scan failed, the next one starts over");
-                        scanner = Some(Scanner::new(&self.proc_root));
+                        scanner = Some(self.scanner());
                         continue;
                     };
                     scanner = Some(done);
@@ -992,6 +1035,7 @@ impl PeripheralCheck {
 struct Router {
     stats: mpsc::UnboundedSender<StatsMsg>,
     power: mpsc::UnboundedSender<PowerMsg>,
+    isolation: Option<mpsc::UnboundedSender<isolation::Msg>>,
     updates: mpsc::UnboundedSender<()>,
     display: mpsc::UnboundedSender<DisplayMsg>,
     brightness: Option<mpsc::UnboundedSender<brightness::Msg>>,
@@ -1021,6 +1065,15 @@ impl Router {
     fn send_brightness(&self, msg: brightness::Msg) {
         if let Some(brightness) = &self.brightness {
             let _ = brightness.send(msg);
+        }
+    }
+
+    fn send_isolation(&self, msg: isolation::Msg) {
+        match &self.isolation {
+            Some(isolation) => {
+                let _ = isolation.send(msg);
+            }
+            None => tracing::debug!("no isolation, {msg:?} is ignored"),
         }
     }
 
@@ -1072,6 +1125,8 @@ impl Router {
             Command::ShowCpuDetails => {
                 let _ = self.power.send(PowerMsg::Details);
             }
+            Command::ToggleIsolation => self.send_isolation(isolation::Msg::Toggle),
+            Command::SetIsolation(on) => self.send_isolation(isolation::Msg::Set(on)),
             Command::RefreshUpdates => {
                 let _ = self.updates.send(());
             }

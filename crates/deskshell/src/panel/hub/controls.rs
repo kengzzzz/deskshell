@@ -4,7 +4,7 @@ use deskshell_media::DeviceKind;
 use deskshell_media::audio::Command as AudioCommand;
 use deskshell_net::Command as NetCommand;
 use deskshell_notify::Command as NotifyCommand;
-use deskshell_system::{Command as SystemCommand, PowerMode};
+use deskshell_system::{Command as SystemCommand, Isolation, PowerMode};
 use deskshell_ui::theme::dim;
 use deskshell_ui::{Theme, icon, pill_button};
 use iced::font::Weight;
@@ -63,6 +63,7 @@ pub enum Message {
     ShowTab(Tab),
     Slider(Slider, Event),
     CpuMode(PowerMode),
+    Isolation,
     Terminal,
     Install,
     RefreshUpdates,
@@ -174,6 +175,7 @@ pub fn update(
                 effects.push(Effect::System(SystemCommand::SetCpuMode(mode)));
             }
         }
+        Message::Isolation => effects.push(Effect::System(SystemCommand::ToggleIsolation)),
         Message::Terminal => panel
             .push(PanelEffect::Spawn { argv: crate::updates::install_updates_argv(), cwd: None }),
         Message::Install => {
@@ -529,6 +531,10 @@ fn power_mode<'a>(theme: &'a Theme, inputs: Inputs<'a>) -> Element<'a, Message> 
             ),
             note,
             Space::new().height(Length::Fill),
+            inputs
+                .system
+                .isolation
+                .map(|state| isolation(theme, state)),
             card(buttons, colors.container_high, 18.0)
                 .padding(3)
                 .height(36),
@@ -540,6 +546,44 @@ fn power_mode<'a>(theme: &'a Theme, inputs: Inputs<'a>) -> Element<'a, Message> 
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
+}
+
+fn isolation<'a>(theme: &'a Theme, state: Isolation) -> Element<'a, Message> {
+    let colors = &theme.colors;
+    let on = state == Isolation::On;
+    let (rest, hover) = if on {
+        (colors.accent, colors.accent)
+    } else {
+        (colors.container_high, colors.container_highest)
+    };
+    let (ink, weight) = match state {
+        Isolation::On => (colors.accent_text, Weight::Semibold),
+        Isolation::Off => (colors.text_primary, Weight::Medium),
+        Isolation::Failed => (colors.text_muted, Weight::Medium),
+    };
+    let content = row![
+        icon("memory")
+            .size(18.0)
+            .fill(on)
+            .color(ink),
+        label(theme, "Isolation", 13.0, weight, ink),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let switch = button(container(content).center(Length::Fill))
+        .padding(0)
+        .width(Length::Fill)
+        .height(34)
+        .on_press(Message::Isolation)
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(match status {
+                button::Status::Hovered | button::Status::Pressed => hover,
+                _ => rest,
+            })),
+            border: Border { radius: 17.0.into(), ..Border::default() },
+            ..button::Style::default()
+        });
+    column![switch, Space::new().height(8)].into()
 }
 
 fn updates<'a>(

@@ -164,6 +164,7 @@ pub enum Route {
     UpdatesCancel,
     Display(ipc::Display),
     CpuPower(ipc::CpuPower),
+    Isolation(ipc::Isolation),
 }
 
 pub fn route(cancelled: bool, command: &Command) -> Route {
@@ -213,6 +214,7 @@ pub fn route(cancelled: bool, command: &Command) -> Route {
         Command::Updates(ipc::Updates::Cancel) => Route::UpdatesCancel,
         Command::Display(call) => Route::Display(call),
         Command::CpuPower(call) => Route::CpuPower(call),
+        Command::Isolation(call) => Route::Isolation(call),
         _ => Route::Drop,
     }
 }

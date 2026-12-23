@@ -370,6 +370,10 @@ fn clock_card_buttons_and_cpu_modes() {
         [],
         "the mode already set"
     );
+    assert_eq!(
+        harness.control(Ctl::Isolation).0,
+        [Sent::System(SystemCommand::ToggleIsolation)]
+    );
 }
 
 #[test]

@@ -14,6 +14,7 @@ use deskshell_media::{
 };
 use deskshell_system::ddc::LinuxI2c;
 use deskshell_system::display::{DisplayControl, HyprDisplay};
+use deskshell_system::isolation::Config as IsolationConfig;
 use deskshell_system::keepalive::Config as KeepaliveConfig;
 use deskshell_system::systemd::Systemd;
 use deskshell_system::ups::{Logind, PowerOff, SerialUps, UpsBackend};
@@ -67,7 +68,11 @@ pub fn cpu_power_state(state: Option<&OsStr>, home: Option<&OsStr>) -> Option<Pa
 /// `0` turns the GPU keepalive off.
 pub const KEEPALIVE_ENV: &str = "DESKSHELL_GPU_KEEPALIVE";
 
-pub fn keepalive_enabled(value: Option<&OsStr>) -> bool {
+/// `0` stops games from turning isolation on. The switch still works.
+pub const GAME_ISOLATION_ENV: &str = "DESKSHELL_GAME_ISOLATION";
+
+/// For the switches that are on unless set to `0`.
+pub fn enabled(value: Option<&OsStr>) -> bool {
     value.is_none_or(|value| value != "0")
 }
 
@@ -298,11 +303,11 @@ pub fn start(
             None => warn!("XDG_RUNTIME_DIR is not set, the bar shows no audio"),
         }
     }
+    let system_bus = runtime.block_on(connect("system", zbus::Connection::system()));
     {
-        let system_bus = runtime.block_on(connect("system", zbus::Connection::system()));
-        if let Some(conn) = system_bus {
+        if let Some(conn) = &system_bus {
             match runtime.block_on(timed(deskshell_net::Service::start(
-                &conn,
+                conn,
                 deskshell_net::Config::default(),
             ))) {
                 Some(Ok((service, state))) => {
@@ -325,10 +330,24 @@ pub fn start(
         if config.cpu_power_state.is_none() {
             warn!("neither XDG_STATE_HOME nor HOME is set, the CPU power mode is not saved");
         }
-        if keepalive_enabled(env::var_os(KEEPALIVE_ENV).as_deref()) {
+        if enabled(env::var_os(KEEPALIVE_ENV).as_deref()) {
             config.keepalive = Some(KeepaliveConfig::subcommand(hypr));
         } else {
             info!("{KEEPALIVE_ENV}=0, the GPU keepalive stays off");
+        }
+        if let Some(user) = &links.systemd {
+            let games = enabled(env::var_os(GAME_ISOLATION_ENV).as_deref());
+            if !games {
+                info!("{GAME_ISOLATION_ENV}=0, games do not turn isolation on");
+            }
+            config.isolation = Some(IsolationConfig {
+                user: user.clone(),
+                system: system_bus
+                    .as_ref()
+                    .and_then(|conn| system_manager(runtime, conn)),
+                games,
+                uid: rustix::process::getuid().as_raw(),
+            });
         }
         let backends = Backends {
             i2c: Some(Arc::new(LinuxI2c::new(PathBuf::from("/dev")))),
@@ -347,6 +366,20 @@ pub fn start(
         handles.system = Some(service);
     }
     (links, handles)
+}
+
+fn system_manager(runtime: &tokio::runtime::Runtime, conn: &zbus::Connection) -> Option<Systemd> {
+    match runtime.block_on(timed(Systemd::new(conn))) {
+        Some(Ok(systemd)) => Some(systemd),
+        Some(Err(err)) => {
+            warn!(%err, "no systemd system manager, isolation leaves Docker out");
+            None
+        }
+        None => {
+            warn!("the systemd system manager did not answer in time, isolation leaves Docker out");
+            None
+        }
+    }
 }
 
 async fn connect(
@@ -629,10 +662,10 @@ mod tests {
     }
 
     #[test]
-    fn the_keepalive_is_on_unless_set_to_zero() {
-        assert!(keepalive_enabled(None));
-        assert!(keepalive_enabled(Some(OsStr::new("1"))));
-        assert!(!keepalive_enabled(Some(OsStr::new("0"))));
+    fn a_switch_is_on_unless_set_to_zero() {
+        assert!(enabled(None));
+        assert!(enabled(Some(OsStr::new("1"))));
+        assert!(!enabled(Some(OsStr::new("0"))));
     }
 
     #[test]

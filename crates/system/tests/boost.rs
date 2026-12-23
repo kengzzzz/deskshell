@@ -113,13 +113,35 @@ fn an_opted_out_game_still_counts_as_a_game() {
     process(proc, 4242, "reaper", GAME, &["GAME_CPU_BOOST=0"]);
     assert_eq!(
         scanner.scan().unwrap(),
-        Games { any: true, boost: false }
+        Games { any: true, boost: false, other_user: false }
     );
 
     process(proc, 4243, "reaper", GAME, STEAM_ENV);
     assert_eq!(
         scanner.scan().unwrap(),
-        Games { any: true, boost: true }
+        Games { any: true, boost: true, other_user: false }
+    );
+}
+
+#[test]
+fn a_game_of_another_user_counts_as_theirs() {
+    let dir = TempDir::new("boost-other-user");
+    let proc = dir.path();
+    desktop(proc);
+    let uid = rustix::process::getuid().as_raw();
+    let mut scanner = Scanner::new(proc).desktop_user(uid + 1);
+    assert_eq!(scanner.scan().unwrap(), Games::default());
+
+    process(proc, 4242, "reaper", GAME, &["GAME_CPU_BOOST=0"]);
+    assert_eq!(
+        scanner.scan().unwrap(),
+        Games { any: true, boost: false, other_user: true }
+    );
+
+    process(proc, 4243, "reaper", GAME, STEAM_ENV);
+    assert_eq!(
+        scanner.scan().unwrap(),
+        Games { any: true, boost: true, other_user: true }
     );
 }
 

@@ -1,4 +1,4 @@
-//! The systemd user manager over D-Bus. The caller passes the connection.
+//! A systemd manager over D-Bus, the user's or the system's. The caller passes the connection.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -17,6 +17,7 @@ const MANAGER_INTERFACE: &str = "org.freedesktop.systemd1.Manager";
 const UNIT_INTERFACE: &str = "org.freedesktop.systemd1.Unit";
 const UNIT_PATH_PREFIX: &str = "/org/freedesktop/systemd1/unit/";
 const SERVICE_INTERFACE: &str = "org.freedesktop.systemd1.Service";
+const SLICE_INTERFACE: &str = "org.freedesktop.systemd1.Slice";
 const NO_SUCH_UNIT: &str = "org.freedesktop.systemd1.NoSuchUnit";
 const NO_SUCH_PROCESS: &str = "org.freedesktop.systemd1.NoSuchProcess";
 const ALREADY_SUBSCRIBED: &str = "org.freedesktop.systemd1.AlreadySubscribed";
@@ -56,6 +57,12 @@ trait Manager {
     async fn get_unit(&self, name: &str) -> zbus::Result<OwnedObjectPath>;
     async fn set_environment(&self, assignments: &[&str]) -> zbus::Result<()>;
     async fn unset_environment(&self, names: &[&str]) -> zbus::Result<()>;
+    async fn set_unit_properties(
+        &self,
+        name: &str,
+        runtime: bool,
+        properties: &[(&str, Variant<'_>)],
+    ) -> zbus::Result<()>;
     async fn start_transient_unit(
         &self,
         name: &str,
@@ -215,6 +222,17 @@ pub struct TransientService<'a> {
     pub collect: bool,
     pub oom_omit: bool,
     pub no_core: bool,
+}
+
+/// CPU sets as D-Bus bitmasks: bit 0 of byte 0 is CPU 0.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SliceCpus {
+    /// The limit set on the slice, empty for none.
+    pub allowed: Vec<u8>,
+    /// What the kernel applies, empty while the slice has no cpuset controller.
+    pub effective: Vec<u8>,
+    /// The slice has a cgroup, so a unit in it runs.
+    pub running: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -397,6 +415,57 @@ impl Systemd {
         self.manager
             .unset_environment(names)
             .await
+    }
+
+    /// The cgroup of the manager itself, as a path under the cgroup root.
+    pub async fn control_group(&self) -> zbus::Result<String> {
+        let path = OwnedObjectPath::try_from(PATH)?;
+        self.property(&path, MANAGER_INTERFACE, "ControlGroup")
+            .await?
+            .try_into()
+    }
+
+    /// Reads one reply, so the sets belong to the same moment. systemd loads the unit for it.
+    pub async fn slice_cpus(&self, slice: &str) -> zbus::Result<SliceCpus> {
+        let path = OwnedObjectPath::try_from(unit_path(slice))?;
+        let mut properties = self
+            .properties(&path, SLICE_INTERFACE)
+            .await?;
+        let group: String = take(&mut properties, "ControlGroup")?;
+        Ok(SliceCpus {
+            allowed: take(&mut properties, "AllowedCPUs")?,
+            effective: take(&mut properties, "EffectiveCPUs")?,
+            running: !group.is_empty(),
+        })
+    }
+
+    /// Lasts until the manager ends. systemd never asks for a password here, since the call does
+    /// not allow it, so a missing polkit rule fails at once.
+    pub async fn set_allowed_cpus(&self, slice: &str, cpus: &[u8]) -> zbus::Result<()> {
+        self.manager
+            .set_unit_properties(
+                slice,
+                true,
+                &[("AllowedCPUs", Variant::from(cpus.to_vec()))],
+            )
+            .await
+    }
+
+    /// The slice a service is set to run in. `None` when no such service is installed.
+    pub async fn service_slice(&self, service: &str) -> zbus::Result<Option<String>> {
+        let path = OwnedObjectPath::try_from(unit_path(service))?;
+        let load: String = self
+            .property(&path, UNIT_INTERFACE, "LoadState")
+            .await?
+            .try_into()?;
+        if load != "loaded" {
+            return Ok(None);
+        }
+        let slice: String = self
+            .property(&path, SERVICE_INTERFACE, "Slice")
+            .await?
+            .try_into()?;
+        Ok(Some(slice))
     }
 
     /// Subscribes and adds the matches before the first read, so no change in between is lost.

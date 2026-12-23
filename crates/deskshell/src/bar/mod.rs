@@ -450,9 +450,16 @@ impl Bars {
         }
     }
 
+    /// Whether a fullscreen window covers the focused bar, and with it every toast.
+    pub fn covered(&self) -> bool {
+        self.hypr
+            .focused()
+            .is_some_and(|monitor| monitor.tabs.fullscreen_covered)
+    }
+
     pub fn osd_place(&self) -> osd::Place {
         osd::place(
-            self.osd.showing,
+            self.osd.showing && (!self.osd.text || self.covered()),
             self.hypr.focused().map(|monitor| {
                 (
                     monitor.name.as_str(),
@@ -464,6 +471,7 @@ impl Bars {
 
     pub fn osd_in_pill(&self, monitor: &str) -> bool {
         self.osd.showing
+            && !self.osd.text
             && self
                 .hypr
                 .focused()

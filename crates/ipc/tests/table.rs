@@ -3,8 +3,8 @@
 use std::assert_matches;
 
 use deskshell_ipc::{
-    ArgType, CallError, Command, CpuPower, CpuPowerMode, Display, Hub, Lock, Media, Notifications,
-    Panel, ReturnType, Screenshot, SharePicker, Status, TARGETS, Updates, Windows,
+    ArgType, CallError, Command, CpuPower, CpuPowerMode, Display, Hub, Isolation, Lock, Media,
+    Notifications, Panel, ReturnType, Screenshot, SharePicker, Status, TARGETS, Updates, Windows,
 };
 
 fn panel(target: &'static str, variant: fn(Panel) -> Command) -> Vec<Case> {
@@ -299,6 +299,27 @@ fn spec() -> Vec<Case> {
             Command::CpuPower(CpuPower::Set(CpuPowerMode::Balanced)),
             Void,
         ),
+        case(
+            "isolation",
+            "toggle",
+            &[],
+            Command::Isolation(Isolation::Toggle),
+            Void,
+        ),
+        case(
+            "isolation",
+            "on",
+            &[],
+            Command::Isolation(Isolation::On),
+            Void,
+        ),
+        case(
+            "isolation",
+            "off",
+            &[],
+            Command::Isolation(Isolation::Off),
+            Void,
+        ),
     ]);
     cases
 }
@@ -467,6 +488,10 @@ target cpupower
   function cycle(): void
   function details(): void
   function set(mode: string): void
+target isolation
+  function toggle(): void
+  function on(): void
+  function off(): void
 "
     ));
 }

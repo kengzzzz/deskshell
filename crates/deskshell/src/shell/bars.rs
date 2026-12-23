@@ -574,6 +574,7 @@ impl Shell {
             Event::Apps => self.bar_apps(),
             Event::InUse => self.bar_in_use(),
             Event::SystemEffects(effects) => {
+                let mut task = Task::none();
                 for effect in effects {
                     match effect {
                         SystemEffect::RefreshMonitors => match &self.store {
@@ -585,9 +586,19 @@ impl Shell {
                                 summary, body, critical,
                             )));
                         }
+                        SystemEffect::Popup { icon, text } => {
+                            if self.bar.bars.covered() {
+                                let generation = self.bar.bars.osd.show_text(icon, text);
+                                task = Task::batch([
+                                    task,
+                                    self.bar_osd_place(),
+                                    after(osd::HIDE_AFTER, Event::OsdHide(generation)),
+                                ]);
+                            }
+                        }
                     }
                 }
-                Task::none()
+                task
             }
             Event::Art(generation, handle) => {
                 if self
@@ -1596,6 +1607,25 @@ impl Shell {
             None => debug!(
                 ?call,
                 "no system service, the cpupower call is dropped"
+            ),
+        }
+    }
+
+    pub(super) fn bar_isolation_call(&self, call: deskshell_ipc::Isolation) {
+        use deskshell_ipc::Isolation;
+        use deskshell_system::Command;
+        let command = match call {
+            Isolation::Toggle => Command::ToggleIsolation,
+            Isolation::On => Command::SetIsolation(true),
+            Isolation::Off => Command::SetIsolation(false),
+        };
+        match &self.bar.links.system {
+            Some((commands, _)) => {
+                let _ = commands.send(command);
+            }
+            None => debug!(
+                ?call,
+                "no system service, the isolation call is dropped"
             ),
         }
     }

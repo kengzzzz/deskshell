@@ -18,6 +18,8 @@ pub struct Osd {
     pub label: String,
     pub muted: bool,
     pub level: f32,
+    /// The label is a line of text with no level. It shows only over a fullscreen window.
+    pub text: bool,
     generation: u64,
 }
 
@@ -27,6 +29,7 @@ impl Osd {
         self.icon = event.icon();
         self.muted = event.muted;
         self.level = event.level();
+        self.text = false;
         let label = event.label();
         self.label.clear();
         self.label.push_str(
@@ -34,6 +37,20 @@ impl Osd {
                 .strip_suffix('%')
                 .unwrap_or(&label),
         );
+        self.restart()
+    }
+
+    pub fn show_text(&mut self, icon: &'static str, text: &str) -> u64 {
+        self.showing = true;
+        self.icon = icon;
+        self.muted = false;
+        self.level = 0.0;
+        self.text = true;
+        text.clone_into(&mut self.label);
+        self.restart()
+    }
+
+    fn restart(&mut self) -> u64 {
         self.generation += 1;
         self.generation
     }
@@ -95,6 +112,21 @@ mod tests {
         assert!(osd.hide(second));
         assert!(!osd.showing);
         assert!(!osd.hide(second));
+    }
+
+    #[test]
+    fn a_line_of_text_and_a_volume_after_it() {
+        let mut osd = Osd::default();
+        osd.show(&event(DeviceKind::Sink, 0.42, true));
+        let text = osd.show_text("memory", "Isolation on");
+        assert!(osd.showing && osd.text && !osd.muted);
+        assert_eq!(osd.icon, "memory");
+        assert_eq!(osd.label, "Isolation on");
+        let volume = osd.show(&event(DeviceKind::Sink, 0.42, false));
+        assert!(!osd.text);
+        assert_eq!(osd.label, "42");
+        assert!(!osd.hide(text));
+        assert!(osd.hide(volume));
     }
 
     #[test]

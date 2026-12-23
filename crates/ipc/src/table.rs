@@ -217,6 +217,16 @@ pub static TARGETS: &[Target] = &[
             },
         ],
     },
+    Target {
+        name: "isolation",
+        functions: &[
+            void("toggle", |_| {
+                Ok(Command::Isolation(Isolation::Toggle))
+            }),
+            void("on", |_| Ok(Command::Isolation(Isolation::On))),
+            void("off", |_| Ok(Command::Isolation(Isolation::Off))),
+        ],
+    },
 ];
 
 const fn void(name: &'static str, build: Build) -> Function {
@@ -343,6 +353,7 @@ pub enum Command {
     Windows(Windows),
     Display(Display),
     CpuPower(CpuPower),
+    Isolation(Isolation),
 }
 
 impl Command {
@@ -477,6 +488,13 @@ pub enum CpuPower {
     Cycle,
     Details,
     Set(CpuPowerMode),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Isolation {
+    Toggle,
+    On,
+    Off,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

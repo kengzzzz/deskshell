@@ -1574,6 +1574,11 @@ impl Shell {
                 request.reply(Reply::Unit);
                 Task::none()
             }
+            Route::Isolation(call) => {
+                self.bar_isolation_call(call);
+                request.reply(Reply::Unit);
+                Task::none()
+            }
         }
     }
 

@@ -12,6 +12,17 @@ pub struct State {
     pub peripherals: Vec<Peripheral>,
     /// `None` when no UPS is configured.
     pub ups: Option<Ups>,
+    /// `None` until the first game scan, and on a CPU that cannot be split.
+    pub isolation: Option<Isolation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Isolation {
+    Off,
+    /// The kernel keeps apps off the CPUs with the large cache.
+    On,
+    /// The machine setup is missing or the last change failed. Nothing is limited.
+    Failed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,6 +228,8 @@ pub enum Command {
     SetCpuMode(PowerMode),
     CycleCpuMode,
     ShowCpuDetails,
+    ToggleIsolation,
+    SetIsolation(bool),
     RefreshUpdates,
     RefreshDisplay,
     ToggleNightLight,
@@ -232,5 +245,14 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     RefreshMonitors,
-    Notify { summary: String, body: String, critical: bool },
+    Notify {
+        summary: String,
+        body: String,
+        critical: bool,
+    },
+    /// One line over a fullscreen window, which hides toasts.
+    Popup {
+        icon: &'static str,
+        text: &'static str,
+    },
 }

@@ -15,6 +15,7 @@ use deskshell::panel::hub::{
     Secret, Sources, Tab,
 };
 use deskshell::panel::{Effect, Env};
+use deskshell_system::Isolation;
 use deskshell_ui::{Theme, fonts};
 use iced::advanced::graphics::text::font_system;
 use iced::advanced::renderer::Headless;
@@ -351,6 +352,21 @@ fn main() {
         boost.inputs(),
         surface().width,
     );
+    for (name, isolation) in [
+        ("isolation-off", Isolation::Off),
+        ("isolation-on", Isolation::On),
+        ("isolation-failed", Isolation::Failed),
+    ] {
+        boost.system.isolation = Some(isolation);
+        render(
+            &dir,
+            name,
+            &boosted,
+            &env,
+            boost.inputs(),
+            surface().width,
+        );
+    }
     slide(&dir, &env, &full);
     println!("offscreen renders in {}", dir.display());
 }

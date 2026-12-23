@@ -6,6 +6,8 @@ Description=deskshell GPG touch detector
 After=gpg-agent.socket gpg-agent-ssh.socket
 
 [Service]
+# Core isolation limits app.slice, and gpg should not wait behind a build.
+Slice=session.slice
 ExecStart=/usr/bin/deskshell-gpg
 # Fail open. It runs after every exit, a crash included, and hands the sockets back to gpg-agent,
 # so gpg works until the next start takes over, even past the start limit.

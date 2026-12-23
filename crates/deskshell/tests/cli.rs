@@ -511,6 +511,10 @@ target cpupower
   function cycle(): void
   function details(): void
   function set(mode: string): void
+target isolation
+  function toggle(): void
+  function on(): void
+  function off(): void
 ";
     assert_output(&dir.run(&["ipc", "show"]), 0, expected, "");
 }
