@@ -1799,12 +1799,6 @@ impl Shell {
     }
 
     fn panel_command(&mut self, panel: Panel, op: Op) -> Task<Message> {
-        if self.media_refused(panel, op)
-            || self.updates_refused(panel, op)
-            || self.auth_refuses_panel(panel, op)
-        {
-            return Task::none();
-        }
         let output = {
             let state = self
                 .hypr_state
@@ -1819,6 +1813,20 @@ impl Shell {
                     .map(|output| (output.id, output.name.as_deref())),
             )
         };
+        self.panel_command_on(panel, op, output)
+    }
+
+    fn panel_command_on(&mut self, panel: Panel, op: Op, output: Option<u32>) -> Task<Message> {
+        if self.media_refused(panel, op)
+            || self.updates_refused(panel, op)
+            || self.auth_refuses_panel(panel, op)
+        {
+            return Task::none();
+        }
+        let replaces = self
+            .panels
+            .current()
+            .is_some_and(|open| open.panel.focus_grab());
         let actions = self
             .panels
             .command(panel, op, output, window::Id::unique);
@@ -1827,7 +1835,7 @@ impl Shell {
             .map(|id| self.close_panel(id));
         let open = actions
             .open
-            .map(|open| self.open_panel(open));
+            .map(|open| self.open_panel(open, replaces));
         Task::batch(close.into_iter().chain(open))
     }
 
@@ -1961,7 +1969,8 @@ impl Shell {
         }
     }
 
-    fn open_panel(&mut self, open: Open<window::Id>) -> Task<Message> {
+    /// A popover that `replaces` another opens at its place, as if one popover had changed.
+    fn open_panel(&mut self, open: Open<window::Id>, replaces: bool) -> Task<Message> {
         let pick = self.pick_cancel_waiting("a panel opened");
         if let Some(command) = wiring::panel_opened(open.panel) {
             self.send_notify(command);
@@ -1979,8 +1988,7 @@ impl Shell {
         let logical = self.panel_logical(output);
         if open.panel.focus_grab() {
             let room = self.bar_room(open.output);
-            self.popover
-                .opens(open.id, room, Instant::now());
+            self.popover = popover::Popover { room, still: replaces };
         }
         let settings = panel_settings(
             open.panel,
@@ -2154,9 +2162,8 @@ impl Shell {
     }
 
     fn close_panel(&mut self, id: window::Id) -> Task<Message> {
-        let now = Instant::now();
-        self.clearance.closing(id, now, true);
-        self.popover.closes(id, now);
+        self.clearance
+            .closing(id, Instant::now(), true);
         self.release_grab();
         self.captures.stop_all();
         self.contents.release(
@@ -3426,7 +3433,7 @@ mod tests {
             .command(panel, Op::Show, Some(1), || id)
             .open
             .expect("the panel opens");
-        let _ = shell.open_panel(open);
+        let _ = shell.open_panel(open, false);
         id
     }
 
@@ -3955,7 +3962,7 @@ mod tests {
             .command(Panel::Updates, Op::Show, None, || id)
             .open
             .expect("the panel opens");
-        let _ = shell.open_panel(open);
+        let _ = shell.open_panel(open, false);
         let landed = shell.update(Message::MarginSent(id));
         assert_eq!(deliver(&mut shell, landed), []);
         let task = shell.bar_message(

@@ -1,15 +1,8 @@
 //! How popovers and auth sheets hang under the bar, and which popovers settle.
 
-use std::time::{Duration, Instant};
-
 use deskshell_hypr::State;
-use iced::window;
 
 pub(super) const GAP: i32 = 6;
-
-/// The focus grab takes the click that closes the first popover, so the press that opens the
-/// second one comes in a later turn.
-const REPLACED: Duration = Duration::from_millis(250);
 
 /// The part of the gap that belongs to the surface, so the card can start above its place.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -62,37 +55,20 @@ pub(super) struct Hang {
 /// The open popover, beyond what the panel manager knows.
 #[derive(Debug, Default)]
 pub(super) struct Popover {
-    open: Option<window::Id>,
-    closed: Option<Instant>,
+    /// It stays for as long as the popover is open, so its view and its surface agree.
     pub room: Room,
     pub still: bool,
 }
 
-impl Popover {
-    /// The room stays for as long as the popover is open, so its view and its surface agree.
-    pub fn opens(&mut self, id: window::Id, room: Room, now: Instant) {
-        self.still = self
-            .closed
-            .is_some_and(|closed| now.saturating_duration_since(closed) < REPLACED);
-        self.open = Some(id);
-        self.room = room;
-    }
-
-    pub fn closes(&mut self, id: window::Id, now: Instant) {
-        if self.open == Some(id) {
-            self.open = None;
-            self.closed = Some(now);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use deskshell_hypr::Monitor;
     use deskshell_ui::anim::motion::{self, isolate};
     use iced::advanced::renderer::{self, Headless};
     use iced::advanced::{clipboard, mouse};
-    use iced::{Color, Event, Pixels, Point, Size};
+    use iced::{Color, Event, Pixels, Point, Size, window};
     use iced_test::futures::futures::executor::block_on;
     use iced_test::runtime::user_interface::{self, UserInterface};
     use tokio::sync::{mpsc, watch};
@@ -101,7 +77,7 @@ mod tests {
     use super::super::tests::{
         Change, deliver, installing, one_output, one_output_with, open, output, playing,
     };
-    use super::super::{Boot, Message, Shell};
+    use super::super::{Boot, Effect, Message, Shell};
     use super::*;
     use crate::auth::{SheetKind, Surface};
     use crate::bar;
@@ -225,11 +201,6 @@ mod tests {
         shell
     }
 
-    /// Long enough ago that the next popover replaces nothing.
-    fn forget_closed(shell: &mut Shell) {
-        shell.popover.closed = None;
-    }
-
     #[test]
     fn the_room_is_whole_in_physical_pixels() {
         for (scale, height) in [
@@ -301,7 +272,6 @@ mod tests {
             assert_eq!(margin.top + 6, shell.popover_top(Some(1)));
             let _ = shell.close_panel(id);
             let _ = shell.panels.closed(id);
-            forget_closed(&mut shell);
         }
     }
 
@@ -330,7 +300,6 @@ mod tests {
                 changes.extend(deliver(&mut shell, task));
             }
             assert_eq!(changes, [Change::Remove(id)]);
-            forget_closed(&mut shell);
         }
     }
 
@@ -348,59 +317,70 @@ mod tests {
         }
     }
 
+    fn first_row(shell: &Shell) -> usize {
+        Screen::of(shell).top(shell, 0)
+    }
+
+    fn current(shell: &Shell) -> window::Id {
+        shell
+            .panels
+            .current()
+            .expect("an open panel")
+            .id
+    }
+
     #[test]
     fn a_popover_that_replaces_another_opens_at_its_place() {
         let _motion = isolate(motion::State::DEFAULT);
         let mut shell = with_players();
-        let first = |shell: &Shell| Screen::of(shell).top(shell, 0);
         open(&mut shell, Panel::Calendar);
-        assert_eq!(first(&shell), 0);
+        assert_eq!(first_row(&shell), 0);
         let _ = shell.panel_command(Panel::Hub, Op::Toggle);
-        assert_eq!(first(&shell), 6, "in one turn");
-        let id = shell
-            .panels
-            .current()
-            .expect("the Hub")
-            .id;
+        assert_eq!(first_row(&shell), 6, "by a command");
+        let _ = shell.panel_command_on(Panel::Media, Op::Toggle, Some(1));
+        assert_eq!(first_row(&shell), 6, "from the bar");
+        let id = current(&shell);
+        let _ = shell.run_effect(id, Effect::Show(Panel::Updates));
+        assert_eq!(first_row(&shell), 6, "by its own message");
+    }
+
+    #[test]
+    fn a_popover_that_replaces_nothing_settles() {
+        let _motion = isolate(motion::State::DEFAULT);
+        let mut shell = with_players();
+        let reopen = |shell: &mut Shell, panel| {
+            assert!(shell.panels.current().is_none());
+            let _ = shell.panel_command(panel, Op::Toggle);
+            first_row(shell)
+        };
+        open(&mut shell, Panel::Calendar);
+        let id = current(&shell);
+        let _ = shell.update(Message::Escape(id));
+        assert_eq!(reopen(&mut shell, Panel::Hub), 0, "after Esc");
+        let id = current(&shell);
         assert_eq!(shell.panels.dismiss(id), Some(id));
         let _ = shell.close_panel(id);
-        let _ = shell.panel_command(Panel::Calendar, Op::Toggle);
         assert_eq!(
-            first(&shell),
-            6,
+            reopen(&mut shell, Panel::Media),
+            0,
             "after the grab closed the first"
         );
-
-        let _ = shell.panel_command(Panel::PowerMenu, Op::Show);
-        forget_closed(&mut shell);
-        let _ = shell.panel_command(Panel::Hub, Op::Show);
+        let _ = shell.panel_command(Panel::Media, Op::Toggle);
         assert_eq!(
-            first(&shell),
+            reopen(&mut shell, Panel::Media),
             0,
-            "a modal panel leaves no popover to replace"
+            "off and on again"
         );
     }
 
     #[test]
-    fn only_a_popover_that_just_closed_is_replaced() {
-        let (first, second) = (window::Id::unique(), window::Id::unique());
-        let start = Instant::now();
-        let mut popover = Popover::default();
-        let mut still = |closed: window::Id, wait: Duration| {
-            popover.closed = None;
-            popover.opens(first, Room::default(), start);
-            assert!(!popover.still);
-            popover.closes(closed, start);
-            popover.opens(second, Room::default(), start + wait);
-            popover.still
-        };
-        assert!(still(first, Duration::ZERO));
-        assert!(still(first, 249 * MS));
-        assert!(!still(first, 250 * MS));
-        assert!(
-            !still(second, Duration::ZERO),
-            "another panel closed"
-        );
+    fn a_modal_panel_leaves_no_popover_to_replace() {
+        let _motion = isolate(motion::State::DEFAULT);
+        let mut shell = with_players();
+        open(&mut shell, Panel::Calendar);
+        let _ = shell.panel_command(Panel::PowerMenu, Op::Show);
+        let _ = shell.panel_command(Panel::Hub, Op::Show);
+        assert_eq!(first_row(&shell), 0);
     }
 
     #[test]

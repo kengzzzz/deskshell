@@ -24,7 +24,7 @@ use tracing::{debug, info};
 use super::{Message, Shell};
 use crate::bar::{self, Bars, Highlight, Request, Surface, anim, menu, osd, tabs};
 use crate::feed::Feed;
-use crate::panels::{Op, Panel};
+use crate::panels::Op;
 use crate::services::Links;
 
 #[derive(Debug, Clone)]
@@ -1329,30 +1329,6 @@ impl Shell {
         }
     }
 
-    pub(super) fn panel_command_on(
-        &mut self,
-        panel: Panel,
-        op: Op,
-        output: Option<u32>,
-    ) -> Task<Message> {
-        if self.media_refused(panel, op)
-            || self.updates_refused(panel, op)
-            || self.auth_refuses_panel(panel, op)
-        {
-            return Task::none();
-        }
-        let actions = self
-            .panels
-            .command(panel, op, output, window::Id::unique);
-        let close = actions
-            .close
-            .map(|id| self.close_panel(id));
-        let open = actions
-            .open
-            .map(|open| self.open_panel(open));
-        Task::batch(close.into_iter().chain(open))
-    }
-
     pub(super) fn bar_highlights(&mut self) -> Task<Message> {
         let open = self
             .panels
@@ -1872,6 +1848,7 @@ mod tests {
 
     use super::*;
     use crate::bar::Hover;
+    use crate::panels::Panel;
     use crate::shell::Boot;
     use crate::shell::tests::{Change, deliver, holds, one_output};
 
@@ -2479,7 +2456,7 @@ mod tests {
             .command(Panel::Media, Op::Show, Some(1), || popover)
             .open
             .expect("the panel opens");
-        let _ = rig.shell.open_panel(open);
+        let _ = rig.shell.open_panel(open, false);
         let landed = rig
             .shell
             .update(Message::MarginSent(popover));
