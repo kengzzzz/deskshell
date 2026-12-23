@@ -53,6 +53,13 @@ impl Extent {
             Extent::Fill => 0,
         }
     }
+
+    fn within(self, shown: u32) -> u32 {
+        match self {
+            Extent::Exact(value) => value.get().min(shown),
+            Extent::Fill => shown,
+        }
+    }
 }
 
 /// size requested for layer surface
@@ -118,6 +125,29 @@ impl LayerSize {
     /// width and height to set in set_size
     pub const fn to_set(self) -> (u32, u32) {
         (self.width.to_set(), self.height.to_set())
+    }
+
+    /// the size to draw at inside `shown`, which a filled axis keeps
+    pub(crate) fn within(self, shown: PhysicalSize<u32>) -> PhysicalSize<u32> {
+        PhysicalSize {
+            width: self.width.within(shown.width),
+            height: self.height.within(shown.height),
+        }
+    }
+
+    /// smaller than `shown` on an axis and larger on none
+    pub(crate) fn shrinks(self, shown: PhysicalSize<u32>) -> bool {
+        let (width, height) = self.to_set();
+        width <= shown.width && height <= shown.height && self.within(shown) != shown
+    }
+
+    /// whether the top left corner stays when a surface of `shown` takes this size
+    pub(crate) fn keeps_corner(self, anchor: Anchor, shown: PhysicalSize<u32>) -> bool {
+        let next = self.within(shown);
+        let anchor = self.resolve_anchor(anchor);
+        let starts = |edges, start| anchor.intersection(edges) == start;
+        (next.width == shown.width || starts(HORIZONTAL_EDGES, Anchor::Left))
+            && (next.height == shown.height || starts(VERTICAL_EDGES, Anchor::Top))
     }
 }
 
@@ -233,6 +263,50 @@ mod tests {
             ALL,
         ] {
             assert!(!exclusive_zone_is_meaningful(anchor), "{anchor:?}");
+        }
+    }
+
+    #[test]
+    fn a_size_shrinks_only_when_no_axis_grows() {
+        let shown = PhysicalSize::new(430, 262);
+        for (size, shrinks) in [
+            (LayerSize::px(430, 179), true),
+            (LayerSize::px(400, 179), true),
+            (LayerSize::fill_width(179), true),
+            (LayerSize::px(430, 262), false),
+            (LayerSize::px(430, 263), false),
+            (LayerSize::px(431, 179), false),
+            (LayerSize::fill_width(262), false),
+            (LayerSize::FILL, false),
+        ] {
+            assert_eq!(size.shrinks(shown), shrinks, "{size:?}");
+        }
+        assert_eq!(
+            LayerSize::fill_width(179).within(shown),
+            PhysicalSize::new(430, 179)
+        );
+    }
+
+    #[test]
+    fn the_corner_moves_with_an_edge_that_is_not_anchored() {
+        let shown = PhysicalSize::new(430, 262);
+        let (lower, narrower) = (LayerSize::px(430, 179), LayerSize::px(400, 262));
+        for (size, anchor, keeps) in [
+            (lower, Anchor::Top, true),
+            (lower, Anchor::Top | Anchor::Right, true),
+            (lower, Anchor::Bottom, false),
+            (lower, Anchor::Left, false),
+            (lower, VERTICAL_EDGES, false),
+            (LayerSize::fill_width(179), Anchor::Top, true),
+            (narrower, Anchor::Top | Anchor::Left, true),
+            (narrower, Anchor::Top, false),
+            (narrower, Anchor::Top | Anchor::Right, false),
+        ] {
+            assert_eq!(
+                size.keeps_corner(anchor, shown),
+                keeps,
+                "{size:?} {anchor:?}"
+            );
         }
     }
 

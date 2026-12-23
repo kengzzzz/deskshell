@@ -1,0 +1,273 @@
+//! The requests a layer resize sends, read back from the other end of the socket.
+use std::io::Read;
+use std::os::unix::net::UnixStream;
+
+use wayland_client::protocol::wl_registry::{self, WlRegistry};
+
+use super::*;
+
+const SHOWN: PhysicalSize<u32> = PhysicalSize {
+    width: 430,
+    height: 262,
+};
+
+struct Globals;
+
+impl Dispatch<WlRegistry, ()> for Globals {
+    fn event(
+        _: &mut Self,
+        _: &WlRegistry,
+        _: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+struct Fixture {
+    unit: ExWlShellState<()>,
+    connection: Connection,
+    server: UnixStream,
+    surface: u32,
+    layer: u32,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let (client, server) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        let connection = Connection::from_socket(client).unwrap();
+        let globals = connection.new_event_queue::<Globals>();
+        let qh = connection
+            .new_event_queue::<ExWlGlobalShellState<()>>()
+            .handle();
+        let registry = connection.display().get_registry(&globals.handle(), ());
+        let compositor: WlCompositor = registry.bind(1, 6, &qh, ());
+        let layer_shell: ZwlrLayerShellV1 = registry.bind(2, 4, &qh, ());
+        let surface = compositor.create_surface(&qh, ());
+        let layer =
+            layer_shell.get_layer_surface(&surface, None, Layer::Top, String::new(), &qh, ());
+        let ids = (surface.id().protocol_id(), layer.id().protocol_id());
+        let unit = ExWlShellStateBuilder::new(
+            id::Id::unique(),
+            qh,
+            connection.display(),
+            surface,
+            compositor,
+            Shell::LayerShell(layer),
+        )
+        .layout(Anchor::Top, px(SHOWN.height))
+        .build();
+        let mut fixture = Self {
+            unit,
+            connection,
+            server,
+            surface: ids.0,
+            layer: ids.1,
+        };
+        fixture.configure(SHOWN.height);
+        assert_eq!(fixture.present(), Some(SHOWN.height));
+        fixture.done();
+        fixture.sent();
+        fixture
+    }
+
+    fn configure(&mut self, height: u32) {
+        self.unit.configure_layer(PhysicalSize { height, ..SHOWN });
+        self.unit.configured = true;
+        self.unit.request_refresh(RefreshRequest::NextFrame);
+    }
+
+    /// Draws and commits like the renderer. Returns the height drawn.
+    fn present(&mut self) -> Option<u32> {
+        self.unit.take_present_slot()?;
+        self.unit.request_next_present();
+        self.unit.window.wl_surface.commit();
+        Some(self.unit.physical_size().height)
+    }
+
+    /// The frame callback, as its event handler takes it.
+    fn done(&mut self) {
+        self.unit.frame_callback = None;
+        self.unit.present_available_state = PresentAvailableState::Available;
+        self.unit.shrink_presented();
+    }
+
+    fn sent(&mut self) -> Vec<String> {
+        self.connection.flush().unwrap();
+        let mut bytes = Vec::new();
+        let _ = self.server.read_to_end(&mut bytes);
+        let mut words = bytes
+            .chunks_exact(4)
+            .map(|word| u32::from_ne_bytes(word.try_into().unwrap()));
+        let mut sent = Vec::new();
+        while let (Some(object), Some(head)) = (words.next(), words.next()) {
+            let args: Vec<u32> = words.by_ref().take((head >> 16) as usize / 4 - 2).collect();
+            sent.push(match (object, head & 0xffff) {
+                (object, 0) if object == self.layer => format!("size {}", args[1]),
+                (object, 1) if object == self.layer => continue,
+                (object, 3) if object == self.layer => String::from("margin"),
+                (object, 3) if object == self.surface => String::from("frame"),
+                (object, 6) if object == self.surface => String::from("commit"),
+                _ => continue,
+            });
+        }
+        sent
+    }
+}
+
+fn px(height: u32) -> LayerSize {
+    LayerSize::px(SHOWN.width, height)
+}
+
+#[test]
+fn a_smaller_buffer_goes_before_its_size() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(179));
+    assert!(f.sent().is_empty());
+    assert_eq!(f.present(), Some(179));
+    assert_eq!(f.sent(), ["frame", "commit"]);
+    f.done();
+    assert_eq!(f.sent(), ["size 179", "commit"]);
+
+    f.configure(179);
+    assert_eq!(f.present(), Some(179));
+    f.done();
+    assert_eq!(f.sent(), ["frame", "commit"], "sent once");
+}
+
+#[test]
+fn a_smaller_size_that_moves_the_corner_comes_with_its_buffer() {
+    let mut f = Fixture::new();
+    f.unit.set_size(LayerSize::px(400, 179));
+    assert_eq!(f.present(), Some(179));
+    assert_eq!(f.sent(), ["size 179", "frame", "commit"]);
+    f.done();
+    assert!(f.sent().is_empty());
+}
+
+#[test]
+fn a_smaller_size_before_the_first_buffer_comes_with_it() {
+    let mut f = Fixture::new();
+    f.unit.presented = false;
+    f.unit.set_size(px(179));
+    assert_eq!(f.present(), Some(179));
+    assert_eq!(f.sent(), ["size 179", "frame", "commit"]);
+}
+
+#[test]
+fn a_larger_size_goes_out_at_once() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(366));
+    assert_eq!(f.sent(), ["size 366", "commit"]);
+    assert_eq!(f.unit.physical_size(), SHOWN, "drawn after the configure");
+    f.configure(366);
+    assert_eq!(f.present(), Some(366));
+}
+
+#[test]
+fn a_size_before_the_first_configure_or_with_a_new_anchor_goes_out_at_once() {
+    let mut f = Fixture::new();
+    f.unit.set_layout(Anchor::Bottom, px(179));
+    assert_eq!(f.sent(), ["size 179", "commit"]);
+    assert_eq!(f.unit.physical_size(), SHOWN);
+
+    f.unit.configured = false;
+    f.unit.set_size(px(100));
+    assert_eq!(f.sent(), ["size 100", "commit"]);
+}
+
+#[test]
+fn a_covered_surface_keeps_the_last_smaller_size() {
+    let mut f = Fixture::new();
+    f.unit.present_available_state = PresentAvailableState::Requested;
+    f.unit.set_size(px(179));
+    f.unit.set_size(px(95));
+    assert_eq!(f.present(), None);
+    f.unit.set_margin(Margin::default());
+    assert_eq!(f.sent(), ["margin", "commit"]);
+
+    f.done();
+    assert!(f.sent().is_empty(), "the callback of an older frame");
+    assert_eq!(f.present(), Some(95));
+    f.done();
+    assert_eq!(f.sent(), ["frame", "commit", "size 95", "commit"]);
+}
+
+#[test]
+fn a_margin_after_the_smaller_buffer_takes_the_size_along() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(179));
+    assert_eq!(f.present(), Some(179));
+    f.sent();
+    f.unit.set_margin(Margin::default());
+    let mut sent = f.sent();
+    sent.sort();
+    assert_eq!(sent, ["commit", "margin", "size 179"]);
+}
+
+#[test]
+fn the_old_size_comes_back_while_a_smaller_one_waits() {
+    for drawn in [false, true] {
+        let mut f = Fixture::new();
+        f.unit.set_size(px(179));
+        if drawn {
+            assert_eq!(f.present(), Some(179));
+        } else {
+            // The renderer took the slot and skipped the present.
+            assert!(f.unit.take_present_slot().is_some());
+            f.unit.reset_present_slot();
+        }
+        f.sent();
+        f.unit.set_size(px(262));
+        assert_eq!(f.sent(), ["size 262", "commit"]);
+        f.done();
+        assert!(f.sent().is_empty());
+        // A configure may never come, because the compositor's size did not change.
+        assert_eq!(f.present(), Some(262));
+    }
+}
+
+#[test]
+fn a_second_smaller_size_replaces_a_drawn_one() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(179));
+    assert_eq!(f.present(), Some(179));
+    f.unit.set_size(px(95));
+    f.done();
+    assert_eq!(f.sent(), ["frame", "commit"]);
+    assert_eq!(f.present(), Some(95));
+    f.done();
+    assert_eq!(f.sent(), ["frame", "commit", "size 95", "commit"]);
+}
+
+#[test]
+fn an_older_configure_does_not_undo_a_waiting_size() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(366));
+    f.unit.set_size(px(179));
+    f.sent();
+    f.configure(366);
+    assert_eq!(f.present(), Some(179));
+    f.done();
+    assert_eq!(f.sent(), ["frame", "commit", "size 179", "commit"]);
+}
+
+#[test]
+fn a_surface_that_closes_sends_no_size() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(179));
+    assert_eq!(f.present(), Some(179));
+    f.sent();
+    let connection = f.connection.clone();
+    drop(f.unit);
+    connection.flush().unwrap();
+    let mut bytes = Vec::new();
+    let _ = f.server.read_to_end(&mut bytes);
+    assert_eq!(
+        bytes.len(),
+        16,
+        "only the role and the surface are destroyed"
+    );
+}

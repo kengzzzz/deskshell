@@ -34,12 +34,28 @@ To update: copy the new release from the cargo registry, apply `iced_wgpu.patch`
 
 ## exwlshellev 0.21.4
 
-A copy of the crates.io release with one change, kept in `exwlshellev.patch`. The root `Cargo.toml` swaps it in through `[patch.crates-io]`, so iced_exwlshell builds against it.
+A copy of the crates.io release with two changes, kept in `exwlshellev.patch`. The root `Cargo.toml` swaps it in through `[patch.crates-io]`, so iced_exwlshell builds against it.
+
+### Unmap before the close
 
 Why: when a shell closes, exwlshellev hands `Closed` to iced_exwlshell before it destroys the layer. iced_exwlshell drops the wgpu surface there, and wgpu waits in `vkDeviceWaitIdle` with no limit. On 2026-11-19 that wait never returned on NVIDIA, and the invisible share picker stayed mapped and took every click.
 
 The change: right before `Closed`, a layer's `zwlr_layer_surface_v1` role is destroyed and the connection flushed. The compositor unmaps it, so a close that hangs leaves nothing on screen and nothing taking input. The `wl_surface` stays alive until after the wgpu surface is gone, as Vulkan's Wayland surface rules require. A null buffer would unmap too, but Hyprland takes its fade-out snapshot at unmap, and with the buffer already gone the panel would vanish without a fade.
 
-Drop the copy when an exwlshellev release unmaps before `Closed` itself.
+Drop this change when an exwlshellev release unmaps before `Closed` itself.
+
+### Smaller buffer before the smaller size
+
+Why: upstream commits a new layer size at once and draws the new buffer after the configure. Hyprland resizes the box on the first commit and scales the old, larger buffer into it, so a layer that shrinks shows its old content squashed until the new buffer comes.
+
+The change: a size that is smaller on an axis and larger on none is not sent at first. The surface draws at the smaller size, and `set_size` goes out in a second commit after the frame callback of that buffer. Hyprland fits a mapped layer to a buffer that comes without layer state, so the box and the buffer change in the same frame. It keeps the top left corner when it does that. A size that moves the corner, for example on a layer anchored to the bottom, goes out in the same commit as its buffer instead, and so does a size that is set before the first frame. Sending both in one commit every time was tried first. Hyprland then moves the box on its next animation tick, and a media popover that shrank while it faded in had a stretched last row for one frame in 4 of 15 opens.
+
+A larger size, a new anchor and a size before the first configure go out at once, as upstream. A later size replaces one that waits. Other layer state that is sent between the smaller buffer and its size takes the size along, because Hyprland arranges the layer again on any layer state.
+
+`src/layout_tests.rs` reads the requests from the other end of a socket. `vendor` is outside the workspace, so `cargo test --workspace` does not run these tests. Copy the crate to a scratch directory and run `cargo test --lib` there.
+
+Drop this change when exwlshellev sends a smaller size after its buffer, or Hyprland keeps the old box until a layer commits a buffer of the new size.
+
+Drop the copy when neither change is needed.
 
 To update: copy `Cargo.toml`, `README.md` and `src` of the new release from the cargo registry, apply `exwlshellev.patch`, and add the `LICENSE` file (MIT, from waycrate/exwlshelleventloop at the release tag).

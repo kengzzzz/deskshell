@@ -166,6 +166,8 @@ pub use size::{Extent, LayerSize, PixelSize};
 use size::{apply_size_update, warn_if_exclusive_zone_ignored};
 
 pub mod id;
+#[cfg(test)]
+mod layout_tests;
 
 pub use events::{
     AxisScroll, Cursor, ExWlOutputInfo, ExWlShellBroadcast, ExWlShellEvent, ExWlShellInitEvent,
@@ -518,6 +520,7 @@ impl<T> ExWlShellStateBuilder<T> {
                 },
                 anchor: Anchor::empty(),
                 layer_size: LayerSize::FILL,
+                shrink: None,
                 fractional_scale: Default::default(),
                 wl_outputs: Default::default(),
                 pending_leave: None,
@@ -535,6 +538,7 @@ impl<T> ExWlShellStateBuilder<T> {
                 request_flag: Default::default(),
                 present_available_state: Default::default(),
                 frame_callback: None,
+                presented: false,
             },
         }
     }
@@ -642,6 +646,8 @@ pub struct ExWlShellState<T> {
     anchor: Anchor,
     /// Only meaningful for LayerShell
     layer_size: LayerSize,
+    /// Only meaningful for LayerShell
+    shrink: Option<Shrink>,
     shell: Shell,
     parent: Option<id::Id>,
     fractional_scale: Option<WpFractionalScaleV1>,
@@ -672,6 +678,18 @@ pub struct ExWlShellState<T> {
     request_flag: WindowStateUnitRequestFlag,
     present_available_state: PresentAvailableState,
     frame_callback: Option<WlCallback>,
+    /// True once a frame was presented.
+    presented: bool,
+}
+
+/// A smaller layer size the compositor was not told yet. It squashes the old buffer into a box
+/// that shrinks first, so the smaller buffer goes first.
+#[derive(Debug)]
+struct Shrink {
+    /// The size the compositor still has.
+    from: PhysicalSize<u32>,
+    /// The smaller buffer is committed.
+    drawn: bool,
 }
 
 /// wayland-rs sends nothing on drop.
@@ -956,14 +974,77 @@ impl<T> ExWlShellState<T> {
 
     /// commit anchor and size, while adding required edges for size
     fn commit_layout(&mut self, anchor: Anchor, size: LayerSize) {
-        let Shell::LayerShell(layer_shell) = &self.shell else {
+        if !matches!(self.shell, Shell::LayerShell(_)) {
             return;
-        };
-        let (width, height) = size.to_set();
-        layer_shell.set_anchor(size.resolve_anchor(anchor));
-        layer_shell.set_size(width, height);
+        }
+        let from = self
+            .shrink
+            .take()
+            .map_or(self.physical_size, |shrink| shrink.from);
+        let moved = size.resolve_anchor(anchor) != self.layer_size.resolve_anchor(self.anchor);
         self.anchor = anchor;
         self.layer_size = size;
+        if self.configured && !moved && size.shrinks(from) {
+            self.shrink = Some(Shrink { from, drawn: false });
+            self.update_size(size.within(from));
+            self.request_refresh(RefreshRequest::NextFrame);
+            return;
+        }
+        if self.physical_size != from {
+            self.update_size(from);
+            self.request_refresh(RefreshRequest::NextFrame);
+        }
+        self.send_layout();
+        self.window.wl_surface.commit();
+    }
+
+    fn send_layout(&self) {
+        if let Shell::LayerShell(layer_shell) = &self.shell {
+            let (width, height) = self.layer_size.to_set();
+            layer_shell.set_anchor(self.layer_size.resolve_anchor(self.anchor));
+            layer_shell.set_size(width, height);
+        }
+    }
+
+    /// Takes the size of a layer configure. It is older than a shrink that is not sent yet.
+    pub(crate) fn configure_layer(&mut self, size: PhysicalSize<u32>) {
+        let next = match &mut self.shrink {
+            Some(shrink) => {
+                shrink.from = size;
+                self.layer_size.within(size)
+            }
+            None => size,
+        };
+        self.update_size(next);
+    }
+
+    fn shrink_presents(&mut self) {
+        let mapped = std::mem::replace(&mut self.presented, true);
+        let Some(shrink) = &mut self.shrink else {
+            return;
+        };
+        shrink.drawn = true;
+        // Hyprland fits a mapped layer to its buffer but keeps the top left corner, so a size that
+        // moves the corner goes out in the same commit.
+        if !mapped || !self.layer_size.keeps_corner(self.anchor, shrink.from) {
+            self.shrink = None;
+            self.send_layout();
+        }
+    }
+
+    fn shrink_presented(&mut self) {
+        if self.shrink.take_if(|shrink| shrink.drawn).is_some() {
+            self.send_layout();
+            self.window.wl_surface.commit();
+        }
+    }
+
+    /// Any layer state makes the compositor arrange the layer again, so a size that is already
+    /// drawn goes along.
+    fn commit_layer(&self) {
+        if self.shrink.as_ref().is_some_and(|shrink| shrink.drawn) {
+            self.send_layout();
+        }
         self.window.wl_surface.commit();
     }
 
@@ -984,7 +1065,7 @@ impl<T> ExWlShellState<T> {
     ) {
         if let Shell::LayerShell(layer_shell) = &self.shell {
             layer_shell.set_margin(top, right, bottom, left);
-            self.window.wl_surface.commit();
+            self.commit_layer();
         }
     }
 
@@ -992,7 +1073,7 @@ impl<T> ExWlShellState<T> {
     pub fn set_layer(&self, layer: Layer) {
         if let Shell::LayerShell(layer_shell) = &self.shell {
             layer_shell.set_layer(layer);
-            self.window.wl_surface.commit();
+            self.commit_layer();
         }
     }
 
@@ -1012,7 +1093,7 @@ impl<T> ExWlShellState<T> {
         if let Shell::LayerShell(layer_shell) = &self.shell {
             warn_if_exclusive_zone_ignored(zone, self.get_effective_anchor());
             layer_shell.set_exclusive_zone(zone);
-            self.window.wl_surface.commit();
+            self.commit_layer();
         }
     }
 
@@ -1020,7 +1101,7 @@ impl<T> ExWlShellState<T> {
     pub fn set_keyboard_interactivity(&self, keyboard_interactivity: KeyboardInteractivity) {
         if let Shell::LayerShell(layer_shell) = &self.shell {
             layer_shell.set_keyboard_interactivity(keyboard_interactivity);
-            self.window.wl_surface.commit();
+            self.commit_layer();
         }
     }
 
@@ -1209,6 +1290,7 @@ impl<T> ExWlShellState<T> {
 
 impl<T: 'static> ExWlShellState<T> {
     pub fn request_next_present(&mut self) {
+        self.shrink_presents();
         match self.present_available_state {
             PresentAvailableState::Taken => {
                 self.present_available_state = PresentAvailableState::Requested;
@@ -2814,6 +2896,7 @@ impl<T> Dispatch<WlCallback, (id::Id, PresentAvailableState)> for ExWlGlobalShel
         {
             unit.frame_callback = None;
             unit.present_available_state = data.1;
+            unit.shrink_presented();
         }
     }
 }
