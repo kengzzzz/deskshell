@@ -254,6 +254,20 @@ fn a_margin_after_the_smaller_buffer_takes_the_size_along() {
     let mut sent = f.sent();
     sent.sort();
     assert_eq!(sent, ["commit", "margin", "size 179"]);
+    f.done();
+    assert!(f.sent().is_empty(), "sent once");
+}
+
+#[test]
+fn a_size_after_the_margin_starts_from_the_size_it_took_along() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(179));
+    assert_eq!(f.present(), Some(179));
+    f.unit.set_margin(Margin::default());
+    f.sent();
+    f.unit.set_size(px(200));
+    assert_eq!(f.sent(), ["size 200", "commit"], "a grow goes out at once");
+    assert_eq!(f.unit.physical_size().height, 179);
 }
 
 #[test]

@@ -1047,8 +1047,8 @@ impl<T> ExWlShellState<T> {
 
     /// Any layer state makes the compositor arrange the layer again, so a size that is already
     /// drawn goes along.
-    fn commit_layer(&self) {
-        if self.shrink.as_ref().is_some_and(|shrink| shrink.drawn) {
+    fn commit_layer(&mut self) {
+        if self.shrink.take_if(|shrink| shrink.drawn).is_some() {
             self.send_layout();
         }
         self.window.wl_surface.commit();
@@ -1061,7 +1061,7 @@ impl<T> ExWlShellState<T> {
 
     /// you can reset the margin which bind to the surface
     pub fn set_margin(
-        &self,
+        &mut self,
         Margin {
             top,
             right,
@@ -1076,7 +1076,7 @@ impl<T> ExWlShellState<T> {
     }
 
     /// set the layer
-    pub fn set_layer(&self, layer: Layer) {
+    pub fn set_layer(&mut self, layer: Layer) {
         if let Shell::LayerShell(layer_shell) = &self.shell {
             layer_shell.set_layer(layer);
             self.commit_layer();
@@ -1095,7 +1095,7 @@ impl<T> ExWlShellState<T> {
     }
 
     /// set current exclusive_zone
-    pub fn set_exclusive_zone(&self, zone: i32) {
+    pub fn set_exclusive_zone(&mut self, zone: i32) {
         if let Shell::LayerShell(layer_shell) = &self.shell {
             warn_if_exclusive_zone_ignored(zone, self.get_effective_anchor());
             layer_shell.set_exclusive_zone(zone);
@@ -1104,7 +1104,7 @@ impl<T> ExWlShellState<T> {
     }
 
     /// set keyboard interactivity
-    pub fn set_keyboard_interactivity(&self, keyboard_interactivity: KeyboardInteractivity) {
+    pub fn set_keyboard_interactivity(&mut self, keyboard_interactivity: KeyboardInteractivity) {
         if let Shell::LayerShell(layer_shell) = &self.shell {
             layer_shell.set_keyboard_interactivity(keyboard_interactivity);
             self.commit_layer();
