@@ -3043,6 +3043,52 @@ mod tests {
         assert_eq!(rig.show(&[]).await, [Toasted::Close]);
     }
 
+    /// Runs the tasks side by side, and gives the deadlines their timers woke for.
+    async fn deadlines(shell: &mut Shell, tasks: [Task<Message>; 2]) -> Vec<Instant> {
+        let mut running: stream::SelectAll<_> = tasks
+            .into_iter()
+            .filter_map(into_stream)
+            .collect();
+        let mut woke = Vec::new();
+        while let Some(action) = running.next().await {
+            let Action::Output(message) = action else {
+                continue;
+            };
+            if let Message::Toasts(toasts::Message::Due(at)) = message {
+                woke.push(at);
+            }
+            running.extend(into_stream(shell.update(message)));
+        }
+        woke
+    }
+
+    #[tokio::test]
+    async fn two_exits_each_end_by_the_timer() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        // The last card has nothing to close up, so its exit is the shorter one.
+        for (kept, second_is_shorter) in [(["b", "c"], true), (["a", "b"], false)] {
+            let mut rig = ToastRig::new();
+            rig.show(&["a", "b", "c"]).await;
+            rig.set(&kept);
+            let one = rig.shell.update(Message::NotifyChanged);
+            rig.set(&["b"]);
+            let two = rig.shell.update(Message::NotifyChanged);
+            let mut woke = deadlines(&mut rig.shell, [one, two]).await;
+            let left: Vec<_> = rig
+                .shell
+                .toasts
+                .column()
+                .map(|toast| toast.entry().uid.as_str())
+                .collect();
+            assert_eq!(left, ["b"], "after {kept:?}");
+            woke.dedup();
+            if second_is_shorter {
+                assert_eq!(woke.len(), 2, "the second exit is due first");
+                assert!(woke[0] < woke[1]);
+            }
+        }
+    }
+
     fn motion_scale(shell: &mut Shell, scale: f32) -> Task<Message> {
         let mut theme = shell.theme.clone();
         theme.motion.scale = scale;
