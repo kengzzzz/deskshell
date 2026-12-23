@@ -1,0 +1,1003 @@
+//! The bar's items arriving and leaving, driven frame by frame with made-up instants.
+
+use std::borrow::Cow;
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Once};
+use std::time::{Duration, Instant};
+
+use deskshell::bar::anim::{CHIP, SPACING};
+use deskshell::bar::{self, Bars, Highlight, Message, Pill, Surface};
+use deskshell_apps::Index;
+use deskshell_hypr::{Address, State, Window, Workspace, WorkspaceRef};
+use deskshell_media::{PlaybackStatus, Player, Players, mpris};
+use deskshell_system::install::{self, Job, Phase};
+use deskshell_tray::{Category, Icon, Item, Pixmap, Status, Tooltip};
+use deskshell_ui::anim::motion::{self, ENTER, EXIT, SHORT};
+use deskshell_ui::presence::HOLD;
+use deskshell_ui::{Theme, fonts};
+use iced::advanced::graphics::text::font_system;
+use iced::advanced::renderer::{self, Headless};
+use iced::advanced::widget::{Id, Operation};
+use iced::advanced::{clipboard, mouse};
+use iced::futures::executor::block_on;
+use iced::window::{self, RedrawRequest};
+use iced::{Color, Event, Pixels, Point, Rectangle, Size};
+use iced_test::runtime::user_interface::{self, UserInterface};
+
+const MS: Duration = Duration::from_millis(1);
+const FRAME: Duration = Duration::from_micros(4_167);
+const BAR: Size = Size::new(2400.0, 48.0);
+const MARGIN: f32 = bar::widgets::GROUP_MARGIN;
+const BACK: Color = Color::from_rgb8(0x3a, 0x4a, 0x6b);
+
+fn load_fonts() {
+    static FONTS: Once = Once::new();
+    FONTS.call_once(|| {
+        let mut system = font_system().write().unwrap();
+        for font in fonts::all() {
+            system.load_font(Cow::Borrowed(font));
+        }
+    });
+}
+
+fn workspace_ref(id: i64) -> WorkspaceRef {
+    WorkspaceRef { id: Some(id), name: id.to_string(), ..WorkspaceRef::default() }
+}
+
+fn window(address: u64, x: i32) -> Window {
+    Window {
+        address: Address(address),
+        at: [x, 40],
+        size: [600, 600],
+        workspace: workspace_ref(2),
+        class: String::from("foot"),
+        title: String::from("shell"),
+        ..Window::default()
+    }
+}
+
+fn state() -> State {
+    State {
+        connected: true,
+        monitors: vec![deskshell_hypr::Monitor {
+            name: String::from("TEST-1"),
+            width: 2400,
+            height: 1440,
+            scale: 1.0,
+            focused: true,
+            active_workspace: Some(workspace_ref(2)),
+            ..deskshell_hypr::Monitor::default()
+        }],
+        workspaces: [1, 2, 5]
+            .into_iter()
+            .map(|id| Workspace { id: Some(id), name: id.to_string(), ..Workspace::default() })
+            .collect(),
+        windows: vec![window(0xa1, 0), window(0xa2, 700)],
+        active_workspace: Some(2),
+        focused_monitor: Some(String::from("TEST-1")),
+        active_window: Some(Address(0xa1)),
+        keyboard_layout: String::from("English (US)"),
+    }
+}
+
+fn tray_item(key: &str) -> Arc<Item> {
+    Arc::new(Item {
+        key: key.to_owned(),
+        id: key.to_owned(),
+        title: String::new(),
+        status: Status::Active,
+        category: Category::ApplicationStatus,
+        icon: Icon::Pixmaps(Arc::from(vec![Pixmap {
+            width: 20,
+            height: 20,
+            rgba: Arc::from([0xd9, 0x8b, 0x3d, 0xff].repeat(400)),
+        }])),
+        attention: Icon::None,
+        overlay: Icon::None,
+        tooltip: Tooltip::default(),
+        item_is_menu: false,
+        menu: None,
+    })
+}
+
+fn players(playing: bool) -> Players {
+    if !playing {
+        return Players::default();
+    }
+    let player = Player {
+        bus_name: String::from("org.mpris.MediaPlayer2.test"),
+        identity: String::from("Test"),
+        desktop_entry: String::new(),
+        status: PlaybackStatus::Playing,
+        track: mpris::Track::default(),
+        can: mpris::Caps::default(),
+        position: mpris::Position::default(),
+    };
+    Players { list: vec![player], active: Some(0), playing_count: 1 }
+}
+
+fn updating(active: bool) -> deskshell::updates::View {
+    let mut view = deskshell::updates::View::default();
+    if active {
+        let state = install::State {
+            run_id: String::from("1"),
+            unit_active: true,
+            job: Job {
+                id: Some(String::from("1")),
+                phase: Some(Phase::Running),
+                step: String::from("install"),
+                done: Some(5),
+                total: Some(12),
+                ..Job::default()
+            },
+            ..install::State::default()
+        };
+        view.write(&state, true);
+    }
+    view
+}
+
+fn users(list: &[&str]) -> Vec<String> {
+    list.iter()
+        .map(|name| (*name).to_owned())
+        .collect()
+}
+
+/// The bounds of the two outer groups, whose sizes are the sums of their items.
+#[derive(Default)]
+struct Extents {
+    left: f32,
+    right: f32,
+}
+
+impl Operation for Extents {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn container(&mut self, _id: Option<&Id>, bounds: Rectangle) {
+        if bounds.x == MARGIN {
+            self.left = self.left.max(bounds.width);
+        }
+        if (bounds.x + bounds.width - (BAR.width - MARGIN)).abs() < 0.01 {
+            self.right = self.right.max(bounds.width);
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Reports {
+    max_width: usize,
+    media: usize,
+    updates: usize,
+}
+
+#[derive(Debug)]
+struct Step {
+    redraw: RedrawRequest,
+    left: f32,
+    right: f32,
+    reports: usize,
+}
+
+struct Rig {
+    renderer: iced::Renderer,
+    cache: user_interface::Cache,
+    theme: Theme,
+    state: State,
+    bars: Bars,
+    surface: Surface,
+    reports: Reports,
+    cursor: mouse::Cursor,
+}
+
+impl Rig {
+    fn new() -> Self {
+        load_fonts();
+        let renderer = block_on(iced::Renderer::new(
+            fonts::PLEX,
+            Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("a tiny-skia renderer");
+        let mut bars = Bars::default();
+        let state = state();
+        bars.hypr
+            .sync(&state, &Index::default());
+        bars.set_time(
+            &"2026-11-13T09:41:00+07:00[Asia/Bangkok]"
+                .parse()
+                .unwrap(),
+        );
+        let surface = Surface::new(
+            window::Id::unique(),
+            1,
+            Some(String::from("TEST-1")),
+            48,
+        );
+        Self {
+            renderer,
+            cache: user_interface::Cache::new(),
+            theme: Theme::default(),
+            state,
+            bars,
+            surface,
+            reports: Reports::default(),
+            cursor: mouse::Cursor::Unavailable,
+        }
+    }
+
+    /// A bar that has started and rests.
+    fn ready(now: Instant) -> Self {
+        let mut rig = Self::new();
+        rig.sync(now);
+        rig.play(now);
+        assert!(!rig.surface.anim.still());
+        rig.reports = Reports::default();
+        rig
+    }
+
+    fn sync(&mut self, now: Instant) {
+        self.bars
+            .hypr
+            .sync(&self.state, &Index::default());
+        self.bars.measure(&self.theme);
+        let place = self.bars.osd_place();
+        self.surface
+            .sync_anim(&self.bars, &place, now);
+    }
+
+    /// One frame, with its messages handled as the shell handles them.
+    fn event(&mut self, event: Event) -> Step {
+        let cache = std::mem::replace(&mut self.cache, user_interface::Cache::new());
+        let mut ui = UserInterface::build(
+            bar::view(
+                &self.bars,
+                &self.surface,
+                &self.theme,
+                Highlight::default(),
+            ),
+            BAR,
+            cache,
+            &mut self.renderer,
+        );
+        let mut messages = Vec::new();
+        let (state, _) = ui.update(
+            std::slice::from_ref(&event),
+            self.cursor,
+            &mut self.renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        let user_interface::State::Updated { redraw_request, .. } = state else {
+            panic!("outdated");
+        };
+        let mut extents = Extents::default();
+        ui.operate(&self.renderer, &mut extents);
+        ui.draw(
+            &mut self.renderer,
+            &iced::Theme::Dark,
+            &renderer::Style { text_color: Color::WHITE },
+            self.cursor,
+        );
+        self.cache = ui.into_cache();
+        let now = match event {
+            Event::Window(window::Event::RedrawRequested(now)) => now,
+            _ => Instant::now(),
+        };
+        let mut reports = 0;
+        for message in messages {
+            match message {
+                Message::MaxWidth(width) => {
+                    reports += 1;
+                    self.reports.max_width += 1;
+                    self.surface.max_width = Some(width);
+                    self.sync(now);
+                }
+                Message::PillInset(pill, inset) => {
+                    reports += 1;
+                    match pill {
+                        Pill::Media => self.reports.media += 1,
+                        Pill::Updates => self.reports.updates += 1,
+                    }
+                    self.surface.pill_insets.set(pill, inset);
+                }
+                Message::Hover(target, entered, _) => {
+                    self.surface.hovered = entered.then_some(target);
+                }
+                _ => {}
+            }
+        }
+        Step { redraw: redraw_request, left: extents.left, right: extents.right, reports }
+    }
+
+    fn frame(&mut self, now: Instant) -> Step {
+        if self.surface.anim.moving() {
+            self.surface.settle_anim(now);
+        }
+        self.event(Event::Window(
+            window::Event::RedrawRequested(now),
+        ))
+    }
+
+    /// Draws at 240 Hz until nothing asks for a frame, and returns the frames with their times.
+    fn play(&mut self, start: Instant) -> Vec<(Duration, Step)> {
+        let mut steps = Vec::new();
+        let mut now = start;
+        loop {
+            let step = self.frame(now);
+            let done = step.redraw == RedrawRequest::Wait && !self.surface.anim.moving();
+            steps.push((now - start, step));
+            if done {
+                return steps;
+            }
+            assert!(steps.len() < 400, "never rests");
+            now += FRAME;
+        }
+    }
+
+    fn pixels(&mut self) -> image::RgbaImage {
+        let (width, height) = (BAR.width as u32, BAR.height as u32);
+        let rgba = self
+            .renderer
+            .screenshot(Size::new(width, height), 1.0, BACK);
+        image::RgbaImage::from_raw(width, height, rgba).expect("a full image")
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.bars
+            .next_exit()
+            .into_iter()
+            .chain(self.surface.anim.next_exit())
+            .min()
+    }
+
+    fn expire(&mut self, now: Instant) -> bool {
+        self.bars.expire(now) | self.surface.anim.expire(now)
+    }
+}
+
+/// One item that comes and goes.
+struct Case {
+    name: &'static str,
+    left: bool,
+    /// How many boxes and gaps move, each a whole number of pixels wide.
+    parts: f32,
+    set: fn(&mut Rig, bool, Instant),
+}
+
+fn cases() -> [Case; 9] {
+    let case = |name, left, parts, set| Case { name, left, parts, set };
+    [
+        case(
+            "the first tray icon and its rule",
+            true,
+            3.0,
+            |rig, on, now| {
+                let items = [tray_item("a")];
+                rig.bars
+                    .tray
+                    .sync(if on { &items } else { &[] }, now);
+            },
+        ),
+        case("a workspace dot", true, 1.0, |rig, on, now| {
+            let known = rig
+                .state
+                .workspaces
+                .iter()
+                .position(|workspace| workspace.id == Some(4));
+            match known {
+                None if on => rig.state.workspaces.push(Workspace {
+                    id: Some(4),
+                    name: String::from("4"),
+                    ..Workspace::default()
+                }),
+                Some(at) if !on => {
+                    rig.state.workspaces.remove(at);
+                }
+                _ => {}
+            }
+            rig.sync(now);
+        }),
+        case(
+            "the media pill and its rule",
+            false,
+            4.0,
+            |rig, on, now| {
+                rig.bars
+                    .media
+                    .sync_players(&players(on), now);
+            },
+        ),
+        case("the update pill", false, 2.0, |rig, on, now| {
+            rig.bars
+                .update
+                .set_at(&updating(on), now);
+        }),
+        case("the mic dot", false, 2.0, |rig, on, now| {
+            let mic = if on { users(&["Recorder"]) } else { Vec::new() };
+            rig.bars.in_use.set(mic, Vec::new(), now);
+        }),
+        case(
+            "the camera dot beside the mic dot",
+            false,
+            2.0,
+            |rig, on, now| {
+                let camera = if on { users(&["Browser"]) } else { Vec::new() };
+                rig.bars
+                    .in_use
+                    .set(users(&["Recorder"]), camera, now);
+            },
+        ),
+        case(
+            "the keep awake icon",
+            false,
+            2.0,
+            |rig, on, _| rig.bars.keep_awake = on,
+        ),
+        case("the bell count", false, 3.0, |rig, on, _| {
+            rig.bars
+                .status
+                .sync_notify(false, if on { 12 } else { 0 });
+        }),
+        case("the paused bell", false, 2.0, |rig, on, _| {
+            rig.bars.status.sync_notify(on, 0);
+        }),
+    ]
+}
+
+impl Case {
+    fn width(&self, step: &Step) -> f32 {
+        if self.left { step.left } else { step.right }
+    }
+
+    /// The width at rest, laid out by a bar that never moved.
+    fn rest(&self, on: bool) -> f32 {
+        let now = Instant::now();
+        let mut rig = Rig::new();
+        (self.set)(&mut rig, false, now);
+        (self.set)(&mut rig, on, now);
+        rig.expire(now + HOLD * 8);
+        rig.sync(now);
+        self.width(&rig.frame(now))
+    }
+
+    fn ready(&self, on: bool, now: Instant) -> Rig {
+        let mut rig = Rig::ready(now);
+        (self.set)(&mut rig, on, now);
+        rig.play(now + SHORT);
+        rig.expire(now + Duration::from_secs(5));
+        rig.play(now + Duration::from_secs(5));
+        rig.reports = Reports::default();
+        rig
+    }
+}
+
+fn out_cubic(t: f32) -> f32 {
+    1.0 - (1.0 - t.min(1.0)).powi(3)
+}
+
+fn ratio(at: Duration, length: Duration) -> f32 {
+    at.as_secs_f32() / length.as_secs_f32()
+}
+
+#[test]
+fn each_item_opens_over_enter_and_closes_over_exit() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    for case in cases() {
+        let name = case.name;
+        let (closed, open) = (case.rest(false), case.rest(true));
+        let start = Instant::now();
+        let mut rig = case.ready(false, start);
+        let wide = open - closed;
+        assert!(wide > 6.0, "{name}: {closed} to {open}");
+
+        let start = start + Duration::from_secs(10);
+        (case.set)(&mut rig, true, start);
+        let steps = rig.play(start);
+        assert_eq!(
+            case.width(&steps[0].1),
+            closed,
+            "{name}: it starts from nothing"
+        );
+        let mut last = closed;
+        for (at, step) in &steps {
+            let width = case.width(step);
+            let curve = closed + wide * out_cubic(ratio(*at, ENTER));
+            assert!(
+                width <= curve + 0.01 && width > curve - 1.0 - case.parts,
+                "{name}: {width} at {at:?}, not {curve}"
+            );
+            assert!(width >= last, "{name}: it goes back at {at:?}");
+            last = width;
+        }
+        assert_eq!(
+            last, open,
+            "{name}: it ends exactly where it rests"
+        );
+        let (end, _) = steps.last().unwrap();
+        assert!(
+            *end >= ENTER && *end <= ENTER + 5 * FRAME,
+            "{name}: {end:?}"
+        );
+
+        let start = start + Duration::from_secs(10);
+        (case.set)(&mut rig, false, start);
+        let steps = rig.play(start);
+        assert_eq!(case.width(&steps[0].1), open, "{name}");
+        for (at, step) in &steps {
+            let width = case.width(step);
+            let gone = ratio(*at, EXIT).min(1.0).powi(3);
+            let curve = open - wide * gone;
+            assert!(
+                width <= curve + 0.01 && width > curve - 1.0 - case.parts,
+                "{name}: {width} at {at:?}, not {curve}"
+            );
+        }
+        let (end, step) = steps.last().unwrap();
+        assert_eq!(case.width(step), closed, "{name}");
+        // The bell also eases its colour.
+        assert!(
+            *end >= EXIT && *end <= SHORT + 5 * FRAME,
+            "{name}: {end:?}"
+        );
+        if let Some(due) = rig.deadline() {
+            assert!(due > start + *end - 5 * FRAME && due <= start + HOLD);
+            assert!(rig.expire(due), "{name}: the deadline drops it");
+            assert_eq!(rig.deadline(), None);
+            let step = rig.frame(due);
+            assert_eq!(
+                (case.width(&step), step.redraw),
+                (closed, RedrawRequest::Wait),
+                "{name}: the drop moves nothing"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_whole_transition_reports_once_and_at_rest() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    for case in cases() {
+        let start = Instant::now();
+        let mut rig = Rig::ready(start);
+        (case.set)(&mut rig, false, start);
+        rig.bars
+            .media
+            .sync_players(&players(true), start);
+        rig.bars
+            .update
+            .set_at(&updating(true), start);
+        rig.play(start + SHORT);
+        rig.expire(start + Duration::from_secs(5));
+        rig.play(start + Duration::from_secs(5));
+        for (round, on) in [(1, true), (2, false)] {
+            let off = round == 1 && case.name.contains("pill");
+            if off {
+                continue;
+            }
+            rig.reports = Reports::default();
+            let before = rig.surface.pill_insets;
+            let start = start + round * Duration::from_secs(10);
+            (case.set)(&mut rig, on, start);
+            let steps = rig.play(start);
+            let moving = if on { ENTER } else { EXIT };
+            for (at, step) in &steps {
+                assert!(
+                    step.reports == 0 || *at >= moving,
+                    "{}: a report at {at:?}",
+                    case.name
+                );
+            }
+            let Reports { max_width, media, updates } = rig.reports;
+            assert!(
+                max_width <= 1 && media <= 1 && updates <= 1,
+                "{}: {:?} in {} frames",
+                case.name,
+                rig.reports,
+                steps.len()
+            );
+            assert!(
+                steps.len() > 25,
+                "{}: it moved over many frames",
+                case.name
+            );
+            if case.left {
+                assert_eq!(
+                    rig.surface.pill_insets, before,
+                    "{}: the right group kept its place",
+                    case.name
+                );
+            }
+
+            let mut still = Rig::new();
+            still
+                .bars
+                .media
+                .sync_players(&players(true), start);
+            still
+                .bars
+                .update
+                .set_at(&updating(true), start);
+            (case.set)(&mut still, on, start);
+            still.sync(start);
+            still.frame(start);
+            for pill in [Pill::Media, Pill::Updates] {
+                if still.bars.shows(pill) {
+                    assert_eq!(
+                        rig.surface.pill_insets.get(pill),
+                        still.surface.pill_insets.get(pill),
+                        "{}: {pill:?} ends at its place at rest",
+                        case.name
+                    );
+                }
+            }
+            assert_eq!(
+                rig.surface.max_width, still.surface.max_width,
+                "{}",
+                case.name
+            );
+        }
+    }
+}
+
+#[test]
+fn an_item_that_comes_back_grows_from_where_it_is() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    for case in cases() {
+        let name = case.name;
+        let start = Instant::now();
+        let mut rig = case.ready(true, start);
+        let start = start + Duration::from_secs(10);
+        let open = case.width(&rig.frame(start));
+        (case.set)(&mut rig, false, start);
+        rig.frame(start);
+        let turn = start + EXIT * 9 / 10;
+        let cut = case.width(&rig.frame(turn));
+        assert!(cut < open, "{name}: {cut} of {open}");
+        (case.set)(&mut rig, true, turn);
+        assert_eq!(rig.deadline(), None, "{name}: its exit is off");
+        let steps = rig.play(turn);
+        assert_eq!(
+            case.width(&steps[0].1),
+            cut,
+            "{name}: it turns where it is"
+        );
+        assert_eq!(
+            case.width(&steps.last().unwrap().1),
+            open,
+            "{name}"
+        );
+        assert!(
+            steps
+                .windows(2)
+                .all(|pair| case.width(&pair[0].1) <= case.width(&pair[1].1)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_leave_without_frames_ends_at_its_deadline() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    for case in cases() {
+        let name = case.name;
+        let start = Instant::now();
+        let mut rig = case.ready(true, start);
+        let start = start + Duration::from_secs(10);
+        (case.set)(&mut rig, false, start);
+        if let Some(due) = rig.deadline() {
+            assert_eq!(due, start + HOLD, "{name}");
+            assert!(!rig.expire(due - MS), "{name}");
+            assert!(rig.expire(due), "{name}");
+        }
+        rig.sync(start + HOLD);
+        let steps = rig.play(start + HOLD);
+        assert_eq!(
+            case.width(&steps.last().unwrap().1),
+            case.rest(false),
+            "{name}"
+        );
+    }
+}
+
+fn cover(rig: &mut Rig, on: bool, now: Instant) {
+    rig.state.windows[0].fullscreen = if on { 2 } else { 0 };
+    for workspace in &mut rig.state.workspaces {
+        workspace.has_fullscreen = on && workspace.id == Some(2);
+    }
+    rig.sync(now);
+}
+
+#[test]
+fn a_covered_bar_jumps_and_nothing_plays_when_the_cover_ends() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    for case in cases() {
+        let name = case.name;
+        let start = Instant::now();
+        let mut rig = case.ready(false, start);
+        cover(&mut rig, true, start);
+        assert!(rig.surface.anim.still());
+        rig.play(start);
+        let (closed, open) = (case.rest(false), case.rest(true));
+        for (on, rest) in [(true, open), (false, closed), (true, open)] {
+            (case.set)(&mut rig, on, start);
+            let step = rig.event(Event::Mouse(mouse::Event::CursorLeft));
+            assert_eq!(
+                case.width(&step),
+                rest,
+                "{name}: at once, with no frame"
+            );
+        }
+        let start = start + Duration::from_secs(2);
+        cover(&mut rig, false, start);
+        for (at, step) in rig.play(start) {
+            assert_eq!(
+                case.width(&step),
+                open,
+                "{name}: still at {at:?}"
+            );
+        }
+
+        (case.set)(&mut rig, false, start);
+        rig.frame(start);
+        rig.frame(start + EXIT / 2);
+        cover(&mut rig, true, start + EXIT / 2);
+        let step = rig.event(Event::Mouse(mouse::Event::CursorLeft));
+        assert_eq!(
+            case.width(&step),
+            closed,
+            "{name}: a cover ends the exit"
+        );
+    }
+}
+
+#[test]
+fn a_bar_that_starts_takes_its_place_at_once() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    for case in cases() {
+        let now = Instant::now();
+        let mut rig = Rig::new();
+        assert!(rig.surface.anim.still());
+        rig.event(Event::Mouse(mouse::Event::CursorLeft));
+        (case.set)(&mut rig, true, now);
+        let step = rig.frame(now);
+        assert_eq!(
+            case.width(&step),
+            case.rest(true),
+            "{}",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn with_motion_off_an_item_is_there_or_gone_in_one_frame() {
+    let _motion = motion::isolate(motion::State { scale: 1.0, on: false });
+    for case in cases() {
+        let name = case.name;
+        let start = Instant::now();
+        let mut rig = case.ready(false, start);
+        for (on, rest) in [(true, case.rest(true)), (false, case.rest(false))] {
+            (case.set)(&mut rig, on, start);
+            assert_eq!(rig.deadline(), None, "{name}: nothing is held");
+            assert_eq!(
+                case.width(&rig.frame(start)),
+                rest,
+                "{name}"
+            );
+            let more = rig.play(start + FRAME).len();
+            assert!(
+                more <= 4,
+                "{name}: {more} frames for the reports"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_minute_draws_one_frame() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let start = Instant::now();
+    let mut rig = Rig::ready(start);
+    for minute in ["09:42", "11:11", "20:58"] {
+        rig.bars.set_time(
+            &format!("2026-11-13T{minute}:00+07:00[Asia/Bangkok]")
+                .parse()
+                .unwrap(),
+        );
+        let steps = rig.play(start + Duration::from_secs(60));
+        assert_eq!(steps.len(), 1, "{minute}");
+        assert_eq!(steps[0].1.reports, 0, "{minute}");
+    }
+}
+
+fn chips(rig: &mut Rig, now: Instant) -> (Vec<(Duration, f32)>, f32) {
+    let mut widths = Vec::new();
+    let mut at = now;
+    loop {
+        let step = rig.frame(at);
+        let shown = rig
+            .surface
+            .anim
+            .pieces(
+                &rig.surface
+                    .anim
+                    .parts(rig.bars.hypr.monitor("TEST-1")),
+            )
+            .map(|piece| piece.gap + piece.width)
+            .sum::<f32>();
+        widths.push((at - now, shown));
+        if step.redraw == RedrawRequest::Wait && !rig.surface.anim.moving() {
+            return (
+                widths,
+                rig.surface.anim.pill().unwrap_or_default(),
+            );
+        }
+        assert!(widths.len() < 400, "never rests");
+        at += FRAME;
+    }
+}
+
+#[test]
+fn a_window_opens_and_closes_its_chip_by_width() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let start = Instant::now();
+    let mut rig = Rig::ready(start);
+    let (rest, pill) = chips(&mut rig, start);
+    let rest = rest[0].1;
+    let full = CHIP + SPACING;
+
+    let start = start + Duration::from_secs(1);
+    rig.state.windows.push(window(0xa3, 1400));
+    rig.sync(start);
+    let (widths, opened) = chips(&mut rig, start);
+    assert_eq!(widths[0].1, rest, "it starts from nothing");
+    for (at, width) in &widths {
+        let curve = rest + full * out_cubic(ratio(*at, ENTER));
+        assert!(
+            (width - curve).abs() < 0.01,
+            "{width} at {at:?}, not {curve}"
+        );
+    }
+    assert_eq!(opened, pill + full);
+
+    let start = start + Duration::from_secs(1);
+    rig.state.windows.remove(1);
+    rig.sync(start);
+    let (widths, closed) = chips(&mut rig, start);
+    for (at, width) in &widths {
+        let curve = rest + full - full * ratio(*at, EXIT).min(1.0).powi(3);
+        assert!(
+            (width - curve).abs() < 0.01,
+            "{width} at {at:?}, not {curve}"
+        );
+    }
+    assert_eq!(closed, pill);
+    let due = rig.deadline().expect("the closed chip is held");
+    assert_eq!(due, start + HOLD);
+    assert!(rig.expire(due));
+    rig.sync(due);
+    let step = rig.frame(due);
+    assert_eq!(step.redraw, RedrawRequest::Wait);
+    assert_eq!(rig.surface.anim.pill(), Some(pill));
+    assert!(!rig.surface.anim.moving());
+    assert_eq!(rig.reports, Reports::default());
+}
+
+fn out_dir() -> std::path::PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("offscreen/bar-motion");
+    fs::create_dir_all(&dir).expect("output dir");
+    dir
+}
+
+#[test]
+fn the_update_plate_is_opaque_while_it_opens() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let dir = out_dir();
+    let start = Instant::now();
+    let mut rig = Rig::ready(start);
+    let closed = rig.frame(start).right;
+    rig.bars
+        .update
+        .set_at(&updating(true), start);
+    rig.frame(start);
+    let half = rig.frame(start + ENTER / 4);
+    let mid = rig.pixels();
+    mid.save(dir.join("update-mid.png")).unwrap();
+    rig.play(start + ENTER / 2);
+    let open = rig.frame(start + ENTER * 2).right;
+    let full = rig.pixels();
+    full.save(dir.join("update-open.png"))
+        .unwrap();
+
+    // This row crosses the plate above the ring and the text.
+    let row = 8;
+    let at = |image: &image::RgbaImage, x: f32| image.get_pixel(x as u32, row).0;
+    let plate = at(
+        &full,
+        BAR.width - MARGIN - closed - 8.0 - 40.0,
+    );
+    let back = BACK.into_rgba8();
+    assert_ne!(plate, back);
+    let count = |image: &image::RgbaImage, wide: f32| {
+        let end = BAR.width - MARGIN - closed;
+        ((end - wide) as u32..end as u32)
+            .filter(|&x| image.get_pixel(x, row).0 == plate)
+            .count() as f32
+    };
+    let shown = half.right - closed;
+    // The round corners and the gap to the next pill are no part of the flat plate.
+    let gap = 8.0;
+    let corners = open - closed - gap - count(&full, open - closed);
+    assert!(corners < 24.0, "{corners}");
+    let flat = shown - gap * out_cubic(0.25) - corners;
+    let mid_plate = count(&mid, shown);
+    assert!(
+        (flat - mid_plate).abs() <= 2.0,
+        "{mid_plate} px of the full plate, not {flat}"
+    );
+}
+
+#[test]
+fn dot_and_chip_colors_ease_over_short() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let start = Instant::now();
+    let mut rig = Rig::ready(start);
+    // Workspace 1 is the first dot, after the picture and a gap.
+    let center = Point::new(
+        MARGIN + 4.0 + 32.0 + 10.0 + 5.0 + 4.0,
+        BAR.height / 2.0,
+    );
+    let color = |rig: &mut Rig| {
+        rig.pixels()
+            .get_pixel(center.x as u32, center.y as u32)
+            .0
+    };
+    rig.frame(start);
+    let rest = color(&mut rig);
+    let colors = rig.theme.colors;
+    rig.state.windows[1].workspace = workspace_ref(1);
+    rig.sync(start);
+    rig.play(start);
+    let start = start + Duration::from_secs(1);
+    assert!(
+        rig.bars
+            .hypr
+            .urgent(Address(0xa2), &rig.state)
+    );
+    rig.frame(start);
+    assert_eq!(color(&mut rig), rest);
+    let steps = rig.play(start);
+    let (end, _) = steps.last().unwrap();
+    assert!(
+        *end >= SHORT && *end < SHORT + 2 * FRAME,
+        "{end:?}"
+    );
+    assert_eq!(
+        color(&mut rig)[..3],
+        colors.danger.into_rgba8()[..3]
+    );
+
+    let start = start + Duration::from_secs(1);
+    let mut rig = Rig::ready(start);
+    rig.bars
+        .hypr
+        .urgent(Address(0xa2), &rig.state);
+    let key = |address| bar::anim::ChipKey { address, float: false };
+    rig.state.active_window = Some(Address(0xa2));
+    rig.sync(start);
+    rig.surface
+        .settle_anim(start + SHORT / 4);
+    let focus = |rig: &Rig, address| {
+        rig.surface
+            .anim
+            .chip_focus(key(address))
+            .unwrap()
+    };
+    assert!((focus(&rig, 0xa2) - 0.25).abs() < 1e-3);
+    assert!((focus(&rig, 0xa1) - 0.75).abs() < 1e-3);
+    rig.surface.settle_anim(start + SHORT);
+    assert_eq!((focus(&rig, 0xa1), focus(&rig, 0xa2)), (0.0, 1.0));
+}
