@@ -1,6 +1,6 @@
 //! A 44x26 toggle switch whose knob slides.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Tree, Widget, tree};
@@ -8,13 +8,13 @@ use iced::advanced::{Clipboard, Shell, renderer};
 use iced::{Border, Color, Element, Event, Length, Rectangle, Size, mouse, touch, window};
 
 use crate::Theme;
+use crate::anim::motion::SHORT;
 use crate::anim::{Easing, Tween};
 use crate::pill::DISABLED;
 use crate::theme::dim;
 
 const WIDTH: f32 = 44.0;
 const HEIGHT: f32 = 26.0;
-const DURATION: Duration = Duration::from_millis(140);
 
 /// Without `on_toggle` the switch is disabled.
 pub fn switch<'a, Message: Clone + 'a>(
@@ -72,8 +72,8 @@ impl Knob {
     fn new(checked: bool) -> Self {
         let size = knob_size(checked);
         Self {
-            size: Tween::new(size, DURATION, Easing::OutCubic),
-            x: Tween::new(knob_x(checked, size), DURATION, Easing::OutCubic),
+            size: Tween::new(size, SHORT, Easing::OutCubic),
+            x: Tween::new(knob_x(checked, size), SHORT, Easing::OutCubic),
         }
     }
 
@@ -196,6 +196,8 @@ impl<Message: Clone, Theme, R: renderer::Renderer> Widget<Message, Theme, R> for
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);

@@ -12,6 +12,7 @@ use iced::font::Weight;
 use iced::widget::text::{LineHeight, Shaping, Wrapping};
 use iced::{Border, Color, Element, Event, Font, Length, Point, Rectangle, Size, mouse, window};
 
+use crate::anim::motion::QUICK;
 use crate::anim::{Easing, Tween};
 use crate::fonts;
 use crate::theme::dim;
@@ -33,7 +34,6 @@ const MISSING_TEXT: f32 = 24.0;
 const MISSING_SPACING: f32 = 12.0;
 const MISSING_LABEL: &str = "Insert your YubiKey";
 const FADE: Duration = Duration::from_millis(150);
-const CARET: Duration = Duration::from_millis(90);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FieldLook<'a> {
@@ -536,7 +536,7 @@ fn frame<P: text::Paragraph, Message>(
         Some(tween) => {
             tween.set(caret_x, now);
         }
-        None => state.caret_x = Some(Tween::new(caret_x, CARET, Easing::OutCubic)),
+        None => state.caret_x = Some(Tween::new(caret_x, QUICK, Easing::OutCubic)),
     }
     state.border.settle(now);
     state.opacity.settle(now);

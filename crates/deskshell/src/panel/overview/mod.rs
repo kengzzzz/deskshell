@@ -16,6 +16,7 @@ use deskshell_core::overview::{
     self as logic, Direction, DropTarget, Hit, Lanes, Layout, Move, Rect, Window, lua,
 };
 use deskshell_hypr::{State, WorkspaceRef};
+use deskshell_ui::anim::motion::ENTER;
 use deskshell_ui::anim::{Easing, Smoothed, Tweens};
 use deskshell_ui::image::{self, Cache, Image};
 use deskshell_ui::keys;
@@ -35,7 +36,6 @@ const AUTO_SCROLL_TICK: Duration = Duration::from_millis(16);
 const ICON_BUDGET: usize = 8 << 20;
 const BORDER: Duration = Duration::from_millis(120);
 const SCROLL_VELOCITY: f32 = 1100.0;
-const SCROLL_EASING: Duration = Duration::from_millis(180);
 const ANGLE: f32 = 120.0;
 
 #[derive(Debug, Clone)]
@@ -1068,7 +1068,7 @@ impl Overview {
 }
 
 fn strip_motion() -> Smoothed {
-    Smoothed::new(0.0, SCROLL_VELOCITY, Some(SCROLL_EASING))
+    Smoothed::new(0.0, SCROLL_VELOCITY, Some(ENTER))
 }
 
 #[derive(Debug, Clone, Copy)]

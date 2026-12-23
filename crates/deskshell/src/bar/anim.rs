@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use deskshell_core::bar::title_max_width;
 use deskshell_ui::Theme;
+use deskshell_ui::anim::motion::{QUICK, SHORT};
 use deskshell_ui::anim::{Easing, Tween, Tweens, progress};
 use deskshell_ui::theme::Fonts;
 use iced::font::Weight;
@@ -12,8 +13,6 @@ use iced::font::Weight;
 use super::hypr::{Hypr, Monitor};
 use super::{Bars, Hover, osd};
 
-pub const SHORT: Duration = Duration::from_millis(140);
-pub const LEVEL: Duration = Duration::from_millis(90);
 pub const FLASH_IN: Duration = Duration::from_millis(120);
 pub const FLASH_OUT: Duration = Duration::from_millis(650);
 
@@ -216,7 +215,7 @@ impl Default for Anim {
             osd_here: false,
             tabs: Tween::new(1.0, SHORT, Easing::OutCubic),
             osd: Tween::new(0.0, SHORT, Easing::OutCubic),
-            level: Tween::new(0.0, LEVEL, Easing::OutCubic),
+            level: Tween::new(0.0, QUICK, Easing::OutCubic),
             flash: Flash::default(),
         }
     }
@@ -499,7 +498,7 @@ impl Popup {
         Self {
             shown: true,
             opacity,
-            level: Tween::new(level.clamp(0.0, 1.0), LEVEL, Easing::OutCubic),
+            level: Tween::new(level.clamp(0.0, 1.0), QUICK, Easing::OutCubic),
         }
     }
 

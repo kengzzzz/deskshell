@@ -28,7 +28,7 @@ use editor::Editor;
 
 use std::any::Any;
 use std::mem;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use iced::advanced::clipboard::{self, Clipboard};
 use iced::advanced::graphics::{self, text::cosmic_text};
@@ -47,6 +47,7 @@ use iced::{
     Rectangle, Size, Theme, Vector, alignment, touch, window,
 };
 
+use crate::anim::motion::QUICK;
 use crate::anim::{Easing, Tween};
 use crate::keys;
 use crate::text::{has_thai, thai_runs};
@@ -541,7 +542,7 @@ where
         let target = self.caret_x(state, text_bounds, &self.value, position);
         let caret = state
             .caret
-            .get_or_insert_with(|| Tween::new(target, CARET_DURATION, Easing::OutCubic));
+            .get_or_insert_with(|| Tween::new(target, QUICK, Easing::OutCubic));
         if was_drawn {
             caret.set(target, now);
         } else {
@@ -586,7 +587,6 @@ fn base_text<Font: Copy>(
 const CARET_WIDTH: f32 = 2.0;
 const CARET_INSET: f32 = 2.0;
 const CARET_RADIUS: f32 = 1.0;
-const CARET_DURATION: Duration = Duration::from_millis(90);
 
 impl<Message, Renderer> Widget<Message, Theme, Renderer> for TextInput<'_, Message, Renderer>
 where

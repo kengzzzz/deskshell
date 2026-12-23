@@ -1790,6 +1790,7 @@ fn system_post(summary: String, body: String, critical: bool) -> Post {
 #[cfg(test)]
 mod tests {
     use deskshell_tray::{Menu, MenuEntry};
+    use deskshell_ui::anim::motion::SHORT;
     use deskshell_ui::theme;
 
     use super::*;
@@ -2137,15 +2138,11 @@ mod tests {
         let id = window::Id::unique();
         let mut popups = vec![OsdSurface { id, output: Some(1), anim: anim::Popup::new(0.5, now) }];
         assert_eq!(framed(&[], &popups).collect::<Vec<_>>(), [id]);
-        assert!(!popups[0].anim.settle(now + anim::SHORT));
+        assert!(!popups[0].anim.settle(now + SHORT));
         assert_eq!(framed(&[], &popups).count(), 0);
-        assert!(popups[0].anim.hide(now + anim::SHORT));
+        assert!(popups[0].anim.hide(now + SHORT));
         assert_eq!(framed(&[], &popups).collect::<Vec<_>>(), [id]);
-        assert!(
-            !popups[0]
-                .anim
-                .settle(now + 2 * anim::SHORT)
-        );
+        assert!(!popups[0].anim.settle(now + 2 * SHORT));
         assert!(popups[0].anim.gone());
     }
 }
