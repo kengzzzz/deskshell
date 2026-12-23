@@ -301,7 +301,9 @@ impl Rig {
                         Pill::Media => self.reports.media += 1,
                         Pill::Updates => self.reports.updates += 1,
                     }
-                    self.surface.pill_insets.set(pill, inset);
+                    self.surface
+                        .pill_insets
+                        .set(pill, inset);
                 }
                 Message::Hover(target, entered, _) => {
                     self.surface.hovered = entered.then_some(target);
@@ -316,9 +318,7 @@ impl Rig {
         if self.surface.anim.moving() {
             self.surface.settle_anim(now);
         }
-        self.event(Event::Window(
-            window::Event::RedrawRequested(now),
-        ))
+        self.event(Event::Window(window::Event::RedrawRequested(now)))
     }
 
     /// Draws at 240 Hz until nothing asks for a frame, and returns the frames with their times.
@@ -417,7 +417,9 @@ fn cases() -> [Case; 9] {
         }),
         case("the mic dot", false, 2.0, |rig, on, now| {
             let mic = if on { users(&["Recorder"]) } else { Vec::new() };
-            rig.bars.in_use.set(mic, Vec::new(), now);
+            rig.bars
+                .in_use
+                .set(mic, Vec::new(), now);
         }),
         case(
             "the camera dot beside the mic dot",
@@ -430,12 +432,9 @@ fn cases() -> [Case; 9] {
                     .set(users(&["Recorder"]), camera, now);
             },
         ),
-        case(
-            "the keep awake icon",
-            false,
-            2.0,
-            |rig, on, _| rig.bars.keep_awake = on,
-        ),
+        case("the keep awake icon", false, 2.0, |rig, on, _| {
+            rig.bars.keep_awake = on
+        }),
         case("the bell count", false, 3.0, |rig, on, _| {
             rig.bars
                 .status
@@ -733,11 +732,7 @@ fn a_covered_bar_jumps_and_nothing_plays_when_the_cover_ends() {
         let start = start + Duration::from_secs(2);
         cover(&mut rig, false, start);
         for (at, step) in rig.play(start) {
-            assert_eq!(
-                case.width(&step),
-                open,
-                "{name}: still at {at:?}"
-            );
+            assert_eq!(case.width(&step), open, "{name}: still at {at:?}");
         }
 
         (case.set)(&mut rig, false, start);
@@ -782,16 +777,9 @@ fn with_motion_off_an_item_is_there_or_gone_in_one_frame() {
         for (on, rest) in [(true, case.rest(true)), (false, case.rest(false))] {
             (case.set)(&mut rig, on, start);
             assert_eq!(rig.deadline(), None, "{name}: nothing is held");
-            assert_eq!(
-                case.width(&rig.frame(start)),
-                rest,
-                "{name}"
-            );
+            assert_eq!(case.width(&rig.frame(start)), rest, "{name}");
             let more = rig.play(start + FRAME).len();
-            assert!(
-                more <= 4,
-                "{name}: {more} frames for the reports"
-            );
+            assert!(more <= 4, "{name}: {more} frames for the reports");
         }
     }
 }
@@ -832,7 +820,10 @@ fn chips(rig: &mut Rig, now: Instant) -> (Vec<(Duration, f32)>, f32) {
         if step.redraw == RedrawRequest::Wait && !rig.surface.anim.moving() {
             return (
                 widths,
-                rig.surface.anim.pill().unwrap_or_default(),
+                rig.surface
+                    .anim
+                    .pill()
+                    .unwrap_or_default(),
             );
         }
         assert!(widths.len() < 400, "never rests");
@@ -850,7 +841,9 @@ fn a_window_opens_and_closes_its_chip_by_width() {
     let full = CHIP + SPACING;
 
     let start = start + Duration::from_secs(1);
-    rig.state.windows.push(window(0xa3, 1400));
+    rig.state
+        .windows
+        .push(window(0xa3, 1400));
     rig.sync(start);
     let (widths, opened) = chips(&mut rig, start);
     assert_eq!(widths[0].1, rest, "it starts from nothing");
@@ -875,7 +868,9 @@ fn a_window_opens_and_closes_its_chip_by_width() {
         );
     }
     assert_eq!(closed, pill);
-    let due = rig.deadline().expect("the closed chip is held");
+    let due = rig
+        .deadline()
+        .expect("the closed chip is held");
     assert_eq!(due, start + HOLD);
     assert!(rig.expire(due));
     rig.sync(due);
@@ -905,7 +900,8 @@ fn the_update_plate_is_opaque_while_it_opens() {
     rig.frame(start);
     let half = rig.frame(start + ENTER / 4);
     let mid = rig.pixels();
-    mid.save(dir.join("update-mid.png")).unwrap();
+    mid.save(dir.join("update-mid.png"))
+        .unwrap();
     rig.play(start + ENTER / 2);
     let open = rig.frame(start + ENTER * 2).right;
     let full = rig.pixels();
@@ -915,10 +911,7 @@ fn the_update_plate_is_opaque_while_it_opens() {
     // This row crosses the plate above the ring and the text.
     let row = 8;
     let at = |image: &image::RgbaImage, x: f32| image.get_pixel(x as u32, row).0;
-    let plate = at(
-        &full,
-        BAR.width - MARGIN - closed - 8.0 - 40.0,
-    );
+    let plate = at(&full, BAR.width - MARGIN - closed - 8.0 - 40.0);
     let back = BACK.into_rgba8();
     assert_ne!(plate, back);
     let count = |image: &image::RgbaImage, wide: f32| {
