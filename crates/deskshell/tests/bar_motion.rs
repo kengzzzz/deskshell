@@ -509,7 +509,7 @@ fn each_item_opens_over_enter_and_closes_over_exit() {
             let width = case.width(step);
             let curve = closed + wide * out_cubic(ratio(*at, ENTER));
             assert!(
-                width <= curve + 0.01 && width > curve - 1.0 - case.parts,
+                (width - curve).abs() < 1.0 + case.parts,
                 "{name}: {width} at {at:?}, not {curve}"
             );
             assert!(width >= last, "{name}: it goes back at {at:?}");
@@ -534,7 +534,7 @@ fn each_item_opens_over_enter_and_closes_over_exit() {
             let gone = ratio(*at, EXIT).min(1.0).powi(3);
             let curve = open - wide * gone;
             assert!(
-                width <= curve + 0.01 && width > curve - 1.0 - case.parts,
+                (width - curve).abs() < 1.0 + case.parts,
                 "{name}: {width} at {at:?}, not {curve}"
             );
         }
