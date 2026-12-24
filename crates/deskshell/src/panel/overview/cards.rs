@@ -737,3 +737,6 @@ impl<'a, Message: 'a> From<Cards<'a, Message>> for Element<'a, Message> {
         Element::new(cards)
     }
 }
+
+#[cfg(test)]
+mod tests;

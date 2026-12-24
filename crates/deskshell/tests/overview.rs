@@ -1111,7 +1111,7 @@ fn the_card_under_a_drop_lights_up() {
 }
 
 #[test]
-fn a_shorter_lane_eases_back_into_range() {
+fn a_shorter_lane_is_back_in_range_at_once() {
     let desk = Desk::new(state());
     let mut overview = Overview::default();
     let _ = desk.open(&mut overview);
@@ -1137,12 +1137,9 @@ fn a_shorter_lane_eases_back_into_range() {
     assert!(target < end, "{target} < {end}");
     assert_eq!(
         overview.lane_shown()[1],
-        end,
-        "the strip eases there"
+        target,
+        "the cards glide, so the strip does not ease too"
     );
-    assert!(overview.lane_motion()[1].moving());
-    desk.frame(&mut overview, Instant::now() + 2000 * MS);
-    assert_eq!(overview.lane_shown()[1], target);
     assert!(!overview.animating());
 }
 
