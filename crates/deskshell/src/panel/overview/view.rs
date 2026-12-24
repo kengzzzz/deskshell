@@ -452,13 +452,13 @@ impl Overview {
         let title = if card.title.is_empty() { "Untitled" } else { card.title.as_str() };
         let active = self.active_window == Some(address);
         // What the row below leaves at rest, in the row's own order of subtraction.
-        let footer = width - 2.0 * FOOTER_SIDE;
-        let texts = if active {
-            footer - 2.0 * FOOTER_SPACING - FOOTER_ICON - DOT
+        let inside = width - 2.0 * FOOTER_SIDE;
+        let line_width = if active {
+            inside - 2.0 * FOOTER_SPACING - FOOTER_ICON - DOT
         } else {
-            footer - FOOTER_SPACING - FOOTER_ICON
+            inside - FOOTER_SPACING - FOOTER_ICON
         };
-        let line = |text| clip_x(container(Line::new(text, texts)).width(Length::Fill));
+        let line = |text| clip_x(container(Line::new(text, line_width)).width(Length::Fill));
         let texts = column![
             line(
                 text::mixed(theme, title, Tone::Primary, Weight::Bold)
