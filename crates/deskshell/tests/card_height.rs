@@ -841,3 +841,32 @@ async fn a_press_on_open_or_copy_stays_with_its_button() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_double_click_on_remove_opens_no_link() {
+    let mut clip = Clip::of(
+        "remove",
+        &["https://example.org/docs", "copied text"],
+    );
+    clip.open();
+    clip.listed(1).await;
+    clip.frame(Instant::now());
+    let remove = clip.center("delete");
+    let mut sent = Vec::new();
+    for entry in [0, 1] {
+        clip.update(clipboard::Message::Select(entry));
+        clip.send(moved(remove), remove);
+        clip.send(press(), remove);
+        sent.extend(clip.send(release(), remove).messages);
+    }
+    assert!(
+        matches!(
+            sent[..],
+            [
+                Message::Clipboard(clipboard::Message::Delete),
+                Message::Clipboard(clipboard::Message::Delete)
+            ]
+        ),
+        "{sent:?}"
+    );
+}

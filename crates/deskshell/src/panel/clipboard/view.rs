@@ -307,18 +307,16 @@ impl Clipboard {
             .height(PRIMARY)
             .fade_out(FULL_OUTPUT_FADE)
             .on_press(msg(Message::Copy));
-        let bar = row![
-            info,
-            tip(
-                theme,
-                remove_button(theme, msg(Message::Delete)),
-                "Remove  Delete",
-                Position::Top,
-            ),
-            row![slot(open), copy],
-        ]
-        .spacing(BAR_SPACING)
-        .align_y(Alignment::Center);
+        let remove = tip(
+            theme,
+            remove_button(theme, msg(Message::Delete)),
+            "Remove  Delete",
+            Position::Top,
+        );
+        // Open comes and goes in front of the buttons that stay, so a second click on one finds it again.
+        let bar = row![info, row![slot(open), remove].align_y(Alignment::Center), copy]
+            .spacing(BAR_SPACING)
+            .align_y(Alignment::Center);
 
         let well_background = colors.well;
         let radius = inner_radius(theme, theme.sizes.card_padding);
