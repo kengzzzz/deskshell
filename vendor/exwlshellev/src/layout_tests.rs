@@ -280,7 +280,7 @@ fn a_smaller_size_stops_drawing_again_after_many_missed_presents() {
     f.unit.set_size(px(179));
     f.settle();
     f.miss();
-    for _ in 0..8 {
+    for _ in 0..2 {
         std::thread::sleep(f.unit.refresh_timeout().expect("a redraw is due"));
         f.miss();
     }

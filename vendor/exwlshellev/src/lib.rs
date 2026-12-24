@@ -699,7 +699,7 @@ struct Shrink {
 /// A held surface misses every present, so a retry waits this long to not spin.
 const SHRINK_RETRY: Duration = Duration::from_millis(16);
 /// Presents may fail for good. The shrink then waits for the next ordinary redraw.
-const SHRINK_RETRIES: u8 = 8;
+const SHRINK_RETRIES: u8 = 2;
 
 /// wayland-rs sends nothing on drop.
 /// A destructor request has to be issued, so every object the unit owns is released.
