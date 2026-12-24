@@ -42,9 +42,9 @@ pub const APP_ICON_PX: u32 = 36;
 pub const FALLBACK_ICON: &str = "application-x-executable";
 pub const TIP_DELAY: Duration = Duration::from_millis(400);
 
-/// How long the bar keeps what leaves. The rest of `HOLD` waits for frames, which no motion
+/// How long an owner keeps what leaves. The rest of `HOLD` waits for frames, which no motion
 /// scale makes shorter.
-fn hold() -> Duration {
+pub(crate) fn hold() -> Duration {
     if motion::off() { Duration::ZERO } else { motion::length(EXIT) + HOLD.saturating_sub(EXIT) }
 }
 

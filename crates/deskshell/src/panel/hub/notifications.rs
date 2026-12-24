@@ -3,21 +3,24 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use deskshell_apps::{IconTheme, Index, Snapshot};
 use deskshell_notify::{Command, Entry, Image, group_by_app, relative_time};
+use deskshell_ui::anim::clock;
 use deskshell_ui::image::{self as ui_image, Cache};
-use deskshell_ui::{Picture, Theme, icon, scroll};
+use deskshell_ui::{Leaving, Picture, Theme, icon, presence_column, scroll, uncover_y};
 use iced::font::Weight;
 use iced::widget::image::Handle;
-use iced::widget::{Column, Row, Space, column, container, image, mouse_area, row, stack};
-use iced::{Alignment, ContentFit, Element, Length, Padding, Task};
+use iced::widget::{Row, Space, column, container, image, mouse_area, row, stack};
+use iced::{Alignment, Color, ContentFit, Element, Length, Padding, Task};
 use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 use tracing::debug;
 
 use super::Effect;
 use super::widgets::{self, Round, card, label, module_radius, nested_radius, round_button};
+use crate::bar::hold;
 use crate::notification::{self, Body, Content, Outcome, Settings, pixels};
 use crate::panel::Effect as PanelEffect;
 
@@ -35,6 +38,8 @@ pub const BADGE_PX: u32 = 80;
 pub const IMAGE_PX: u32 = 128;
 const IMAGE_BUDGET: usize = 8 << 20;
 const SCROLL: &str = "hub-notifications";
+/// The keys of the entries start at 1.
+const HEADER: u64 = 0;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -88,6 +93,17 @@ struct Prepared {
     label: String,
     measured: Option<(f32, String)>,
     truncated: bool,
+    dismissal: Dismissal,
+}
+
+/// The service takes the entries of a dismissed group out one by one. They leave together, with
+/// the first of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Dismissal {
+    #[default]
+    None,
+    Asked,
+    Hidden,
 }
 
 impl Prepared {
@@ -103,6 +119,7 @@ impl Prepared {
             label: String::new(),
             measured: None,
             truncated: false,
+            dismissal: Dismissal::None,
         };
         prepared.prepare();
         prepared
@@ -131,12 +148,94 @@ struct Group {
     name: String,
     icon: String,
     critical: bool,
-    entries: Vec<usize>,
+    /// By key, as in the rows.
+    entries: Vec<u64>,
+    expanded: bool,
+    rows: Vec<Line>,
+    leaving: Leaving<u64, Line>,
+}
+
+/// A row of a group's card: its header, or an entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Line {
+    slot: u64,
+    entry: Option<u64>,
 }
 
 impl Group {
+    fn new(key: u64, name: &str) -> Self {
+        Self {
+            key,
+            name: name.to_owned(),
+            icon: String::new(),
+            critical: false,
+            entries: Vec::new(),
+            expanded: false,
+            rows: Vec::new(),
+            leaving: Leaving::new(),
+        }
+    }
+
     fn multiple(&self) -> bool {
         self.entries.len() > 1
+    }
+
+    fn face(&self) -> Option<u64> {
+        self.entries.first().copied()
+    }
+
+    /// Lines the rows up with the entries. An entry keeps its slot, and a new face takes the
+    /// slot of the old one, so it swaps in place.
+    fn arrange(&mut self, expanded: bool, next_key: &mut u64, now: Instant, hold: Duration) {
+        let was_expanded = std::mem::replace(&mut self.expanded, expanded);
+        let old = std::mem::take(&mut self.rows);
+        let shown = if expanded { self.entries.len() } else { 1 };
+        if expanded {
+            self.leaving.take(&HEADER);
+            self.rows
+                .push(Line { slot: HEADER, entry: None });
+        }
+        for &entry in self.entries.iter().take(shown) {
+            let entry = Some(entry);
+            let held = old
+                .iter()
+                .find(|line| line.entry == entry)
+                .or_else(|| {
+                    old.first()
+                        .filter(|_| !was_expanded && !expanded)
+                })
+                .or_else(|| {
+                    self.leaving
+                        .merge(&[], |line| &line.slot)
+                        .map(|(line, _)| line)
+                        .find(|line| line.entry == entry)
+                })
+                .map(|line| line.slot);
+            let slot = held.unwrap_or_else(|| {
+                *next_key += 1;
+                *next_key
+            });
+            self.leaving.take(&slot);
+            self.rows.push(Line { slot, entry });
+        }
+        let mut front = None;
+        for line in old {
+            if !self
+                .rows
+                .iter()
+                .any(|row| row.slot == line.slot)
+            {
+                self.leaving
+                    .push(line.slot, line, front.as_ref(), now, hold);
+            }
+            front = Some(line.slot);
+        }
+    }
+
+    fn draws(&self, entry: u64) -> bool {
+        self.leaving
+            .merge(&self.rows, |line| &line.slot)
+            .any(|(line, _)| line.entry == Some(entry))
     }
 }
 
@@ -144,6 +243,9 @@ impl Group {
 pub struct Notifications {
     entries: Vec<Prepared>,
     groups: Vec<Group>,
+    leaving: Leaving<u64, Group>,
+    /// Removed entries that a leaving group or row still draws.
+    gone: Vec<Prepared>,
     group_keys: HashMap<String, u64>,
     next_key: u64,
     expanded_groups: HashSet<String>,
@@ -164,6 +266,8 @@ impl Default for Notifications {
         Self {
             entries: Vec::new(),
             groups: Vec::new(),
+            leaving: Leaving::new(),
+            gone: Vec::new(),
             group_keys: HashMap::new(),
             next_key: 0,
             expanded_groups: HashSet::new(),
@@ -218,7 +322,7 @@ impl Notifications {
         self.groups
             .iter()
             .find(|group| group.name == name)
-            .is_some_and(|group| self.expanded(group))
+            .is_some_and(|group| group.expanded)
     }
 
     pub fn entry_expanded(&self, uid: &str) -> bool {
@@ -231,11 +335,51 @@ impl Notifications {
             .find(|prepared| prepared.entry.uid == uid)
     }
 
-    fn expanded(&self, group: &Group) -> bool {
-        group.multiple()
-            && self
-                .expanded_groups
-                .contains(&group.name)
+    fn drawn(&self, key: u64) -> Option<&Prepared> {
+        self.entries
+            .iter()
+            .chain(&self.gone)
+            .find(|prepared| prepared.key == key)
+    }
+
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.groups
+            .iter()
+            .filter_map(|group| group.leaving.next_deadline())
+            .chain(self.leaving.next_deadline())
+            .min()
+    }
+
+    /// Drops what has left by now and says whether that was anything.
+    pub fn expire(&mut self, now: Instant) -> bool {
+        let mut any = self.leaving.expire(now);
+        for group in &mut self.groups {
+            any |= group.leaving.expire(now);
+        }
+        if any {
+            self.forget_gone();
+        }
+        any
+    }
+
+    /// Ends every exit and says whether one ran.
+    pub fn end_exits(&mut self) -> bool {
+        let any = self.next_deadline().is_some();
+        self.leaving.clear();
+        for group in &mut self.groups {
+            group.leaving.clear();
+        }
+        self.gone.clear();
+        any
+    }
+
+    fn forget_gone(&mut self) {
+        let Self { groups, leaving, gone, .. } = self;
+        gone.retain(|prepared| {
+            leaving
+                .merge(groups, |group| &group.key)
+                .any(|(group, _)| group.draws(prepared.key))
+        });
     }
 
     pub fn sync<M: Send + 'static>(
@@ -276,6 +420,7 @@ impl Notifications {
                 Some(mut prepared) => {
                     if !Arc::ptr_eq(&prepared.entry, entry) {
                         prepared.entry = Arc::clone(entry);
+                        prepared.dismissal = Dismissal::None;
                         prepared.state.entry_changed();
                         prepared.prepare();
                     }
@@ -288,18 +433,31 @@ impl Notifications {
             };
             self.entries.push(prepared);
         }
+        self.hide_dismissed(&old);
+        self.gone.extend(old.into_values());
 
-        self.groups.clear();
+        let now = clock::now();
+        let hold = hold();
+        let mut before = std::mem::take(&mut self.groups);
+        let order: Vec<u64> = before
+            .iter()
+            .map(|group| group.key)
+            .collect();
         for group in group_by_app(history) {
-            let entries = group
+            let entries: Vec<u64> = group
                 .entries
                 .iter()
                 .filter_map(|entry| {
-                    history
+                    self.entries
                         .iter()
-                        .position(|other| Arc::ptr_eq(other, entry))
+                        .find(|prepared| Arc::ptr_eq(&prepared.entry, entry))
                 })
+                .filter(|prepared| prepared.dismissal != Dismissal::Hidden)
+                .map(|prepared| prepared.key)
                 .collect();
+            if entries.is_empty() {
+                continue;
+            }
             let icon = if group.app_icon.is_empty() {
                 self.index
                     .by_id(group.desktop_entry)
@@ -317,18 +475,52 @@ impl Notifications {
                     self.next_key
                 }
             };
-            self.groups.push(Group {
-                key,
-                name: group.key.to_owned(),
-                icon,
-                critical: group.critical,
-                entries,
-            });
+            let mut ours = before
+                .iter()
+                .position(|before| before.key == key)
+                .map(|at| before.remove(at))
+                .or_else(|| self.leaving.take(&key))
+                .unwrap_or_else(|| Group::new(key, group.key));
+            ours.icon = icon;
+            ours.critical = group.critical;
+            ours.entries = entries;
+            let expanded = ours.multiple()
+                && self
+                    .expanded_groups
+                    .contains(&ours.name);
+            ours.arrange(expanded, &mut self.next_key, now, hold);
+            self.groups.push(ours);
         }
+        for group in before {
+            let front = order
+                .iter()
+                .position(|key| *key == group.key)
+                .and_then(|at| at.checked_sub(1))
+                .map(|front| &order[front]);
+            self.leaving
+                .push(group.key, group, front, now, hold);
+        }
+        self.forget_gone();
         self.count.clear();
         if !history.is_empty() {
             use std::fmt::Write as _;
             let _ = write!(self.count, "{}", history.len());
+        }
+    }
+
+    fn hide_dismissed(&mut self, removed: &HashMap<String, Prepared>) {
+        for group in &self.groups {
+            if removed.values().any(|prepared| {
+                prepared.dismissal == Dismissal::Asked && group.entries.contains(&prepared.key)
+            }) {
+                for prepared in &mut self.entries {
+                    if prepared.dismissal == Dismissal::Asked
+                        && group.entries.contains(&prepared.key)
+                    {
+                        prepared.dismissal = Dismissal::Hidden;
+                    }
+                }
+            }
         }
     }
 
@@ -343,15 +535,19 @@ impl Notifications {
     }
 
     fn relabel(&mut self, theme: &Theme) {
-        let Self { entries, groups, expanded_groups, icons, images, decoded, .. } = self;
+        let Self { entries, groups, icons, images, decoded, .. } = self;
         let mut label = String::new();
         for group in groups.iter() {
-            let expanded = group.multiple() && expanded_groups.contains(&group.name);
+            let expanded = group.expanded;
             let badge_image =
                 !group.critical && handle(icons, decoded, &group.icon, BADGE_PX).is_some();
-            let shown = if expanded { group.entries.len() } else { 1 };
-            for &index in group.entries.iter().take(shown) {
-                let prepared = &mut entries[index];
+            for line in &group.rows {
+                let Some(prepared) = entries
+                    .iter_mut()
+                    .find(|prepared| line.entry == Some(prepared.key))
+                else {
+                    continue;
+                };
                 let app = if expanded || badge_image { "" } else { group.name.as_str() };
                 label.clear();
                 label.push_str(app);
@@ -492,9 +688,22 @@ impl Notifications {
         let done = |_: &String, asset: &mut Asset| !matches!(asset, Asset::Pending);
         self.icons.retain(done);
         self.images.retain(done);
+        let mut hidden = false;
         for prepared in &mut self.entries {
             prepared.state.hovered = false;
+            hidden |= prepared.dismissal == Dismissal::Hidden;
+            prepared.dismissal = Dismissal::None;
         }
+        // A dismissal that never came through shows again.
+        if hidden {
+            let history: Vec<Arc<Entry>> = self
+                .entries
+                .iter()
+                .map(|prepared| Arc::clone(&prepared.entry))
+                .collect();
+            self.rebuild(&history);
+        }
+        self.end_exits();
     }
 
     pub fn loaded(&mut self, loaded: Loaded, theme: &Theme) {
@@ -533,12 +742,20 @@ impl Notifications {
             Message::ToggleGroup(key) => {
                 if let Some(group) = self
                     .groups
-                    .iter()
+                    .iter_mut()
                     .find(|group| group.key == key)
-                    && !self.expanded_groups.remove(&group.name)
                 {
-                    self.expanded_groups
-                        .insert(group.name.clone());
+                    let expanded = !self.expanded_groups.remove(&group.name);
+                    if expanded {
+                        self.expanded_groups
+                            .insert(group.name.clone());
+                    }
+                    group.arrange(
+                        expanded && group.multiple(),
+                        &mut self.next_key,
+                        clock::now(),
+                        hold(),
+                    );
                 }
                 self.relabel(theme);
             }
@@ -547,15 +764,23 @@ impl Notifications {
         }
     }
 
-    fn dismiss_group(&self, key: u64, effects: &mut Vec<Effect>) {
-        if let Some(group) = self
+    fn dismiss_group(&mut self, key: u64, effects: &mut Vec<Effect>) {
+        let Some(group) = self
             .groups
             .iter()
             .find(|group| group.key == key)
-        {
-            for &index in &group.entries {
+        else {
+            return;
+        };
+        for &key in &group.entries {
+            if let Some(prepared) = self
+                .entries
+                .iter_mut()
+                .find(|prepared| prepared.key == key)
+            {
+                prepared.dismissal = Dismissal::Asked;
                 effects.push(Effect::Notify(Command::Dismiss(
-                    self.entries[index].entry.uid.clone(),
+                    prepared.entry.uid.clone(),
                 )));
             }
         }
@@ -569,14 +794,13 @@ impl Notifications {
         effects: &mut Vec<Effect>,
         panel: &mut Vec<PanelEffect>,
     ) {
-        let Some(index) = self
+        let Some(prepared) = self
             .entries
-            .iter()
-            .position(|prepared| prepared.key == key)
+            .iter_mut()
+            .find(|prepared| prepared.key == key)
         else {
             return;
         };
-        let prepared = &mut self.entries[index];
         let Some(outcome) = prepared
             .state
             .update(message, &prepared.entry, &prepared.body)
@@ -589,8 +813,8 @@ impl Notifications {
                 let stacked = self
                     .groups
                     .iter()
-                    .find(|group| group.entries.first() == Some(&index))
-                    .filter(|group| group.multiple() && !self.expanded(group))
+                    .find(|group| group.face() == Some(key))
+                    .filter(|group| group.multiple() && !group.expanded)
                     .map(|group| group.key);
                 match stacked {
                     Some(group) => self.dismiss_group(group, effects),
@@ -670,44 +894,46 @@ impl Notifications {
             ));
         }
 
-        let body: Element<'a, Message> = if self.is_empty() {
+        let groups = presence_column()
+            .cross(Length::Fill)
+            .spacing(10)
+            .extend(
+                self.leaving
+                    .merge(&self.groups, |group| &group.key)
+                    .map(|(group, leaving)| (group.key, leaving, self.group_view(theme, group))),
+            );
+        let mut body = stack![
+            scroll(groups)
+                .id(SCROLL)
+                .width(Length::Fill)
+                .height(Length::Fill)
+        ];
+        if self.groups.is_empty() && self.leaving.is_empty() {
             let (symbol, text) = if dnd {
                 ("notifications_paused", "Do not disturb is on")
             } else {
                 ("notifications_none", "All caught up")
             };
-            container(
-                column![
-                    icon(symbol)
-                        .size(56.0)
-                        .color(colors.text_muted),
-                    label(
-                        theme,
-                        text,
-                        14.0,
-                        Weight::Semibold,
-                        colors.text_muted
-                    ),
-                ]
-                .spacing(8)
-                .align_x(Alignment::Center),
-            )
-            .center(Length::Fill)
-            .into()
-        } else {
-            let groups = Column::with_children(
-                self.groups
-                    .iter()
-                    .map(|group| self.group_view(theme, group)),
-            )
-            .spacing(10)
-            .width(Length::Fill);
-            scroll(groups)
-                .id(SCROLL)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
-        };
+            body = body.push(
+                container(
+                    column![
+                        icon(symbol)
+                            .size(56.0)
+                            .color(colors.text_muted),
+                        label(
+                            theme,
+                            text,
+                            14.0,
+                            Weight::Semibold,
+                            colors.text_muted
+                        ),
+                    ]
+                    .spacing(8)
+                    .align_x(Alignment::Center),
+                )
+                .center(Length::Fill),
+            );
+        }
 
         card(
             column![header, body].spacing(10),
@@ -792,98 +1018,142 @@ impl Notifications {
         .map(move |message| Message::Entry(key, message))
     }
 
+    fn header_view<'a>(&'a self, theme: &'a Theme, group: &'a Group) -> Element<'a, Message> {
+        row![
+            self.badge_view(theme, group),
+            widgets::elided(
+                theme,
+                &group.name,
+                14.0,
+                Weight::Semibold,
+                theme.colors.text_primary
+            ),
+            round_button(
+                "expand_less",
+                Round::new(theme, 28.0),
+                Some(Message::ToggleGroup(group.key)),
+            ),
+            round_button(
+                "close",
+                Round {
+                    base: Color::TRANSPARENT,
+                    hover: Color::TRANSPARENT,
+                    ..Round::new(theme, 28.0)
+                },
+                Some(Message::DismissGroup(group.key)),
+            ),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    fn line_view<'a>(
+        &'a self,
+        theme: &'a Theme,
+        group: &'a Group,
+        line: Line,
+        leaving: bool,
+    ) -> Element<'a, Message> {
+        let Some(key) = line.entry else {
+            return uncover_y(self.header_view(theme, group)).into();
+        };
+        let Some(prepared) = self.drawn(key) else {
+            return Space::new().into();
+        };
+        let nested = group.expanded || leaving;
+        let count = if nested { 0 } else { group.entries.len() };
+        // A press on the old face must not reach the one that takes its slot.
+        let entry = presence_column()
+            .cross(Length::Fill)
+            .still(true)
+            .push(
+                key,
+                false,
+                self.entry_view(theme, prepared, count),
+            );
+        if nested {
+            card(
+                uncover_y(entry),
+                theme.colors.container,
+                nested_radius(theme, 14.0),
+            )
+            .padding(Padding { top: 12.0, right: 8.0, bottom: 12.0, left: 12.0 })
+            .width(Length::Fill)
+            .into()
+        } else {
+            row![container(self.badge_view(theme, group)).align_top(Length::Shrink), entry]
+                .spacing(12)
+                .into()
+        }
+    }
+
+    // One structure for every group, so that its rows keep their state when it opens.
     fn group_view<'a>(&'a self, theme: &'a Theme, group: &'a Group) -> Element<'a, Message> {
         let colors = &theme.colors;
-        let expanded = self.expanded(group);
-        let stacked = group.multiple() && !expanded;
-        let first = &self.entries[group.entries[0]];
+        let stacked = group.multiple() && !group.expanded;
         let color = if group.critical {
             colors.danger_container
-        } else if !expanded
-            && self
-                .expanded_entries
-                .contains(&first.entry.uid)
+        } else if !group.expanded
+            && group
+                .face()
+                .and_then(|key| self.drawn(key))
+                .is_some_and(|face| {
+                    self.expanded_entries
+                        .contains(&face.entry.uid)
+                })
         {
             colors.container_highest
         } else {
             colors.container_high
         };
-        let padding = Padding { top: 16.0, right: 10.0, bottom: 16.0, left: 14.0 };
-        let content: Element<'a, Message> = if expanded {
-            let header = row![
-                self.badge_view(theme, group),
-                widgets::elided(
-                    theme,
-                    &group.name,
-                    14.0,
-                    Weight::Semibold,
-                    colors.text_primary
-                ),
-                round_button(
-                    "expand_less",
-                    Round::new(theme, 28.0),
-                    Some(Message::ToggleGroup(group.key)),
-                ),
-                round_button(
-                    "close",
-                    Round {
-                        base: iced::Color::TRANSPARENT,
-                        hover: iced::Color::TRANSPARENT,
-                        ..Round::new(theme, 28.0)
-                    },
-                    Some(Message::DismissGroup(group.key)),
-                ),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center);
-            let mut list = Column::with_capacity(group.entries.len() + 1)
-                .spacing(8)
-                .push(header);
-            for &index in &group.entries {
-                list = list.push(
-                    card(
-                        self.entry_view(theme, &self.entries[index], 0),
-                        colors.container,
-                        nested_radius(theme, 14.0),
-                    )
-                    .padding(Padding { top: 12.0, right: 8.0, bottom: 12.0, left: 12.0 })
-                    .width(Length::Fill),
-                );
-            }
-            list.into()
-        } else {
-            row![
-                container(self.badge_view(theme, group)).align_top(Length::Shrink),
-                self.entry_view(theme, first, group.entries.len()),
-            ]
-            .spacing(12)
-            .into()
-        };
-        let group_card = card(content, color, nested_radius(theme, 18.0))
-            .padding(padding)
-            .width(Length::Fill);
-        if !stacked {
-            return group_card.into();
-        }
-        let shadow = container(
-            card(
-                Space::new(),
-                colors.container,
-                nested_radius(theme, 14.0),
-            )
-            .width(Length::Fill)
-            .height(24),
+        let lines = presence_column()
+            .cross(Length::Fill)
+            .spacing(8)
+            .extend(
+                group
+                    .leaving
+                    .merge(&group.rows, |line| &line.slot)
+                    .map(|(line, leaving)| {
+                        (
+                            line.slot,
+                            leaving,
+                            self.line_view(theme, group, *line, leaving),
+                        )
+                    }),
+            );
+        let group_card = card(
+            uncover_y(lines),
+            color,
+            nested_radius(theme, 18.0),
         )
-        .padding(Padding { left: 14.0, right: 14.0, ..Padding::ZERO })
-        .height(Length::Fill)
-        .align_bottom(Length::Fill);
-        let item = stack![column![group_card, Space::new().height(8)]]
-            .push_under(shadow)
-            .width(Length::Fill);
-        mouse_area(item)
-            .on_press(Message::ToggleGroup(group.key))
-            .interaction(iced::mouse::Interaction::Pointer)
-            .into()
+        .padding(Padding { top: 16.0, right: 10.0, bottom: 16.0, left: 14.0 })
+        .width(Length::Fill);
+        let shadow = card(
+            Space::new(),
+            if stacked { colors.container } else { Color::TRANSPARENT },
+            nested_radius(theme, 14.0),
+        )
+        .width(Length::Fill)
+        .height(24);
+        let shadow = container(shadow)
+            .padding(Padding { left: 14.0, right: 14.0, ..Padding::ZERO })
+            .height(Length::Fill)
+            .align_bottom(Length::Fill);
+        let below = if stacked { 8.0 } else { 0.0 };
+        let group_card = container(group_card).padding(Padding { bottom: below, ..Padding::ZERO });
+        let item = mouse_area(
+            stack![group_card]
+                .push_under(shadow)
+                .width(Length::Fill),
+        );
+        if stacked {
+            item.on_press(Message::ToggleGroup(group.key))
+                .interaction(iced::mouse::Interaction::Pointer)
+                .into()
+        } else {
+            item.into()
+        }
     }
 }
 
@@ -917,6 +1187,7 @@ mod tests {
     use std::assert_matches;
 
     use deskshell_notify::Urgency;
+    use deskshell_ui::anim::motion;
 
     use super::*;
 
@@ -1008,5 +1279,89 @@ mod tests {
         assert!(notes.entries[0].state.hovered);
         notes.release();
         assert!(!notes.entries[0].state.hovered);
+    }
+
+    #[test]
+    fn a_row_keeps_its_slot_while_its_group_opens_and_closes() {
+        let now = Instant::now();
+        let hold = Duration::from_millis(170);
+        let mut key = 10;
+        let mut group = Group::new(1, "Chat");
+        group.entries = vec![2, 3, 4];
+        group.arrange(false, &mut key, now, hold);
+        let [face] = group.rows[..] else {
+            panic!("{:?}", group.rows);
+        };
+        assert_eq!(face.entry, Some(2));
+        group.arrange(true, &mut key, now, hold);
+        let open = group.rows.clone();
+        assert_eq!(open.len(), 4);
+        assert_eq!((open[0].slot, open[1]), (HEADER, face));
+        assert!(group.leaving.is_empty(), "the face stays");
+
+        group.arrange(false, &mut key, now, hold);
+        assert_eq!(group.rows, [face]);
+        let order: Vec<_> = group
+            .leaving
+            .merge(&group.rows, |line| &line.slot)
+            .map(|(line, _)| *line)
+            .collect();
+        assert_eq!(order, open, "each one leaves from its place");
+        group.arrange(true, &mut key, now, hold);
+        assert_eq!(group.rows, open, "and comes back to it");
+        assert!(group.leaving.is_empty());
+
+        group.arrange(false, &mut key, now, hold);
+        group.entries = vec![5, 2, 3, 4];
+        group.arrange(false, &mut key, now, hold);
+        assert_eq!(
+            group.rows,
+            [Line { slot: face.slot, entry: Some(5) }]
+        );
+    }
+
+    #[test]
+    fn removed_entries_stay_only_as_long_as_they_are_drawn() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let theme = Theme::default();
+        let apps = Snapshot::default();
+        let zoned: ZonedDateTime = "2026-11-13T09:41:00+07:00[Asia/Bangkok]"
+            .parse()
+            .unwrap();
+        let history: Vec<_> = ["1-1", "2-2", "3-3"]
+            .into_iter()
+            .map(|uid| entry(uid, "Chat", "", None))
+            .chain([entry("4-4", "Mail", "", None)])
+            .collect();
+        let start = Instant::now();
+        let mut notes = Notifications::default();
+        let sync = |notes: &mut Notifications, at: Instant, history: &[Arc<Entry>]| {
+            clock::at(at, || {
+                let _ = notes.sync(history, &theme, &apps, &zoned, |_| ());
+            });
+        };
+        sync(&mut notes, start, &history);
+        sync(
+            &mut notes,
+            start,
+            &[Arc::clone(&history[0]), Arc::clone(&history[3])],
+        );
+        assert!(notes.gone.is_empty(), "the stack hid them");
+        assert_eq!(notes.next_deadline(), None);
+        sync(&mut notes, start, &history[..1]);
+        assert_eq!(notes.gone.len(), 1);
+        let later = start + Duration::from_millis(100);
+        sync(&mut notes, later, &[]);
+        assert_eq!(notes.gone.len(), 2);
+        let due = notes.next_deadline().unwrap();
+        assert!(notes.expire(due) && notes.gone.len() == 1);
+        assert!(!notes.expire(due));
+        assert!(notes.expire(due + Duration::from_millis(100)));
+        assert!(notes.gone.is_empty() && notes.next_deadline().is_none());
+
+        sync(&mut notes, start, &history);
+        sync(&mut notes, start, &[]);
+        assert!(notes.end_exits() && notes.gone.is_empty());
+        assert!(!notes.end_exits());
     }
 }

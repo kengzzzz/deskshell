@@ -12,6 +12,7 @@ use iced::{
 };
 
 use crate::anim::{Easing, Tween, motion};
+use crate::ease::Tints;
 
 /// False drops the fade-out on the six full-output panels, in case their frames turn out too
 /// slow.
@@ -26,7 +27,7 @@ fn press_tint(hover: Color) -> Color {
     if luminance * hover.a > BRIGHT { PRESS_ON_BRIGHT } else { PRESS }
 }
 
-fn mix(from: Color, to: Color, t: f32) -> Color {
+pub(crate) fn mix(from: Color, to: Color, t: f32) -> Color {
     if t <= 0.0 {
         return from;
     }
@@ -184,6 +185,7 @@ pub struct Pressable<'a, Message> {
     ink: Option<[Color; 2]>,
     border: Border,
     fade_out: bool,
+    ease: bool,
 }
 
 pub fn pressable<'a, Message>(content: impl Into<Element<'a, Message>>) -> Pressable<'a, Message> {
@@ -199,6 +201,7 @@ pub fn pressable<'a, Message>(content: impl Into<Element<'a, Message>>) -> Press
         ink: None,
         border: Border::default(),
         fade_out: true,
+        ease: false,
     }
 }
 
@@ -259,6 +262,22 @@ impl<'a, Message> Pressable<'a, Message> {
         self
     }
 
+    /// A new fill and ink come in over `motion::SHORT`.
+    pub fn ease(mut self) -> Self {
+        self.ease = true;
+        self
+    }
+
+    fn tints(&self) -> [Color; 4] {
+        let [rest, hover] = self
+            .fill
+            .unwrap_or([Color::TRANSPARENT; 2]);
+        let [ink, hover_ink] = self
+            .ink
+            .unwrap_or([Color::TRANSPARENT; 2]);
+        [rest, hover, ink, hover_ink]
+    }
+
     fn hover_shows(&self) -> bool {
         [self.fill, self.ink]
             .into_iter()
@@ -277,6 +296,7 @@ enum Held {
 struct State {
     held: Option<Held>,
     layer: StateLayer,
+    tints: Option<Tints<4>>,
 }
 
 impl<Message: Clone> Widget<Message, Theme, Renderer> for Pressable<'_, Message> {
@@ -285,7 +305,12 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pressable<'_, Message>
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(State::default())
+        tree::State::new(State {
+            tints: self
+                .ease
+                .then(|| Tints::new(self.tints())),
+            ..State::default()
+        })
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -294,6 +319,9 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pressable<'_, Message>
 
     fn diff(&self, tree: &mut Tree) {
         tree.diff_children(std::slice::from_ref(&self.content));
+        if let Some(tints) = &mut tree.state.downcast_mut::<State>().tints {
+            tints.aim(self.tints());
+        }
     }
 
     fn size(&self) -> Size<Length> {
@@ -410,6 +438,12 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pressable<'_, Message>
         ) {
             shell.request_redraw();
         }
+        if let Event::Window(window::Event::RedrawRequested(now)) = event
+            && let Some(tints) = &mut state.tints
+            && tints.settle(*now)
+        {
+            shell.request_redraw();
+        }
     }
 
     fn draw(
@@ -422,12 +456,15 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pressable<'_, Message>
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let layer = &tree.state.downcast_ref::<State>().layer;
-        let fill = self
-            .fill
-            .map_or(Color::TRANSPARENT, |[rest, hover]| {
-                layer.tint(rest, hover)
-            });
+        let State { layer, tints, .. } = tree.state.downcast_ref::<State>();
+        let [rest, hover, ink, hover_ink] = match tints {
+            Some(tints) => tints.colors(),
+            None => self.tints(),
+        };
+        let fill = match self.fill {
+            Some(_) => layer.tint(rest, hover),
+            None => Color::TRANSPARENT,
+        };
         if fill.a > 0.0 || self.border.width > 0.0 {
             <Renderer as renderer::Renderer>::fill_quad(
                 renderer,
@@ -436,8 +473,8 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pressable<'_, Message>
             );
         }
         let text_color = match self.ink {
-            Some([rest, hover]) if self.fill.is_none() => layer.tint(rest, hover),
-            Some([rest, hover]) => layer.mix(rest, hover),
+            Some(_) if self.fill.is_none() => layer.tint(ink, hover_ink),
+            Some(_) => layer.mix(ink, hover_ink),
             None => style.text_color,
         };
         if let Some(child) = layout.children().next() {

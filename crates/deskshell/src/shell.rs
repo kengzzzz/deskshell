@@ -939,7 +939,7 @@ impl Shell {
         if motion::current() == before {
             return Task::none();
         }
-        Task::batch([self.end_toast_exits(), self.bar_end_exits()])
+        Task::batch([self.end_toast_exits(), self.bar_end_exits(), self.hub_end_exits()])
     }
 
     fn end_toast_exits(&mut self) -> Task<Message> {
@@ -2910,7 +2910,7 @@ mod tests {
         Close,
     }
 
-    fn toast_entry(uid: &str) -> Arc<deskshell_notify::Entry> {
+    pub(super) fn toast_entry(uid: &str) -> Arc<deskshell_notify::Entry> {
         Arc::new(deskshell_notify::Entry {
             uid: uid.to_owned(),
             server_id: 1,
@@ -3092,7 +3092,7 @@ mod tests {
         }
     }
 
-    fn motion_scale(shell: &mut Shell, scale: f32) -> Task<Message> {
+    pub(super) fn motion_scale(shell: &mut Shell, scale: f32) -> Task<Message> {
         let mut theme = shell.theme.clone();
         theme.motion.scale = scale;
         shell.update(Message::Theme(theme::Update::Changed(Box::new(
