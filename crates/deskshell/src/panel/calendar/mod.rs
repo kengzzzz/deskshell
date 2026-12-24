@@ -67,6 +67,7 @@ pub struct Calendar {
     hovered: Option<usize>,
     clock: fn() -> Date,
     cache: Cache,
+    scale_factor: f32,
 }
 
 impl Default for Calendar {
@@ -87,6 +88,7 @@ impl Calendar {
             hovered: None,
             clock,
             cache: Cache::default(),
+            scale_factor: 1.0,
         };
         calendar.rebuild();
         calendar
@@ -102,6 +104,11 @@ impl Calendar {
     pub fn set_holidays(&mut self, holidays: Arc<Holidays>) {
         self.holidays = holidays;
         self.rebuild();
+    }
+
+    /// The surface's, for the slide of the months.
+    pub fn set_scale_factor(&mut self, scale_factor: f32) {
+        self.scale_factor = scale_factor;
     }
 
     pub fn state(&self) -> &core::Calendar {

@@ -1989,6 +1989,9 @@ impl Shell {
         if open.panel.focus_grab() {
             let room = self.bar_room(open.output);
             self.popover = popover::Popover { room, still: replaces };
+            self.contents
+                .calendar
+                .set_scale_factor(room.scale_factor);
         }
         let settings = panel_settings(
             open.panel,
