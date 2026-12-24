@@ -311,15 +311,16 @@ impl State {
         Rectangle { y: slot.place.rest.y, height: slot.place.rest.height, ..self.strips }
     }
 
-    /// A dropped card is cut only at the sides that also cut it at rest, so it leaves the pointer
-    /// whole.
+    /// Nothing cuts a held card, as nothing cut it in the hand. Once it glides, the sides that cut
+    /// it at rest do.
     fn clip(&self, slot: &Slot) -> Option<Rectangle> {
         let strips = self.strips;
         match slot.level() {
             Level::Rests => self.lane(slot).intersection(&strips),
             Level::Slides | Level::New | Level::Flies => Some(strips),
             Level::Dropped => {
-                let (rest, shown) = (slot.place.rest, slot.shown);
+                let shown = slot.shown;
+                let rest = if slot.held.is_some() { strips } else { slot.place.rest };
                 let low = |edge: f32, rest: f32, shown: f32| {
                     if rest < edge { edge } else { edge.min(shown) }
                 };
@@ -396,7 +397,8 @@ impl State {
         (seen.width - inside.width).max(seen.height - inside.height)
     }
 
-    fn step(&mut self, now: Instant, scale_factor: f32) -> RedrawRequest {
+    /// A change of the motion settings ends what plays, not what starts after it.
+    fn check_motion(&mut self) {
         let motion = motion::current();
         if motion != self.motion {
             self.motion = motion;
@@ -404,6 +406,10 @@ impl State {
                 .iter_mut()
                 .for_each(Slot::land);
         }
+    }
+
+    fn step(&mut self, now: Instant, scale_factor: f32) -> RedrawRequest {
+        self.check_motion();
         let mut next = RedrawRequest::Wait;
         for slot in &mut self.slots {
             next = next.min(slot.step(now, scale_factor));
@@ -467,6 +473,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Cards<'_, Message> {
     fn diff(&self, tree: &mut Tree) {
         let Tree { state, children: trees, .. } = tree;
         let state = state.downcast_mut::<State>();
+        state.check_motion();
         let now = clock::now();
         let changed = state.changes != self.revision.count;
         let jumps = state.changes < self.revision.jump;

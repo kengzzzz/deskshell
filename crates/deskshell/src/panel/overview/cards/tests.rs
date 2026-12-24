@@ -738,6 +738,22 @@ fn a_change_of_the_motion_settings_lands_the_cards() {
 }
 
 #[test]
+fn the_first_glide_after_a_change_of_the_motion_settings_plays() {
+    let mut rig = Rig::new();
+    motion::set_on(false);
+    rig.change(close(B1));
+    assert!(rig.rests());
+    // Hyprland's switch does not redraw the overview.
+    motion::set_on(true);
+    let before = rig.shown(B4);
+    rig.change(close(B2));
+    assert_eq!(rig.shown(B4), before);
+    rig.after(20 * MS);
+    let (shown, rest) = (rig.shown(B4), rig.seen(B4).place.rest);
+    assert!(shown.x < before.x && shown.x > rest.x);
+}
+
+#[test]
 fn a_surface_without_frames_shows_the_end_when_they_return() {
     let mut rig = Rig::new();
     rig.sender.send_modify(close(B1));
@@ -1317,6 +1333,68 @@ fn the_card_under_the_pointer_is_the_one_drawn_there() {
         outside > 20,
         "a dropped card is not cut: {outside}"
     );
+}
+
+#[test]
+fn nothing_cuts_a_held_card_and_its_old_place_cuts_a_gliding_one() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let strips = Rectangle::new(Point::new(100.0, 80.0), Size::new(300.0, 200.0));
+    let size = Size::new(80.0, 60.0);
+    let sides = [
+        ((60.0, 150.0), (45.0, 150.0)),
+        ((360.0, 150.0), (375.0, 150.0)),
+        ((200.0, 50.0), (200.0, 35.0)),
+        ((200.0, 250.0), (200.0, 265.0)),
+    ];
+    for (rest, hand) in sides {
+        let (rest, hand) = (
+            Rectangle::new(Point::from(rest), size),
+            Rectangle::new(Point::from(hand), size),
+        );
+        let start = Instant::now();
+        let landing = Landing { at: start, address: 1, place: hand, waits: true };
+        let view = |landing| {
+            let mut cards = Cards::<()>::new(strips, 0.0, 1).landing(landing);
+            let white = container(iced::widget::Space::new())
+                .center(Length::Fill)
+                .style(|_| container::background(Color::WHITE));
+            let place = Place { address: 1, lane: 1, rest, along: 0.0, scroll: 0.0 };
+            cards.push(place, Color::BLACK, white);
+            Element::from(cards)
+        };
+        let mut surface = Surface::new();
+        let mut drawn = |landing, after: Duration| {
+            let now = start + after;
+            surface.run(now, || view(landing), &[redraw(now)], || {});
+            let shown = surface.seen[0].shown;
+            let pixels = surface.pixels();
+            let lit = |point: Point| {
+                pixels[4 * (point.y as usize * SURFACE.width as usize + point.x as usize)] > 0
+            };
+            let (mut inside, mut outside) = (0, 0);
+            for x in [0.1, 0.5, 0.9] {
+                for y in [0.1, 0.5, 0.9] {
+                    let point = shown.position() + Vector::new(80.0 * x, 60.0 * y);
+                    match strips.contains(point) {
+                        true => inside += usize::from(lit(point)),
+                        false => outside += usize::from(lit(point)),
+                    }
+                }
+            }
+            (shown, inside, outside)
+        };
+        drawn(None, Duration::ZERO);
+        for after in [Duration::ZERO, ANSWER - MS] {
+            let (shown, inside, outside) = drawn(Some(landing), after);
+            assert_eq!(shown, hand);
+            assert_eq!(inside + outside, 9, "cut at {rest:?}");
+            assert!(outside > 2);
+        }
+        let (shown, inside, outside) = drawn(Some(landing), ANSWER + 20 * MS);
+        assert!(shown != hand && shown != rest);
+        assert!(inside > 0);
+        assert_eq!(outside, 0, "not cut at {rest:?}");
+    }
 }
 
 #[test]
