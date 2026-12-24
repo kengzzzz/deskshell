@@ -52,8 +52,10 @@ use crate::anim::{Easing, Tween};
 use crate::keys;
 use crate::text::{has_thai, thai_runs};
 
+/// The bool is true when the field is empty at that key, which the last view cannot tell once
+/// more keys came with it.
 pub type OnKey<'a, Message> =
-    Box<dyn Fn(&keyboard::Key, keyboard::Modifiers) -> Option<Message> + 'a>;
+    Box<dyn Fn(&keyboard::Key, keyboard::Modifiers, bool) -> Option<Message> + 'a>;
 
 pub type StyleFn<'a> = Box<dyn Fn(&Theme, Status) -> Style + 'a>;
 
@@ -157,7 +159,7 @@ where
     /// Sees each key press first. Returning a message publishes it and takes the key.
     pub fn on_key(
         mut self,
-        on_key: impl Fn(&keyboard::Key, keyboard::Modifiers) -> Option<Message> + 'a,
+        on_key: impl Fn(&keyboard::Key, keyboard::Modifiers, bool) -> Option<Message> + 'a,
     ) -> Self {
         self.on_key = Some(Box::new(on_key));
         self
@@ -854,7 +856,7 @@ where
                     let modifiers = state.keyboard_modifiers;
 
                     if let Some(on_key) = &self.on_key
-                        && let Some(message) = on_key(key, modifiers)
+                        && let Some(message) = on_key(key, modifiers, self.value.is_empty())
                     {
                         shell.publish(message);
                         shell.capture_event();

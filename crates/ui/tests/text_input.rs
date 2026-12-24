@@ -178,7 +178,7 @@ fn preedit_text_survives() {
 #[test]
 fn the_key_callback_takes_keys_first() {
     let input = || {
-        ours("ab").on_key(|key, _| match key {
+        ours("ab").on_key(|key, _, _| match key {
             Key::Named(key::Named::Backspace) => Some(Message::Key("back")),
             Key::Named(key::Named::Enter) => Some(Message::Key("enter")),
             _ => None,
