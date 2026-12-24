@@ -23,11 +23,14 @@ use iced::advanced::graphics::text::font_system;
 use iced::advanced::renderer::{self, Headless};
 use iced::advanced::widget::operation::Scrollable;
 use iced::advanced::widget::{Id, Operation};
-use iced::advanced::{clipboard, mouse};
+use iced::advanced::{InputMethod, clipboard, mouse};
+use iced::futures::StreamExt as _;
 use iced::futures::executor::block_on;
 use iced::keyboard::{self, Key};
 use iced::window::{self, RedrawRequest};
 use iced::{Color, Event, Pixels, Point, Rectangle, Size, Vector};
+use iced_test::runtime::Action;
+use iced_test::runtime::task::into_stream;
 use iced_test::runtime::user_interface::{self, UserInterface};
 use image::RgbaImage;
 
@@ -212,6 +215,26 @@ impl Rig {
         });
         self.messages.append(&mut messages);
         redraw
+    }
+
+    /// Whether something in the view takes text on the next frame.
+    fn takes_text(&mut self) -> bool {
+        let cursor = self.cursor;
+        self.now += FRAME;
+        let frame = Event::Window(window::Event::RedrawRequested(self.now));
+        self.with_ui(|ui, renderer| {
+            let (state, _) = ui.update(
+                &[frame],
+                cursor,
+                renderer,
+                &mut clipboard::Null,
+                &mut Vec::new(),
+            );
+            let user_interface::State::Updated { input_method, .. } = state else {
+                panic!("outdated");
+            };
+            input_method != InputMethod::Disabled
+        })
     }
 
     fn frame(&mut self, now: Instant) -> RedrawRequest {
@@ -647,6 +670,107 @@ fn a_surface_without_frames_shows_the_end_in_its_first_one() {
     });
 }
 
+#[test]
+fn a_tile_eases_its_fill() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    let icon = rig.found().text("hdr_off").unwrap();
+    let red = |rig: &mut Rig| {
+        rig.look()
+            .get_pixel(icon.x as u32 + 60, icon.center_y() as u32)
+            .0[0]
+    };
+    for on in [true, false] {
+        let from = red(&mut rig);
+        let start = rig.change(MS, |rig| rig.sources.hdr = on);
+        rig.frame(start);
+        assert_eq!(red(&mut rig), from);
+        rig.frame(start + SHORT / 2);
+        let mid = red(&mut rig);
+        rig.frame(start + SHORT);
+        let to = red(&mut rig);
+        assert!(from.abs_diff(to) > 100, "{from} {to}");
+        assert!(
+            mid.abs_diff(from.midpoint(to)) <= 2,
+            "{from} {mid} {to}"
+        );
+    }
+}
+
+/// The timers a task holds, run to their end.
+async fn timers(task: iced::Task<Message>) -> Vec<Instant> {
+    let Some(stream) = into_stream(task) else {
+        return Vec::new();
+    };
+    stream
+        .filter_map(async |action| match action {
+            Action::Output(Message::ExitDue(due)) => Some(due),
+            _ => None,
+        })
+        .collect()
+        .await
+}
+
+#[tokio::test]
+async fn one_timer_waits_for_the_first_exit() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    rig.sources.notify.history.pop();
+    let task = rig.hub.refresh(
+        &rig.theme,
+        &rig.panel.apps,
+        rig.sources.inputs(),
+        &now(),
+    );
+    assert!(
+        timers(task).await.is_empty(),
+        "nothing on screen left"
+    );
+    rig.toggle("Chat");
+    rig.expire();
+
+    let toggle = |rig: &mut Rig| {
+        let key = rig
+            .hub
+            .notifications()
+            .group_key("Chat")
+            .unwrap();
+        let env = rig.panel.env(&rig.theme);
+        rig.hub.update(
+            Message::Notifications(Note::ToggleGroup(key)),
+            &env,
+            rig.sources.inputs(),
+            &mut Vec::new(),
+        )
+    };
+    let closed = toggle(&mut rig);
+    let due = rig.hub.next_exit().unwrap();
+    rig.sources.notify.history.pop();
+    let mail = rig.hub.refresh(
+        &rig.theme,
+        &rig.panel.apps,
+        rig.sources.inputs(),
+        &now(),
+    );
+    assert!(
+        timers(mail).await.is_empty(),
+        "the first timer goes on"
+    );
+    assert_eq!(timers(closed).await, [due]);
+    rig.expire();
+
+    rig.sources.notify.history.pop();
+    rig.sources.notify.history.pop();
+    let power = rig.hub.refresh(
+        &rig.theme,
+        &rig.panel.apps,
+        rig.sources.inputs(),
+        &now(),
+    );
+    let due = rig.hub.next_exit().unwrap();
+    assert_eq!(timers(power).await, [due]);
+}
+
 fn notes(count: usize) -> Vec<Arc<Entry>> {
     (0..count)
         .map(|at| {
@@ -773,45 +897,73 @@ fn deliver(rig: &mut Rig) {
 #[test]
 fn a_press_held_on_a_row_goes_to_no_neighbour() {
     let _motion = motion::isolate(State::DEFAULT);
-    // The row above leaves, and the next row comes under the pointer.
-    for (gone, fires) in [("50-5", false), ("10-1", true)] {
+    // The rows are all as high, so the third one comes under the pointer when the first one goes.
+    let row = |uid: &str| Arc::new(entry(uid, "Chat", "Hello", "", 1));
+    let rows = ["1-1", "2-2", "3-3", "4-4"].map(row);
+    for (gone, fires) in [("1-1", false), ("4-4", true)] {
         let mut rig = Rig::new(full());
-        rig.change(MS, |rig| rig.toggle("Chat"));
+        rig.sources.notify.history = rows.to_vec();
+        rig.change(MS, |rig| {
+            rig.refresh();
+            rig.toggle("Chat");
+        });
+        rig.expire();
         rig.play(rig.now);
-        let above = rig
+        let cards = cards(&rig.look());
+        assert_eq!(cards.len(), 1);
+        // The card holds its padding, the header and four rows with a gap above each.
+        let pitch = (cards[0] as f32 - 2.0 * 16.0 - 40.0) / 4.0;
+        let top = rig
             .found()
-            .text("arrow_upward")
-            .unwrap();
-        let row = Point::new(200.0, above.y + 70.0);
-        over(&mut rig, row);
+            .text("expand_less")
+            .unwrap()
+            .center_y()
+            + 20.0
+            + 8.0;
+        let second = Point::new(200.0, top + 1.5 * pitch - 4.0);
+        over(&mut rig, second);
         deliver(&mut rig);
-        rig.frame(rig.now + FRAME);
-        let close = rig
-            .found()
-            .texts
-            .into_iter()
-            .find(|(text, bounds)| text == "close" && (bounds.y - row.y).abs() < 40.0)
-            .map(|(_, bounds)| bounds)
-            .expect("the close button of the row under the pointer");
-        over(&mut rig, close.center());
+        let closes = |rig: &mut Rig| -> Vec<Point> {
+            rig.found()
+                .texts
+                .iter()
+                .filter(|(text, bounds)| text == "close" && bounds.y > top)
+                .map(|(_, bounds)| bounds.center())
+                .collect()
+        };
+        let [close] = closes(&mut rig)[..] else {
+            panic!("one row shows its close button");
+        };
+        over(&mut rig, close);
         rig.messages.clear();
         rig.events(&[press()]);
-        assert!(clicks(&mut rig).is_empty());
-        let kept: Vec<&str> = ALL
-            .into_iter()
-            .filter(|uid| *uid != gone)
-            .collect();
-        let start = rig.change(MS, |rig| rig.history(&kept));
+        assert!(rig.messages.is_empty());
+        let start = rig.change(MS, |rig| {
+            rig.sources
+                .notify
+                .history
+                .retain(|entry| entry.uid != gone);
+            rig.refresh();
+        });
         for at in 0..60 {
+            if at == 40 {
+                rig.expire();
+            }
             rig.frame(start + at * FRAME);
+            deliver(&mut rig);
         }
+        assert_eq!(
+            closes(&mut rig),
+            [close],
+            "a close button is there again"
+        );
         rig.events(&[release()]);
-        let sent = clicks(&mut rig);
         let key = rig
             .hub
             .notifications()
-            .entry_key("30-3")
+            .entry_key("2-2")
             .unwrap();
+        let sent = std::mem::take(&mut rig.messages);
         if fires {
             assert!(
                 matches!(
@@ -1065,8 +1217,10 @@ fn a_leaving_field_forgets_its_text_and_its_focus() {
     );
     deliver(&mut rig);
 
+    assert!(rig.takes_text());
     let start = rig.change(MS, |rig| rig.select("Neighbor"));
     assert_eq!(rig.hub.password_len(), 0);
+    assert!(!rig.takes_text(), "the focus went with the field");
     rig.play_until(start, 20 * MS);
     rig.events(&[typed("c")]);
     assert!(rig.messages.is_empty(), "{:?}", rig.messages);

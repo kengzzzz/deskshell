@@ -439,11 +439,13 @@ impl<'a, M: Clone + 'a> From<Segments<'a, M>> for Element<'a, M> {
 mod tests {
     use std::time::Instant;
 
+    use deskshell_ui::{fonts, icon};
     use iced::Point;
     use iced::advanced::clipboard;
+    use iced::advanced::graphics::text::font_system;
     use iced::advanced::renderer::Headless;
     use iced::futures::executor::block_on;
-    use iced::widget::Space;
+    use iced::widget::{Space, container};
     use iced::window::RedrawRequest;
     use iced_test::runtime::user_interface::{self, UserInterface};
 
@@ -462,13 +464,14 @@ mod tests {
         selected: Option<usize>,
         fill: Color,
         cursor: Point,
+        glyphs: bool,
         messages: Vec<usize>,
     }
 
     impl Row {
         fn new(selected: Option<usize>) -> Self {
             let renderer = block_on(Renderer::new(
-                deskshell_ui::fonts::PLEX,
+                fonts::PLEX,
                 iced::Pixels(16.0),
                 Some("tiny-skia"),
             ))
@@ -479,6 +482,7 @@ mod tests {
                 selected,
                 fill: ONE,
                 cursor: FAR,
+                glyphs: false,
                 messages: Vec::new(),
             }
         }
@@ -486,13 +490,29 @@ mod tests {
         fn view<'a>(&self) -> Element<'a, usize> {
             let mut row = segments(self.fill, LIT).spacing(4.0);
             for at in 0..3 {
-                let look = || {
-                    Space::new()
-                        .width(Length::Fill)
-                        .height(Length::Fill)
+                let look = |color| {
+                    if self.glyphs {
+                        // A filled square, which spans half of its box.
+                        container(
+                            icon("stop")
+                                .size(80.0)
+                                .fill(true)
+                                .color(color),
+                        )
+                        .center(Length::Fill)
                         .into()
+                    } else {
+                        Space::new()
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .into()
+                    }
                 };
-                row = row.push(self.selected == Some(at), [look(), look()], at);
+                row = row.push(
+                    self.selected == Some(at),
+                    [look(Color::WHITE), look(Color::BLACK)],
+                    at,
+                );
             }
             row.into()
         }
@@ -529,6 +549,15 @@ mod tests {
                 now,
                 &[Event::Window(window::Event::RedrawRequested(now))],
             )
+        }
+
+        fn pixel(&mut self, x: u32) -> [u8; 3] {
+            let (width, height) = (SIZE.width as u32, SIZE.height as u32);
+            let rgba = self
+                .renderer
+                .screenshot(Size::new(width, height), 1.0, Color::BLACK);
+            let at = ((15 * width + x) * 4) as usize;
+            [rgba[at], rgba[at + 1], rgba[at + 2]]
         }
 
         /// The first and the last column the fill covers more than half, and its colour.
@@ -595,6 +624,38 @@ mod tests {
         assert!(color[0].abs_diff(0x80) <= 1, "{color:?}");
         assert_eq!(row.frame(start + SHORT), RedrawRequest::Wait);
         assert_eq!(row.plate(), Some((208, 307, rgb(TWO))));
+    }
+
+    #[test]
+    fn the_edges_of_the_fill_part_the_two_looks() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut system = font_system().write().unwrap();
+        for font in fonts::all() {
+            system.load_font(std::borrow::Cow::Borrowed(font));
+        }
+        drop(system);
+        let (plain, lit) = ([0xff; 3], [0; 3]);
+        let mut row = Row::new(Some(0));
+        row.glyphs = true;
+        let start = Instant::now();
+        row.frame(start);
+        assert_eq!(
+            [50, 154, 258].map(|x| row.pixel(x)),
+            [lit, plain, plain]
+        );
+        row.selected = Some(2);
+        row.frame(start);
+        // Three quarters of the way, the fill spans 156 to 256.
+        row.frame(start + SHORT.mul_f32(0.37));
+        assert_eq!(
+            [50, 144, 164, 246, 268].map(|x| row.pixel(x)),
+            [plain, plain, lit, lit, plain]
+        );
+        row.frame(start + SHORT);
+        assert_eq!(
+            [50, 154, 258].map(|x| row.pixel(x)),
+            [plain, plain, lit]
+        );
     }
 
     #[test]
