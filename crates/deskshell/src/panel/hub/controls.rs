@@ -17,7 +17,9 @@ use super::model::{self, Tone};
 use super::segments::segments;
 use super::slider::{self, Event};
 use super::tile::{Active, tile};
-use super::widgets::{DISABLED, LINE, Round, card, elided, label, module_radius, round_button};
+use super::widgets::{
+    DISABLED, LINE, Round, card, elided, label, module_radius, round_button, slot,
+};
 use super::{Derived, Effect, Inputs};
 use crate::bar::update;
 use crate::panel::Effect as PanelEffect;
@@ -522,12 +524,14 @@ fn power_mode<'a>(theme: &'a Theme, inputs: Inputs<'a>) -> Element<'a, Message> 
                 Weight::Semibold,
                 colors.text_primary
             ),
-            note,
+            slot(note),
             Space::new().height(Length::Fill),
-            inputs
-                .system
-                .isolation
-                .map(|state| isolation(theme, state)),
+            slot(
+                inputs
+                    .system
+                    .isolation
+                    .map(|state| isolation(theme, state)),
+            ),
             card(buttons, colors.container_high, 18.0)
                 .padding(3)
                 .height(36),

@@ -14,7 +14,8 @@ use iced::widget::image::Handle;
 use iced::widget::scrollable::Scrollbar;
 use iced::widget::text::{LineHeight, Span, Wrapping};
 use iced::widget::{
-    Column, Row, Space, button, container, image, mouse_area, rich_text, scrollable, stack,
+    Column, Row, Space, button, column, container, image, mouse_area, rich_text, row, scrollable,
+    stack,
 };
 use iced::{
     Background, Border, Color, ContentFit, Element, Font, Length, Padding, Pixels, Size, alignment,
@@ -344,24 +345,25 @@ pub fn view<'a>(
         ));
     }
 
-    let mut left = Column::with_capacity(4)
-        .spacing(5)
-        .width(Length::Fill)
-        .push(top);
-    if !content.body.is_empty() {
-        left = left.push(body_view(theme, content, settings, alpha));
-    }
-    if entry.live && !entry.actions.is_empty() {
-        left = left.push(actions_view(theme, entry, state, settings, alpha));
-    }
-    if settings.allow_reply
-        && entry.live
-        && let Some(placeholder) = &entry.inline_reply
-    {
-        left = left.push(reply_view(theme, placeholder, state, alpha));
-    }
+    let body = (!content.body.is_empty()).then(|| body_view(theme, content, settings, alpha));
+    let actions = (entry.live && !entry.actions.is_empty())
+        .then(|| actions_view(theme, entry, state, settings, alpha));
+    let reply = entry
+        .inline_reply
+        .as_ref()
+        .filter(|_| settings.allow_reply && entry.live)
+        .map(|placeholder| reply_view(theme, placeholder, state, alpha));
+    // Each in a column of its own, so that one that comes or goes takes no state from the next.
+    let left = [body, actions, reply]
+        .into_iter()
+        .fold(Element::from(top), |above, part| {
+            column![above, part]
+                .spacing(5)
+                .width(Length::Fill)
+                .into()
+        });
 
-    let mut root = Row::with_capacity(3)
+    let mut root = Row::with_capacity(2)
         .spacing(8)
         .push(left);
     if settings.show_image
@@ -387,6 +389,8 @@ pub fn view<'a>(
                 }),
         );
     }
+    // The same for the button beside a picture that comes late.
+    let mut root = row![root].spacing(8);
     if settings.side_column(content.truncated) {
         let mut side = Column::with_capacity(3)
             .spacing(4)

@@ -11,24 +11,24 @@ use deskshell::panel;
 use deskshell::panel::hub::{
     CONTENT, ConnectionsMessage as Conn, Hub, Message, NotificationsMessage as Note, Sources, Tab,
 };
-use deskshell_net::{ConnState, NetError, NetErrorReason};
+use deskshell_net::{Adapter, ConnState, FailReason, NetError, NetErrorReason};
 use deskshell_notify::Entry;
-use deskshell_system::PowerMode;
+use deskshell_system::{Isolation, PowerMode};
 use deskshell_ui::anim::clock;
-use deskshell_ui::anim::motion::{self, ENTER, EXIT, SHORT, State};
+use deskshell_ui::anim::motion::{self, ENTER, EXIT, QUICK, SHORT, State};
 use deskshell_ui::presence::HOLD;
 use deskshell_ui::{Theme, fonts};
 use hub_common::{entry, full, now, wifi};
 use iced::advanced::graphics::text::font_system;
 use iced::advanced::renderer::{self, Headless};
-use iced::advanced::widget::operation::Scrollable;
+use iced::advanced::widget::operation::{Outcome, Scrollable};
 use iced::advanced::widget::{Id, Operation};
 use iced::advanced::{InputMethod, clipboard, mouse};
-use iced::futures::StreamExt as _;
 use iced::futures::executor::block_on;
+use iced::futures::{FutureExt as _, StreamExt as _};
 use iced::keyboard::{self, Key};
 use iced::window::{self, RedrawRequest};
-use iced::{Color, Event, Pixels, Point, Rectangle, Size, Vector};
+use iced::{Color, Event, Pixels, Point, Rectangle, Size, Task, Vector};
 use iced_test::runtime::Action;
 use iced_test::runtime::task::into_stream;
 use iced_test::runtime::user_interface::{self, UserInterface};
@@ -134,32 +134,67 @@ impl Rig {
             now: Instant::now(),
             messages: Vec::new(),
         };
-        let env = rig.panel.env(&rig.theme);
-        let _ = rig
-            .hub
-            .open(&env, rig.sources.inputs(), &now());
+        rig.open();
         rig.play(rig.now);
         rig
     }
 
+    fn open(&mut self) {
+        let env = self.panel.env(&self.theme);
+        let _ = self
+            .hub
+            .open(&env, self.sources.inputs(), &now());
+    }
+
     fn refresh(&mut self) {
-        let _ = self.hub.refresh(
+        let _ = self.refresh_task();
+    }
+
+    fn refresh_task(&mut self) -> Task<Message> {
+        self.hub.refresh(
             &self.theme,
             &self.panel.apps,
             self.sources.inputs(),
             &now(),
-        );
+        )
     }
 
     fn send(&mut self, message: Message) {
+        let _ = self.send_task(message);
+    }
+
+    fn send_task(&mut self, message: Message) -> Task<Message> {
         let env = self.panel.env(&self.theme);
-        let _ = self.hub.update(
+        let task = self.hub.update(
             message,
             &env,
             self.sources.inputs(),
             &mut Vec::new(),
         );
         self.hub.drain_effects();
+        task
+    }
+
+    /// Runs the operations of a task on a new view, before any frame, as the shell does. The
+    /// timers in it need a tokio runtime.
+    fn operate(&mut self, task: Task<Message>) {
+        let Some(mut stream) = into_stream(task) else {
+            return;
+        };
+        while let Some(Some(action)) = stream.next().now_or_never() {
+            let Action::Widget(mut operation) = action else {
+                continue;
+            };
+            self.with_ui(|ui, renderer| {
+                loop {
+                    ui.operate(renderer, operation.as_mut());
+                    match operation.finish() {
+                        Outcome::Chain(next) => operation = next,
+                        Outcome::None | Outcome::Some(()) => break,
+                    }
+                }
+            });
+        }
     }
 
     /// Changes something `after` the last frame.
@@ -219,9 +254,14 @@ impl Rig {
 
     /// Whether something in the view takes text on the next frame.
     fn takes_text(&mut self) -> bool {
+        self.caret(self.now + FRAME).is_some()
+    }
+
+    /// The caret of what takes text in a frame.
+    fn caret(&mut self, now: Instant) -> Option<Rectangle> {
         let cursor = self.cursor;
-        self.now += FRAME;
-        let frame = Event::Window(window::Event::RedrawRequested(self.now));
+        self.now = now;
+        let frame = Event::Window(window::Event::RedrawRequested(now));
         self.with_ui(|ui, renderer| {
             let (state, _) = ui.update(
                 &[frame],
@@ -233,7 +273,10 @@ impl Rig {
             let user_interface::State::Updated { input_method, .. } = state else {
                 panic!("outdated");
             };
-            input_method != InputMethod::Disabled
+            match input_method {
+                InputMethod::Disabled => None,
+                InputMethod::Enabled { cursor, .. } => Some(cursor),
+            }
         })
     }
 
@@ -383,10 +426,30 @@ impl Rig {
     }
 
     fn select(&mut self, ssid: &str) {
-        self.send(Message::Connections(Conn::Network {
-            interface: String::from("wlan0"),
-            ssid: ssid.to_owned(),
-        }));
+        self.send(network(ssid));
+    }
+
+    /// As the service does, which scans while Wi-Fi is on and the Hub is open.
+    fn set_wifi(&mut self, on: bool) {
+        let network = &mut self.sources.net.network;
+        network.wifi_enabled = on;
+        network.wifi[0].scanning = on;
+        self.refresh();
+    }
+
+    fn set_adapter(&mut self, set: impl FnOnce(&mut Adapter)) {
+        set(self
+            .sources
+            .net
+            .bluetooth
+            .adapter
+            .as_mut()
+            .unwrap());
+        self.refresh();
+    }
+
+    fn show(&mut self, tab: Tab) {
+        self.send(Message::Connections(Conn::Tab(tab)));
     }
 
     fn connect(&mut self, ssid: &str, connected: bool) {
@@ -399,6 +462,10 @@ impl Rig {
         }
         self.refresh();
     }
+}
+
+fn network(ssid: &str) -> Message {
+    Message::Connections(Conn::Network { interface: String::from("wlan0"), ssid: ssid.to_owned() })
 }
 
 const ALL: [&str; 5] = ["50-5", "40-4", "30-3", "20-2", "10-1"];
@@ -443,14 +510,22 @@ fn cases() -> Vec<Case> {
             "a tile and a switch",
             [KNOB, SHORT],
             nothing,
+            Rig::set_wifi,
+        ),
+        case(
+            "a Bluetooth switch",
+            [KNOB, SHORT],
+            |rig| rig.show(Tab::Bluetooth),
             |rig, on| {
-                rig.sources.net.network.wifi_enabled = on;
-                rig.refresh();
+                rig.set_adapter(|adapter| adapter.powered = on);
+                // BlueZ reports the scan in an update of its own.
+                rig.rebuild();
+                rig.set_adapter(|adapter| adapter.discovering = on);
             },
         ),
         case("a tab", [SHORT, SHORT], nothing, |rig, on| {
             let tab = if on { Tab::Audio } else { Tab::Network };
-            rig.send(Message::Connections(Conn::Tab(tab)));
+            rig.show(tab);
         }),
         case(
             "a CPU mode",
@@ -459,6 +534,29 @@ fn cases() -> Vec<Case> {
             |rig, on| {
                 rig.sources.system.cpu_power.mode =
                     Some(if on { PowerMode::Performance } else { PowerMode::Balanced });
+                rig.refresh();
+            },
+        ),
+        case(
+            "a game boost",
+            [SHORT, SHORT],
+            nothing,
+            |rig, on| {
+                let power = &mut rig.sources.system.cpu_power;
+                power.mode = Some(if on { PowerMode::Performance } else { PowerMode::Balanced });
+                power.boosted = on;
+                rig.refresh();
+            },
+        ),
+        case(
+            "a CPU mode and an isolation",
+            [SHORT, SHORT],
+            nothing,
+            |rig, on| {
+                let system = &mut rig.sources.system;
+                system.cpu_power.mode =
+                    Some(if on { PowerMode::Performance } else { PowerMode::Balanced });
+                system.isolation = on.then_some(Isolation::Off);
                 rig.refresh();
             },
         ),
@@ -575,14 +673,6 @@ fn every_motion_starts_moves_and_ends_as_a_new_view() {
         rig.play_until(start, length * if on { 1 } else { 2 } / 3);
         let mid = rig.look();
         assert!(mid != before, "{what}: nothing moved");
-        // Hyprland cuts the blur off below a fifth, and the card is glass under all of it.
-        let alpha = rig
-            .look_on(Color::TRANSPARENT)
-            .enumerate_pixels()
-            .filter(|(x, y, _)| (30..1500).contains(x) && (30..590).contains(y))
-            .map(|(.., pixel)| pixel.0[3])
-            .min();
-        assert!(alpha >= Some(0x7f), "{what}: {alpha:?}");
         let took = (rig.now - start) + rig.play(rig.now);
         assert!(
             took >= length && took <= length + 4 * FRAME,
@@ -595,6 +685,51 @@ fn every_motion_starts_moves_and_ends_as_a_new_view() {
         rig.rebuild();
         assert!(mid != rig.look(), "{what}: it jumped");
         rig.at_rest(what);
+    });
+}
+
+/// Hyprland blurs nothing behind a pixel of a fifth or less.
+const FROST: u8 = 0x33;
+
+#[test]
+fn no_motion_makes_a_hole_in_the_frost() {
+    each(|rig, case, on, what| {
+        // The frame has round corners and a light edge.
+        let corner = rig.theme.sizes.panel_radius.ceil() as u32;
+        let start = rig.change(500 * MS, |rig| (case.set)(rig, on));
+        for part in 0..=3 {
+            rig.play_until(start + SHORT * part / 4, Duration::ZERO);
+            let look = rig.look_on(Color::TRANSPARENT);
+            let (width, height) = look.dimensions();
+            let edge = |x: u32, y: u32| {
+                let (x, y) = (x.min(width - 1 - x), y.min(height - 1 - y));
+                x < 1 || y < 1 || (x < corner && y < corner)
+            };
+            let least = look
+                .enumerate_pixels()
+                .filter(|(x, y, _)| !edge(*x, *y))
+                .map(|(.., pixel)| pixel.0[3])
+                .min();
+            assert!(least > Some(FROST), "{what}, {part}: {least:?}");
+        }
+    });
+}
+
+/// What leaves needs a frame that shows it gone, however short its exit is.
+#[test]
+fn a_low_motion_scale_keeps_the_wait_for_frames() {
+    each(|rig, case, on, what| {
+        motion::set_scale(0.01);
+        rig.rebuild();
+        let start = rig.change(500 * MS, |rig| (case.set)(rig, on));
+        let leaves = case.lengths[usize::from(!on)] == EXIT;
+        assert_eq!(
+            rig.hub
+                .next_exit()
+                .map(|due| due - start),
+            leaves.then(|| motion::length(EXIT) + 50 * MS),
+            "{what}"
+        );
     });
 }
 
@@ -697,8 +832,160 @@ fn a_tile_eases_its_fill() {
     }
 }
 
+#[test]
+fn a_tile_that_changes_under_a_press_does_not_flash() {
+    let _motion = motion::isolate(State::DEFAULT);
+    for on in [false, true] {
+        let mut rig = Rig::new(full());
+        rig.sources.hdr = !on;
+        rig.rebuild();
+        rig.play(rig.now + SHORT);
+        let icon = if on { "hdr_off" } else { "hdr_on" };
+        let icon = rig.found().text(icon).unwrap();
+        let red = |rig: &mut Rig| {
+            rig.look()
+                .get_pixel(icon.x as u32 + 60, icon.center_y() as u32)
+                .0[0]
+        };
+        over(&mut rig, icon.center());
+        rig.events(&[press()]);
+        // A release fades from the real time.
+        rig.now = Instant::now();
+        rig.events(&[release()]);
+        assert!(matches!(
+            clicks(&mut rig).as_slice(),
+            [Message::Controls(_)]
+        ));
+        rig.play_until(rig.now, 3 * FRAME);
+        let mut seen = vec![red(&mut rig)];
+        let start = rig.change(MS, |rig| rig.sources.hdr = on);
+        for at in 1..60 {
+            rig.frame(start + at * FRAME);
+            seen.push(red(&mut rig));
+        }
+        assert!(seen[0].abs_diff(seen[59]) > 100, "{seen:?}");
+        // The end of a press alone lightens a bright tile by about 1 a frame.
+        assert!(
+            seen.is_sorted_by(|a, b| if on { *a <= b + 2 } else { *b <= a + 2 }),
+            "to {on}: {seen:?}"
+        );
+    }
+}
+
+/// The red of a switch's track, and the first and last column of its knob if that stands out.
+/// The switch ends at `right`, in the row of the last text that is `name`.
+fn switch(rig: &mut Rig, name: &str, right: u32) -> (u8, Option<[u32; 2]>) {
+    let (_, row) = rig
+        .found()
+        .texts
+        .into_iter()
+        .rfind(|(text, _)| text == name)
+        .unwrap();
+    let look = rig.look();
+    let left = right - 44;
+    let middle = row.center_y().round() as u32;
+    // Above the knob, which is 20 high at most, and inside the border of 2.
+    let track = look.get_pixel(left + 22, middle - 11).0;
+    let mut knob = (2..42).filter(|x| {
+        look.get_pixel(left + x, middle)
+            .0
+            .iter()
+            .zip(track)
+            .any(|(knob, track)| knob.abs_diff(track) > 24)
+    });
+    let first = knob.next();
+    let last = knob.next_back();
+    (track[0], first.zip(last).map(<[u32; 2]>::from))
+}
+
+#[test]
+fn a_switch_moves_while_its_status_comes_and_goes() {
+    type Set = fn(&mut Rig, bool);
+    let _motion = motion::isolate(State::DEFAULT);
+    let theme = Theme::default();
+    let edge = (theme.frame_size(CONTENT).width - theme.sizes.panel_padding) as u32 - 12;
+    let wifi: [Set; 2] = [Rig::set_wifi, |_, _| ()];
+    let bluetooth: [Set; 2] = [
+        |rig, on| rig.set_adapter(|adapter| adapter.powered = on),
+        |rig, on| rig.set_adapter(|adapter| adapter.discovering = on),
+    ];
+    for (name, tab, right, [set, later]) in
+        [("Wi-Fi", Tab::Network, edge - 12, wifi), ("Bluetooth", Tab::Bluetooth, edge, bluetooth)]
+    {
+        let mut rig = Rig::new(full());
+        rig.change(MS, |rig| rig.show(tab));
+        rig.play(rig.now);
+        for on in [false, true] {
+            let (from, Some(knob_from)) = switch(&mut rig, name, right) else {
+                panic!("no knob");
+            };
+            let start = rig.change(MS, |rig| set(rig, on));
+            rig.play_until(start, 2 * FRAME);
+            rig.change(MS, |rig| later(rig, on));
+            rig.frame(start + SHORT / 4);
+            let (_, knob_early) = switch(&mut rig, name, right);
+            // Half way the knob is about as bright as its track.
+            rig.frame(start + SHORT / 2);
+            let (half, _) = switch(&mut rig, name, right);
+            rig.play(rig.now + FRAME);
+            let (to, Some(knob_to)) = switch(&mut rig, name, right) else {
+                panic!("no knob");
+            };
+            assert!(
+                from.abs_diff(to) > 100 && half.abs_diff(from.midpoint(to)) <= 2,
+                "{name}, {on}: the track went {from} {half} {to}"
+            );
+            assert!(
+                knob_early.is_some_and(|early| (0..2).all(|end| {
+                    early[end].abs_diff(knob_from[end]) > 2 && early[end].abs_diff(knob_to[end]) > 2
+                })),
+                "{name}, {on}: the knob went {knob_from:?} {knob_early:?} {knob_to:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tab_that_comes_and_goes_draws_at_any_moment() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    let devices = |rig: &mut Rig, some: bool| {
+        rig.sources.system.peripherals = if some { hub_common::peripherals() } else { Vec::new() };
+        rig.refresh();
+    };
+    for slides in [false, true] {
+        let settle = |rig: &mut Rig, start: Instant, tabs: bool, what: &str| {
+            rig.frame(start);
+            rig.look();
+            if !slides {
+                rig.play(start + FRAME);
+                rig.at_rest(what);
+            } else {
+                rig.play_until(start + FRAME, SHORT / 3);
+                rig.look();
+            }
+            assert_eq!(
+                rig.found().text("Devices").is_some(),
+                tabs,
+                "{what}"
+            );
+        };
+        let start = rig.change(MS, |rig| rig.show(Tab::Audio));
+        settle(&mut rig, start, false, "the last of three tabs");
+        let start = rig.change(MS, |rig| devices(rig, true));
+        settle(&mut rig, start, true, "a fourth tab");
+        let start = rig.change(MS, |rig| rig.show(Tab::Devices));
+        settle(&mut rig, start, true, "the fourth of them");
+        let start = rig.change(MS, |rig| devices(rig, false));
+        assert_eq!(rig.hub.tab(), Tab::Network);
+        settle(&mut rig, start, false, "the first of three again");
+    }
+    rig.play(rig.now + FRAME);
+    rig.at_rest("after them all");
+}
+
 /// The timers a task holds, run to their end.
-async fn timers(task: iced::Task<Message>) -> Vec<Instant> {
+async fn timers(task: Task<Message>) -> Vec<Instant> {
     let Some(stream) = into_stream(task) else {
         return Vec::new();
     };
@@ -716,12 +1003,7 @@ async fn one_timer_waits_for_the_first_exit() {
     let _motion = motion::isolate(State::DEFAULT);
     let mut rig = Rig::new(full());
     rig.sources.notify.history.pop();
-    let task = rig.hub.refresh(
-        &rig.theme,
-        &rig.panel.apps,
-        rig.sources.inputs(),
-        &now(),
-    );
+    let task = rig.refresh_task();
     assert!(
         timers(task).await.is_empty(),
         "nothing on screen left"
@@ -735,23 +1017,12 @@ async fn one_timer_waits_for_the_first_exit() {
             .notifications()
             .group_key("Chat")
             .unwrap();
-        let env = rig.panel.env(&rig.theme);
-        rig.hub.update(
-            Message::Notifications(Note::ToggleGroup(key)),
-            &env,
-            rig.sources.inputs(),
-            &mut Vec::new(),
-        )
+        rig.send_task(Message::Notifications(Note::ToggleGroup(key)))
     };
     let closed = toggle(&mut rig);
     let due = rig.hub.next_exit().unwrap();
     rig.sources.notify.history.pop();
-    let mail = rig.hub.refresh(
-        &rig.theme,
-        &rig.panel.apps,
-        rig.sources.inputs(),
-        &now(),
-    );
+    let mail = rig.refresh_task();
     assert!(
         timers(mail).await.is_empty(),
         "the first timer goes on"
@@ -761,14 +1032,27 @@ async fn one_timer_waits_for_the_first_exit() {
 
     rig.sources.notify.history.pop();
     rig.sources.notify.history.pop();
-    let power = rig.hub.refresh(
-        &rig.theme,
-        &rig.panel.apps,
-        rig.sources.inputs(),
-        &now(),
-    );
+    let power = rig.refresh_task();
     let due = rig.hub.next_exit().unwrap();
     assert_eq!(timers(power).await, [due]);
+}
+
+/// The timer that was on its way when the Hub closed never reports to the next one.
+#[tokio::test]
+async fn a_hub_that_opens_again_times_its_first_exit() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    rig.history(&[]);
+    assert!(rig.hub.next_exit().is_some());
+    rig.hub.close();
+    rig.open();
+    assert_eq!(rig.hub.next_exit(), None);
+
+    rig.history(&ALL);
+    rig.sources.notify.history.clear();
+    let exit = rig.refresh_task();
+    let due = rig.hub.next_exit().unwrap();
+    assert_eq!(timers(exit).await, [due]);
 }
 
 fn notes(count: usize) -> Vec<Arc<Entry>> {
@@ -978,6 +1262,202 @@ fn a_press_held_on_a_row_goes_to_no_neighbour() {
     }
 }
 
+/// Presses `target`, lets `change` happen under the press, and tells what the release sends.
+fn press_through(rig: &mut Rig, target: Point, change: impl FnOnce(&mut Rig)) -> Vec<Message> {
+    over(rig, target);
+    rig.events(&[press()]);
+    rig.change(MS, change);
+    rig.frame(rig.now);
+    rig.messages.clear();
+    rig.events(&[release()]);
+    clicks(rig)
+}
+
+#[test]
+fn a_battery_that_reports_keeps_the_press_beside_it() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    rig.sources
+        .net
+        .bluetooth
+        .devices
+        .truncate(3);
+    rig.change(MS, |rig| {
+        rig.refresh();
+        rig.show(Tab::Bluetooth);
+    });
+    rig.play(rig.now);
+    let (_, mouse) = rig
+        .found()
+        .texts
+        .into_iter()
+        .rfind(|(text, _)| text == "close")
+        .unwrap();
+    let sent = press_through(&mut rig, mouse.center(), |rig| {
+        rig.sources.net.bluetooth.devices[2].battery = Some(70);
+        rig.refresh();
+    });
+    assert!(rig.found().text("70%").is_some());
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Message::Connections(Conn::Forget(path))] if path.ends_with("dev_3")
+        ),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn a_press_on_a_device_goes_to_no_other_device() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    rig.change(MS, |rig| rig.show(Tab::Bluetooth));
+    rig.play(rig.now);
+    let keyboard = rig.found().text("keyboard").unwrap();
+    let sent = press_through(&mut rig, keyboard.center(), |rig| {
+        let pad = hub_common::device("/org/bluez/hci0/dev_9", "A pad", "", true, true);
+        rig.sources
+            .net
+            .bluetooth
+            .devices
+            .insert(0, pad);
+        rig.refresh();
+    });
+    assert!(rig.found().text("keyboard").unwrap().y > keyboard.y + 50.0);
+    assert!(sent.is_empty(), "{sent:?}");
+
+    let mut rig = Rig::new(full());
+    rig.change(MS, |rig| rig.show(Tab::Audio));
+    rig.play(rig.now);
+    let speakers = rig.found().text("check").unwrap();
+    let sent = press_through(&mut rig, speakers.center(), |rig| {
+        rig.sources
+            .audio
+            .sinks
+            .insert(0, hub_common::info("sink.dock", "Dock"));
+        rig.refresh();
+    });
+    assert!(rig.found().text("check").unwrap().y > speakers.y + 40.0);
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+#[test]
+fn the_first_notification_leaves_the_hover_beside_it_to_fade() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    rig.change(MS, |rig| rig.history(&[]));
+    rig.expire();
+    rig.play(rig.now);
+    let red = |rig: &mut Rig| {
+        let button = rig
+            .found()
+            .text("notifications_paused")
+            .unwrap();
+        rig.look()
+            .get_pixel(button.center_x() as u32, button.y as u32 - 4)
+            .0[0]
+    };
+    let rest = red(&mut rig);
+    let button = rig
+        .found()
+        .text("notifications_paused")
+        .unwrap();
+    over(&mut rig, button.center());
+    rig.play(rig.now + MS);
+    let lit = red(&mut rig);
+    assert!(lit > rest + 4, "{rest} {lit}");
+    // The button moves away from under the pointer.
+    let start = rig.change(MS, |rig| rig.history(&["20-2"]));
+    rig.frame(start);
+    assert_eq!(red(&mut rig), lit);
+    rig.frame(start + QUICK / 2);
+    let half = red(&mut rig);
+    assert!(
+        half.abs_diff(rest.midpoint(lit)) <= 1,
+        "{rest} {half} {lit}"
+    );
+}
+
+/// Replaces an entry in place, as an app does with a notification it updates.
+fn replace(rig: &mut Rig, uid: &str, change: impl FnOnce(&mut Entry)) {
+    let entry = rig
+        .sources
+        .notify
+        .history
+        .iter_mut()
+        .find(|entry| entry.uid == uid)
+        .unwrap();
+    let mut new = (**entry).clone();
+    change(&mut new);
+    *entry = Arc::new(new);
+    rig.refresh();
+}
+
+#[test]
+fn an_entry_that_changes_keeps_the_focus_and_the_press_in_it() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let changes: [fn(&mut Entry); 2] = [|entry| entry.actions.clear(), |entry| entry.body.clear()];
+    for change in changes {
+        let mut rig = Rig::new(full());
+        rig.play(rig.now);
+        let reply = rig
+            .found()
+            .text("arrow_upward")
+            .unwrap();
+        over(&mut rig, reply.center() - Vector::new(120.0, 0.0));
+        rig.events(&[press(), release()]);
+        assert!(rig.takes_text());
+        rig.change(MS, |rig| replace(rig, "50-5", change));
+        assert!(rig.takes_text(), "the reply lost its focus");
+    }
+
+    let mut rig = Rig::new(full());
+    rig.change(MS, |rig| {
+        replace(rig, "50-5", |entry| entry.body.clear())
+    });
+    rig.play(rig.now);
+    let like = rig.found().text("Like").unwrap();
+    over(&mut rig, like.center());
+    rig.events(&[press()]);
+    rig.change(MS, |rig| {
+        replace(rig, "50-5", |entry| {
+            entry.body = String::from("Look")
+        });
+    });
+    let like = rig.found().text("Like").unwrap();
+    over(&mut rig, like.center());
+    rig.messages.clear();
+    rig.events(&[release()]);
+    let sent = clicks(&mut rig);
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Message::Notifications(Note::Entry(_, EntryMessage::Action(1)))]
+        ),
+        "{sent:?}"
+    );
+
+    let mut rig = Rig::new(full());
+    rig.change(MS, |rig| {
+        replace(rig, "20-2", |entry| {
+            entry.body = "A long text. ".repeat(40)
+        });
+    });
+    rig.play(rig.now);
+    let more = rig.found().text("expand_more").unwrap();
+    let sent = press_through(&mut rig, more.center(), |rig| {
+        let picture = rig.all[0].image.clone();
+        replace(rig, "20-2", |entry| entry.image = picture);
+    });
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Message::Notifications(Note::Entry(_, EntryMessage::ToggleExpand))]
+        ),
+        "{sent:?}"
+    );
+}
+
 #[test]
 fn a_press_on_a_face_does_not_reach_the_next_one() {
     let _motion = motion::isolate(State::DEFAULT);
@@ -1128,10 +1608,7 @@ fn an_entry_that_was_not_dismissed_after_all_shows_again() {
         None
     );
     rig.hub.close();
-    let env = rig.panel.env(&rig.theme);
-    let _ = rig
-        .hub
-        .open(&env, rig.sources.inputs(), &now());
+    rig.open();
     let chat = rig
         .hub
         .notifications()
@@ -1146,10 +1623,7 @@ fn an_opened_hub_shows_no_exit_of_what_went_while_it_was_closed() {
     let mut rig = Rig::new(full());
     rig.hub.close();
     rig.sources.notify.history.clear();
-    let env = rig.panel.env(&rig.theme);
-    let _ = rig
-        .hub
-        .open(&env, rig.sources.inputs(), &now());
+    rig.open();
     assert_eq!(rig.hub.next_exit(), None);
     rig.cache = user_interface::Cache::new();
     assert_eq!(rig.play(rig.now), Duration::ZERO);
@@ -1158,6 +1632,63 @@ fn an_opened_hub_shows_no_exit_of_what_went_while_it_was_closed() {
             .text("All caught up")
             .is_some()
     );
+}
+
+fn typed(text: &str) -> Event {
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        key: Key::Character(text.into()),
+        modified_key: Key::Character(text.into()),
+        physical_key: keyboard::key::Physical::Code(keyboard::key::Code::KeyA),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::empty(),
+        text: Some(text.into()),
+        repeat: false,
+    })
+}
+
+#[tokio::test]
+async fn a_new_field_has_the_focus_before_its_first_frame() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let asks: [fn(&mut Rig) -> Task<Message>; 3] = [
+        |rig| rig.send_task(network("Library")),
+        |rig| rig.send_task(network("Neighbor")),
+        |rig| {
+            rig.sources.net.network.error = Some(NetError {
+                interface: "wlan0".into(),
+                ssid: "Studio".into(),
+                reason: NetErrorReason::Activation(FailReason::NoSecrets),
+            });
+            rig.refresh_task()
+        },
+    ];
+    let mut rig = Rig::new(full());
+    for ask in asks {
+        rig.now += MS;
+        let start = rig.now;
+        let task = clock::at(start, || ask(&mut rig));
+        rig.operate(task);
+        assert_eq!(rig.hub.password_len(), 0);
+        rig.events(&[typed("q")]);
+        deliver(&mut rig);
+        assert_eq!(rig.hub.password_len(), 1, "it took the first key");
+        // The field of the row before is still on its way out in the first of these frames.
+        for at in [FRAME, EXIT / 2, 2 * ENTER] {
+            // A frame reports the caret where the one before it left the field.
+            rig.frame(start + at);
+            let caret = rig
+                .caret(start + at + MS)
+                .expect("a caret");
+            let send = rig
+                .found()
+                .text("arrow_forward")
+                .unwrap();
+            assert!(
+                (caret.center_y() - send.center_y()).abs() < 2.0,
+                "{at:?}: {caret:?} {send:?}"
+            );
+        }
+        rig.expire();
+    }
 }
 
 #[test]
@@ -1172,17 +1703,6 @@ fn a_leaving_field_forgets_its_text_and_its_focus() {
         .unwrap();
     over(&mut rig, field.center() - Vector::new(80.0, 0.0));
     rig.events(&[press(), release()]);
-    let typed = |text: &str| {
-        Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Character(text.into()),
-            modified_key: Key::Character(text.into()),
-            physical_key: keyboard::key::Physical::Code(keyboard::key::Code::KeyA),
-            location: keyboard::Location::Standard,
-            modifiers: keyboard::Modifiers::empty(),
-            text: Some(text.into()),
-            repeat: false,
-        })
-    };
     rig.messages.clear();
     rig.events(&[typed("q")]);
     assert!(

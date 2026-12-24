@@ -23,7 +23,7 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Task}
 
 use super::model::{self, UNSUPPORTED_TEXT, percent};
 use super::segments::segments;
-use super::widgets::{LINE, card, elided, label, module_radius, nested_radius};
+use super::widgets::{LINE, card, elided, label, module_radius, nested_radius, slot};
 use super::{Derived, Effect, Inputs};
 use crate::bar::hold;
 use crate::panel::Effect as PanelEffect;
@@ -811,7 +811,16 @@ fn wired_row<'a>(
 fn wifi_header<'a>(theme: &'a Theme, network: &'a Network) -> Element<'a, Message> {
     let colors = &theme.colors;
     let on = network.wifi_enabled;
-    let mut content = Row::with_capacity(4)
+    let status = model::wifi_status(network).map(|(status, warning)| {
+        label(
+            theme,
+            status,
+            12.0,
+            Weight::Normal,
+            if warning { colors.danger } else { colors.text_muted },
+        )
+    });
+    let content = Row::with_capacity(4)
         .spacing(12)
         .align_y(Alignment::Center)
         .push(
@@ -831,21 +840,13 @@ fn wifi_header<'a>(theme: &'a Theme, network: &'a Network) -> Element<'a, Messag
                 if on { colors.text_primary } else { colors.text_secondary },
             ))
             .width(Length::Fill),
-        );
-    if let Some((status, warning)) = model::wifi_status(network) {
-        content = content.push(label(
+        )
+        .push(slot(status))
+        .push(switch(
             theme,
-            status,
-            12.0,
-            Weight::Normal,
-            if warning { colors.danger } else { colors.text_muted },
+            on,
+            model::wifi_switchable(network).then_some(Message::SetWifi),
         ));
-    }
-    content = content.push(switch(
-        theme,
-        on,
-        model::wifi_switchable(network).then_some(Message::SetWifi),
-    ));
     card(
         content,
         colors.container,
@@ -867,49 +868,58 @@ fn bluetooth_page<'a>(
     let bluetooth = &inputs.net.bluetooth;
     let adapter = bluetooth.adapter.as_ref();
     let powered = adapter.is_some_and(|adapter| adapter.powered);
-    let mut header = Row::with_capacity(3)
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .push(
-            container(label(
+    let status = adapter
+        .is_some_and(|adapter| adapter.discovering)
+        .then(|| {
+            label(
                 theme,
-                "Bluetooth",
-                14.0,
-                Weight::Bold,
-                colors.text_primary,
-            ))
-            .width(Length::Fill),
-        );
-    if adapter.is_some_and(|adapter| adapter.discovering) {
-        header = header.push(label(
+                "Scanning…",
+                12.0,
+                Weight::Normal,
+                colors.text_muted,
+            )
+        });
+    let header = row![
+        container(label(
             theme,
-            "Scanning…",
-            12.0,
-            Weight::Normal,
-            colors.text_muted,
-        ));
-    }
-    header = header.push(switch(
-        theme,
-        powered,
-        adapter
-            .is_some()
-            .then_some(Message::SetBluetooth),
-    ));
-    let mut list = Column::new()
+            "Bluetooth",
+            14.0,
+            Weight::Bold,
+            colors.text_primary,
+        ))
+        .width(Length::Fill),
+        slot(status),
+        switch(
+            theme,
+            powered,
+            adapter
+                .is_some()
+                .then_some(Message::SetBluetooth),
+        ),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    // By key, so a press stays with its device when another one comes.
+    let mut list = presence_column()
+        .cross(Length::Fill)
         .spacing(4)
-        .width(Length::Fill);
+        .still(true);
     if adapter.is_none() {
-        list = list.push(note(
-            theme,
-            "No Bluetooth adapter available",
-            colors.text_secondary,
-        ));
+        let text = "No Bluetooth adapter available";
+        list = list.push(
+            None,
+            false,
+            note(theme, text, colors.text_secondary),
+        );
     }
     if powered {
         for &index in &derived.bluetooth {
             if let Some(device) = bluetooth.devices.get(index) {
-                list = list.push(bluetooth_row(theme, device));
+                list = list.push(
+                    Some(hashed(&device.path)),
+                    false,
+                    bluetooth_row(theme, device),
+                );
             }
         }
     }
@@ -958,19 +968,20 @@ fn bluetooth_row<'a>(
     // The forget icon's click area reaches 8 px past it. The row's spacing and right padding
     // shrink by as much, so the icon stays put.
     let forget = model::bluetooth_forgettable(device);
-    let mut tail = Row::with_capacity(2)
-        .spacing(4)
-        .align_y(Alignment::Center);
-    if let Some(battery) = device.battery {
+    let battery = device.battery.map(|battery| {
         let color = if battery < model::BATTERY_LOW { colors.danger } else { colors.success };
-        tail = tail.push(label(
+        container(label(
             theme,
             percent(battery),
             12.0,
             Weight::Semibold,
             color,
-        ));
-    }
+        ))
+        .padding(Padding { right: if forget { 4.0 } else { 0.0 }, ..Padding::ZERO })
+    });
+    let mut tail = Row::with_capacity(2)
+        .align_y(Alignment::Center)
+        .push(slot(battery));
     if forget {
         tail = tail.push(
             pressable(icon("close").size(18.0))
@@ -1188,10 +1199,15 @@ fn audio_section<'a>(
     .spacing(10)
     .height(30)
     .align_y(Alignment::Center);
-    let mut section = Column::new()
+    let mut section = presence_column()
+        .cross(Length::Fill)
         .spacing(4)
-        .width(Length::Fill)
-        .push(container(header).padding(Padding { left: 4.0, ..Padding::ZERO }));
+        .still(true)
+        .push(
+            None,
+            false,
+            container(header).padding(Padding { left: 4.0, ..Padding::ZERO }),
+        );
     for device in inputs.audio.devices(kind) {
         let selected = current == Some(device.name.as_str());
         let mut content = Row::with_capacity(2)
@@ -1214,6 +1230,8 @@ fn audio_section<'a>(
         let background = if selected { colors.accent_container } else { Color::TRANSPARENT };
         let hover = if selected { background } else { colors.container_high };
         section = section.push(
+            Some(hashed(&device.name)),
+            false,
             pressable(container(content).center_y(40))
                 .padding([0, 12])
                 .width(Length::Fill)

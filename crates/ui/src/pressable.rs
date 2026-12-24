@@ -99,11 +99,11 @@ impl StateLayer {
     /// [`StateLayer::mix`] with the press tint on top. A bright `hover` darkens under a press,
     /// every other one gets lighter.
     pub fn tint(&self, rest: Color, hover: Color) -> Color {
-        over(
-            self.mix(rest, hover),
-            press_tint(hover),
-            self.press.value(),
-        )
+        self.press_on(self.mix(rest, hover), press_tint(hover))
+    }
+
+    fn press_on(&self, base: Color, tint: Color) -> Color {
+        over(base, tint, self.press.value())
     }
 }
 
@@ -268,14 +268,17 @@ impl<'a, Message> Pressable<'a, Message> {
         self
     }
 
-    fn tints(&self) -> [Color; 4] {
+    /// The press tint is the last one. It eases with the rest, because one picked by a colour on
+    /// its way would flip from dark to light in the middle.
+    fn tints(&self) -> [Color; 5] {
         let [rest, hover] = self
             .fill
             .unwrap_or([Color::TRANSPARENT; 2]);
         let [ink, hover_ink] = self
             .ink
             .unwrap_or([Color::TRANSPARENT; 2]);
-        [rest, hover, ink, hover_ink]
+        let press = press_tint(if self.fill.is_some() { hover } else { hover_ink });
+        [rest, hover, ink, hover_ink, press]
     }
 
     fn hover_shows(&self) -> bool {
@@ -296,7 +299,7 @@ enum Held {
 struct State {
     held: Option<Held>,
     layer: StateLayer,
-    tints: Option<Tints<4>>,
+    tints: Option<Tints<5>>,
 }
 
 impl<Message: Clone> Widget<Message, Theme, Renderer> for Pressable<'_, Message> {
@@ -457,12 +460,12 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pressable<'_, Message>
         viewport: &Rectangle,
     ) {
         let State { layer, tints, .. } = tree.state.downcast_ref::<State>();
-        let [rest, hover, ink, hover_ink] = match tints {
+        let [rest, hover, ink, hover_ink, press] = match tints {
             Some(tints) => tints.colors(),
             None => self.tints(),
         };
         let fill = match self.fill {
-            Some(_) => layer.tint(rest, hover),
+            Some(_) => layer.press_on(layer.mix(rest, hover), press),
             None => Color::TRANSPARENT,
         };
         if fill.a > 0.0 || self.border.width > 0.0 {
@@ -480,7 +483,9 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pressable<'_, Message>
             );
         }
         let text_color = match self.ink {
-            Some(_) if self.fill.is_none() => crate::fade_through::ink(layer.tint(ink, hover_ink)),
+            Some(_) if self.fill.is_none() => {
+                crate::fade_through::ink(layer.press_on(layer.mix(ink, hover_ink), press))
+            }
             Some(_) => crate::fade_through::ink(layer.mix(ink, hover_ink)),
             None => style.text_color,
         };
