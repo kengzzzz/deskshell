@@ -23,7 +23,7 @@ use iced::advanced::{clipboard, mouse};
 use iced::futures::executor::block_on;
 use iced::keyboard::{self, Key, key};
 use iced::window::{self, RedrawRequest};
-use iced::{Color, Event as IcedEvent, Pixels, Rectangle, Size};
+use iced::{Color, Event as IcedEvent, Pixels, Point, Rectangle, Size};
 use iced_test::runtime::user_interface::{self, UserInterface};
 use jiff::tz::TimeZone;
 
@@ -34,6 +34,10 @@ const UPDATES_PIN: &str = "auth-updates-pin";
 const BACK: Color = Color::from_rgb8(0x3a, 0x4a, 0x6b);
 const WAITING: TouchState = TouchState { gpg: None, u2f: Some(true) };
 const IDLE: TouchState = TouchState { gpg: None, u2f: Some(false) };
+/// The polkit form's submit arrow, with the touch step's Cancel in the same place.
+const ARROW: Point = Point::new(644.0, 114.0);
+/// The polkit form's own Cancel.
+const FORM_CANCEL: Point = Point::new(645.0, 176.0);
 /// Past every grace, fade and shake.
 const LATER: u32 = 2000;
 
@@ -104,6 +108,7 @@ struct Rig {
     auth: Auth,
     surface: Surface,
     input: Id,
+    cursor: mouse::Cursor,
     theme: Theme,
     scale: f32,
     renderer: iced::Renderer,
@@ -125,6 +130,7 @@ impl Rig {
             auth: Auth::new(Faillock::new(TimeZone::UTC)),
             surface,
             input: Id::new(input),
+            cursor: mouse::Cursor::Unavailable,
             theme: Theme::default(),
             scale: 1.0,
             renderer,
@@ -220,7 +226,7 @@ impl Rig {
             });
             let (state, _) = ui.update(
                 &events,
-                mouse::Cursor::Unavailable,
+                self.cursor,
                 &mut self.renderer,
                 &mut clipboard::Null,
                 &mut messages,
@@ -235,7 +241,7 @@ impl Rig {
                     &mut self.renderer,
                     &iced::Theme::Dark,
                     &renderer::Style { text_color: Color::WHITE },
-                    mouse::Cursor::Unavailable,
+                    self.cursor,
                 );
                 self.cache = ui.into_cache();
                 let pixels = Size::new(size.width as u32, height);
@@ -261,6 +267,18 @@ impl Rig {
 
     fn shoot(&mut self, ms: u32) -> Shot {
         self.send(ms, &[])
+    }
+
+    fn click(&mut self, ms: u32, at: Point) {
+        self.cursor = mouse::Cursor::Available(at);
+        self.send(
+            ms,
+            &[
+                IcedEvent::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                IcedEvent::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+        );
+        self.cursor = mouse::Cursor::Unavailable;
     }
 
     /// The last trace of the old step and the first one of the new, a moment before and after
@@ -317,6 +335,13 @@ impl Rig {
                 }
                 _ => None,
             })
+    }
+
+    /// Whether a cancel went to the agent since the last call.
+    fn cancelled(&mut self) -> bool {
+        self.requests
+            .drain(..)
+            .any(|request| matches!(request, Request::Polkit(Command::Cancel { .. })))
     }
 }
 
@@ -536,18 +561,45 @@ fn the_steps_fade_through_and_the_card_does_not() {
 }
 
 #[test]
-fn the_fading_form_takes_no_pin() {
+fn a_double_click_on_the_arrow_does_not_cancel_the_request() {
+    let _motion = isolate(State::DEFAULT);
+    for ms in [0, 1, 45, 89] {
+        let mut rig = Rig::polkit();
+        rig.type_pin(LATER, "123456");
+        rig.shoot(LATER);
+        rig.click(LATER, ARROW);
+        assert_eq!(rig.sent().as_deref(), Some("123456"));
+        rig.click(LATER + ms, ARROW);
+        assert!(
+            !rig.cancelled(),
+            "{ms} ms: the arrow is still what is drawn there"
+        );
+        rig.click(LATER + 300, ARROW);
+        assert!(
+            rig.cancelled(),
+            "now it is the touch step's Cancel"
+        );
+    }
+}
+
+#[test]
+fn a_fading_step_takes_no_click() {
     let _motion = isolate(State::DEFAULT);
     let mut rig = Rig::polkit();
-    rig.type_pin(100, "123456");
-    rig.shoot(100);
-    rig.submit(LATER);
-    rig.sent();
-    for ms in [0, 10, 50] {
-        rig.send(LATER + ms, &[digit("7")]);
-        assert_eq!(rig.auth.sheet(SheetKind::Polkit).pin(), "");
-        rig.submit(LATER + ms);
-        assert_eq!(rig.sent(), None);
+    rig.click(LATER, FORM_CANCEL);
+    assert!(rig.cancelled(), "at rest the form's Cancel works");
+    for ms in [0, 1, 45, 89] {
+        let mut rig = Rig::polkit();
+        rig.type_pin(LATER, "123456");
+        rig.shoot(LATER);
+        rig.submit(LATER);
+        rig.click(LATER + ms, FORM_CANCEL);
+        assert!(!rig.cancelled(), "{ms} ms after the PIN step");
+
+        let mut rig = Rig::refused(LATER);
+        rig.shoot(LATER);
+        rig.click(LATER + ms, ARROW);
+        assert!(!rig.cancelled(), "{ms} ms after the touch step");
     }
 }
 
@@ -567,22 +619,14 @@ fn a_new_request_shows_whole_at_once() {
     assert_eq!(shot.redraw, RedrawRequest::Wait);
 
     rig.message(LATER + 10, Message::Escape);
-    let cancels = |requests: &mut Vec<Request>| {
-        requests
-            .drain(..)
-            .any(|request| matches!(request, Request::Polkit(Command::Cancel { .. })))
-    };
-    assert!(!cancels(&mut rig.requests), "the grace holds");
+    assert!(!rig.cancelled(), "the grace holds");
     rig.message(
         LATER + 20,
         Message::Released(deskshell::auth::Key::Escape),
     );
     let grace = LATER + TAKEOVER_GRACE.as_millis() as u32;
     rig.message(grace, Message::Escape);
-    assert!(
-        cancels(&mut rig.requests),
-        "and is as long as before"
-    );
+    assert!(rig.cancelled(), "and is as long as before");
 }
 
 #[test]

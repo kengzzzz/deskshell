@@ -14,10 +14,11 @@ use deskshell_ui::{
 };
 use iced::advanced::renderer::{self, Headless};
 use iced::advanced::{clipboard, mouse};
+use iced::keyboard::{self, Key, key};
 use iced::widget::image::Handle;
 use iced::widget::{Space, container, mouse_area, stack, text};
 use iced::window::{self, RedrawRequest};
-use iced::{Background, Color, Element, Event, Length, Pixels, Point, Size};
+use iced::{Background, Color, Element, Event, Length, Pixels, Point, Size, touch};
 use iced_test::futures::futures::executor::block_on;
 use iced_test::runtime::user_interface::{self, UserInterface};
 
@@ -47,10 +48,11 @@ impl Step {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Message {
     Pressed(Step),
+    Typed(Step),
     Drawn(Step),
 }
 
-/// Says each frame it gets, as `Measure` does with a height.
+/// Says each frame and key it gets, as `Measure` does with a height and a field with a digit.
 fn plate(step: Step) -> Element<'static, Message> {
     let plate = container(Space::new())
         .width(Length::Fill)
@@ -59,7 +61,9 @@ fn plate(step: Step) -> Element<'static, Message> {
             background: Some(Background::Color(ink(step.color()))),
             ..container::Style::default()
         });
-    let area = mouse_area(plate).on_press(Message::Pressed(step));
+    let area = mouse_area(plate)
+        .on_press(Message::Pressed(step))
+        .interaction(mouse::Interaction::Pointer);
     stack![area, Element::new(Report(step))].into()
 }
 
@@ -90,8 +94,12 @@ impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> for Report {
         shell: &mut iced::advanced::Shell<'_, Message>,
         _viewport: &iced::Rectangle,
     ) {
-        if let Event::Window(window::Event::RedrawRequested(_)) = event {
-            shell.publish(Message::Drawn(self.0));
+        match event {
+            Event::Window(window::Event::RedrawRequested(_)) => {
+                shell.publish(Message::Drawn(self.0));
+            }
+            Event::Keyboard(_) => shell.publish(Message::Typed(self.0)),
+            _ => {}
         }
     }
 
@@ -123,6 +131,7 @@ struct Surface {
 struct Update {
     redraw: RedrawRequest,
     messages: Vec<Message>,
+    pointer: mouse::Interaction,
     pixels: Vec<u8>,
 }
 
@@ -156,6 +165,38 @@ impl Surface {
         let mut ui = clock::at(now, || {
             UserInterface::build(view, self.size, cache, &mut self.renderer)
         });
+        let update = self.update(&mut ui, events, cursor);
+        self.cache = ui.into_cache();
+        update
+    }
+
+    /// Frames from one build at `start`, as a surface gets them while no message comes. A press
+    /// comes in front of each.
+    fn play(
+        &mut self,
+        view: impl Into<Element<'static, Message>>,
+        start: Instant,
+        frames: &[u32],
+        mut check: impl FnMut(u32, Update),
+    ) {
+        let cache = std::mem::take(&mut self.cache);
+        let mut ui = clock::at(start, || {
+            UserInterface::build(view, self.size, cache, &mut self.renderer)
+        });
+        for &ms in frames {
+            let events = [press(), redraw(start + ms * MS)];
+            let update = self.update(&mut ui, &events, mouse::Cursor::Available(AT));
+            check(ms, update);
+        }
+        self.cache = ui.into_cache();
+    }
+
+    fn update(
+        &mut self,
+        ui: &mut UserInterface<'_, Message, iced::Theme, iced::Renderer>,
+        events: &[Event],
+        cursor: mouse::Cursor,
+    ) -> Update {
         let mut messages = Vec::new();
         let (state, _) = ui.update(
             events,
@@ -164,7 +205,7 @@ impl Surface {
             &mut clipboard::Null,
             &mut messages,
         );
-        let user_interface::State::Updated { redraw_request, .. } = state else {
+        let user_interface::State::Updated { redraw_request, mouse_interaction, .. } = state else {
             panic!("the widgets are outdated");
         };
         ui.draw(
@@ -173,12 +214,11 @@ impl Surface {
             &renderer::Style { text_color: Color::WHITE },
             cursor,
         );
-        self.cache = ui.into_cache();
         let size = Size::new(SIZE.width as u32, SIZE.height as u32);
         let pixels = self
             .renderer
             .screenshot(size, 1.0, WALL);
-        Update { redraw: redraw_request, messages, pixels }
+        Update { redraw: redraw_request, messages, pointer: mouse_interaction, pixels }
     }
 
     fn frame(&mut self, view: impl Into<Element<'static, Message>>, now: Instant) -> Update {
@@ -199,6 +239,10 @@ impl Surface {
 
 fn redraw(now: Instant) -> Event {
     Event::Window(window::Event::RedrawRequested(now))
+}
+
+fn press() -> Event {
+    Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
 }
 
 fn close(a: [f32; 3], b: [f32; 3]) -> bool {
@@ -325,24 +369,157 @@ fn a_third_step_waits_for_the_first_to_leave() {
 }
 
 #[test]
-fn the_new_step_takes_input_from_the_first_frame_and_the_old_one_none() {
+fn the_new_step_takes_keys_from_the_first_frame_and_the_pointer_once_it_is_drawn() {
     let _motion = isolate(State::DEFAULT);
     let start = Instant::now();
-    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let key = Key::Character("7".into());
+    let typed = Event::Keyboard(keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::empty(),
+        text: Some("7".into()),
+        repeat: false,
+    });
+    let finger = Event::Touch(touch::Event::FingerPressed { id: touch::Finger(0), position: AT });
     let mut surface = Surface::at_rest(Step::Pin, start);
     for ms in [0, 1, 45, 89, 90, 160, 229, 230] {
-        let update = surface.run(
-            steps(Step::Touch),
-            start + ms * MS,
-            std::slice::from_ref(&press),
-            mouse::Cursor::Available(AT),
-        );
+        let mut send = |event: &Event| {
+            surface.run(
+                steps(Step::Touch),
+                start + ms * MS,
+                std::slice::from_ref(event),
+                mouse::Cursor::Available(AT),
+            )
+        };
         assert_eq!(
-            update.messages,
-            [Message::Pressed(Step::Touch)],
+            send(&typed).messages,
+            [Message::Typed(Step::Touch)],
             "{ms} ms"
         );
+        let drawn = ms >= 90;
+        let pressed: &[Message] = if drawn { &[Message::Pressed(Step::Touch)] } else { &[] };
+        let press = send(&press());
+        assert_eq!(press.messages, pressed, "{ms} ms");
+        assert_eq!(
+            press.pointer == mouse::Interaction::Pointer,
+            drawn,
+            "{ms} ms: {:?}",
+            press.pointer
+        );
+        assert_eq!(send(&finger).messages, pressed, "{ms} ms");
     }
+}
+
+#[test]
+fn the_fade_goes_on_with_no_rebuild_between_its_frames() {
+    let _motion = isolate(State::DEFAULT);
+    let start = Instant::now();
+    let mut surface = Surface::at_rest(Step::Pin, start);
+    let frames = [0, 45, 81, 90, 160, 216, 230];
+    let mut seen = 0;
+    surface.play(
+        steps(Step::Touch),
+        start,
+        &frames,
+        |ms, update| {
+            let (wanted, messages): (_, &[Message]) = match ms {
+                0 => ([1.0, 0.0, 0.0], &[Message::Drawn(Step::Touch)]),
+                45 => ([0.5, 0.0, 0.0], &[Message::Drawn(Step::Touch)]),
+                81 => ([0.1, 0.0, 0.0], &[Message::Drawn(Step::Touch)]),
+                // The press came while the last frame still showed the old step.
+                90 => ([0.0, 0.0, 0.0], &[Message::Drawn(Step::Touch)]),
+                _ => (
+                    [0.0, [0.5, 0.9, 1.0][seen - 4], 0.0],
+                    &[Message::Pressed(Step::Touch), Message::Drawn(Step::Touch)],
+                ),
+            };
+            assert_shown(&update, wanted);
+            assert_eq!(update.messages, messages, "{ms} ms");
+            let redraw = if ms < 230 { RedrawRequest::NextFrame } else { RedrawRequest::Wait };
+            assert_eq!(update.redraw, redraw, "{ms} ms");
+            seen += 1;
+        },
+    );
+    assert_eq!(seen, frames.len());
+}
+
+/// Counts the frames it gets.
+struct Counted(Rc<Cell<u32>>);
+
+impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> for Counted {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Shrink, Length::Shrink)
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut iced::advanced::widget::Tree,
+        _renderer: &iced::Renderer,
+        _limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        iced::advanced::layout::Node::new(Size::ZERO)
+    }
+
+    fn update(
+        &mut self,
+        _tree: &mut iced::advanced::widget::Tree,
+        event: &Event,
+        _layout: iced::advanced::Layout<'_>,
+        _cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+        _clipboard: &mut dyn iced::advanced::Clipboard,
+        _shell: &mut iced::advanced::Shell<'_, Message>,
+        _viewport: &iced::Rectangle,
+    ) {
+        if let Event::Window(window::Event::RedrawRequested(_)) = event {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    fn draw(
+        &self,
+        _tree: &iced::advanced::widget::Tree,
+        _renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &renderer::Style,
+        _layout: iced::advanced::Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &iced::Rectangle,
+    ) {
+    }
+}
+
+#[test]
+fn the_old_step_is_dropped_at_the_turn_with_no_rebuild() {
+    let _motion = isolate(State::DEFAULT);
+    let start = Instant::now();
+    let frames = Rc::new(Cell::new(0));
+    let counted = |step| {
+        let frames = Rc::clone(&frames);
+        fade_through(step, move |step| match step {
+            Step::Pin => Element::new(Counted(Rc::clone(&frames))),
+            _ => plate(step),
+        })
+    };
+    let mut surface = Surface::new();
+    surface.frame(counted(Step::Pin), start);
+    frames.set(0);
+    let mut last = 0;
+    surface.play(
+        counted(Step::Touch),
+        start,
+        &[0, 45, 89, 90, 160, 230, 500],
+        |ms, _| {
+            last += u32::from(ms < 90);
+            assert_eq!(frames.get(), last, "{ms} ms");
+            // One is the test's and one the builder's.
+            let held = Rc::strong_count(&frames) - 2;
+            assert_eq!(held, usize::from(ms < 90), "{ms} ms");
+        },
+    );
+    assert_eq!(last, 3);
 }
 
 #[test]
