@@ -14,8 +14,13 @@ use std::time::{Duration, Instant};
 
 use deskshell_auth::touch::TouchState;
 use deskshell_notify::Post;
-use deskshell_ui::Theme;
-use iced::Element;
+use deskshell_ui::anim::clock;
+use deskshell_ui::{Theme, fonts};
+use iced::advanced::renderer::Headless;
+use iced::advanced::widget::Tree;
+use iced::advanced::{Layout, Shell, clipboard, layout};
+use iced::futures::FutureExt;
+use iced::{Element, Pixels, Rectangle, Size, mouse, window};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
@@ -90,11 +95,14 @@ pub enum Message {
 
 impl Message {
     pub fn redraws(&self) -> bool {
+        !self.is_height() && !matches!(self, Self::Shown(_) | Self::Released(_))
+    }
+
+    fn is_height(&self) -> bool {
         match self {
-            Self::Sheet(message) => message.redraws(),
-            Self::Keyring(message) => message.redraws(),
-            Self::Shown(_) | Self::Released(_) => false,
-            _ => true,
+            Self::Sheet(message) => !message.redraws(),
+            Self::Keyring(message) => !message.redraws(),
+            _ => false,
         }
     }
 
@@ -343,6 +351,51 @@ impl Auth {
             Surface::Keyring => self.keyring.surface_height(),
             Surface::Touch => touch::HEIGHT,
         }
+    }
+
+    /// The height a surface opens with, so it does not resize after the map. Its view is laid out
+    /// once off the screen, since the last height was another request's.
+    pub fn open_height(&mut self, surface: Surface, theme: &Theme) -> u32 {
+        if surface.keyboard() {
+            let mut heights = self.first_messages(surface, theme);
+            heights.retain(Message::is_height);
+            for message in heights {
+                self.message(surface, message, &mut Vec::new());
+            }
+        }
+        self.height(surface)
+    }
+
+    fn first_messages(&self, surface: Surface, theme: &Theme) -> Vec<Message> {
+        let renderer =
+            <iced::Renderer as Headless>::new(fonts::PLEX, Pixels(16.0), Some("tiny-skia"));
+        // This backend has nothing to wait for.
+        let Some(renderer) = renderer.now_or_never().flatten() else {
+            return Vec::new();
+        };
+        let size = Size::new(
+            surface.width() as f32,
+            self.height(surface) as f32,
+        );
+        let mut view = self.view(surface, theme, 1.0);
+        let mut tree = Tree::new(&view);
+        let node = view.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, size),
+        );
+        let mut messages = Vec::new();
+        view.as_widget_mut().update(
+            &mut tree,
+            &iced::Event::Window(window::Event::RedrawRequested(clock::now())),
+            Layout::new(&node),
+            mouse::Cursor::Unavailable,
+            &renderer,
+            &mut clipboard::Null,
+            &mut Shell::new(&mut messages),
+            &Rectangle::with_size(size),
+        );
+        messages
     }
 
     pub fn event(&mut self, event: Event, requests: &mut Vec<Request>) -> bool {

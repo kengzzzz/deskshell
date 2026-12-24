@@ -212,6 +212,10 @@ impl Shell {
         let slot = surface.index();
         match self.auth.surfaces[slot] {
             None if visible => {
+                let height = self
+                    .auth
+                    .state
+                    .open_height(surface, &self.theme);
                 let output = {
                     let state = self
                         .hypr_state
@@ -556,6 +560,7 @@ pub(super) mod tests {
     use std::time::Duration;
 
     use deskshell_ui::theme;
+    use iced::futures::executor::block_on;
 
     use super::*;
     use crate::auth::SheetKind;
@@ -896,6 +901,185 @@ pub(super) mod tests {
             locked: false,
         }));
         assert!(shell.auth.surfaces[Surface::Touch.index()].is_some());
+    }
+
+    /// What the surface asks for once it has drawn.
+    fn first_frame(shell: &mut Shell, surface: Surface) -> Vec<Change> {
+        use iced::advanced::renderer::Headless as _;
+        use iced_test::runtime::user_interface::{Cache, UserInterface};
+
+        let Open { id, height, room, .. } =
+            shell.auth.surfaces[surface.index()].expect("it is open");
+        let mut renderer = block_on(iced::Renderer::new(
+            deskshell_ui::fonts::PLEX,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("a tiny-skia renderer");
+        let size = iced::Size::new(
+            surface.width() as f32,
+            (height + room.height as u32 + room.edge()) as f32,
+        );
+        let mut messages = Vec::new();
+        let _ = UserInterface::build(
+            shell.auth_view(id).expect("its view"),
+            size,
+            Cache::new(),
+            &mut renderer,
+        )
+        .update(
+            &[IcedEvent::Window(window::Event::RedrawRequested(
+                std::time::Instant::now(),
+            ))],
+            iced::mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        let mut changes = Vec::new();
+        for message in messages {
+            let task = shell.update(message);
+            changes.extend(deliver(shell, task));
+        }
+        changes
+    }
+
+    /// An event whose surface changes have all landed.
+    fn tell(shell: &mut Shell, event: Event) {
+        let task = shell.auth_event(event);
+        deliver(shell, task);
+    }
+
+    fn polkit_flow(cookie: &str, conversation: u64, message: &str) -> Event {
+        Event::Flow(Some(Flow {
+            prompt: conversation,
+            cookie: cookie.to_owned(),
+            action_id: String::from("org.example.test"),
+            message: message.to_owned(),
+            icon_name: String::new(),
+            identity: deskshell_polkit::Identity { uid: 1000, name: Some(String::from("tester")) },
+            conversation,
+            stage: deskshell_polkit::Stage::Prompt { text: String::from("PIN:"), echo: false },
+            submitted: false,
+            failed: conversation > 1,
+            error: None,
+            info: None,
+        }))
+    }
+
+    #[test]
+    fn a_polkit_sheet_opens_at_its_own_height() {
+        const POLKIT: Surface = Surface::Sheet(SheetKind::Polkit);
+        let short = "Authentication is needed to run a test";
+        let long = "Authentication is needed to run a test whose name is so long that the text \
+                    needs a second line on the card of the sheet";
+        let mut shell = shell();
+        let mut heights = Vec::new();
+        for (cookie, message) in [("a", short), ("b", short), ("c", long), ("d", short)] {
+            tell(&mut shell, polkit_flow(cookie, 1, message));
+            assert_eq!(
+                first_frame(&mut shell, POLKIT),
+                [],
+                "{cookie}: no resize after the map"
+            );
+            let open = shell.auth.surfaces[POLKIT.index()].unwrap();
+            heights.push(open.height);
+            tell(&mut shell, polkit_flow(cookie, 2, message));
+            let refused = first_frame(&mut shell, POLKIT);
+            assert!(
+                message == long || matches!(refused[..], [Change::Size(..)]),
+                "{cookie}: the error form is taller, {refused:?}"
+            );
+            tell(&mut shell, Event::Flow(None));
+        }
+        let [a, b, c, d] = heights[..] else { unreachable!() };
+        assert_eq!(
+            (a, b),
+            (b, d),
+            "the last request's form does not count"
+        );
+        assert!(c > a, "{c} for two lines and {a} for one");
+    }
+
+    #[test]
+    fn a_keyring_prompt_opens_at_its_own_height() {
+        let prompt = |kind, password_new, warning: &str| auth::keyring::service::Prompt {
+            password_new,
+            warning: warning.to_owned(),
+            ..test_prompt(kind, 0)
+        };
+        let mut shell = shell();
+        for (serial, prompt) in [
+            prompt(
+                Kind::Password,
+                true,
+                "The passwords did not match",
+            ),
+            prompt(Kind::Password, false, ""),
+            prompt(Kind::Confirm, false, ""),
+            prompt(Kind::Yubikey, false, ""),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let token = test_prompt(prompt.kind, serial as u64 + 1).token;
+            let state = test_state(auth::keyring::service::Prompt { token, ..prompt });
+            tell(&mut shell, Event::Keyring(state));
+            assert_eq!(
+                first_frame(&mut shell, Surface::Keyring),
+                [],
+                "prompt {serial}"
+            );
+            tell(
+                &mut shell,
+                Event::Keyring(KeyringState::default()),
+            );
+        }
+    }
+
+    #[test]
+    fn the_updates_sheet_opens_at_its_own_height() {
+        use deskshell_system::install::{Job, PamStage, Phase, State as Install};
+
+        const UPDATES: Surface = Surface::Sheet(SheetKind::Updates);
+        let mut shell = shell();
+        for total in [1, 9, 0] {
+            let packages = (0..total)
+                .map(|index| deskshell_system::Package {
+                    name: format!("example-{index}"),
+                    old: String::from("1.0-1"),
+                    new: String::from("1.1-1"),
+                    ..Default::default()
+                })
+                .collect();
+            let updates = deskshell_system::Updates { total, packages, ..Default::default() };
+            let link = &mut shell.auth.state.updates;
+            link.set_updates(&updates, std::time::SystemTime::UNIX_EPOCH);
+            link.set_job(&Install {
+                run_id: total.to_string(),
+                unit_active: true,
+                pam_stage: PamStage::Pin,
+                auth_attempt: Some(1),
+                job: Job {
+                    id: Some(total.to_string()),
+                    phase: Some(Phase::Auth),
+                    ..Job::default()
+                },
+                ..Install::default()
+            });
+            tell(&mut shell, Event::Updates);
+            assert_eq!(
+                first_frame(&mut shell, UPDATES),
+                [],
+                "{total} packages"
+            );
+            shell
+                .auth
+                .state
+                .updates
+                .set_job(&Install::default());
+            tell(&mut shell, Event::Updates);
+        }
     }
 
     fn under_bar(top: i32) -> Margin {
