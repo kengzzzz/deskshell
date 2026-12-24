@@ -7,7 +7,7 @@ use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use deskshell::bar::anim::{CHIP, PILL_PAD, SPACING};
-use deskshell::bar::{self, Bars, Highlight, Message, Pill, Surface, tray};
+use deskshell::bar::{self, Bars, Highlight, Hover, Message, Pill, Surface, tray};
 use deskshell_apps::Index;
 use deskshell_hypr::{Address, State, Window, Workspace, WorkspaceRef};
 use deskshell_media::{PlaybackStatus, Player, Players, mpris};
@@ -22,7 +22,7 @@ use iced::advanced::widget::{Id, Operation};
 use iced::advanced::{clipboard, mouse};
 use iced::futures::executor::block_on;
 use iced::window::{self, RedrawRequest};
-use iced::{Color, Event, Pixels, Point, Rectangle, Size};
+use iced::{Color, Event, Pixels, Point, Rectangle, Size, Vector};
 use iced_test::runtime::user_interface::{self, UserInterface};
 
 const MS: Duration = Duration::from_millis(1);
@@ -191,6 +191,7 @@ struct Rig {
     reports: Reports,
     cursor: mouse::Cursor,
     size: Size,
+    hovers: Vec<(Hover, bool, Rectangle)>,
 }
 
 impl Rig {
@@ -227,6 +228,7 @@ impl Rig {
             reports: Reports::default(),
             cursor: mouse::Cursor::Unavailable,
             size: BAR,
+            hovers: Vec::new(),
         }
     }
 
@@ -308,7 +310,9 @@ impl Rig {
                         .pill_insets
                         .set(pill, inset);
                 }
-                Message::Hover(target, entered, _) => {
+                Message::Hover(target, entered, bounds) => {
+                    self.hovers
+                        .push((target, entered, bounds));
                     self.surface.hovered = entered.then_some(target);
                 }
                 _ => {}
@@ -1133,6 +1137,50 @@ fn a_window_opens_and_closes_its_chip_by_width() {
     assert_eq!(rig.surface.anim.pill(), Some(pill));
     assert!(!rig.surface.anim.moving());
     assert_eq!(rig.reports, Reports::default());
+}
+
+/// A bar with a third window on the right, and the pointer on its chip.
+fn pointed(start: Instant) -> Rig {
+    let mut rig = Rig::ready(start);
+    rig.state
+        .windows
+        .push(window(0xa3, 1400));
+    rig.sync(start);
+    rig.play(start);
+    for x in 0..BAR.width as u32 {
+        rig.cursor = mouse::Cursor::Available(Point::new(x as f32, 24.0));
+        rig.event(&Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(x as f32, 24.0),
+        }));
+        if rig.surface.hovered == Some(Hover::Chip(0xa3)) {
+            rig.hovers.clear();
+            return rig;
+        }
+    }
+    panic!("no chip under the pointer");
+}
+
+#[test]
+fn a_part_that_opens_resets_the_chips_behind_it_once() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let start = Instant::now();
+    let mut rig = pointed(start);
+    let start = start + Duration::from_secs(1);
+    rig.cursor = match rig.cursor {
+        mouse::Cursor::Available(at) => mouse::Cursor::Available(at + Vector::new(20.0, 0.0)),
+        other => other,
+    };
+    rig.state
+        .windows
+        .insert(1, window(0xa4, 300));
+    rig.sync(start);
+    rig.play(start);
+    let entered = rig
+        .hovers
+        .iter()
+        .filter(|(target, entered, _)| *target == Hover::Chip(0xa3) && *entered)
+        .count();
+    assert_eq!(entered, 1, "{:?}", rig.hovers);
 }
 
 #[test]
