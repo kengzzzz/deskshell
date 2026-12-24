@@ -48,6 +48,7 @@ impl Step {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Message {
     Pressed(Step),
+    Released(Step),
     Typed(Step),
     Drawn(Step),
 }
@@ -63,6 +64,7 @@ fn plate(step: Step) -> Element<'static, Message> {
         });
     let area = mouse_area(plate)
         .on_press(Message::Pressed(step))
+        .on_release(Message::Released(step))
         .interaction(mouse::Interaction::Pointer);
     stack![area, Element::new(Report(step))].into()
 }
@@ -170,7 +172,7 @@ impl Surface {
         update
     }
 
-    /// Frames from one build at `start`, as a surface gets them while no message comes. A press
+    /// Frames from one build at `start`, as a surface gets them while no message comes. A release
     /// comes in front of each.
     fn play(
         &mut self,
@@ -184,7 +186,7 @@ impl Surface {
             UserInterface::build(view, self.size, cache, &mut self.renderer)
         });
         for &ms in frames {
-            let events = [press(), redraw(start + ms * MS)];
+            let events = [release(), redraw(start + ms * MS)];
             let update = self.update(&mut ui, &events, mouse::Cursor::Available(AT));
             check(ms, update);
         }
@@ -243,6 +245,14 @@ fn redraw(now: Instant) -> Event {
 
 fn press() -> Event {
     Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+}
+
+fn release() -> Event {
+    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+}
+
+fn finger() -> Event {
+    Event::Touch(touch::Event::FingerPressed { id: touch::Finger(0), position: AT })
 }
 
 fn close(a: [f32; 3], b: [f32; 3]) -> bool {
@@ -382,7 +392,6 @@ fn the_new_step_takes_keys_from_the_first_frame_and_the_pointer_once_it_is_drawn
         text: Some("7".into()),
         repeat: false,
     });
-    let finger = Event::Touch(touch::Event::FingerPressed { id: touch::Finger(0), position: AT });
     let mut surface = Surface::at_rest(Step::Pin, start);
     for ms in [0, 1, 45, 89, 90, 160, 229, 230] {
         let mut send = |event: &Event| {
@@ -408,7 +417,7 @@ fn the_new_step_takes_keys_from_the_first_frame_and_the_pointer_once_it_is_drawn
             "{ms} ms: {:?}",
             press.pointer
         );
-        assert_eq!(send(&finger).messages, pressed, "{ms} ms");
+        assert_eq!(send(&finger()).messages, pressed, "{ms} ms");
     }
 }
 
@@ -428,11 +437,11 @@ fn the_fade_goes_on_with_no_rebuild_between_its_frames() {
                 0 => ([1.0, 0.0, 0.0], &[Message::Drawn(Step::Touch)]),
                 45 => ([0.5, 0.0, 0.0], &[Message::Drawn(Step::Touch)]),
                 81 => ([0.1, 0.0, 0.0], &[Message::Drawn(Step::Touch)]),
-                // The press came while the last frame still showed the old step.
+                // The release came while the last frame still showed the old step.
                 90 => ([0.0, 0.0, 0.0], &[Message::Drawn(Step::Touch)]),
                 _ => (
                     [0.0, [0.5, 0.9, 1.0][seen - 4], 0.0],
-                    &[Message::Pressed(Step::Touch), Message::Drawn(Step::Touch)],
+                    &[Message::Released(Step::Touch), Message::Drawn(Step::Touch)],
                 ),
             };
             assert_shown(&update, wanted);
@@ -443,6 +452,57 @@ fn the_fade_goes_on_with_no_rebuild_between_its_frames() {
         },
     );
     assert_eq!(seen, frames.len());
+}
+
+#[test]
+fn a_press_that_is_dropped_ends_the_fade() {
+    let start = Instant::now();
+    for (scale, ms) in [(1.0, 0), (1.0, 45), (1.0, 89), (100.0, 45), (100.0, 8_000)] {
+        let _motion = isolate(State { scale, on: true });
+        for press in [press(), finger()] {
+            let mut surface = Surface::at_rest(Step::Pin, start);
+            let cache = std::mem::take(&mut surface.cache);
+            // A dropped press sends no message, so nothing builds the view again.
+            let mut ui = clock::at(start, || {
+                UserInterface::build(
+                    steps(Step::Touch),
+                    surface.size,
+                    cache,
+                    &mut surface.renderer,
+                )
+            });
+            let mut send =
+                |events: &[Event]| surface.update(&mut ui, events, mouse::Cursor::Available(AT));
+            let now = start + ms * MS;
+            let old = send(&[redraw(now)]);
+            assert!(old.shown()[0] > 0.0, "{ms} ms at {scale}");
+            assert!(old.shown()[1] == 0.0, "{ms} ms at {scale}");
+
+            // The second one comes before the new step is drawn.
+            for _ in 0..2 {
+                let dropped = send(&[press.clone(), release()]);
+                assert_eq!(dropped.messages, [], "{ms} ms at {scale}");
+                assert_eq!(dropped.redraw, RedrawRequest::NextFrame);
+            }
+
+            let now = now + 4 * MS;
+            let whole = send(&[redraw(now)]);
+            assert_shown(&whole, [0.0, 1.0, 0.0]);
+            assert_eq!(whole.redraw, RedrawRequest::Wait);
+            assert_eq!(whole.messages, [Message::Drawn(Step::Touch)]);
+            let acts = send(std::slice::from_ref(&press));
+            assert_eq!(acts.messages, [Message::Pressed(Step::Touch)]);
+            surface.cache = ui.into_cache();
+
+            // The next step fades as ever.
+            surface.frame(steps(Step::Pin), now);
+            let half = now + motion::length(OUT) / 2;
+            assert_shown(
+                &surface.frame(steps(Step::Pin), half),
+                [0.0, 0.5, 0.0],
+            );
+        }
+    }
 }
 
 /// Counts the frames it gets.

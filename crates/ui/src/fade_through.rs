@@ -8,7 +8,7 @@ use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, clipboard, overlay, renderer};
 use iced::widget::text;
 use iced::{
-    Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, mouse, window,
+    Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, mouse, touch, window,
 };
 
 use crate::anim::{clock, motion, progress};
@@ -56,7 +56,8 @@ impl Drop for Faded {
 }
 
 /// The new step takes keys from its first frame, and the pointer once the old one is gone, so a
-/// click never lands on something not drawn yet. The old step is only a picture that gets no input.
+/// click never lands on something not drawn yet. A press before that acts on nothing, and the next
+/// frame shows the new step whole. The old step is only a picture that gets no input.
 pub struct FadeThrough<'a, K, Message> {
     step: K,
     subject: u64,
@@ -134,12 +135,16 @@ struct State<K> {
     limits: layout::Limits,
     phase: Phase<K>,
     alpha: f32,
+    /// A press was dropped, so the next frame ends the fade. Until then the new step is not drawn
+    /// and takes no press.
+    pressed: bool,
 }
 
 impl<K: Copy + PartialEq> State<K> {
     fn rest(&mut self) {
         self.phase = Phase::Rest;
         self.alpha = 1.0;
+        self.pressed = false;
     }
 
     fn advance(&mut self, now: Instant) {
@@ -195,6 +200,14 @@ impl<K: Copy + PartialEq> State<K> {
 fn is_press(event: &Event) -> bool {
     matches!(
         event,
+        Event::Mouse(mouse::Event::ButtonPressed(_))
+            | Event::Touch(touch::Event::FingerPressed { .. })
+    )
+}
+
+fn is_click(event: &Event) -> bool {
+    matches!(
+        event,
         Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::ButtonReleased(_))
             | Event::Touch(_)
     )
@@ -214,6 +227,7 @@ impl<K: Copy + PartialEq + 'static, Message> Widget<Message, Theme, Renderer>
             limits: layout::Limits::NONE,
             phase: Phase::Rest,
             alpha: 1.0,
+            pressed: false,
         })
     }
 
@@ -324,6 +338,9 @@ impl<K: Copy + PartialEq + 'static, Message> Widget<Message, Theme, Renderer>
     ) {
         if let Event::Window(window::Event::RedrawRequested(now)) = event {
             let state = tree.state.downcast_mut::<State<K>>();
+            if state.pressed {
+                state.rest();
+            }
             state.advance(*now);
             if !matches!(state.phase, Phase::Rest) {
                 shell.request_redraw();
@@ -355,8 +372,12 @@ impl<K: Copy + PartialEq + 'static, Message> Widget<Message, Theme, Renderer>
                 }
             }
         }
-        let state = tree.state.downcast_ref::<State<K>>();
-        if state.leaving().is_some() && is_press(event) {
+        let state = tree.state.downcast_mut::<State<K>>();
+        if state.leaving().is_some() && is_click(event) {
+            if is_press(event) {
+                state.pressed = true;
+                shell.request_redraw();
+            }
             return;
         }
         let cursor = state.cursor(cursor);

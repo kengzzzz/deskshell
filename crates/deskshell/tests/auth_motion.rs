@@ -690,6 +690,25 @@ fn a_double_click_on_the_arrow_does_not_cancel_the_request() {
 }
 
 #[test]
+fn a_click_in_a_long_fade_shows_the_new_step() {
+    let _motion = isolate(State { scale: 100.0, on: true });
+    let mut rig = Rig::polkit();
+    rig.type_pin(LATER, "123456");
+    rig.shoot(LATER);
+    rig.submit(LATER);
+    rig.shoot(LATER);
+    let now = LATER + 1000;
+    rig.click(now, FORM_CANCEL);
+    assert!(
+        !rig.cancelled(),
+        "nothing acts on a dropped press"
+    );
+    assert!(rig.shoot(now).pixels == rig.mounted(LATER, now));
+    rig.click(now + 200, ARROW);
+    assert!(rig.cancelled(), "the touch step's Cancel");
+}
+
+#[test]
 fn a_fading_step_takes_no_click() {
     let _motion = isolate(State::DEFAULT);
     let mut rig = Rig::polkit();
