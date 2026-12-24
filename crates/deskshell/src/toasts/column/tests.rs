@@ -791,6 +791,72 @@ fn a_release_over_another_card_hovers_that_one() {
     assert_eq!(running, [true, false]);
 }
 
+fn touched(event: fn(touch::Finger, Point) -> touch::Event, id: u64, at: Point) -> [Event; 1] {
+    [Event::Touch(event(touch::Finger(id), at))]
+}
+
+fn down(id: touch::Finger, position: Point) -> touch::Event {
+    touch::Event::FingerPressed { id, position }
+}
+
+fn up(id: touch::Finger, position: Point) -> touch::Event {
+    touch::Event::FingerLifted { id, position }
+}
+
+#[test]
+fn each_finger_taps_its_own_card() {
+    let _motion = isolate(Motion::DEFAULT);
+    for order in [[1, 2], [2, 1]] {
+        let mut stage = Stage::new(&["a", "b"]);
+        let (seen, _) = stage.frame();
+        let close = |finger: u64| {
+            let uid = if finger == 1 { "a" } else { "b" };
+            (
+                uid,
+                Point::new(WIDTH - 24.0, y(&seen, uid) + 24.0),
+            )
+        };
+        for finger in [1, 2] {
+            let (_, at) = close(finger);
+            stage.send(
+                &touched(down, finger, at),
+                mouse::Cursor::Available(at),
+            );
+        }
+        for finger in order {
+            let (uid, at) = close(finger);
+            stage.send(
+                &touched(up, finger, at),
+                mouse::Cursor::Available(at),
+            );
+            assert_eq!(
+                std::mem::take(&mut stage.requests),
+                [closed(uid)],
+                "finger {finger} of {order:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_lifted_finger_hovers_nothing() {
+    let _motion = isolate(Motion::DEFAULT);
+    let mut stage = Stage::new(&["a"]);
+    let at = Point::new(60.0, 24.0);
+    let cursor = mouse::Cursor::Available(at);
+    let redraw = Event::Window(window::Event::RedrawRequested(stage.at()));
+    stage.send(&touched(down, 1, at), cursor);
+    stage.send(std::slice::from_ref(&redraw), cursor);
+    assert!(
+        !stage.toasts.toasts()[0].running(),
+        "it waits under the finger"
+    );
+    let (_, again) = stage.send(&touched(up, 1, at), cursor);
+    assert!(again);
+    stage.send(&[redraw], cursor);
+    assert!(stage.toasts.toasts()[0].running());
+}
+
 #[test]
 fn nothing_under_the_top_card_hears_the_pointer() {
     let _motion = isolate(Motion::DEFAULT);

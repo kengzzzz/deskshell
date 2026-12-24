@@ -37,8 +37,33 @@ struct State {
     wanted: f32,
     space: f32,
     reported: Option<f32>,
-    /// The card that was pressed, until the release.
-    held: Option<u64>,
+    /// The cursor is where this one is, or where the finger was lifted.
+    pointer: Pointer,
+    /// The cards that are pressed, until the release.
+    held: Vec<(Pointer, u64)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pointer {
+    Mouse,
+    Finger(touch::Finger),
+}
+
+impl State {
+    fn held(&self) -> Option<u64> {
+        self.held
+            .iter()
+            .find(|(by, _)| *by == self.pointer)
+            .map(|(_, key)| *key)
+    }
+
+    /// Whether the pointer held a card.
+    fn release(&mut self) -> bool {
+        let before = self.held.len();
+        self.held
+            .retain(|(by, _)| *by != self.pointer);
+        self.held.len() < before
+    }
 }
 
 impl<'a> Column<'a> {
@@ -69,8 +94,7 @@ impl<'a> Column<'a> {
             .any(|(index, place)| place.moves(self.places().skip(index + 1), at))
     }
 
-    /// The one card that gets the pointer. Cards overlap while they make room, and the last one
-    /// drawn is on top.
+    /// The one card that gets the pointer. A lifted finger is nowhere.
     fn target(
         &self,
         state: &State,
@@ -80,22 +104,36 @@ impl<'a> Column<'a> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> Option<u64> {
-        state.held.or_else(|| {
-            self.children
-                .iter()
-                .zip(trees)
-                .zip(layout.children())
-                .rev()
-                .filter(|((child, _), _)| !child.place.leaves() && !child.place.waits(state.at))
-                .find(|((child, tree), layout)| {
-                    child
-                        .content
-                        .as_widget()
-                        .mouse_interaction(tree, *layout, cursor, viewport, renderer)
-                        != mouse::Interaction::None
-                })
-                .map(|((child, _), _)| child.key)
-        })
+        match (state.held(), state.pointer) {
+            (None, Pointer::Mouse) => self.top(state, trees, layout, cursor, viewport, renderer),
+            (held, _) => held,
+        }
+    }
+
+    /// Cards overlap while they make room, and the last one drawn is on top.
+    fn top(
+        &self,
+        state: &State,
+        trees: &[Tree],
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> Option<u64> {
+        self.children
+            .iter()
+            .zip(trees)
+            .zip(layout.children())
+            .rev()
+            .filter(|((child, _), _)| !child.place.leaves() && !child.place.waits(state.at))
+            .find(|((child, tree), layout)| {
+                child
+                    .content
+                    .as_widget()
+                    .mouse_interaction(tree, *layout, cursor, viewport, renderer)
+                    != mouse::Interaction::None
+            })
+            .map(|((child, _), _)| child.key)
     }
 }
 
@@ -108,6 +146,19 @@ impl Child<'_> {
         } else {
             cursor.levitate()
         }
+    }
+}
+
+fn pointer(event: &Event) -> Option<Pointer> {
+    match event {
+        Event::Mouse(_) => Some(Pointer::Mouse),
+        Event::Touch(
+            touch::Event::FingerPressed { id, .. }
+            | touch::Event::FingerMoved { id, .. }
+            | touch::Event::FingerLifted { id, .. }
+            | touch::Event::FingerLost { id, .. },
+        ) => Some(Pointer::Finger(*id)),
+        _ => None,
     }
 }
 
@@ -152,7 +203,8 @@ impl Widget<Message, Theme, Renderer> for Column<'_> {
             wanted: 0.0,
             space: 0.0,
             reported: None,
-            held: None,
+            pointer: Pointer::Mouse,
+            held: Vec::new(),
         })
     }
 
@@ -255,17 +307,26 @@ impl Widget<Message, Theme, Renderer> for Column<'_> {
     ) {
         let Tree { state, children: trees, .. } = tree;
         let state = state.downcast_mut::<State>();
-        if presses(event) {
-            state.held = None;
+        if let Some(pointer) = pointer(event) {
+            state.pointer = pointer;
         }
-        let target = self.target(state, trees, layout, cursor, viewport, renderer);
-        if presses(event) {
-            state.held = target;
-        } else if releases(event) && state.held.take().is_some() && matches!(event, Event::Mouse(_))
-        {
+        let target = if presses(event) {
+            state.release();
+            let top = self.top(state, trees, layout, cursor, viewport, renderer);
+            state
+                .held
+                .extend(top.map(|key| (state.pointer, key)));
+            top
+        } else {
+            self.target(state, trees, layout, cursor, viewport, renderer)
+        };
+        let released = releases(event);
+        if released && state.release() {
             // The pointer may be on another card now, which looks for it at a move or a frame.
             shell.request_redraw();
         }
+        // A button takes any finger's release for its own.
+        let lifted = released && matches!(event, Event::Touch(_));
         for ((child, tree), layout) in self
             .children
             .iter_mut()
@@ -274,6 +335,9 @@ impl Widget<Message, Theme, Renderer> for Column<'_> {
         {
             // iced's button looks disabled until a frame reaches it, so frames go through.
             if child.place.leaves() && !matches!(event, Event::Window(_)) {
+                continue;
+            }
+            if lifted && target != Some(child.key) {
                 continue;
             }
             let cursor = child.cursor(target, cursor);
