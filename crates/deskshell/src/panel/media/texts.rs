@@ -245,28 +245,24 @@ impl Slot {
     }
 
     /// Before `line` takes the place of `placed`. `frame` is when it was last drawn.
-    fn turn(&mut self, line: Option<&Placed>, frame: Instant, now: Instant) {
-        let quick = self.enter.is_some() || self.turned.is_some();
+    fn turn(&mut self, line: Option<&Placed>, quick: bool, frame: Instant, now: Instant) {
         self.turned = Some(now);
-        if let Some(line) = line {
-            if let Some((_, start)) = self
+        if let Some(line) = line
+            && let Some((_, start)) = self
                 .old
                 .take_if(|(old, _)| old.at == line.at && old.lines().eq(line.lines()))
-            {
-                self.enter = Some(back(now, IN, left(start, frame)));
-                return;
-            }
-            // Quick changes that each faded out would never let a text be read, so the line
-            // goes on with the opacity of the one it replaces.
-            if quick && self.placed.is_some() {
-                return;
-            }
+        {
+            self.enter = Some(back(now, IN, left(start, frame)));
+            return;
         }
         let shown = self.shown(frame);
-        if shown > 0.0
-            && let Some(before) = self.placed.take()
-        {
-            self.old = Some((before, back(now, OUT, 1.0 - shown)));
+        if let Some(before) = self.placed.take() {
+            if quick && line.is_some() {
+                return;
+            }
+            if !quick && shown > 0.0 {
+                self.old = Some((before, back(now, OUT, 1.0 - shown)));
+            }
         }
         self.enter = line.is_some().then_some(now);
     }
@@ -353,8 +349,18 @@ impl<const N: usize> State<N> {
 
     /// A line that keeps its text and its place stays as it is. Every other line fades out where
     /// it was, and only when all of those are gone do the new ones fade in. A line that comes
-    /// back or changes again before its fade ended goes on from its opacity.
+    /// back before its fade ended goes on from its opacity.
     fn turn(&mut self, lines: [Option<Placed>; N], now: Instant) {
+        // Quick changes that each faded out would never let a text be read, so lines jump and keep
+        // their opacity. While old lines show, all that shows is at its old place and can fade out.
+        let quick = self
+            .slots
+            .iter()
+            .all(|slot| slot.old.is_none())
+            && self
+                .slots
+                .iter()
+                .any(|slot| slot.enter.is_some() || slot.turned.is_some());
         for (slot, line) in self.slots.iter_mut().zip(lines) {
             let stays = !slot.changed
                 && match (&slot.placed, &line) {
@@ -363,7 +369,7 @@ impl<const N: usize> State<N> {
                     _ => false,
                 };
             if !stays {
-                slot.turn(line.as_ref(), self.frame, now);
+                slot.turn(line.as_ref(), quick, self.frame, now);
             }
             slot.placed = line;
         }
@@ -536,5 +542,170 @@ impl<Message, const N: usize> Widget<Message, Theme, Renderer> for Texts<'_, N> 
 impl<'a, Message: 'a, const N: usize> From<Texts<'a, N>> for Element<'a, Message> {
     fn from(texts: Texts<'a, N>) -> Self {
         Element::new(texts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use deskshell_ui::fonts;
+    use iced::advanced::renderer::Headless;
+    use iced_test::futures::futures::executor::block_on;
+
+    use super::*;
+
+    const MS: Duration = Duration::from_millis(1);
+    /// Title and artist. Two titles take three lines.
+    const TRACKS: [(&str, Option<&str>); 6] = [
+        ("Evening Drive", Some("Sample Artist")),
+        ("Morning Coffee", Some("Sample Artist")),
+        ("Morning Coffee", None),
+        ("Night Ferry", Some("Third Quartet")),
+        (
+            "A Much Longer Title That Needs All Of The Three Lines It Can Get Before The Last One \
+             Is Cut Off",
+            Some("Sample Artist"),
+        ),
+        (
+            "Another Title That Takes The Same Three Lines As The Other One Does And Is Cut Off \
+             In The Same Way",
+            None,
+        ),
+    ];
+
+    struct Rig {
+        theme: deskshell_ui::Theme,
+        renderer: Renderer,
+        tree: Tree,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let renderer = block_on(<Renderer as Headless>::new(
+                fonts::PLEX,
+                Pixels(16.0),
+                Some("tiny-skia"),
+            ))
+            .expect("a tiny-skia renderer");
+            Self { theme: deskshell_ui::Theme::default(), renderer, tree: Tree::empty() }
+        }
+
+        /// At rest on this track at `now`.
+        fn open(&mut self, track: usize, now: Instant) {
+            let opened = now - Duration::from_secs(1);
+            let texts = texts(&self.theme, track);
+            self.tree = clock::at(opened, || {
+                Tree::new(&texts as &dyn Widget<(), Theme, Renderer>)
+            });
+            self.show(track, opened);
+            self.frame(now);
+        }
+
+        fn show(&mut self, track: usize, now: Instant) {
+            let mut texts = texts(&self.theme, track);
+            let texts: &mut dyn Widget<(), Theme, Renderer> = &mut texts;
+            clock::at(now, || texts.diff(&mut self.tree));
+            let limits = layout::Limits::new(Size::ZERO, Size::new(336.0, 400.0));
+            texts.layout(&mut self.tree, &self.renderer, &limits);
+        }
+
+        fn frame(&mut self, now: Instant) {
+            let state = self
+                .tree
+                .state
+                .downcast_mut::<State<3>>();
+            state.frame = now;
+            state.release(now);
+        }
+
+        /// The boxes of what the last frame shows.
+        fn boxes(&self) -> impl Iterator<Item = Rectangle> {
+            let state = self
+                .tree
+                .state
+                .downcast_ref::<State<3>>();
+            state.slots.iter().flat_map(|slot| {
+                let old = slot
+                    .old
+                    .as_ref()
+                    .filter(|(_, start)| left(*start, state.frame) > 0.0)
+                    .map(|(old, _)| old.bounds);
+                let new = slot
+                    .placed
+                    .as_ref()
+                    .filter(|_| slot.shown(state.frame) > 0.0)
+                    .map(|line| line.bounds);
+                old.into_iter().chain(new)
+            })
+        }
+    }
+
+    fn texts(theme: &deskshell_ui::Theme, track: usize) -> Texts<'static, 3> {
+        let (title, artist) = TRACKS[track];
+        let line = |content, size, fit| {
+            Line::new(
+                theme,
+                content,
+                Tone::Primary,
+                Weight::Normal,
+                size,
+                fit,
+            )
+        };
+        Texts {
+            lines: [
+                Some(line(title, 17.0, Fit::Wraps(66.3))),
+                artist.map(|artist| line(artist, 14.0, Fit::Cut)),
+                Some(line(
+                    "Music Player",
+                    12.0,
+                    Fit::Chip(Color::BLACK),
+                )),
+            ],
+            min_height: 96.0,
+            player: "a",
+            on_other: Other::Fades,
+        }
+    }
+
+    #[test]
+    fn no_two_lines_ever_show_in_one_place() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let start = Instant::now();
+        let mut rig = Rig::new();
+        let count = TRACKS.len();
+        for gaps in [[45, 45], [45, 60], [80, 30], [90, 60], [155, 155]] {
+            for n in 0..count.pow(4) {
+                let tracks = [1, count, count.pow(2), count.pow(3)].map(|unit| n / unit % count);
+                rig.open(tracks[0], start);
+                let mut now = start;
+                for (track, gap) in tracks[1..]
+                    .iter()
+                    .zip([gaps[0], gaps[1], 320])
+                {
+                    rig.show(*track, now);
+                    for _ in 0..gap / 5 {
+                        rig.frame(now);
+                        let boxes: Vec<Rectangle> = rig.boxes().collect();
+                        for (i, one) in boxes.iter().enumerate() {
+                            for other in &boxes[i + 1..] {
+                                assert!(
+                                    !one.intersects(other),
+                                    "{one:?} and {other:?}, {:?} after the start of {tracks:?} \
+                                     with {gaps:?}",
+                                    now - start
+                                );
+                            }
+                        }
+                        now += 5 * MS;
+                    }
+                }
+                rig.frame(now);
+                let state = rig
+                    .tree
+                    .state
+                    .downcast_ref::<State<3>>();
+                assert!(!state.moving(), "{tracks:?} never rest");
+            }
+        }
     }
 }

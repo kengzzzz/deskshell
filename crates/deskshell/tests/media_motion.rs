@@ -743,6 +743,55 @@ fn a_title_that_keeps_changing_stays_readable() {
 }
 
 #[test]
+fn lines_that_move_in_a_quick_second_step_do_not_overlap() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let test = "steps";
+    let titled = |title: &str| Track { title: title.to_owned(), ..second(test) };
+    let without_artist = |title: &str| Track { artist: String::new(), ..titled(title) };
+    // The second step, and where its title ends.
+    let steps = [
+        (titled(LONG), 126),
+        (without_artist("Morning Coffee"), 104),
+        (without_artist("Night Ferry"), 104),
+        (
+            Track { artist: String::from("Third Quartet"), ..titled("Morning Coffee") },
+            92,
+        ),
+    ];
+    for (next, bottom) in steps {
+        let rest = at_rest(next.clone());
+        let title = [128, 58, 464, bottom];
+        let others = [128, bottom, 464, 180];
+        for ms in [90, 110, 155, 215] {
+            let start = Instant::now();
+            let mut rig = Rig::resting(titled("Evening Drive"), start);
+            rig.frame(start);
+            rig.play(start, titled("Morning Coffee"));
+            rig.frame(start);
+            rig.frame(start + (ms - 1) * MS);
+            rig.play(start + ms * MS, next.clone());
+            for at in ms..ms + 110 {
+                let step = rig.frame(start + at * MS);
+                let image = rig.pixels();
+                let (shown, other) = opacity(&image, &rest, title);
+                near(shown, ((at - 90) as f32 / 130.0).min(1.0));
+                assert!(
+                    other <= ROUNDING,
+                    "{:?}, {at} ms after {ms}: only the title, {other}",
+                    next.title
+                );
+                assert!(
+                    same(&image, &rest, others),
+                    "{:?}, {at} ms after {ms}: the other lines are in place",
+                    next.title
+                );
+                assert_eq!(step.redraw == RedrawRequest::Wait, at >= 220);
+            }
+        }
+    }
+}
+
+#[test]
 fn texts_that_come_back_do_not_blink() {
     let _motion = motion::isolate(motion::State::DEFAULT);
     let test = "blink";
