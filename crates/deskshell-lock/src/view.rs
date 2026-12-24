@@ -2,11 +2,12 @@
 
 use deskshell_auth::faillock::{Config, Locked, Status};
 use deskshell_auth::flow::View;
+use deskshell_ui::fade_through::inked;
 use deskshell_ui::lock::{
     FieldLook, fade, lock_chip, offset_top, round_button, spaced_text, status_line, touch_ring,
 };
 use deskshell_ui::theme::dim;
-use deskshell_ui::{Picture, Theme, avatar, card_edge, pin_field, primed};
+use deskshell_ui::{Picture, Theme, avatar, card_edge, fade_through, pin_field, primed, shake};
 use iced::alignment::{Horizontal, Vertical};
 use iced::font::Weight;
 use iced::widget::{Space, column, container, image, row, stack, text};
@@ -95,7 +96,8 @@ fn field_look<'a>(theme: &Theme, view: View, texts: &'a Texts) -> (FieldLook<'a>
             FieldLook { icon_color: colors.tint, border: dim(colors.tint, 0.6), ..plain },
             1.0,
         ),
-        View::Checking => (
+        // Under the touch view it only fades out, with the PIN on its way.
+        View::Checking | View::Touch => (
             FieldLook { placeholder: "Checking…", ..plain },
             1.0,
         ),
@@ -119,7 +121,6 @@ fn field_look<'a>(theme: &Theme, view: View, texts: &'a Texts) -> (FieldLook<'a>
             0.7,
         ),
         View::NoKey => (plain, 0.0),
-        View::Touch => (plain, 1.0),
     }
 }
 
@@ -143,7 +144,7 @@ fn status<'a>(
             "Enter to unlock · Esc to clear",
             colors.text_secondary,
         ),
-        View::Checking => (
+        View::Checking | View::Touch => (
             "hourglass_top",
             colors.text_secondary,
             "Checking with your YubiKey…",
@@ -161,7 +162,7 @@ fn status<'a>(
             &texts.locked_status,
             colors.danger,
         ),
-        View::Idle | View::NoKey | View::Touch => (
+        View::Idle | View::NoKey => (
             "check_circle",
             colors.success,
             "YubiKey connected",
@@ -248,65 +249,10 @@ fn center(lock: &Lock) -> Element<'_, Message> {
     let theme = &lock.theme;
     let colors = &theme.colors;
     let flow = lock.driver.flow();
-    let view = flow.view();
-    let touching = view == View::Touch;
-    let (look, opacity) = field_look(theme, view, &lock.texts);
-    let field = pin_field(theme, look, flow.pin_len())
-        .caret(flow.can_type() && flow.pin_len() > 0)
-        .on_submit((view == View::Typing).then_some(Message::Submit(flow.pin_revision())))
-        .revision(flow.pin_revision())
-        .opacity(opacity)
-        .key_missing(view == View::NoKey)
-        .hidden(touching)
-        .width(CONTENT_WIDTH);
-    let (symbol, icon_color, label, color) = status(theme, view, flow.failed(), &lock.texts);
-    // No fade, so the line keeps its place.
-    let shown = if view == View::NoKey { 0.0 } else { 1.0 };
-    let avatar: Element<'_, Message> = if touching {
-        Space::new().width(70).height(70).into()
-    } else {
-        avatar(theme, lock.avatar.as_ref())
-            .size(70.0)
-            .ring(true)
-            .initial(lock.initial)
-            .into()
-    };
-    let status: Element<'_, Message> = if touching {
-        Space::new().height(21).into()
-    } else {
-        status_line(
-            theme,
-            symbol,
-            dim(icon_color, shown),
-            label,
-            dim(color, shown),
-        )
-        .into()
-    };
-    let normal = column![avatar, field, status]
-        .spacing(18)
-        .width(CONTENT_WIDTH)
-        .align_x(Alignment::Center);
-    let touch: Element<'_, Message> = if touching {
-        column![
-            touch_ring(theme),
-            Space::new().height(18),
-            text("Touch your YubiKey")
-                .font(theme.font(Weight::Semibold))
-                .size(24)
-                .color(colors.text_primary),
-            Space::new().height(4),
-            text("Tap the key's contact when it blinks")
-                .font(theme.font(Weight::Normal))
-                .size(16)
-                .color(colors.text_secondary),
-        ]
-        .width(CONTENT_WIDTH)
-        .align_x(Alignment::Center)
-        .into()
-    } else {
-        Space::new().into()
-    };
+    let steps = fade_through(flow.view() == View::Touch, |touching| {
+        if touching { touch_step(theme) } else { pin_step(lock) }
+    })
+    .still(flow.pin_len() > 0);
     column![
         text(&lock.clock.date)
             .font(theme.font(Weight::Medium))
@@ -321,10 +267,65 @@ fn center(lock: &Lock) -> Element<'_, Message> {
             colors.text_primary,
         ),
         Space::new().height(48),
-        container(stack![normal, touch])
+        container(steps)
             .width(CONTENT_WIDTH)
             .height(CONTENT_HEIGHT),
     ]
+    .align_x(Alignment::Center)
+    .into()
+}
+
+fn pin_step(lock: &Lock) -> Element<'_, Message> {
+    let theme = &lock.theme;
+    let flow = lock.driver.flow();
+    let view = flow.view();
+    let (look, opacity) = field_look(theme, view, &lock.texts);
+    let field = pin_field(theme, look, flow.pin_len())
+        .caret(flow.can_type() && flow.pin_len() > 0)
+        .on_submit((view == View::Typing).then_some(Message::Submit(flow.pin_revision())))
+        .revision(flow.pin_revision())
+        .opacity(opacity)
+        .key_missing(view == View::NoKey)
+        .width(CONTENT_WIDTH);
+    let (symbol, icon_color, label, color) = status(theme, view, flow.failed(), &lock.texts);
+    // No fade, so the line keeps its place.
+    let shown = if view == View::NoKey { 0.0 } else { 1.0 };
+    column![
+        avatar(theme, lock.avatar.as_ref())
+            .size(70.0)
+            .ring(true)
+            .initial(lock.initial),
+        shake(field, lock.failure.at()).scale_factor(lock.scale_factor),
+        status_line(
+            theme,
+            symbol,
+            dim(icon_color, shown),
+            label,
+            dim(color, shown),
+        ),
+    ]
+    .spacing(18)
+    .width(CONTENT_WIDTH)
+    .align_x(Alignment::Center)
+    .into()
+}
+
+fn touch_step(theme: &Theme) -> Element<'_, Message> {
+    let colors = &theme.colors;
+    column![
+        touch_ring(theme),
+        Space::new().height(18),
+        text("Touch your YubiKey")
+            .font(theme.font(Weight::Semibold))
+            .size(24)
+            .style(inked(colors.text_primary)),
+        Space::new().height(4),
+        text("Tap the key's contact when it blinks")
+            .font(theme.font(Weight::Normal))
+            .size(16)
+            .style(inked(colors.text_secondary)),
+    ]
+    .width(CONTENT_WIDTH)
     .align_x(Alignment::Center)
     .into()
 }

@@ -12,6 +12,7 @@ use iced::{
 };
 
 use crate::anim::{Easing, Tween, motion};
+use crate::fade_through::ink;
 
 /// False drops the fade-out on the six full-output panels, in case their frames turn out too
 /// slow.
@@ -431,13 +432,17 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pressable<'_, Message>
         if fill.a > 0.0 || self.border.width > 0.0 {
             <Renderer as renderer::Renderer>::fill_quad(
                 renderer,
-                Quad { bounds: layout.bounds(), border: self.border, ..Quad::default() },
-                fill,
+                Quad {
+                    bounds: layout.bounds(),
+                    border: Border { color: ink(self.border.color), ..self.border },
+                    ..Quad::default()
+                },
+                ink(fill),
             );
         }
         let text_color = match self.ink {
-            Some([rest, hover]) if self.fill.is_none() => layer.tint(rest, hover),
-            Some([rest, hover]) => layer.mix(rest, hover),
+            Some([rest, hover]) if self.fill.is_none() => ink(layer.tint(rest, hover)),
+            Some([rest, hover]) => ink(layer.mix(rest, hover)),
             None => style.text_color,
         };
         if let Some(child) = layout.children().next() {

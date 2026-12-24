@@ -5,6 +5,7 @@ use iced::widget::text::{LineHeight, Shaping};
 use iced::widget::{Text, text};
 use iced::{Color, Element};
 
+use crate::fade_through::ink;
 use crate::fonts;
 
 pub const DEFAULT_SIZE: f32 = 20.0;
@@ -38,6 +39,7 @@ impl<'a> Icon<'a> {
     }
 
     pub fn into_text(self) -> Text<'a> {
+        let color = self.color;
         let font = if self.filled { fonts::SYMBOLS_FILL1 } else { fonts::SYMBOLS_FILL0 };
         text(self.name)
             .font(font)
@@ -48,7 +50,7 @@ impl<'a> Icon<'a> {
             .height(self.size)
             .align_x(Horizontal::Center)
             .align_y(Vertical::Center)
-            .color_maybe(self.color)
+            .style(move |_| text::Style { color: color.map(ink) })
     }
 }
 

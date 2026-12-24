@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use deskshell_auth::faillock;
 use deskshell_auth::key;
+use deskshell_ui::shake::{self, Failure};
 use deskshell_ui::{Theme, fonts};
 use iced::futures::{Stream, StreamExt, stream};
 use iced::keyboard::{self, Key, key::Named};
@@ -25,7 +26,7 @@ use iced_exwlshell::reexport::{
     OutputOption,
 };
 use iced_exwlshell::settings::{ExWlSettings, LayerShellSettings, StartMode};
-use iced_exwlshell::shell::{self as wl_shell, ShellEvent, ShellReceiver};
+use iced_exwlshell::shell::{self as wl_shell, ExWlOutputInfo, ShellEvent, ShellReceiver};
 use iced_exwlshell::to_exwlshell_message;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -34,7 +35,7 @@ use tracing_subscriber::fmt::time::uptime;
 
 use crate::clock::{self, Clock};
 use crate::config::Config;
-use crate::flow::{Action, Event, Flow, Step};
+use crate::flow::{Action, Event, Flow, Step, View};
 use crate::greetd::{self, Client, Outgoing, Reply};
 use crate::idle::{self, Idle};
 use crate::inputs::{self, Paths};
@@ -410,6 +411,8 @@ struct Greeter {
     texts: Texts,
     texts_from: u64,
     avatars: Vec<Option<Handle>>,
+    failure: Failure,
+    scales: Vec<(u32, f32)>,
     wallpaper: Option<Handle>,
     wallpaper_path: Option<PathBuf>,
     guard: Arc<Guard>,
@@ -443,6 +446,8 @@ impl Greeter {
             texts: Texts::default(),
             texts_from: 0,
             avatars: Vec::new(),
+            failure: Failure::default(),
+            scales: Vec::with_capacity(2),
             wallpaper: None,
             wallpaper_path: boot.wallpaper,
             guard,
@@ -515,6 +520,9 @@ impl Greeter {
         let now = Instant::now();
         let shown = self.visible_state();
         let polled = self.flow().is_some_and(Flow::polls_key);
+        let before = self
+            .flow()
+            .map(|flow| (flow.index(), flow.failures()));
         let task = match message {
             Message::Shell(event) => self.shell_event(&event),
             Message::Opened(id) => self.opened(id),
@@ -555,11 +563,27 @@ impl Greeter {
             tasks.push(self.feed(Event::PollKey));
         }
         self.sync_texts();
+        self.follow_failures(before);
         tasks.push(self.schedule_idle());
         if self.visible_state() != shown {
             tasks.push(Task::done(Message::Redraw));
         }
         Task::batch(tasks)
+    }
+
+    /// The flow has no clock, so a wrong PIN gets its time for the view here.
+    fn follow_failures(&mut self, before: Option<(usize, u64)>) {
+        let (Ok(flow), Some((user, failures))) = (&self.login, before) else {
+            return;
+        };
+        if flow.index() != user {
+            self.failure.clear();
+        }
+        self.failure
+            .cover(flow.view() == View::Touch);
+        if flow.failures() != failures {
+            self.failure.strike();
+        }
     }
 
     /// A hash of everything the view draws. Widgets animate on their own once a change drew.
@@ -581,6 +605,7 @@ impl Greeter {
                 flow.pin_len().hash(&mut hasher);
                 flow.index().hash(&mut hasher);
                 flow.failed().hash(&mut hasher);
+                flow.failures().hash(&mut hasher);
                 flow.stalled().hash(&mut hasher);
                 flow.busy().hash(&mut hasher);
                 flow.message().hash(&mut hasher);
@@ -593,7 +618,7 @@ impl Greeter {
         hasher.finish()
     }
 
-    fn view(&self, _id: window::Id) -> Element<'_, Message> {
+    fn view(&self, id: window::Id) -> Element<'_, Message> {
         let login = match &self.login {
             Ok(flow) => Login::Ready { flow, texts: &self.texts, avatars: &self.avatars },
             Err(reason) => Login::Broken(reason),
@@ -605,8 +630,38 @@ impl Greeter {
             clock: &self.clock,
             wallpaper: self.wallpaper.as_ref(),
             hovered: self.hovered,
+            failed_at: self.failure.at(),
+            scale_factor: self.scale_factor(id),
         };
         deskshell_ui::primed(view::view(scene).map(Message::Ui))
+    }
+
+    fn scale_factor(&self, id: window::Id) -> f32 {
+        let output = self
+            .surfaces
+            .iter()
+            .find(|(surface, _)| *surface == id)
+            .map(|(_, output)| *output);
+        self.scales
+            .iter()
+            .find(|(known, _)| Some(*known) == output)
+            .map_or(1.0, |(_, scale)| *scale)
+    }
+
+    fn follow_scale(&mut self, output: &ExWlOutputInfo) {
+        let mode = output
+            .modes
+            .iter()
+            .find(|mode| mode.current)
+            .map(|mode| mode.dimensions);
+        let scale = output
+            .logical_size
+            .zip(mode)
+            .and_then(|(logical, mode)| shake::output_scale(logical, mode));
+        self.scales
+            .retain(|(known, _)| *known != output.id);
+        self.scales
+            .extend(scale.map(|scale| (output.id, scale)));
     }
 
     fn style(&self, theme: &iced::Theme) -> iced::theme::Style {
@@ -643,7 +698,12 @@ impl Greeter {
 
     fn shell_event(&mut self, event: &ShellEvent) -> Task<Message> {
         match event {
+            ShellEvent::OutputUpdated(output) => {
+                self.follow_scale(output);
+                Task::none()
+            }
             ShellEvent::OutputAdded(output) => {
+                self.follow_scale(output);
                 if self
                     .surfaces
                     .iter()
@@ -669,6 +729,8 @@ impl Greeter {
                 info!(name = ?output.name, id = output.id, "output removed");
                 self.surfaces
                     .retain(|(_, known)| *known != output.id);
+                self.scales
+                    .retain(|(known, _)| *known != output.id);
                 Task::none()
             }
             _ => Task::none(),

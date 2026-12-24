@@ -8,6 +8,7 @@ use iced::advanced::{Clipboard, Shell, renderer};
 use iced::widget::{container, stack};
 use iced::{Background, Border, Color, Element, Event, Length, Rectangle, Size, mouse, window};
 
+use crate::fade_through::ink;
 use crate::{Theme, icon};
 
 pub const PERIOD: Duration = Duration::from_millis(1600);
@@ -52,7 +53,7 @@ impl<'a, Message: 'a> From<TouchIndicator<'a>> for Element<'a, Message> {
         let side = indicator.side();
         let TouchIndicator { theme, core, active, icon: name } = indicator;
         let colors = &theme.colors;
-        let (fill, ink) = if active {
+        let (fill, glyph) = if active {
             (colors.accent, colors.accent_text)
         } else {
             (colors.tint_container, colors.info)
@@ -60,11 +61,11 @@ impl<'a, Message: 'a> From<TouchIndicator<'a>> for Element<'a, Message> {
         let glyph = icon(name)
             .size((core / 2.0).round())
             .fill(true)
-            .color(ink);
+            .color(glyph);
         let disc = container(glyph)
             .center(core)
             .style(move |_| container::Style {
-                background: Some(Background::Color(fill)),
+                background: Some(Background::Color(ink(fill))),
                 border: Border { radius: (core / 2.0).into(), ..Border::default() },
                 ..container::Style::default()
             });
@@ -168,7 +169,7 @@ impl<Message, T, R: renderer::Renderer> Widget<Message, T, R> for Rings {
         for index in 0..RINGS {
             let phase = ring_phase(pulse, index);
             let diameter = self.core + phase * (self.side - self.core);
-            let color = Color { a: self.color.a * 0.6 * (1.0 - phase), ..self.color };
+            let color = ink(Color { a: self.color.a * 0.6 * (1.0 - phase), ..self.color });
             renderer.fill_quad(
                 renderer::Quad {
                     bounds: Rectangle {

@@ -152,6 +152,7 @@ pub struct Flow {
     key_checks: u64,
     key_seen: u64,
     failed: bool,
+    failures: u64,
     stalled: bool,
     key_present: bool,
     leaving: bool,
@@ -187,6 +188,7 @@ impl Flow {
             key_checks: 0,
             key_seen: 0,
             failed: false,
+            failures: 0,
             stalled: false,
             key_present: true,
             leaving: false,
@@ -271,6 +273,11 @@ impl Flow {
 
     pub fn failed(&self) -> bool {
         self.failed
+    }
+
+    /// Counts every refused PIN, also one that finds `failed` still set.
+    pub fn failures(&self) -> u64 {
+        self.failures
     }
 
     pub fn stalled(&self) -> bool {
@@ -546,6 +553,7 @@ impl Flow {
     /// greetd keeps the failed session until it is cancelled.
     fn cancel_and_fail(&mut self, attempt: u64) -> Vec<Action> {
         self.failed = true;
+        self.failures += 1;
         self.reset();
         vec![send(attempt, Request::CancelSession), Action::RefreshFaillock]
     }

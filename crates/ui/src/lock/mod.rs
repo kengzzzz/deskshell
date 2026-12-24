@@ -10,8 +10,8 @@ use iced::alignment::Horizontal;
 use iced::font::Weight;
 use iced::widget::image::Handle;
 use iced::widget::text::Wrapping;
-use iced::widget::{Row, Space, container, image, row, stack, text};
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Font, Padding};
+use iced::widget::{Row, Space, container, row, stack, text};
+use iced::{Alignment, Background, Border, Color, Element, Font, Padding};
 
 pub use fade::{Fade, fade};
 pub use field::{FieldLook, PinField, pin_field};
@@ -19,8 +19,9 @@ pub use offset::{OffsetTop, offset_top};
 pub use pulse::{TouchRing, touch_ring};
 pub use tone::tone_down;
 
+use crate::fade_through::{ink, inked};
 use crate::theme::tint;
-use crate::{Picture, Theme, card_fill, icon, pressable, rounded_card};
+use crate::{Theme, card_fill, icon, pressable, round_picture, rounded_card};
 
 const CHIP_HEIGHT: f32 = 44.0;
 const CHIP_PADDING: f32 = 16.0;
@@ -82,7 +83,7 @@ impl<'a, Message: 'a> From<LockChip<'a>> for Element<'a, Message> {
             text(chip.label)
                 .font(chip.theme.font(Weight::Normal))
                 .size(16)
-                .color(chip.color)
+                .style(inked(chip.color))
                 .wrapping(Wrapping::None)
                 .into()
         });
@@ -111,7 +112,7 @@ pub fn spaced_text<'a, Message: 'a>(
             text(&content[start..start + c.len_utf8()])
                 .font(font)
                 .size(size)
-                .color(color)
+                .style(inked(color))
                 .wrapping(Wrapping::None)
                 .into()
         });
@@ -162,24 +163,16 @@ impl<'a, Message: 'a> From<Avatar<'a>> for Element<'a, Message> {
             .height(size)
             .style(move |_| container::Style {
                 border: Border {
-                    color: ring_color,
+                    color: ink(ring_color),
                     width: ring_width,
                     radius: (size / 2.0).into(),
                 },
                 ..container::Style::default()
             });
         let content: Element<'a, Message> = match (avatar.picture, avatar.initial) {
-            (Some(handle), _) => Picture::new(
-                handle,
-                image(handle)
-                    .width(inner)
-                    .height(inner)
-                    .content_fit(ContentFit::Cover)
-                    .border_radius(inner / 2.0),
-            )
-            .into(),
+            (Some(handle), _) => round_picture(handle, inner, 1.0),
             (None, Some(initial)) => {
-                let (background, ink, text_size) = if avatar.ring {
+                let (background, letters, text_size) = if avatar.ring {
                     (colors.tint_container, colors.tint, 28.0)
                 } else {
                     (
@@ -193,11 +186,11 @@ impl<'a, Message: 'a> From<Avatar<'a>> for Element<'a, Message> {
                     text(letter)
                         .font(avatar.theme.font(Weight::Semibold))
                         .size(text_size)
-                        .color(ink),
+                        .style(inked(letters)),
                 )
                 .center(inner)
                 .style(move |_| container::Style {
-                    background: Some(Background::Color(background)),
+                    background: Some(Background::Color(ink(background))),
                     border: Border { radius: (inner / 2.0).into(), ..Border::default() },
                     ..container::Style::default()
                 })
@@ -243,7 +236,7 @@ impl<'a, Message: 'a> From<StatusLine<'a>> for Element<'a, Message> {
         let label = text(line.label)
             .font(line.theme.font(Weight::Normal))
             .size(STATUS_TEXT)
-            .color(line.color);
+            .style(inked(line.color));
         let label: Element<'a, Message> = match line.wrap {
             Some(width) => container(
                 label

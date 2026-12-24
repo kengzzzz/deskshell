@@ -258,44 +258,6 @@ fn the_submit_button_sends_on_a_click_and_tints_on_hover() {
 }
 
 #[test]
-fn a_hidden_field_asks_for_nothing_and_takes_no_click() {
-    let theme = Theme::default();
-    let mut surface = Surface::new(Size::new(600.0, 104.0));
-    let view = |look, hidden| -> Element<'_, Message> {
-        container(
-            pin_field(&theme, look, 2)
-                .on_submit(Some(Message::Submit))
-                .hidden(hidden)
-                .width(560),
-        )
-        .padding(20)
-        .into()
-    };
-    let start = Instant::now();
-    surface.redraw(view(typing(&theme), false), start);
-    assert_eq!(
-        surface.redraw(view(wrong(&theme), true), start + FRAME),
-        RedrawRequest::Wait,
-        "a hidden field does not animate"
-    );
-    let press = surface.update(
-        view(wrong(&theme), true),
-        &[
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-        ],
-        mouse::Cursor::Available(Point::new(548.0, 52.0)),
-        None,
-    );
-    assert!(press.messages.is_empty());
-    assert_eq!(
-        surface.redraw(view(wrong(&theme), false), start + 2 * FRAME),
-        RedrawRequest::NextFrame,
-        "shown again, it animates from where it stopped"
-    );
-}
-
-#[test]
 fn the_fade_runs_260_ms_once() {
     let theme: &'static Theme = Box::leak(Box::new(Theme::default()));
     let mut surface = Surface::new(Size::new(200.0, 100.0));

@@ -11,11 +11,12 @@ use std::time::Instant;
 use std::{env, fs, path::PathBuf, time::Duration};
 
 use deskshell_auth::faillock::{Locked, Status};
-use deskshell_auth::flow::Event as FlowEvent;
+use deskshell_auth::flow::{Event as FlowEvent, View};
 use deskshell_auth::key;
 use deskshell_auth::touch::TouchState;
 use deskshell_hypr::{Client, Store};
 use deskshell_ui::Theme;
+use deskshell_ui::shake::{self, Failure};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::image::Handle;
 use iced::{Event, Subscription, Task, event, window};
@@ -110,6 +111,8 @@ pub struct Lock {
     pub(crate) avatar: Option<Handle>,
     pub(crate) initial: Option<char>,
     pub(crate) notifications: Option<String>,
+    pub(crate) failure: Failure,
+    pub(crate) scale_factor: f32,
     shell_events: ShellReceiver,
     faillock: polls::Faillock,
     touch: Feed<watch::Receiver<TouchState>>,
@@ -118,7 +121,7 @@ pub struct Lock {
     _store: Option<Store>,
     attempts: Attempts,
     reports: Feed<mpsc::UnboundedReceiver<Report>>,
-    outputs: Vec<(u32, (u32, u32))>,
+    outputs: Vec<Output>,
     status: Status,
     locked: bool,
     first_frame: bool,
@@ -145,6 +148,8 @@ impl Lock {
             avatar: None,
             initial: boot.user.chars().next(),
             notifications: None,
+            failure: Failure::default(),
+            scale_factor: 1.0,
             shell_events: boot.shell_events,
             faillock: boot.faillock,
             touch: boot.touch,
@@ -270,8 +275,26 @@ impl Lock {
     }
 
     fn input(&mut self, input: Input) -> Task<Message> {
-        let effects = self.driver.handle(input);
+        let effects = self.handle(input);
         self.run(effects)
+    }
+
+    /// The driver has no clock, so a wrong PIN gets its time for the view here.
+    pub(crate) fn handle(&mut self, input: Input) -> Vec<Effect> {
+        let live = self
+            .driver
+            .flow()
+            .live_attempt()
+            .is_some();
+        let effects = self.driver.handle(input);
+        let flow = self.driver.flow();
+        self.failure
+            .cover(flow.view() == View::Touch);
+        // A live attempt goes back to idle only when it fails.
+        if live && flow.idle() {
+            self.failure.strike();
+        }
+        effects
     }
 
     fn run(&mut self, effects: Vec<Effect>) -> Task<Message> {
@@ -360,20 +383,22 @@ impl Lock {
             }
             ShellEvent::OutputAdded(output) | ShellEvent::OutputUpdated(output) => {
                 info!(name = ?output.name, id = output.id, "output");
-                let size = pixel_size(&output);
+                let output = Output::from(&output);
                 match self
                     .outputs
                     .iter_mut()
-                    .find(|(id, _)| *id == output.id)
+                    .find(|known| known.id == output.id)
                 {
-                    Some((_, known)) => *known = size,
-                    None => self.outputs.push((output.id, size)),
+                    Some(known) => *known = output,
+                    None => self.outputs.push(output),
                 }
+                self.follow_scales();
             }
             ShellEvent::OutputRemoved(output) => {
                 info!(name = ?output.name, id = output.id, "output removed");
                 self.outputs
-                    .retain(|(id, _)| *id != output.id);
+                    .retain(|known| known.id != output.id);
+                self.follow_scales();
             }
             ShellEvent::Closed(window) => info!(?window, "lock surface closed"),
             _ => {}
@@ -381,11 +406,20 @@ impl Lock {
         Task::none()
     }
 
+    fn follow_scales(&mut self) {
+        let scales: Vec<f32> = self
+            .outputs
+            .iter()
+            .filter_map(|output| output.scale)
+            .collect();
+        self.scale_factor = shake::common_scale(&scales);
+    }
+
     fn load_wallpaper(&self) -> Task<Message> {
         let Some((width, height)) = self
             .outputs
             .iter()
-            .map(|(_, size)| *size)
+            .map(|output| output.size)
             .filter(|(width, height)| *width > 0 && *height > 0)
             .max_by_key(|(width, height)| u64::from(*width) * u64::from(*height))
         else {
@@ -459,21 +493,36 @@ impl Lock {
     }
 }
 
-fn pixel_size(output: &ExWlOutputInfo) -> (u32, u32) {
-    let scale = output.scale_factor.max(1);
-    let logical = output
-        .logical_size
-        .map(|(width, height)| (width * scale, height * scale));
-    let mode = output
-        .modes
-        .iter()
-        .find(|mode| mode.current)
-        .map(|mode| mode.dimensions);
-    let (width, height) = logical.or(mode).unwrap_or((0, 0));
-    (
-        width.max(0).unsigned_abs(),
-        height.max(0).unsigned_abs(),
-    )
+struct Output {
+    id: u32,
+    size: (u32, u32),
+    scale: Option<f32>,
+}
+
+impl From<&ExWlOutputInfo> for Output {
+    fn from(output: &ExWlOutputInfo) -> Self {
+        let scale = output.scale_factor.max(1);
+        let logical = output
+            .logical_size
+            .map(|(width, height)| (width * scale, height * scale));
+        let mode = output
+            .modes
+            .iter()
+            .find(|mode| mode.current)
+            .map(|mode| mode.dimensions);
+        let (width, height) = logical.or(mode).unwrap_or((0, 0));
+        Self {
+            id: output.id,
+            size: (
+                width.max(0).unsigned_abs(),
+                height.max(0).unsigned_abs(),
+            ),
+            scale: output
+                .logical_size
+                .zip(mode)
+                .and_then(|(logical, mode)| shake::output_scale(logical, mode)),
+        }
+    }
 }
 
 fn load_avatar() -> Task<Message> {
