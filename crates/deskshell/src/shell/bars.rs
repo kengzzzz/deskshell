@@ -342,11 +342,13 @@ impl Shell {
         subscriptions
     }
 
-    fn redraw_bars(&self) -> Task<Message> {
+    pub(super) fn redraw_bars(&mut self) -> Task<Message> {
+        let timer = self.bar_exit_timer();
         Task::batch(
             self.bars
                 .iter()
-                .map(|surface| Task::done(Message::Bar(surface.id, bar::Message::Redraw))),
+                .map(|surface| Self::redraw(surface.id))
+                .chain([timer]),
         )
     }
 
@@ -361,11 +363,17 @@ impl Shell {
             &self.theme,
             Instant::now(),
         );
-        Task::batch(redraws.into_iter().map(Self::redraw))
+        let timer = self.bar_exit_timer();
+        Task::batch(
+            redraws
+                .into_iter()
+                .map(Self::redraw)
+                .chain([timer]),
+        )
     }
 
-    // Every item that leaves is drawn once more, so its `Redraw` sets the timer. A covered bar
-    // gets no frames, so only the timer drops the item.
+    // A covered bar gets no frames, and the last bar can go, so only this timer drops what
+    // leaves.
     fn bar_exit_timer(&mut self) -> Task<Message> {
         let next = self
             .bars
@@ -1212,7 +1220,7 @@ impl Shell {
 
     pub(super) fn bar_message(&mut self, id: window::Id, message: bar::Message) -> Task<Message> {
         match message {
-            bar::Message::Redraw => return self.bar_exit_timer(),
+            bar::Message::Redraw => return Task::none(),
             bar::Message::Frame(at) => return self.bar_frame(id, at),
             bar::Message::MaxWidth(width) => return self.bar_max_width(id, width),
             bar::Message::PillInset(pill, edge) => return self.bar_pill_inset(id, pill, edge),
@@ -2585,6 +2593,36 @@ mod tests {
         rig.run(task).await;
         assert!(!held(&rig.shell), "its timer drops it");
         assert!(start.elapsed() >= deskshell_ui::presence::HOLD - Duration::from_millis(1));
+        assert_eq!(rig.shell.bar.exit_timer, None);
+    }
+
+    #[tokio::test]
+    async fn every_exit_ends_by_a_timer_when_no_bar_is_left() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut boot = Boot::inert();
+        let (players, receiver) = watch::channel(playing());
+        boot.bar.mpris = Some((mpsc::unbounded_channel().0, receiver));
+        let mut rig = BarRig::new(boot);
+        let task = rig.shell.bar_event(Event::Players);
+        rig.run(task).await;
+        rig.shell.updates.view.active = true;
+        let _ = rig.shell.updates_changed();
+
+        players.send_replace(Players::default());
+        let media = rig.shell.bar_event(Event::Players);
+        rig.shell.bars.clear();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        rig.shell.updates.view.active = false;
+        let update = rig.shell.updates_changed();
+        let leaves = |shell: &Shell| {
+            let bars = &shell.bar.bars;
+            [&bars.media.leaving.next_deadline(), &bars.update.leaving.next_deadline()]
+                .map(Option::is_some)
+        };
+        assert_eq!(leaves(&rig.shell), [true, true]);
+        rig.run(Task::batch([media, update]))
+            .await;
+        assert_eq!(leaves(&rig.shell), [false, false]);
         assert_eq!(rig.shell.bar.exit_timer, None);
     }
 

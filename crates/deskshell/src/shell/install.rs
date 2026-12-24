@@ -14,7 +14,6 @@ use tracing::{debug, info};
 
 use super::{Message, Shell};
 use crate::auth;
-use crate::bar;
 use crate::feed::Feed;
 use crate::panel::{self, hub};
 use crate::panels::{Op, Panel};
@@ -153,16 +152,16 @@ impl Shell {
     }
 
     pub(super) fn updates_changed(&mut self) -> Task<Message> {
-        let view = &self.updates.view;
         let mut tasks = Vec::with_capacity(4);
-        if self.bar.bars.update.set(view) {
-            tasks.extend(
-                self.bars
-                    .iter()
-                    .map(|surface| Task::done(Message::Bar(surface.id, bar::Message::Redraw))),
-            );
+        let active = self.updates.view.active;
+        if self
+            .bar
+            .bars
+            .update
+            .set(&self.updates.view)
+        {
+            tasks.push(self.redraw_bars());
         }
-        let active = view.active;
         match self.panels.current().copied() {
             Some(open) if open.panel == Panel::Hub => tasks.push(Task::done(Message::Panel(
                 open.id,
@@ -266,6 +265,7 @@ mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
+    use crate::bar;
     use crate::shell::Boot;
 
     fn shell(commands: mpsc::UnboundedSender<install::Command>) -> Shell {
