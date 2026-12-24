@@ -375,12 +375,16 @@ impl Rig {
             .update_at(message, &env, &mut self.effects, self.now);
     }
 
-    fn input_after(&mut self, events: &[Event], between: impl FnOnce()) -> Vec<Message> {
+    fn published(&mut self, events: &[Event], between: impl FnOnce()) -> Vec<PanelMessage> {
         let mut env = self.sources.env(&self.theme);
         env.hypr_state = Some(&self.receiver);
         let panel = &self.panel;
         self.surface
             .run(self.now, || panel.view(&env), events, between)
+    }
+
+    fn input_after(&mut self, events: &[Event], between: impl FnOnce()) -> Vec<Message> {
+        self.published(events, between)
             .into_iter()
             .filter_map(|message| match message {
                 PanelMessage::Overview(message) => Some(message),
@@ -621,6 +625,54 @@ fn a_card_flies_to_another_lane() {
 }
 
 #[test]
+fn a_flying_card_stays_in_the_air_when_a_lane_moves() {
+    let mut rig = Rig::new();
+    rig.change(send_to(A2, 3, 700));
+    rig.after(40 * MS);
+    let before = rig.seen(A2);
+    assert_eq!(before.level, Level::Flies);
+    rig.change(|desk| {
+        desk.workspaces.push(workspace(2));
+        desk.windows.push(window(NEW, 2, 0));
+    });
+    let after = rig.seen(A2);
+    assert!(after.place.rest.y > before.place.rest.y + 20.0);
+    assert_eq!(
+        after.shown.position(),
+        before.shown.position(),
+        "it lies on no lane"
+    );
+    let mut last = after.shown.y;
+    while rig.surface.redraw != RedrawRequest::Wait {
+        rig.after(FRAME);
+        assert!(rig.shown(A2).y >= last);
+        last = rig.shown(A2).y;
+    }
+    assert!(rig.rests());
+}
+
+#[test]
+fn the_pointer_shape_follows_the_cards_as_drawn() {
+    let mut rig = Rig::new();
+    let card = rig.shown(A2);
+    let gap = Point::new(card.x - 6.0, card.y + 40.0);
+    let over = |rig: &Rig| rig.surface.shape == mouse::Interaction::Pointer;
+    for (at, card) in [(card.center(), true), (gap, false), (Point::new(5.0, 5.0), false)] {
+        rig.point(at);
+        rig.frame();
+        assert_eq!(over(&rig), card, "{at:?}");
+    }
+    // The last card slides away from the pointer over its right edge.
+    let edge = Point::new(card.x + card.width - 9.0, card.y + 40.0);
+    rig.point(edge);
+    rig.change(close(A1));
+    assert!(over(&rig));
+    rig.rest();
+    assert!(!over(&rig));
+    assert!(!rig.shown(A2).contains(edge));
+}
+
+#[test]
 fn every_card_of_a_new_order_moves_at_once() {
     let mut rig = Rig::new();
     let cards = [B1, B2, B3, B4];
@@ -765,6 +817,66 @@ fn an_answer_that_never_comes_sends_the_card_back() {
     rig.input(&[released()]);
     rig.after(1_000 * MS);
     assert!(rig.rests());
+}
+
+#[test]
+fn the_wait_for_an_answer_does_not_follow_the_motion_scale() {
+    for scale in [0.2, 4.0] {
+        let mut rig = Rig::new();
+        let to = rig.lane_center(0);
+        motion::set_scale(scale);
+        let hand = rig.drag(B3, to);
+        rig.input(&[released()]);
+        rig.frame();
+        assert_eq!(
+            rig.surface.redraw,
+            RedrawRequest::At(rig.now + ANSWER)
+        );
+        rig.after(ANSWER - MS);
+        assert_eq!(rig.shown(B3), hand, "scale {scale}");
+        rig.after(MS);
+        rig.after(30 * MS);
+        assert_ne!(rig.shown(B3), hand, "scale {scale}");
+    }
+}
+
+#[test]
+fn a_held_card_outside_the_panel_takes_the_press() {
+    let mut rig = Rig::new();
+    let lane = rig
+        .panel
+        .layout()
+        .lane_rect(0, rig.panel.list_scroll())
+        .expect("a lane");
+    let to = Point::new(lane.x + 3.0, lane.y + lane.height / 2.0);
+    let hand = rig.drag(B3, to);
+    let at = hand.position() + Vector::new(4.0, 40.0);
+    assert!(
+        rig.panel.hit(at.x, at.y).backdrop,
+        "outside the panel"
+    );
+    rig.input(&[released()]);
+    rig.after(FRAME);
+    assert_eq!(rig.shown(B3), hand);
+    rig.point(at);
+    rig.input(&[moved(at)]);
+    assert_eq!(rig.surface.shape, mouse::Interaction::Pointer);
+    let press = [pressed(), released()];
+    let messages = rig.published(&press, || {});
+    assert!(
+        matches!(
+            messages[..],
+            [PanelMessage::Overview(Message::Click(B3))]
+        ),
+        "{messages:?}"
+    );
+
+    rig.rest();
+    let messages = rig.published(&press, || {});
+    assert!(
+        matches!(messages[..], [PanelMessage::Backdrop]),
+        "{messages:?}"
+    );
 }
 
 #[test]
@@ -1187,6 +1299,7 @@ fn every_change_jumps_until_the_refresh_of_the_open_could_answer() {
     for scale in [0.3, 1.0, 3.0] {
         let mut rig = Rig::opened(desk());
         motion::set_scale(scale);
+        rig.open();
         rig.after(10 * MS);
         rig.change(title);
         assert!(rig.rests());
