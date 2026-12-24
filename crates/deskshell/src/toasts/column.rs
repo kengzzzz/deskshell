@@ -261,8 +261,10 @@ impl Widget<Message, Theme, Renderer> for Column<'_> {
         let target = self.target(state, trees, layout, cursor, viewport, renderer);
         if presses(event) {
             state.held = target;
-        } else if releases(event) {
-            state.held = None;
+        } else if releases(event) && state.held.take().is_some() && matches!(event, Event::Mouse(_))
+        {
+            // The pointer may be on another card now, which looks for it at a move or a frame.
+            shell.request_redraw();
         }
         for ((child, tree), layout) in self
             .children

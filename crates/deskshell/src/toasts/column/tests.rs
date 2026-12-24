@@ -765,6 +765,33 @@ fn a_press_under_an_arrival_stays_with_its_card() {
 }
 
 #[test]
+fn a_release_over_another_card_hovers_that_one() {
+    let _motion = isolate(Motion::DEFAULT);
+    let mut stage = Stage::new(&["a", "b"]);
+    let (seen, _) = stage.frame();
+    let (moved, cursor) = over(60.0, 24.0);
+    stage.send(&[moved, PRESS], cursor);
+    let (moved, cursor) = over(60.0, y(&seen, "b") + 24.0);
+    stage.send(&[moved], cursor);
+    let (_, again) = stage.send(&[RELEASE], cursor);
+    assert_eq!(stage.requests, []);
+    assert!(
+        again,
+        "a frame looks for the card under the pointer"
+    );
+    let redraw = Event::Window(window::Event::RedrawRequested(stage.at()));
+    let (_, again) = stage.send(&[redraw], cursor);
+    assert!(!again, "one is enough");
+    let running: Vec<_> = stage
+        .toasts
+        .toasts()
+        .iter()
+        .map(|toast| toast.running())
+        .collect();
+    assert_eq!(running, [true, false]);
+}
+
+#[test]
 fn nothing_under_the_top_card_hears_the_pointer() {
     let _motion = isolate(Motion::DEFAULT);
     let mut new = Arc::unwrap_or_clone(entry("n"));
