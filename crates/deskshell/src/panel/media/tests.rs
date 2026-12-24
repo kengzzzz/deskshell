@@ -9,10 +9,27 @@ use std::thread;
 
 use ::image::{ImageFormat, Rgba, RgbaImage};
 use deskshell_media::mpris::{Caps, PlaybackStatus, Position, Track};
-use deskshell_ui::Theme;
+use deskshell_ui::anim::{clock, motion};
+use deskshell_ui::text::{self, Tone};
+use deskshell_ui::{Picture, Theme, clip_x, fonts};
+use iced::advanced::graphics::text::font_system;
+use iced::advanced::image::Handle;
+use iced::advanced::renderer::{self, Headless};
+use iced::advanced::{clipboard, mouse};
+use iced::font::Weight;
 use iced::keyboard::Modifiers;
+use iced::widget::text::Wrapping;
+use iced::widget::{Column, Space, Text, container, image as picture, row};
+use iced::{
+    Alignment, Background, Border, Color, ContentFit, Element, Font, Length, Pixels, padding,
+};
+use iced_test::futures::futures::executor::block_on;
+use iced_test::runtime::user_interface::{Cache, UserInterface};
 
 use super::art::{self, Slot, Source, Store};
+use super::cover::{self, Cover};
+use super::fade::Other;
+use super::texts::{Fit, Line, Texts};
 use super::*;
 use crate::panel::Sources;
 
@@ -710,7 +727,7 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 }
 
 fn alpha(image: &image::Image, x: u32, y: u32) -> u8 {
-    let iced::widget::image::Handle::Rgba { pixels, width, .. } = &image.handle else {
+    let Handle::Rgba { pixels, width, .. } = &image.handle else {
         panic!("RGBA pixels");
     };
     pixels[((y * width + x) * 4 + 3) as usize]
@@ -829,4 +846,363 @@ fn art_over_http_from_a_local_server() {
         Err(image::Error::Read(_))
     );
     server.join().unwrap();
+}
+
+const NOTE: &str = "\u{f001}";
+const FULL: Size = Size::new(448.0, 140.0);
+
+fn headless() -> iced::Renderer {
+    let mut system = font_system().write().unwrap();
+    for font in fonts::all() {
+        system.load_font(std::borrow::Cow::Borrowed(font));
+    }
+    drop(system);
+    block_on(iced::Renderer::new(
+        fonts::PLEX,
+        Pixels(16.0),
+        Some("tiny-skia"),
+    ))
+    .expect("a tiny-skia renderer")
+}
+
+/// Draws the view of the rebuild at `built` with a frame at `now`.
+fn drawn(
+    renderer: &mut iced::Renderer,
+    cache: &mut Cache,
+    element: Element<'_, ()>,
+    built: Instant,
+    now: Instant,
+) {
+    let mut ui = clock::at(built, || {
+        UserInterface::build(element, FULL, std::mem::take(cache), renderer)
+    });
+    ui.update(
+        &[Event::Window(window::Event::RedrawRequested(now))],
+        mouse::Cursor::Unavailable,
+        renderer,
+        &mut clipboard::Null,
+        &mut Vec::new(),
+    );
+    ui.draw(
+        renderer,
+        &iced::Theme::Dark,
+        &renderer::Style { text_color: Color::WHITE },
+        mouse::Cursor::Unavailable,
+    );
+    *cache = ui.into_cache();
+}
+
+fn rest_cover<'a>(theme: &Theme, handle: Option<&'a Handle>, side: f32, radius: f32) -> Cover<'a> {
+    Cover {
+        art: handle.map(|handle| cover::Picture { handle, opaque: true }),
+        late: false,
+        note: cover::Note {
+            glyph: NOTE,
+            font: Font::with_name(theme.fonts.mono),
+            size: (side * 0.35).round().max(12.0),
+            color: theme.colors.accent,
+        },
+        plate: theme.colors.surface_active,
+        side,
+        radius,
+        player: "a",
+        on_other: Other::Fades,
+    }
+}
+
+/// The cover as plain widgets, which is how it looked before it could fade.
+fn plain_cover<'a>(
+    theme: &Theme,
+    handle: Option<&'a Handle>,
+    side: f32,
+    radius: f32,
+) -> Element<'a, ()> {
+    let content: Element<'a, ()> = match handle {
+        Some(handle) => Picture::new(
+            handle,
+            picture(handle)
+                .content_fit(ContentFit::Cover)
+                .width(side)
+                .height(side),
+        )
+        .into(),
+        None => Text::new(NOTE)
+            .font(Font::with_name(theme.fonts.mono))
+            .size((side * 0.35).round().max(12.0))
+            .color(theme.colors.accent)
+            .into(),
+    };
+    let background = theme.colors.surface_active;
+    container(content)
+        .center(side)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(background)),
+            border: Border { radius: radius.into(), ..Border::default() },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn plain_line<'a>(theme: &Theme, content: &'a str, tone: Tone, size: f32) -> Element<'a, ()> {
+    let line = text::mixed(theme, content, tone, Weight::Normal)
+        .size(size)
+        .wrapping(Wrapping::None);
+    clip_x(container(line).width(Length::Fill)).into()
+}
+
+fn plain_texts<'a>(
+    theme: &Theme,
+    title: &'a str,
+    artist: Option<&'a str>,
+    player: Option<&'a str>,
+) -> Element<'a, ()> {
+    let plate = theme.colors.container_high;
+    let chip = |player| {
+        let name = text::mixed(theme, player, Tone::Secondary, Weight::Normal)
+            .size(12)
+            .wrapping(Wrapping::None);
+        container(
+            container(name)
+                .padding([0.0, 10.0])
+                .center_y(24.0)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(plate)),
+                    border: Border { radius: 12.0.into(), ..Border::default() },
+                    ..container::Style::default()
+                }),
+        )
+        .padding(padding::top(4))
+    };
+    let title = text::mixed(theme, title, Tone::Primary, Weight::Semibold).size(17);
+    let texts = Column::new()
+        .spacing(4)
+        .width(Length::Fill)
+        .push(clip_x(container(title).max_height(3.0 * 17.0 * 1.3)).keep_bottom())
+        .push(artist.map(|artist| plain_line(theme, artist, Tone::Secondary, 14.0)))
+        .push(player.map(chip));
+    row![Space::new().height(96.0), texts]
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .into()
+}
+
+fn rest_texts<'a>(
+    theme: &Theme,
+    title: &'a str,
+    artist: Option<&'a str>,
+    player: Option<&'a str>,
+) -> Texts<'a, 3> {
+    let line =
+        |content, tone, size, fit| Line::new(theme, content, tone, Weight::Normal, size, fit);
+    Texts {
+        lines: [
+            Some(Line::new(
+                theme,
+                title,
+                Tone::Primary,
+                Weight::Semibold,
+                17.0,
+                Fit::Wraps(3.0 * 17.0 * 1.3),
+            )),
+            artist.map(|artist| line(artist, Tone::Secondary, 14.0, Fit::Cut)),
+            player.map(|player| {
+                line(
+                    player,
+                    Tone::Secondary,
+                    12.0,
+                    Fit::Chip(theme.colors.container_high),
+                )
+            }),
+        ],
+        min_height: 96.0,
+        player: "a",
+        on_other: Other::Fades,
+    }
+}
+
+#[test]
+fn at_rest_the_card_looks_as_it_did_as_plain_widgets() {
+    let theme = Theme::default();
+    let art = art::load_bytes(&png(300, 200), Path::new("a.png")).unwrap();
+    let long = "An Extremely Long Track Title That Keeps Going Well Past Two Lines So The Third \
+                Line Has To Clip Somewhere Around Here And Even Further";
+    let thai = "เพลงรักในฤดูฝน ร้องใหม่โดยศิลปินตัวอย่าง พร้อมดนตรีบรรเลงฉบับเต็ม (เวอร์ชันพิเศษ)";
+    let wide = "An Artist Whose Name Is Much Wider Than The Card Has Room For, With Some Guests";
+    let cases = [
+        (
+            "Evening Drive",
+            Some("Sample Artist"),
+            Some("Music Player"),
+        ),
+        ("Evening Drive", None, Some("Music Player")),
+        ("Evening Drive", Some("Sample Artist"), None),
+        ("Evening Drive", None, None),
+        (long, Some(wide), Some("Music Player")),
+        (
+            thai,
+            Some("ศิลปินตัวอย่าง feat. Sample Band"),
+            Some("เครื่องเล่น"),
+        ),
+    ];
+    let mut renderer = headless();
+    let now = Instant::now();
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        for (index, (title, artist, player)) in cases.into_iter().enumerate() {
+            for handle in [Some(&art.large.handle), None] {
+                let mut shot = |element: Element<'_, ()>| {
+                    drawn(
+                        &mut renderer,
+                        &mut Cache::new(),
+                        element,
+                        now,
+                        now,
+                    );
+                    renderer.screenshot(
+                        Size::new(
+                            (FULL.width * scale) as u32,
+                            (FULL.height * scale) as u32,
+                        ),
+                        scale,
+                        Color::from_rgb8(0x20, 0x28, 0x3c),
+                    )
+                };
+                let plain = shot(
+                    row![
+                        plain_cover(&theme, handle, 96.0, 20.0),
+                        plain_texts(&theme, title, artist, player),
+                    ]
+                    .spacing(16)
+                    .into(),
+                );
+                let ours = shot(
+                    row![
+                        rest_cover(&theme, handle, 96.0, 20.0),
+                        rest_texts(&theme, title, artist, player),
+                    ]
+                    .spacing(16)
+                    .into(),
+                );
+                assert!(plain == ours, "case {index} at scale {scale}");
+            }
+        }
+    }
+}
+
+/// True once this is the last owner of the pixels.
+fn released(handle: &Handle) -> bool {
+    let Handle::Rgba { pixels, .. } = handle else { panic!("not RGBA pixels") };
+    pixels.is_unique()
+}
+
+fn color(value: u8) -> Handle {
+    Handle::from_rgba(8, 8, vec![value; 8 * 8 * 4])
+}
+
+#[test]
+fn the_old_art_goes_with_the_fade() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let theme = Theme::default();
+    let mut renderer = headless();
+    let mut cache = Cache::new();
+    let start = Instant::now();
+    let (old, new) = (color(40), color(200));
+    let mut show = |handle, built, now| {
+        drawn(
+            &mut renderer,
+            &mut cache,
+            rest_cover(&theme, Some(handle), 96.0, 20.0).into(),
+            built,
+            now,
+        );
+    };
+    show(&old, start, start);
+    let changed = start + Duration::from_secs(1);
+    show(&new, changed, changed);
+    assert!(!released(&old));
+    show(&new, changed, changed + motion::TRAVEL / 2);
+    assert!(!released(&old), "it still shows");
+    show(&new, changed, changed + motion::TRAVEL);
+    assert!(released(&old));
+    assert!(!released(&new));
+
+    // Without a frame the next message drops it, as each one rebuilds the view. A renderer keeps
+    // the images of its last frame, so this one has drawn none.
+    renderer = headless();
+    let changed = changed + Duration::from_secs(1);
+    let mut build = |handle, now| {
+        clock::at(now, || {
+            let cover = rest_cover(&theme, Some(handle), 96.0, 20.0);
+            let element: Element<'_, ()> = cover.into();
+            let ui = UserInterface::build(
+                element,
+                FULL,
+                std::mem::take(&mut cache),
+                &mut renderer,
+            );
+            cache = ui.into_cache();
+        });
+    };
+    build(&old, changed);
+    assert!(!released(&new));
+    build(&old, changed + motion::TRAVEL);
+    assert!(released(&new));
+}
+
+#[test]
+fn a_run_of_skips_keeps_few_covers() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let theme = Theme::default();
+    let start = Instant::now() + Duration::from_secs(1);
+    let ms = Duration::from_millis;
+    // Without a frame between them no cover but the first was ever on screen.
+    for (frames, most) in [(true, 5), (false, 2)] {
+        let mut renderer = headless();
+        let mut cache = Cache::new();
+        let covers: Vec<Handle> = (0..40).map(color).collect();
+        let mut show = |handle, now, frame| {
+            let element: Element<'_, ()> = rest_cover(&theme, Some(handle), 96.0, 20.0).into();
+            if frame {
+                drawn(&mut renderer, &mut cache, element, now, now);
+            } else {
+                clock::at(now, || {
+                    let ui = UserInterface::build(
+                        element,
+                        FULL,
+                        std::mem::take(&mut cache),
+                        &mut renderer,
+                    );
+                    cache = ui.into_cache();
+                });
+            }
+        };
+        show(&covers[0], start - Duration::from_secs(1), true);
+        for (cover, step) in covers[1..].iter().zip(0..) {
+            show(cover, start + step * ms(5), false);
+            if frames {
+                show(cover, start + step * ms(5) + ms(4), true);
+            }
+        }
+        let kept = covers
+            .iter()
+            .filter(|cover| !released(cover))
+            .count();
+        assert!((2..=most).contains(&kept), "{kept} with {frames}");
+    }
+}
+
+#[test]
+fn art_knows_whether_the_plate_shines_through() {
+    assert!(
+        sample_art().opaque,
+        "the round corners do not count"
+    );
+    let mut bytes = Vec::new();
+    RgbaImage::from_pixel(4, 4, Rgba([10, 20, 30, 200]))
+        .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+        .unwrap();
+    assert!(
+        !art::load_bytes(&bytes, Path::new("a.png"))
+            .unwrap()
+            .opaque
+    );
 }

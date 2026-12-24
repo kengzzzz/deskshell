@@ -3,16 +3,16 @@
 use std::time::Duration;
 
 use deskshell_media::mpris::{Player, Players};
-use deskshell_ui::text::{self, Tone};
+use deskshell_ui::text::Tone;
 use deskshell_ui::theme::dim;
-use deskshell_ui::{Picture, Theme, card_style, clip_x, icon, inner_radius, pressable, scroll};
+use deskshell_ui::{Theme, card_style, icon, inner_radius, pressable, scroll};
 use iced::font::Weight;
-use iced::widget::text::{Rich, Wrapping};
-use iced::widget::{Column, Row, Space, Text, column, container, image, row, slider, tooltip};
-use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Font, Length, Padding, padding,
-};
+use iced::widget::{Column, Row, Text, column, container, row, slider, tooltip};
+use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding, padding};
 
+use super::cover::{self, Cover};
+use super::fade::Other;
+use super::texts::{Fit, Line, Texts};
 use super::{Focus, Media, Message};
 use crate::panel::{self, Env};
 use crate::toasts::measure::Measure;
@@ -45,15 +45,18 @@ impl Media {
             .spacing(16)
             .width(Length::Fill)
             .push(self.header(theme, player, several));
-        player_view = match player.filter(|player| player.has_progress()) {
-            // The slider's track sits on the top edge of the progress column, so the gap above
-            // it shrinks by half the slider's height.
-            Some(progress) => player_view.push(
-                column![self.now_playing(theme, player), self.progress(theme, progress)]
-                    .spacing(16.0 - SLIDER / 2.0),
-            ),
-            None => player_view.push(self.now_playing(theme, player)),
-        };
+        // The slider's track sits on the top edge of the progress column, so the gap above it
+        // shrinks by half the slider's height. The column stays without a slider too, or the
+        // fades under it lose their state when the length comes after the title.
+        let progress = player
+            .filter(|player| player.has_progress())
+            .map(|player| self.progress(theme, player));
+        player_view = player_view.push(
+            Column::with_capacity(2)
+                .spacing(16.0 - SLIDER / 2.0)
+                .push(self.now_playing(theme, player))
+                .push(progress),
+        );
         player_view = player_view.push(self.controls(theme, player));
         let inset = text_inset(theme);
         let mut content = Column::with_capacity(2)
@@ -137,99 +140,79 @@ impl Media {
         theme: &'a Theme,
         player: Option<&'a Player>,
     ) -> Element<'a, panel::Message> {
-        let colors = &theme.colors;
         let title = player.map_or("Media", Player::title);
-        let mut texts = Column::with_capacity(3)
-            .spacing(4)
-            .width(Length::Fill)
-            .push(
-                clip_x(
-                    container(text::mixed(theme, title, Tone::Primary, Weight::Semibold).size(17))
-                        .max_height(TITLE_HEIGHT),
-                )
-                .keep_bottom(),
-            );
-        if let Some(player) = player.filter(|player| !player.track.artist.is_empty()) {
-            texts = texts.push(elided(
-                text::mixed(
+        let artist = player
+            .map(|player| player.track.artist.as_str())
+            .filter(|artist| !artist.is_empty());
+        let identity = player
+            .map(|player| player.identity.as_str())
+            .filter(|identity| !identity.is_empty());
+        let texts = Texts {
+            lines: [
+                Some(Line::new(
                     theme,
-                    &player.track.artist,
-                    Tone::Secondary,
-                    Weight::Normal,
-                )
-                .size(14),
-            ));
-        }
-        if let Some(player) = player.filter(|player| !player.identity.is_empty()) {
-            texts = texts.push(
-                container(chip(
-                    text::mixed(
+                    title,
+                    Tone::Primary,
+                    Weight::Semibold,
+                    17.0,
+                    Fit::Wraps(TITLE_HEIGHT),
+                )),
+                artist.map(|artist| {
+                    Line::new(
                         theme,
-                        &player.identity,
+                        artist,
                         Tone::Secondary,
                         Weight::Normal,
+                        14.0,
+                        Fit::Cut,
                     )
-                    .size(12)
-                    .wrapping(Wrapping::None),
-                    10.0,
-                    24.0,
-                    colors.container_high,
-                ))
-                .padding(padding::top(4)),
-            );
-        }
-        // The art sits at the top and the text column in the middle of the row, which is as
-        // high as the taller of the two.
-        row![
-            self.artwork(theme, player, LARGE_ART),
-            row![Space::new().height(LARGE_ART), texts]
-                .align_y(Alignment::Center)
-                .width(Length::Fill),
-        ]
-        .spacing(16)
-        .into()
+                }),
+                identity.map(|identity| {
+                    Line::new(
+                        theme,
+                        identity,
+                        Tone::Secondary,
+                        Weight::Normal,
+                        12.0,
+                        Fit::Chip(theme.colors.container_high),
+                    )
+                }),
+            ],
+            // The art sits at the top and the texts in the middle of the row, which is as high
+            // as the taller of the two.
+            min_height: LARGE_ART,
+            player: player.map_or("", |player| &player.bus_name),
+            on_other: Other::Fades,
+        };
+        row![self.artwork(theme, player, LARGE_ART), texts]
+            .spacing(16)
+            .into()
     }
 
-    fn artwork<'a>(
-        &'a self,
-        theme: &Theme,
-        player: Option<&'a Player>,
-        side: f32,
-    ) -> Element<'a, panel::Message> {
-        let colors = &theme.colors;
+    fn artwork<'a>(&'a self, theme: &Theme, player: Option<&'a Player>, side: f32) -> Cover<'a> {
         let large = side == LARGE_ART;
-        let radius = if large { 20.0 } else { 10.0 };
-        let art = player
-            .map(|player| player.track.art_url.as_str())
-            .filter(|url| !url.is_empty())
-            .and_then(|url| self.art.ready(url));
-        let content: Element<'a, panel::Message> = match art {
-            Some(art) => {
-                let handle = if large { &art.large.handle } else { &art.small.handle };
-                Picture::new(
-                    handle,
-                    image(handle)
-                        .content_fit(ContentFit::Cover)
-                        .width(side)
-                        .height(side),
-                )
-                .into()
-            }
-            None => Text::new(NOTE)
-                .font(Font::with_name(theme.fonts.mono))
-                .size((side * 0.35).round().max(12.0))
-                .color(colors.accent)
-                .into(),
-        };
-        let background = colors.surface_active;
-        container(content)
-            .center(side)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(background)),
-                border: Border { radius: radius.into(), ..Border::default() },
-                ..container::Style::default()
-            })
-            .into()
+        let url = player.map_or("", |player| player.track.art_url.as_str());
+        Cover {
+            art: self
+                .art
+                .ready(url)
+                .map(|art| cover::Picture {
+                    handle: if large { &art.large.handle } else { &art.small.handle },
+                    opaque: art.opaque,
+                }),
+            late: self.art.may_come(url),
+            note: cover::Note {
+                glyph: NOTE,
+                font: Font::with_name(theme.fonts.mono),
+                size: (side * 0.35).round().max(12.0),
+                color: theme.colors.accent,
+            },
+            plate: theme.colors.surface_active,
+            side,
+            radius: if large { 20.0 } else { 10.0 },
+            player: player.map_or("", |player| &player.bus_name),
+            on_other: if large { Other::Fades } else { Other::Cuts },
+        }
     }
 
     fn progress<'a>(&'a self, theme: &'a Theme, player: &Player) -> Element<'a, panel::Message> {
@@ -425,28 +408,26 @@ impl Media {
     ) -> Element<'a, panel::Message> {
         let colors = &theme.colors;
         let playing = player.is_playing();
-        let texts = column![
-            elided(
-                text::mixed(
-                    theme,
-                    player.title(),
-                    Tone::Primary,
-                    Weight::Normal
-                )
-                .size(13)
-            ),
-            elided(
-                text::mixed(
-                    theme,
-                    &player.identity,
-                    Tone::Muted,
-                    Weight::Normal
-                )
-                .size(12)
-            ),
-        ]
-        .spacing(4)
-        .width(Length::Fill);
+        let line = |content, tone, size| {
+            Some(Line::new(
+                theme,
+                content,
+                tone,
+                Weight::Normal,
+                size,
+                Fit::Cut,
+            ))
+        };
+        let texts = Texts {
+            lines: [
+                line(player.title(), Tone::Primary, 13.0),
+                line(&player.identity, Tone::Muted, 12.0),
+            ],
+            min_height: 0.0,
+            player: &player.bus_name,
+            // Rows move up when a player goes, which is no change of a track.
+            on_other: Other::Cuts,
+        };
         let toggle = self.control(
             theme,
             Control {
@@ -506,9 +487,4 @@ fn chip<'a>(
             ..container::Style::default()
         })
         .into()
-}
-
-// iced has no ellipsis elide, so this only clips.
-fn elided<'a>(content: Rich<'a, (), panel::Message>) -> Element<'a, panel::Message> {
-    clip_x(container(content.wrapping(Wrapping::None)).width(Length::Fill)).into()
 }
