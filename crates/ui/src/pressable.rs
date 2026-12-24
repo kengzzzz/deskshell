@@ -468,13 +468,20 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pressable<'_, Message>
         if fill.a > 0.0 || self.border.width > 0.0 {
             <Renderer as renderer::Renderer>::fill_quad(
                 renderer,
-                Quad { bounds: layout.bounds(), border: self.border, ..Quad::default() },
-                fill,
+                Quad {
+                    bounds: layout.bounds(),
+                    border: Border {
+                        color: crate::fade_through::ink(self.border.color),
+                        ..self.border
+                    },
+                    ..Quad::default()
+                },
+                crate::fade_through::ink(fill),
             );
         }
         let text_color = match self.ink {
-            Some(_) if self.fill.is_none() => layer.tint(ink, hover_ink),
-            Some(_) => layer.mix(ink, hover_ink),
+            Some(_) if self.fill.is_none() => crate::fade_through::ink(layer.tint(ink, hover_ink)),
+            Some(_) => crate::fade_through::ink(layer.mix(ink, hover_ink)),
             None => style.text_color,
         };
         if let Some(child) = layout.children().next() {

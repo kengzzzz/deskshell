@@ -250,7 +250,16 @@ fn scene<'a>(
         Ok(flow) => Login::Ready { flow, texts: &state.texts, avatars: &[] },
         Err(reason) => Login::Broken(reason),
     };
-    Scene { theme, login, host: "deskshell-vm", clock, wallpaper, hovered: None }
+    Scene {
+        theme,
+        login,
+        host: "deskshell-vm",
+        clock,
+        wallpaper,
+        hovered: None,
+        failed_at: None,
+        scale_factor: 1.0,
+    }
 }
 
 fn wallpaper(top: [u8; 3], bottom: [u8; 3]) -> Handle {

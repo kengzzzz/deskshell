@@ -12,6 +12,7 @@ use iced::{
 };
 
 use crate::anim::in_out_sine;
+use crate::fade_through::ink;
 use crate::theme::dim;
 use crate::{Theme, icon};
 
@@ -34,9 +35,9 @@ pub fn touch_ring<'a, Message: 'a>(theme: &Theme) -> TouchRing<'a, Message> {
             .width(size)
             .height(size)
             .style(move |_| container::Style {
-                background: fill.map(Background::Color),
+                background: fill.map(|fill| Background::Color(ink(fill))),
                 border: Border {
-                    color: ring,
+                    color: ink(ring),
                     width: if fill.is_some() { 0.0 } else { 2.0 },
                     radius: (size / 2.0).into(),
                 },

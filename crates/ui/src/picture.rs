@@ -4,7 +4,10 @@ use iced::advanced::image::{Allocation, Handle, Id, Renderer as _};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::{Tree, Widget, tree};
-use iced::{Element, Length, Rectangle, Size, Theme, mouse};
+use iced::widget::image::{self, FilterMethod};
+use iced::{ContentFit, Element, Length, Rectangle, Rotation, Size, Theme, mouse};
+
+use crate::fade_through::alpha;
 
 // iced's wgpu renderer uploads a new handle on a worker and iced_exwlshell does not redraw
 // when it ends. So the handle is uploaded in `layout`, once per handle.
@@ -93,5 +96,63 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Picture<'_, Message> {
 impl<'a, Message: 'a> From<Picture<'a, Message>> for Element<'a, Message> {
     fn from(picture: Picture<'a, Message>) -> Self {
         Element::new(picture)
+    }
+}
+
+/// A picture cut to a circle, for a face that fades with its step.
+pub fn round_picture<'a, Message: 'a>(
+    handle: &'a Handle,
+    side: f32,
+    opacity: f32,
+) -> Element<'a, Message> {
+    Picture::new(
+        handle,
+        Element::new(Round { handle, side, opacity }),
+    )
+    .into()
+}
+
+struct Round<'a> {
+    handle: &'a Handle,
+    side: f32,
+    opacity: f32,
+}
+
+impl<Message> Widget<Message, Theme, iced::Renderer> for Round<'_> {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fixed(self.side), Length::Fixed(self.side))
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::atomic(limits, self.side, self.side)
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        renderer: &mut iced::Renderer,
+        _theme: &Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        image::draw(
+            renderer,
+            layout,
+            self.handle,
+            None,
+            (self.side / 2.0).into(),
+            ContentFit::Cover,
+            FilterMethod::default(),
+            Rotation::default(),
+            self.opacity * alpha(),
+            1.0,
+        );
     }
 }

@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use deskshell_system::{Package, Updates};
+use deskshell_ui::fade_through::{self, inked};
 use deskshell_ui::{Theme, clip_x, icon, pill_button, scroll};
 use iced::font::Weight;
 use iced::widget::text::{LineHeight, Wrapping};
@@ -154,7 +155,7 @@ impl List {
                         .font(theme.font(Weight::Normal))
                         .size(12)
                         .line_height(LineHeight::Relative(LINE))
-                        .color(colors.text_secondary)
+                        .style(inked(colors.text_secondary))
                         .wrapping(Wrapping::None),
                 )
                 .width(Length::Fill),
@@ -178,7 +179,7 @@ impl List {
                     text(empty)
                         .font(theme.font(Weight::Normal))
                         .size(12)
-                        .color(colors.text_muted),
+                        .style(inked(colors.text_muted)),
                 )
                 .padding(Padding { left: 10.0, ..Padding::ZERO })
                 .height(ROW)
@@ -204,7 +205,7 @@ impl List {
         .width(Length::Fill)
         .height(height + 2.0 * LIST_MARGIN)
         .style(move |_| container::Style {
-            background: Some(Background::Color(background)),
+            background: Some(Background::Color(fade_through::ink(background))),
             border: Border { radius: 16.0.into(), ..Border::default() },
             ..container::Style::default()
         });
@@ -215,7 +216,7 @@ impl List {
                         .font(theme.font(Weight::Normal))
                         .size(12)
                         .line_height(LineHeight::Relative(LINE))
-                        .color(colors.warning)
+                        .style(inked(colors.warning))
                         .wrapping(Wrapping::None),
                 )
                 .width(Length::Fill),
@@ -239,13 +240,13 @@ fn aur_header<'a, M: 'a>(theme: &Theme) -> Element<'a, M> {
         text("AUR")
             .font(theme.font(Weight::Semibold))
             .size(11)
-            .color(colors.text_muted),
+            .style(inked(colors.text_muted)),
         Space::new().width(8),
         container(Space::new())
             .width(Length::Fill)
             .height(1)
             .style(move |_| container::Style {
-                background: Some(Background::Color(line)),
+                background: Some(Background::Color(fade_through::ink(line))),
                 ..container::Style::default()
             }),
         Space::new().width(10),
@@ -263,7 +264,7 @@ fn package_row<'a, M: 'a>(theme: &'a Theme, entry: &'a Row) -> Element<'a, M> {
                 .font(theme.font(Weight::Semibold))
                 .size(13)
                 .line_height(LineHeight::Relative(LINE))
-                .color(colors.text_primary)
+                .style(inked(colors.text_primary))
                 .wrapping(Wrapping::None),
         )
         .width(NAME_WIDTH),
@@ -275,7 +276,7 @@ fn package_row<'a, M: 'a>(theme: &'a Theme, entry: &'a Row) -> Element<'a, M> {
             .font(theme.font(weight))
             .size(12)
             .line_height(LineHeight::Relative(LINE))
-            .color(color)
+            .style(inked(color))
             .wrapping(Wrapping::None)
     };
     let version = clip_x(
@@ -322,7 +323,7 @@ fn reboot_chip<'a, M: 'a>(theme: &Theme) -> Element<'a, M> {
             text("Reboot")
                 .font(theme.font(Weight::Semibold))
                 .size(11)
-                .color(ink),
+                .style(inked(ink)),
         ]
         .spacing(4)
         .align_y(Alignment::Center),
@@ -331,7 +332,7 @@ fn reboot_chip<'a, M: 'a>(theme: &Theme) -> Element<'a, M> {
     .height(22)
     .center_y(22)
     .style(move |_| container::Style {
-        background: Some(Background::Color(base)),
+        background: Some(Background::Color(fade_through::ink(base))),
         border: Border { radius: 11.0.into(), ..Border::default() },
         ..container::Style::default()
     })

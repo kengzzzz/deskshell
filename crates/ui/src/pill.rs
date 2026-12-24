@@ -5,6 +5,7 @@ use iced::widget::text::{Rich, Span, Wrapping};
 use iced::widget::{Row, container, text};
 use iced::{Alignment, Color, Element, Font, Length};
 
+use crate::fade_through::inked;
 use crate::text::{has_thai, thai_runs};
 use crate::theme::{dim, tint};
 use crate::{Theme, clip_x, icon, pressable};
@@ -123,14 +124,14 @@ impl<'a, Message: Clone + 'a> From<PillButton<'a, Message>> for Element<'a, Mess
                     .collect::<Rich<'a, (), Message>>()
                     .font(theme.font(Weight::Semibold))
                     .size(LABEL)
-                    .color(ink)
+                    .style(inked(ink))
                     .wrapping(Wrapping::None)
                     .into()
             } else {
                 text(label)
                     .font(theme.font(Weight::Semibold))
                     .size(LABEL)
-                    .color(ink)
+                    .style(inked(ink))
                     .wrapping(Wrapping::None)
                     .into()
             };

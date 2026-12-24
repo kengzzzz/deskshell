@@ -1,19 +1,24 @@
 //! The greeter's view, built on the widgets it shares with the lock.
 
+use std::time::Instant;
+
 use iced::alignment::{Horizontal, Vertical};
 use iced::font::Weight;
 use iced::widget::image::Handle;
 use iced::widget::text::LineHeight;
-use iced::widget::{Space, Stack, column, container, image, mouse_area, row, stack, text};
+use iced::widget::{Space, Stack, column, container, image, mouse_area, row, text};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Pixels};
 
 use deskshell_auth::faillock::{Locked, Status};
+use deskshell_ui::fade_through::inked;
 use deskshell_ui::lock::{
     FieldLook, fade, lock_chip, offset_top, round_button, size, spaced_text, status_line,
     touch_ring,
 };
 use deskshell_ui::theme::dim;
-use deskshell_ui::{Picture, Theme, avatar, card_edge, icon, pin_field};
+use deskshell_ui::{
+    Picture, Theme, avatar, card_edge, fade_through, icon, pin_field, round_picture, shake,
+};
 
 use crate::clock::{self, Clock};
 use crate::flow::{Flow, Power, View};
@@ -48,6 +53,9 @@ pub struct Scene<'a> {
     pub clock: &'a Clock,
     pub wallpaper: Option<&'a Handle>,
     pub hovered: Option<usize>,
+    pub failed_at: Option<Instant>,
+    /// The surface's.
+    pub scale_factor: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -166,7 +174,8 @@ pub fn field<'a>(theme: &Theme, flow: &Flow, texts: &'a Texts) -> (FieldLook<'a>
             FieldLook { icon_color: colors.tint, border: dim(colors.tint, 0.6), ..plain },
             1.0,
         ),
-        View::Checking => (
+        // Under the touch view it only fades out, with the PIN on its way.
+        View::Checking | View::Touch => (
             FieldLook { placeholder: "Checking…", ..plain },
             1.0,
         ),
@@ -219,7 +228,6 @@ pub fn field<'a>(theme: &Theme, flow: &Flow, texts: &'a Texts) -> (FieldLook<'a>
             1.0,
         ),
         View::NoKey => (plain, 0.0),
-        View::Touch => (plain, 1.0),
     }
 }
 
@@ -248,12 +256,12 @@ pub fn line<'a>(theme: &Theme, flow: &'a Flow, texts: &'a Texts) -> Line<'a> {
             colors.warning,
             "Still waiting on PAM · Ctrl+Alt+F2 opens a TTY",
         ),
-        View::Checking if flow.message().is_empty() => plain(
+        View::Checking | View::Touch if flow.message().is_empty() => plain(
             "hourglass_top",
             colors.text_secondary,
             "Checking with your YubiKey…",
         ),
-        View::Checking => plain(
+        View::Checking | View::Touch => plain(
             "hourglass_top",
             colors.text_secondary,
             flow.message(),
@@ -271,10 +279,10 @@ pub fn line<'a>(theme: &Theme, flow: &'a Flow, texts: &'a Texts) -> Line<'a> {
             colors.text_secondary,
             &texts.starting,
         ),
-        View::Idle | View::NoKey | View::Touch if !flow.message().is_empty() => {
+        View::Idle | View::NoKey if !flow.message().is_empty() => {
             plain("error", colors.danger, flow.message())
         }
-        View::Idle | View::NoKey | View::Touch => Line {
+        View::Idle | View::NoKey => Line {
             icon: "check_circle",
             icon_color: colors.success,
             text: "YubiKey connected",
@@ -364,10 +372,21 @@ fn sign_in<'a>(
     texts: &'a Texts,
     avatars: &'a [Option<Handle>],
 ) -> Element<'a, Ui> {
+    fade_through(flow.view() == View::Touch, move |touching| {
+        if touching { touch_step(scene.theme, flow) } else { pin_step(scene, flow, texts, avatars) }
+    })
+    .still(flow.pin_len() > 0)
+    .into()
+}
+
+fn pin_step<'a>(
+    scene: Scene<'a>,
+    flow: &'a Flow,
+    texts: &'a Texts,
+    avatars: &'a [Option<Handle>],
+) -> Element<'a, Ui> {
     let theme = scene.theme;
-    let colors = &theme.colors;
     let view = flow.view();
-    let touching = view == View::Touch;
     let (look, opacity) = field(theme, flow, texts);
     let pin = pin_field(theme, look, flow.pin_len())
         .caret(flow.can_type() && flow.pin_len() > 0)
@@ -375,72 +394,64 @@ fn sign_in<'a>(
         .revision(flow.pin_revision())
         .opacity(opacity)
         .key_missing(view == View::NoKey)
-        .hidden(touching)
         .width(size::FIELD_WIDTH);
-    // The normal column stays in the tree during the touch view, so the field keeps its
-    // animation state.
-    let normal: Element<'a, Ui> = if touching {
-        column![Space::new().height(AVATAR + 10.0 + 29.0 + 16.0), pin].into()
+    let status = line(theme, flow, texts);
+    // Hidden by opacity, not removed, so the line keeps its place.
+    let shown = if view == View::NoKey { 0.0 } else { 1.0 };
+    column![
+        switcher(scene, flow, texts, avatars),
+        Space::new().height(10),
+        text(flow.user())
+            .font(theme.font(Weight::Medium))
+            .size(22)
+            .line_height(QT_LINE_NAME)
+            .style(inked(theme.colors.text_primary)),
+        Space::new().height(16),
+        shake(pin, scene.failed_at).scale_factor(scene.scale_factor),
+        Space::new().height(18),
+        status_line(
+            theme,
+            status.icon,
+            dim(status.icon_color, shown),
+            status.text,
+            dim(status.color, shown),
+        )
+        .wrap(STATUS_WRAP),
+    ]
+    .width(size::FIELD_WIDTH)
+    .align_x(Alignment::Center)
+    .into()
+}
+
+fn touch_step<'a>(theme: &'a Theme, flow: &Flow) -> Element<'a, Ui> {
+    let colors = &theme.colors;
+    let (subtitle, color) = if flow.stalled() {
+        (
+            "Still waiting on PAM · Ctrl+Alt+F2 opens a TTY",
+            colors.warning,
+        )
     } else {
-        let status = line(theme, flow, texts);
-        // Hidden by opacity, not removed, so the line keeps its place.
-        let shown = if view == View::NoKey { 0.0 } else { 1.0 };
-        column![
-            switcher(scene, flow, texts, avatars),
-            Space::new().height(10),
-            text(flow.user())
-                .font(theme.font(Weight::Medium))
-                .size(22)
-                .line_height(QT_LINE_NAME)
-                .color(colors.text_primary),
-            Space::new().height(16),
-            pin,
-            Space::new().height(18),
-            status_line(
-                theme,
-                status.icon,
-                dim(status.icon_color, shown),
-                status.text,
-                dim(status.color, shown),
-            )
-            .wrap(STATUS_WRAP),
-        ]
-        .width(size::FIELD_WIDTH)
-        .align_x(Alignment::Center)
-        .into()
+        (
+            "Tap the key's contact when it blinks",
+            colors.text_secondary,
+        )
     };
-    let touch: Element<'a, Ui> = if touching {
-        let (subtitle, color) = if flow.stalled() {
-            (
-                "Still waiting on PAM · Ctrl+Alt+F2 opens a TTY",
-                colors.warning,
-            )
-        } else {
-            (
-                "Tap the key's contact when it blinks",
-                colors.text_secondary,
-            )
-        };
-        column![
-            touch_ring(theme).running(!flow.stalled()),
-            Space::new().height(18),
-            text("Touch your YubiKey")
-                .font(theme.font(Weight::Semibold))
-                .size(24)
-                .color(colors.text_primary),
-            Space::new().height(4),
-            text(subtitle)
-                .font(theme.font(Weight::Normal))
-                .size(16)
-                .color(color),
-        ]
-        .width(size::FIELD_WIDTH)
-        .align_x(Alignment::Center)
-        .into()
-    } else {
-        Space::new().into()
-    };
-    stack![normal, touch].into()
+    column![
+        touch_ring(theme).running(!flow.stalled()),
+        Space::new().height(18),
+        text("Touch your YubiKey")
+            .font(theme.font(Weight::Semibold))
+            .size(24)
+            .style(inked(colors.text_primary)),
+        Space::new().height(4),
+        text(subtitle)
+            .font(theme.font(Weight::Normal))
+            .size(16)
+            .style(inked(color)),
+    ]
+    .width(size::FIELD_WIDTH)
+    .align_x(Alignment::Center)
+    .into()
 }
 
 fn switcher<'a>(
@@ -500,27 +511,18 @@ fn side_avatar<'a>(
     let colors = &theme.colors;
     let radius = SIDE_AVATAR / 2.0;
     if let Some(handle) = picture {
-        return Picture::new(
-            handle,
-            image(handle)
-                .width(SIDE_AVATAR)
-                .height(SIDE_AVATAR)
-                .content_fit(ContentFit::Cover)
-                .border_radius(radius)
-                .opacity(opacity),
-        )
-        .into();
+        return round_picture(handle, SIDE_AVATAR, opacity);
     }
     let fill = dim(colors.container_high, opacity);
     container(
         text(initial)
             .font(theme.font(Weight::Semibold))
             .size(22)
-            .color(dim(colors.text_primary, 0.8 * opacity)),
+            .style(inked(dim(colors.text_primary, 0.8 * opacity))),
     )
     .center(SIDE_AVATAR)
     .style(move |_| container::Style {
-        background: Some(Background::Color(fill)),
+        background: Some(Background::Color(fade_through::ink(fill))),
         border: Border { radius: radius.into(), ..Border::default() },
         ..container::Style::default()
     })

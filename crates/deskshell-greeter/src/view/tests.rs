@@ -336,6 +336,8 @@ impl Screen {
             clock: &self.clock,
             wallpaper: None,
             hovered: None,
+            failed_at: None,
+            scale_factor: 1.0,
         };
         let cache = std::mem::take(&mut self.cache);
         let mut ui = UserInterface::build(view(scene), WINDOW, cache, &mut self.renderer);

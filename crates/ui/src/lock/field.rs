@@ -14,6 +14,7 @@ use iced::{Border, Color, Element, Event, Font, Length, Point, Rectangle, Size, 
 
 use crate::anim::motion::QUICK;
 use crate::anim::{Easing, Tween};
+use crate::fade_through::alpha;
 use crate::fonts;
 use crate::theme::dim;
 use crate::{Theme, card_fill};
@@ -52,7 +53,6 @@ pub struct PinField<'a, Message> {
     revision: u64,
     opacity: f32,
     key_missing: bool,
-    hidden: bool,
     width: Length,
     colors: Colors,
     regular: Font,
@@ -83,7 +83,6 @@ pub fn pin_field<'a, Message>(
         revision: 0,
         opacity: 1.0,
         key_missing: false,
-        hidden: false,
         width: Length::Fill,
         colors: Colors {
             fill: card_fill(theme),
@@ -122,12 +121,6 @@ impl<Message> PinField<'_, Message> {
 
     pub fn key_missing(mut self, missing: bool) -> Self {
         self.key_missing = missing;
-        self
-    }
-
-    /// Draws nothing and takes no input, but keeps the animation state for when it shows again.
-    pub fn hidden(mut self, hidden: bool) -> Self {
-        self.hidden = hidden;
         self
     }
 
@@ -263,7 +256,7 @@ where
     }
 
     fn diff(&self, tree: &mut Tree) {
-        if self.hidden || self.on_submit.is_none() {
+        if self.on_submit.is_none() {
             let state = tree
                 .state
                 .downcast_mut::<State<R::Paragraph>>();
@@ -325,9 +318,6 @@ where
         shell: &mut Shell<'_, Message>,
         _viewport: &Rectangle,
     ) {
-        if self.hidden {
-            return;
-        }
         let state = tree
             .state
             .downcast_mut::<State<R::Paragraph>>();
@@ -377,16 +367,14 @@ where
         _cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        if self.hidden {
-            return;
-        }
         let state = tree
             .state
             .downcast_ref::<State<R::Paragraph>>();
         let bounds = layout.bounds();
         let geometry = Geometry::new(bounds, self.dots, state.bullet.min_width());
         let colors = self.colors;
-        let opacity = state.opacity.value();
+        let alpha = alpha();
+        let opacity = state.opacity.value() * alpha;
         if opacity > 0.0 {
             renderer.fill_quad(
                 renderer::Quad {
@@ -479,7 +467,7 @@ where
                 );
             }
         }
-        let missing = state.missing.value();
+        let missing = state.missing.value() * alpha;
         if missing > 0.0 {
             let icon = state.usb.min_bounds();
             let label = state.missing_label.min_bounds();
@@ -513,7 +501,7 @@ where
         let state = tree
             .state
             .downcast_ref::<State<R::Paragraph>>();
-        if !self.hidden && state.hovered && self.on_submit.is_some() {
+        if state.hovered && self.on_submit.is_some() {
             mouse::Interaction::Pointer
         } else {
             mouse::Interaction::default()
