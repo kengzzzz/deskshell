@@ -14,6 +14,7 @@ use iced::{Alignment, Color, Element, Length, Padding};
 
 use super::connections::{Connections, Tab};
 use super::model::{self, Tone};
+use super::segments::segments;
 use super::slider::{self, Event};
 use super::tile::{Active, tile};
 use super::widgets::{DISABLED, LINE, Round, card, elided, label, module_radius, round_button};
@@ -486,28 +487,27 @@ fn power_mode<'a>(theme: &'a Theme, inputs: Inputs<'a>) -> Element<'a, Message> 
         Some(mode) => (mode.icon, mode.label, tone(theme, mode.tone)),
         None => ("tune", "Custom", colors.text_secondary),
     };
-    let buttons = Row::with_children(model::MODES.iter().map(|mode| {
-        let selected = current.is_some_and(|current| current.mode == mode.mode);
-        let base = if selected { tone(theme, mode.tone) } else { Color::TRANSPARENT };
-        let hover = if selected { base } else { colors.container_high };
-        let ink = if selected { colors.accent_text } else { colors.text_secondary };
-        pressable(
+    let mut buttons = segments(color, colors.container_high)
+        .radius(15.0)
+        .spacing(4.0);
+    for mode in &model::MODES {
+        let look = |lit: bool| {
+            let ink = if lit { colors.accent_text } else { colors.text_secondary };
             container(
                 icon(mode.icon)
                     .size(18.0)
-                    .fill(selected)
+                    .fill(lit)
                     .color(ink),
             )
-            .center(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .fill(base, hover)
-        .radius(15.0)
-        .on_press(Message::CpuMode(mode.mode))
-        .into()
-    }))
-    .spacing(4);
+            .center(Length::Fill)
+            .into()
+        };
+        buttons = buttons.push(
+            current.is_some_and(|current| current.mode == mode.mode),
+            [look(false), look(true)],
+            Message::CpuMode(mode.mode),
+        );
+    }
     card(
         column![
             icon(symbol)

@@ -1,5 +1,6 @@
 //! A Hub tile: an icon, an optional badge and a label, with left and right click messages.
 
+use deskshell_ui::ease::ink;
 use deskshell_ui::text::{Tone, mixed};
 use deskshell_ui::theme::dim;
 use deskshell_ui::{Theme, clip_x, icon, pressable};
@@ -32,7 +33,7 @@ pub fn tile<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let colors = &theme.colors;
     let opacity = if spec.enabled { 1.0 } else { DISABLED };
-    let ink = dim(
+    let label_ink = dim(
         if spec.active { active.ink } else { colors.text_primary },
         opacity,
     );
@@ -43,8 +44,7 @@ pub fn tile<'a, M: Clone + 'a>(
     let glyph = container(
         icon(spec.icon)
             .size(24.0)
-            .fill(spec.active)
-            .color(ink),
+            .fill(spec.active),
     )
     .padding(Padding { top: 14.0, left: 14.0, ..Padding::ZERO })
     .width(Length::Fill)
@@ -55,7 +55,7 @@ pub fn tile<'a, M: Clone + 'a>(
             mixed(theme, spec.label, Tone::Primary, weight)
                 .size(13)
                 .line_height(LineHeight::Relative(LINE))
-                .color(ink)
+                .color_maybe(None::<Color>)
                 .wrapping(Wrapping::None),
         )
         .width(Length::Fill),
@@ -64,16 +64,23 @@ pub fn tile<'a, M: Clone + 'a>(
     .width(Length::Fill)
     .height(Length::Fill)
     .align_bottom(Length::Fill);
-    let mut layers = stack![glyph, caption]
-        .width(Length::Fill)
-        .height(Length::Fill);
+    let mut layers = stack![
+        ink(glyph, label_ink),
+        ink(caption, label_ink)
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill);
     if !spec.badge.is_empty() {
         layers = layers.push(
-            container(label(
-                theme,
-                spec.badge,
-                12.0,
-                Weight::Semibold,
+            container(ink(
+                label(
+                    theme,
+                    spec.badge,
+                    12.0,
+                    Weight::Semibold,
+                    badge_ink,
+                )
+                .color_maybe(None::<Color>),
                 badge_ink,
             ))
             .padding(Padding { top: 16.0, right: 14.0, ..Padding::ZERO })
@@ -90,12 +97,12 @@ pub fn tile<'a, M: Clone + 'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .fill(dim(rest, opacity), hover)
+        .ease()
         .radius(module_radius(theme))
         .on_press_maybe(spec.enabled.then_some(on_click));
-    match on_right.filter(|_| spec.enabled) {
-        Some(message) => mouse_area(body)
-            .on_right_press(message)
-            .into(),
-        None => body.into(),
-    }
+    let Some(message) = on_right else {
+        return body.into();
+    };
+    let area = mouse_area(body);
+    if spec.enabled { area.on_right_press(message).into() } else { area.into() }
 }

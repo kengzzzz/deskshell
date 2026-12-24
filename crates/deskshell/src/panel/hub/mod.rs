@@ -5,6 +5,7 @@ mod controls;
 pub mod gauge;
 pub mod model;
 mod notifications;
+mod segments;
 mod slider;
 mod stats;
 mod tile;

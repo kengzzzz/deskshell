@@ -16,6 +16,7 @@ use iced::widget::{Column, Id, Row, Space, button, column, container, operation,
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Task};
 
 use super::model::{self, UNSUPPORTED_TEXT, percent};
+use super::segments::segments;
 use super::widgets::{LINE, card, elided, label, module_radius, nested_radius};
 use super::{Derived, Effect, Inputs};
 use crate::panel::Effect as PanelEffect;
@@ -332,46 +333,46 @@ impl Connections {
         let colors = &theme.colors;
         let devices = model::has_devices(inputs.system);
         let current = self.tab.shown(devices);
-        let tabs = Row::with_children(
-            Tab::ALL
-                .iter()
-                .filter(|&&(tab, ..)| devices || tab != Tab::Devices)
-                .map(|&(tab, name, symbol)| {
-                    let selected = current == tab;
-                    let ink = if selected { colors.accent_text } else { colors.text_secondary };
-                    let base = if selected { colors.accent } else { Color::TRANSPARENT };
-                    let hover = if selected { base } else { colors.container_high };
-                    let weight = if selected { Weight::Bold } else { Weight::Normal };
-                    // Four equal tabs leave a bold "Bluetooth" no room, so they share by
-                    // label length.
-                    let width = if devices {
-                        Length::FillPortion(u16::try_from(name.len()).map_or(1, |len| len + 4))
-                    } else {
-                        Length::Fill
-                    };
-                    pressable(
-                        container(
-                            row![
-                                icon(symbol)
-                                    .size(18.0)
-                                    .fill(selected)
-                                    .color(ink),
-                                label(theme, name, 13.0, weight, ink),
-                            ]
-                            .spacing(6)
-                            .align_y(Alignment::Center),
-                        )
-                        .center(Length::Fill),
-                    )
-                    .width(width)
-                    .height(Length::Fill)
-                    .fill(base, hover)
-                    .radius(18.0)
-                    .on_press(Message::Tab(tab))
-                    .into()
-                }),
-        )
-        .spacing(4);
+        let mut tabs = segments(colors.accent, colors.container_high)
+            .radius(18.0)
+            .spacing(4.0);
+        for &(tab, name, symbol) in &Tab::ALL {
+            if tab == Tab::Devices && !devices {
+                continue;
+            }
+            // Four equal tabs leave a bold "Bluetooth" no room, so they share by label length.
+            let width = if devices {
+                Length::FillPortion(u16::try_from(name.len()).map_or(1, |len| len + 4))
+            } else {
+                Length::Fill
+            };
+            let look = |lit: bool| {
+                let (ink, weight) = if lit {
+                    (colors.accent_text, Weight::Bold)
+                } else {
+                    (colors.text_secondary, Weight::Normal)
+                };
+                container(
+                    row![
+                        icon(symbol)
+                            .size(18.0)
+                            .fill(lit)
+                            .color(ink),
+                        label(theme, name, 13.0, weight, ink),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .center(Length::Fill)
+                .width(width)
+                .into()
+            };
+            tabs = tabs.push(
+                current == tab,
+                [look(false), look(true)],
+                Message::Tab(tab),
+            );
+        }
         let tabs = card(tabs, colors.container_high, 22.0)
             .padding(4)
             .height(44);
