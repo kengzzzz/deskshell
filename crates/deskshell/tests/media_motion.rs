@@ -537,6 +537,60 @@ fn late_art_fades_in_once() {
 }
 
 #[test]
+fn art_that_loads_twice_fades_in_once() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let test = "twice";
+    let start = Instant::now();
+    // The track starts while the popover is closed, and the popover opens before its art is
+    // there. The open starts the load again and the first one still delivers.
+    let open = || {
+        let mut rig = Rig::closed(vec![player("one", first(test), start)]);
+        for load in [Media::prewarm, Media::open] {
+            let _ = load(&mut rig.media, &rig.players);
+            assert!(matches!(
+                rig.media.art(&first(test).art_url),
+                Some(media::art::Slot::Loading)
+            ));
+        }
+        rig.frame(start);
+        rig
+    };
+    let arrive = |rig: &mut Rig, now| {
+        let url = first(test).art_url;
+        let result = media::art::load(&url);
+        rig.send(MediaMessage::ArtLoaded { url: Arc::from(url), result });
+        rig.build(now);
+    };
+    let come = start + ENTER;
+    for later in [TRAVEL / 2, 2 * TRAVEL] {
+        let (mut once, mut twice) = (open(), open());
+        arrive(&mut once, come);
+        arrive(&mut twice, come);
+        for ms in (0..700).step_by(10) {
+            let now = come + ms * MS;
+            if now == come + later {
+                once.build(now);
+                arrive(&mut twice, now);
+            }
+            assert_eq!(
+                twice.frame(now).redraw,
+                once.frame(now).redraw,
+                "{ms} ms"
+            );
+            assert!(
+                same(&twice.pixels(), &once.pixels(), [0, 0, 480, 686]),
+                "{ms} ms, the second after {later:?}"
+            );
+        }
+        assert!(same(
+            &twice.pixels(),
+            &at_rest(first(test)),
+            [0, 0, 480, 686]
+        ));
+    }
+}
+
+#[test]
 fn a_cover_waits_only_so_long_for_the_next() {
     let _motion = motion::isolate(motion::State::DEFAULT);
     let test = "hold";
