@@ -12,8 +12,8 @@ use iced::window::{self, RedrawRequest};
 use iced::{Border, Color, Element, Event, Length, Point, Rectangle, Size, Theme, mouse};
 
 /// How long a dropped card stays where the pointer left it when Hyprland does not answer. The
-/// answer moves the card, and it takes the store's debounce and one fetch.
-pub const ANSWER: Duration = Duration::from_millis(150);
+/// answer moves the card. It took up to 146 ms in a slow guest.
+pub const ANSWER: Duration = Duration::from_millis(250);
 
 /// An overlap this deep hides all of the card below.
 const COVERED: f32 = 24.0;
