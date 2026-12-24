@@ -8,7 +8,9 @@ use deskshell::auth::faillock::Faillock;
 use deskshell::auth::keyring::service::{Kind, Prompt, State as KeyringState, Token};
 use deskshell::auth::keyring::view::{Message as KeyringMessage, PASSWORD_ID};
 use deskshell::auth::sheet::Message as SheetMessage;
-use deskshell::auth::{Auth, Event, Message, Request, Secret, SheetKind, Surface, TAKEOVER_GRACE};
+use deskshell::auth::{
+    Auth, Event, FAILLOCK_POLL, Message, Request, Secret, SheetKind, Surface, TAKEOVER_GRACE,
+};
 use deskshell_auth::touch::TouchState;
 use deskshell_polkit::{Command, Flow, Identity, Stage as FlowStage};
 use deskshell_system::install::{self, Job, PamStage, Phase};
@@ -23,7 +25,7 @@ use iced::advanced::{clipboard, mouse};
 use iced::futures::executor::block_on;
 use iced::keyboard::{self, Key, key};
 use iced::window::{self, RedrawRequest};
-use iced::{Color, Event as IcedEvent, Pixels, Rectangle, Size};
+use iced::{Color, Event as IcedEvent, Pixels, Point, Rectangle, Size};
 use iced_test::runtime::user_interface::{self, UserInterface};
 use jiff::tz::TimeZone;
 
@@ -34,6 +36,10 @@ const UPDATES_PIN: &str = "auth-updates-pin";
 const BACK: Color = Color::from_rgb8(0x3a, 0x4a, 0x6b);
 const WAITING: TouchState = TouchState { gpg: None, u2f: Some(true) };
 const IDLE: TouchState = TouchState { gpg: None, u2f: Some(false) };
+/// The polkit form's submit arrow, with the touch step's Cancel in the same place.
+const ARROW: Point = Point::new(644.0, 114.0);
+/// The polkit form's own Cancel.
+const FORM_CANCEL: Point = Point::new(645.0, 176.0);
 /// Past every grace, fade and shake.
 const LATER: u32 = 2000;
 
@@ -104,12 +110,16 @@ struct Rig {
     auth: Auth,
     surface: Surface,
     input: Id,
+    cursor: mouse::Cursor,
     theme: Theme,
     scale: f32,
     renderer: iced::Renderer,
     cache: user_interface::Cache,
     start: Instant,
     requests: Vec<Request>,
+    height: u32,
+    /// Every new height the surface got. The shell sizes it after each event and each message.
+    heights: Vec<u32>,
 }
 
 impl Rig {
@@ -125,12 +135,15 @@ impl Rig {
             auth: Auth::new(Faillock::new(TimeZone::UTC)),
             surface,
             input: Id::new(input),
+            cursor: mouse::Cursor::Unavailable,
             theme: Theme::default(),
             scale: 1.0,
             renderer,
             cache: user_interface::Cache::new(),
             start: Instant::now(),
             requests: Vec::new(),
+            height: 0,
+            heights: Vec::new(),
         }
     }
 
@@ -151,6 +164,15 @@ impl Rig {
         let Self { auth, requests, .. } = self;
         let now = self.start + Duration::from_millis(ms.into());
         clock::at(now, || auth.event(event, requests));
+        self.size();
+    }
+
+    fn size(&mut self) {
+        let height = self.auth.height(self.surface);
+        if self.height != height {
+            self.height = height;
+            self.heights.push(height);
+        }
     }
 
     fn message(&mut self, ms: u32, message: Message) {
@@ -159,6 +181,7 @@ impl Rig {
         clock::at(now, || {
             auth.message_at(*surface, message, now, requests);
         });
+        self.size();
     }
 
     fn type_pin(&mut self, ms: u32, pin: &str) {
@@ -220,7 +243,7 @@ impl Rig {
             });
             let (state, _) = ui.update(
                 &events,
-                mouse::Cursor::Unavailable,
+                self.cursor,
                 &mut self.renderer,
                 &mut clipboard::Null,
                 &mut messages,
@@ -229,25 +252,15 @@ impl Rig {
                 panic!("the widgets are outdated");
             };
             if messages.is_empty() {
-                let mut find = FindInput { id: self.input.clone(), bounds: None };
-                ui.operate(&self.renderer, &mut find);
-                ui.draw(
+                let (field, pixels) = picture(
+                    &mut ui,
                     &mut self.renderer,
-                    &iced::Theme::Dark,
-                    &renderer::Style { text_color: Color::WHITE },
-                    mouse::Cursor::Unavailable,
+                    &self.input,
+                    self.cursor,
+                    size,
                 );
                 self.cache = ui.into_cache();
-                let pixels = Size::new(size.width as u32, height);
-                return Shot {
-                    redraw: redraw_request,
-                    rounds,
-                    field: find.bounds.map(|bounds| bounds.x),
-                    height,
-                    pixels: self
-                        .renderer
-                        .screenshot(pixels, 1.0, BACK),
-                };
+                return Shot { redraw: redraw_request, rounds, field, height, pixels };
             }
             self.cache = ui.into_cache();
             rounds += 1;
@@ -261,6 +274,63 @@ impl Rig {
 
     fn shoot(&mut self, ms: u32) -> Shot {
         self.send(ms, &[])
+    }
+
+    fn click(&mut self, ms: u32, at: Point) {
+        self.cursor = mouse::Cursor::Available(at);
+        self.send(
+            ms,
+            &[
+                IcedEvent::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                IcedEvent::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+        );
+        self.cursor = mouse::Cursor::Unavailable;
+    }
+
+    /// Frames from one build at `from`, as the surface gets them while no message comes.
+    fn play(&mut self, from: u32, frames: &[u32]) -> Vec<Shot> {
+        let height = self.auth.height(self.surface);
+        let size = Size::new(self.surface.width() as f32, height as f32);
+        let cache = std::mem::take(&mut self.cache);
+        let mut ui = clock::at(self.at(from), || {
+            UserInterface::build(
+                self.auth
+                    .view(self.surface, &self.theme, self.scale),
+                size,
+                cache,
+                &mut self.renderer,
+            )
+        });
+        let shots = frames
+            .iter()
+            .map(|&ms| {
+                let now = self.start + Duration::from_millis(ms.into());
+                let redraw = IcedEvent::Window(window::Event::RedrawRequested(now));
+                let mut messages = Vec::new();
+                let (state, _) = ui.update(
+                    &[redraw],
+                    self.cursor,
+                    &mut self.renderer,
+                    &mut clipboard::Null,
+                    &mut messages,
+                );
+                let user_interface::State::Updated { redraw_request, .. } = state else {
+                    panic!("the widgets are outdated");
+                };
+                assert!(messages.is_empty(), "{ms} ms: {messages:?}");
+                let (field, pixels) = picture(
+                    &mut ui,
+                    &mut self.renderer,
+                    &self.input,
+                    self.cursor,
+                    size,
+                );
+                Shot { redraw: redraw_request, rounds: 0, field, height, pixels }
+            })
+            .collect();
+        self.cache = ui.into_cache();
+        shots
     }
 
     /// The last trace of the old step and the first one of the new, a moment before and after
@@ -318,6 +388,37 @@ impl Rig {
                 _ => None,
             })
     }
+
+    /// Whether a cancel went to the agent since the last call.
+    fn cancelled(&mut self) -> bool {
+        self.requests
+            .drain(..)
+            .any(|request| matches!(request, Request::Polkit(Command::Cancel { .. })))
+    }
+}
+
+/// The PIN input's left edge and what is drawn.
+fn picture(
+    ui: &mut UserInterface<'_, Message, iced::Theme, iced::Renderer>,
+    renderer: &mut iced::Renderer,
+    input: &Id,
+    cursor: mouse::Cursor,
+    size: Size,
+) -> (Option<f32>, Vec<u8>) {
+    let mut find = FindInput { id: input.clone(), bounds: None };
+    ui.operate(renderer, &mut find);
+    ui.draw(
+        renderer,
+        &iced::Theme::Dark,
+        &renderer::Style { text_color: Color::WHITE },
+        cursor,
+    );
+    let pixels = renderer.screenshot(
+        Size::new(size.width as u32, size.height as u32),
+        1.0,
+        BACK,
+    );
+    (find.bounds.map(|bounds| bounds.x), pixels)
 }
 
 fn digit(text: &str) -> IcedEvent {
@@ -536,18 +637,76 @@ fn the_steps_fade_through_and_the_card_does_not() {
 }
 
 #[test]
-fn the_fading_form_takes_no_pin() {
+fn the_steps_and_the_shake_go_on_with_no_rebuild_between_frames() {
+    let _motion = isolate(State::DEFAULT);
+    let touch = || {
+        let mut rig = Rig::polkit();
+        rig.type_pin(100, "123456");
+        rig.shoot(100);
+        rig.submit(LATER);
+        rig.wait_for_touch(LATER, 1);
+        rig
+    };
+    let steps: [&dyn Fn() -> Rig; 2] = [&touch, &|| Rig::refused(LATER)];
+    let frames = [10, 45, 89, 90, 123, 160, 230, 300, 489, 490, 700].map(|ms| LATER + ms);
+    for start in steps {
+        let mut rebuilt = start();
+        rebuilt.shoot(LATER);
+        let mut rig = start();
+        rig.shoot(LATER);
+        let played = rig.play(LATER, &frames);
+        for (ms, shot) in frames.into_iter().zip(played) {
+            let wanted = rebuilt.shoot(ms);
+            assert_eq!(
+                (shot.field, shot.redraw),
+                (wanted.field, wanted.redraw),
+                "{ms} ms"
+            );
+            assert!(shot.pixels == wanted.pixels, "{ms} ms");
+        }
+    }
+}
+
+#[test]
+fn a_double_click_on_the_arrow_does_not_cancel_the_request() {
+    let _motion = isolate(State::DEFAULT);
+    for ms in [0, 1, 45, 89] {
+        let mut rig = Rig::polkit();
+        rig.type_pin(LATER, "123456");
+        rig.shoot(LATER);
+        rig.click(LATER, ARROW);
+        assert_eq!(rig.sent().as_deref(), Some("123456"));
+        rig.click(LATER + ms, ARROW);
+        assert!(
+            !rig.cancelled(),
+            "{ms} ms: the arrow is still what is drawn there"
+        );
+        rig.click(LATER + 300, ARROW);
+        assert!(
+            rig.cancelled(),
+            "now it is the touch step's Cancel"
+        );
+    }
+}
+
+#[test]
+fn a_fading_step_takes_no_click() {
     let _motion = isolate(State::DEFAULT);
     let mut rig = Rig::polkit();
-    rig.type_pin(100, "123456");
-    rig.shoot(100);
-    rig.submit(LATER);
-    rig.sent();
-    for ms in [0, 10, 50] {
-        rig.send(LATER + ms, &[digit("7")]);
-        assert_eq!(rig.auth.sheet(SheetKind::Polkit).pin(), "");
-        rig.submit(LATER + ms);
-        assert_eq!(rig.sent(), None);
+    rig.click(LATER, FORM_CANCEL);
+    assert!(rig.cancelled(), "at rest the form's Cancel works");
+    for ms in [0, 1, 45, 89] {
+        let mut rig = Rig::polkit();
+        rig.type_pin(LATER, "123456");
+        rig.shoot(LATER);
+        rig.submit(LATER);
+        rig.click(LATER + ms, FORM_CANCEL);
+        assert!(!rig.cancelled(), "{ms} ms after the PIN step");
+
+        let mut rig = Rig::refused(LATER);
+        rig.shoot(LATER);
+        rig.click(LATER + ms, ARROW);
+        assert!(!rig.cancelled(), "{ms} ms after the touch step");
     }
 }
 
@@ -567,22 +726,14 @@ fn a_new_request_shows_whole_at_once() {
     assert_eq!(shot.redraw, RedrawRequest::Wait);
 
     rig.message(LATER + 10, Message::Escape);
-    let cancels = |requests: &mut Vec<Request>| {
-        requests
-            .drain(..)
-            .any(|request| matches!(request, Request::Polkit(Command::Cancel { .. })))
-    };
-    assert!(!cancels(&mut rig.requests), "the grace holds");
+    assert!(!rig.cancelled(), "the grace holds");
     rig.message(
         LATER + 20,
         Message::Released(deskshell::auth::Key::Escape),
     );
     let grace = LATER + TAKEOVER_GRACE.as_millis() as u32;
     rig.message(grace, Message::Escape);
-    assert!(
-        cancels(&mut rig.requests),
-        "and is as long as before"
-    );
+    assert!(rig.cancelled(), "and is as long as before");
 }
 
 #[test]
@@ -701,7 +852,7 @@ fn install(stage: PamStage, attempt: i64) -> install::State {
     }
 }
 
-fn updates_sheet() -> Rig {
+fn packages() -> Vec<Package> {
     let package = |name: &str, aur, reboot| Package {
         name: name.to_owned(),
         old: String::from("1.0-1"),
@@ -709,35 +860,40 @@ fn updates_sheet() -> Rig {
         aur,
         reboot,
     };
-    listing(
-        vec![
-            package("linux", false, true),
-            package("example", false, false),
-            package("example-git", true, false),
-        ],
-        None,
-    )
+    vec![
+        package("linux", false, true),
+        package("example", false, false),
+        package("example-git", true, false),
+    ]
+}
+
+fn updates_sheet() -> Rig {
+    listing(packages(), None)
 }
 
 fn listing(packages: Vec<Package>, error: Option<String>) -> Rig {
     let mut rig = Rig::new(UPDATES, UPDATES_PIN);
-    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-    let updates = Updates {
-        total: packages.len() as u32,
-        packages,
-        checked_at: Some(now),
-        error,
-        ..Updates::default()
-    };
-    rig.auth
-        .updates
-        .set_updates(&updates, now);
+    rig.list(packages, error);
     rig.stage(0, PamStage::Pin, 1);
     rig.shoot(0);
     rig
 }
 
 impl Rig {
+    fn list(&mut self, packages: Vec<Package>, error: Option<String>) {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let updates = Updates {
+            total: packages.len() as u32,
+            packages,
+            checked_at: Some(now),
+            error,
+            ..Updates::default()
+        };
+        self.auth
+            .updates
+            .set_updates(&updates, now);
+    }
+
     fn stage(&mut self, ms: u32, stage: PamStage, attempt: i64) {
         self.auth
             .updates
@@ -751,18 +907,18 @@ fn the_updates_sheet_resizes_once_and_its_list_fades() {
     let _motion = isolate(State::DEFAULT);
     let mut rig = updates_sheet();
     let tall = rig.shoot(LATER).height;
+    rig.heights.clear();
     rig.stage(LATER, PamStage::Touch, 1);
-    let heights: Vec<u32> = (0..=300)
-        .map(|ms| rig.shoot(LATER + ms).height)
-        .collect();
-    let low = heights[0];
+    for ms in (0..=300).step_by(10) {
+        rig.shoot(LATER + ms);
+    }
+    let [low] = rig.heights[..] else {
+        panic!(
+            "one resize, at the step change: {:?}",
+            rig.heights
+        );
+    };
     assert!(low < tall, "the list leaves with the PIN step");
-    assert!(
-        heights
-            .iter()
-            .all(|height| *height == low),
-        "one resize, at the step change"
-    );
 
     let mut rig = updates_sheet();
     rig.shoot(LATER);
@@ -775,28 +931,119 @@ fn the_updates_sheet_resizes_once_and_its_list_fades() {
         );
     }
 
-    let back = LATER + 1000;
-    rig.stage(back, PamStage::Pin, 2);
-    let heights: Vec<u32> = (0..=600)
-        .map(|ms| rig.shoot(back + ms).height)
-        .collect();
-    assert!(
-        heights
-            .iter()
-            .all(|height| *height == heights[0] && *height > low),
-        "and once back, {heights:?}"
-    );
-    rig.stage(back + 1000, PamStage::Touch, 2);
-    rig.shoot(back + 1000);
-    rig.shoot(back + 2000);
-    rig.stage(back + 2000, PamStage::Pin, 3);
-    rig.shoot(back + 2000);
-    for shot in rig.around(back + 2090) {
+    // The first refusal brings a taller text, and the second one the same.
+    for (attempt, back) in [(2, LATER + 1000), (3, LATER + 3000)] {
+        assert_eq!(rig.height, low);
+        rig.heights.clear();
+        rig.stage(back, PamStage::Pin, attempt);
+        for ms in (0..=600).step_by(10) {
+            rig.shoot(back + ms);
+        }
+        let [refused] = rig.heights[..] else {
+            panic!("and once back: {:?}", rig.heights);
+        };
+        assert!(refused > tall, "the error takes two lines");
+        assert!(rig.shoot(back + 600).pixels == rig.fresh(back + 600));
+        rig.stage(back + 1000, PamStage::Touch, attempt);
+        rig.shoot(back + 1000);
+        rig.shoot(back + 1500);
+    }
+    rig.stage(LATER + 5000, PamStage::Pin, 4);
+    rig.shoot(LATER + 5000);
+    for shot in rig.around(LATER + 5090) {
         assert!(
             is_bare(&shot, tall as usize - 30),
             "a piece of the list does not fade"
         );
     }
+}
+
+#[test]
+fn the_updates_sheet_resizes_once_with_motion_off() {
+    for off in [State { scale: 0.0, on: true }, State { scale: 1.0, on: false }] {
+        let _motion = isolate(off);
+        let mut rig = updates_sheet();
+        let tall = rig.shoot(100).height;
+        rig.stage(100, PamStage::Touch, 1);
+        rig.shoot(100);
+        rig.heights.clear();
+        rig.stage(200, PamStage::Pin, 2);
+        let shot = rig.shoot(200);
+        assert_eq!(
+            rig.heights,
+            [shot.height],
+            "in the first frame of the form"
+        );
+        assert!(shot.height > tall);
+        assert!(shot.pixels == rig.fresh(200));
+    }
+}
+
+#[test]
+fn a_list_that_changed_in_the_touch_step_brings_no_second_resize() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = updates_sheet();
+    let tall = rig.shoot(LATER).height;
+    rig.stage(LATER, PamStage::Touch, 1);
+    rig.shoot(LATER);
+    rig.list(packages().split_off(2), None);
+    rig.event(LATER + 500, Event::Updates);
+    rig.shoot(LATER + 500);
+    rig.heights.clear();
+    rig.stage(LATER + 1000, PamStage::Pin, 2);
+    let shot = rig.shoot(LATER + 1000);
+    assert_eq!(rig.heights, [shot.height]);
+    assert!(shot.height < tall);
+}
+
+#[test]
+fn the_updates_sheet_grows_back_without_a_frame() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = updates_sheet();
+    let tall = rig.shoot(LATER).height;
+    rig.stage(LATER, PamStage::Touch, 1);
+    let low = rig.shoot(LATER).height;
+    let back = LATER + 1000;
+    rig.shoot(back);
+    rig.heights.clear();
+    rig.stage(back, PamStage::Pin, 2);
+    rig.rebuild(back);
+    rig.event(back + 1, Event::Touch(WAITING));
+    assert!(
+        rig.heights.is_empty(),
+        "it waits for the first frame"
+    );
+    let poll = back + FAILLOCK_POLL.as_millis() as u32;
+    rig.event(poll, Event::PollFaillock);
+    rig.rebuild(poll);
+    assert_eq!(rig.heights, [tall], "and not for ever");
+    let shot = rig.shoot(back + 5000);
+    assert!(shot.height > tall && low < tall);
+    assert!(shot.pixels == rig.fresh(back + 5000));
+
+    // Both step changes come between two frames, so the form that stood there never left and has
+    // no new height to report.
+    rig.heights.clear();
+    rig.stage(back + 6000, PamStage::Checking, 2);
+    rig.stage(back + 6000, PamStage::Pin, 3);
+    rig.shoot(back + 6000);
+    rig.event(back + 8000, Event::PollFaillock);
+    assert_eq!(rig.height, shot.height);
+}
+
+#[test]
+fn a_sheet_that_opens_again_is_whole_at_once() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = updates_sheet();
+    let tall = rig.shoot(LATER).height;
+    rig.stage(LATER, PamStage::Touch, 1);
+    rig.shoot(LATER);
+    rig.auth
+        .updates
+        .set_job(&install::State::default());
+    rig.event(LATER + 100, Event::Updates);
+    rig.stage(LATER + 101, PamStage::Pin, 1);
+    assert_eq!(rig.height, tall);
 }
 
 #[test]

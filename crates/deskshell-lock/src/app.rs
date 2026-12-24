@@ -383,27 +383,34 @@ impl Lock {
             }
             ShellEvent::OutputAdded(output) | ShellEvent::OutputUpdated(output) => {
                 info!(name = ?output.name, id = output.id, "output");
-                let output = Output::from(&output);
-                match self
-                    .outputs
-                    .iter_mut()
-                    .find(|known| known.id == output.id)
-                {
-                    Some(known) => *known = output,
-                    None => self.outputs.push(output),
-                }
-                self.follow_scales();
+                self.output_changed(Output::from(&output));
             }
             ShellEvent::OutputRemoved(output) => {
                 info!(name = ?output.name, id = output.id, "output removed");
-                self.outputs
-                    .retain(|known| known.id != output.id);
-                self.follow_scales();
+                self.output_removed(output.id);
             }
             ShellEvent::Closed(window) => info!(?window, "lock surface closed"),
             _ => {}
         }
         Task::none()
+    }
+
+    pub(crate) fn output_changed(&mut self, output: Output) {
+        match self
+            .outputs
+            .iter_mut()
+            .find(|known| known.id == output.id)
+        {
+            Some(known) => *known = output,
+            None => self.outputs.push(output),
+        }
+        self.follow_scales();
+    }
+
+    pub(crate) fn output_removed(&mut self, id: u32) {
+        self.outputs
+            .retain(|known| known.id != id);
+        self.follow_scales();
     }
 
     fn follow_scales(&mut self) {
@@ -493,35 +500,51 @@ impl Lock {
     }
 }
 
-struct Output {
+pub(crate) struct Output {
     id: u32,
     size: (u32, u32),
     scale: Option<f32>,
 }
 
+impl Output {
+    /// Plain values, since only a compositor can make an `ExWlOutputInfo`.
+    pub(crate) fn new(
+        id: u32,
+        buffer_scale: i32,
+        logical: Option<(i32, i32)>,
+        mode: Option<(i32, i32)>,
+    ) -> Self {
+        let buffer_scale = buffer_scale.max(1);
+        let (width, height) = logical
+            .map(|(width, height)| (width * buffer_scale, height * buffer_scale))
+            .or(mode)
+            .unwrap_or((0, 0));
+        Self {
+            id,
+            size: (
+                width.max(0).unsigned_abs(),
+                height.max(0).unsigned_abs(),
+            ),
+            scale: logical
+                .zip(mode)
+                .and_then(|(logical, mode)| shake::output_scale(logical, mode)),
+        }
+    }
+}
+
 impl From<&ExWlOutputInfo> for Output {
     fn from(output: &ExWlOutputInfo) -> Self {
-        let scale = output.scale_factor.max(1);
-        let logical = output
-            .logical_size
-            .map(|(width, height)| (width * scale, height * scale));
         let mode = output
             .modes
             .iter()
             .find(|mode| mode.current)
             .map(|mode| mode.dimensions);
-        let (width, height) = logical.or(mode).unwrap_or((0, 0));
-        Self {
-            id: output.id,
-            size: (
-                width.max(0).unsigned_abs(),
-                height.max(0).unsigned_abs(),
-            ),
-            scale: output
-                .logical_size
-                .zip(mode)
-                .and_then(|(logical, mode)| shake::output_scale(logical, mode)),
-        }
+        Self::new(
+            output.id,
+            output.scale_factor,
+            output.logical_size,
+            mode,
+        )
     }
 }
 

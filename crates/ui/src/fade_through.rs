@@ -55,8 +55,8 @@ impl Drop for Faded {
     }
 }
 
-/// The new step's content is there from the first frame, unseen at first, and takes all input. The
-/// old one is only a picture that gets none.
+/// The new step takes keys from its first frame, and the pointer once the old one is gone, so a
+/// click never lands on something not drawn yet. The old step is only a picture that gets no input.
 pub struct FadeThrough<'a, K, Message> {
     step: K,
     subject: u64,
@@ -183,6 +183,21 @@ impl<K: Copy + PartialEq> State<K> {
             _ => None,
         }
     }
+
+    fn cursor(&self, cursor: mouse::Cursor) -> mouse::Cursor {
+        match self.phase {
+            Phase::Out { .. } => mouse::Cursor::Unavailable,
+            Phase::Rest | Phase::In(_) => cursor,
+        }
+    }
+}
+
+fn is_press(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::ButtonReleased(_))
+            | Event::Touch(_)
+    )
 }
 
 impl<K: Copy + PartialEq + 'static, Message> Widget<Message, Theme, Renderer>
@@ -340,6 +355,11 @@ impl<K: Copy + PartialEq + 'static, Message> Widget<Message, Theme, Renderer>
                 }
             }
         }
+        let state = tree.state.downcast_ref::<State<K>>();
+        if state.leaving().is_some() && is_press(event) {
+            return;
+        }
+        let cursor = state.cursor(cursor);
         if let Some(content) = layout.children().next() {
             self.content.as_widget_mut().update(
                 &mut tree.children[0],
@@ -362,6 +382,10 @@ impl<K: Copy + PartialEq + 'static, Message> Widget<Message, Theme, Renderer>
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
+        let cursor = tree
+            .state
+            .downcast_ref::<State<K>>()
+            .cursor(cursor);
         layout
             .children()
             .next()
@@ -390,13 +414,10 @@ impl<K: Copy + PartialEq + 'static, Message> Widget<Message, Theme, Renderer>
     ) {
         let state = tree.state.downcast_ref::<State<K>>();
         let mut layouts = layout.children();
-        let (content, cursor, index) = match state.phase {
-            Phase::Rest | Phase::In(_) => (Some(&self.content), cursor, 0),
-            Phase::Out { .. } => (
-                self.leaving.as_ref(),
-                mouse::Cursor::Unavailable,
-                1,
-            ),
+        let cursor = state.cursor(cursor);
+        let (content, index) = match state.phase {
+            Phase::Rest | Phase::In(_) => (Some(&self.content), 0),
+            Phase::Out { .. } => (self.leaving.as_ref(), 1),
         };
         let (Some(content), Some(tree), Some(layout)) = (
             content,

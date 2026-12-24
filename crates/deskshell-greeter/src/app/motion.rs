@@ -504,15 +504,55 @@ fn motion_off_changes_the_view_in_one_frame() {
 
 #[test]
 fn each_surface_shakes_in_its_own_output_s_pixels() {
+    let _motion = isolate(State::DEFAULT);
     let mut rig = Rig::new();
+    let output = |id, logical| Output {
+        id,
+        name: Some("TEST-1"),
+        logical: Some(logical),
+        mode: Some((2560, 1440)),
+    };
     assert_eq!(rig.greeter.scale_factor(rig.surface), 1.0);
-    rig.greeter
-        .scales
-        .extend([(OUTPUT + 1, 2.0), (OUTPUT, 1.25)]);
-    assert_eq!(rig.greeter.scale_factor(rig.surface), 1.25);
+    drop(
+        rig.greeter
+            .output_added(&output(OUTPUT, (2048, 1152))),
+    );
+    drop(
+        rig.greeter
+            .output_added(&output(OUTPUT + 1, (1280, 720))),
+    );
+    let [(first, OUTPUT), (second, _)] = rig.greeter.surfaces[..] else {
+        panic!("one surface for each output");
+    };
+    assert_eq!(first, rig.surface);
+    assert_eq!(rig.greeter.scale_factor(first), 1.25);
+    assert_eq!(rig.greeter.scale_factor(second), 2.0);
     assert_eq!(
         rig.greeter
             .scale_factor(window::Id::unique()),
         1.0
     );
+
+    // A pixel of a quarter is 4 px wide, so the shift tells whose scale the field takes.
+    rig.greeter
+        .follow_scale(&output(OUTPUT, (10_240, 5760)));
+    assert_eq!(rig.greeter.scale_factor(first), 0.25);
+    assert_eq!(rig.greeter.scale_factor(second), 2.0);
+    rig.send_pin(LATER);
+    rig.shoot(LATER);
+    rig.refuse(LATER + 10);
+    let shifts: Vec<i32> = (0..=100)
+        .map(|frame| rig.shift(LATER + 10 + frame * 4))
+        .collect();
+    assert!(
+        shifts
+            .iter()
+            .all(|shift| shift % 4 == 0),
+        "{shifts:?}"
+    );
+    assert!(shifts.contains(&-8));
+
+    rig.greeter.output_removed(OUTPUT);
+    assert_eq!(rig.greeter.scale_factor(first), 1.0);
+    assert_eq!(rig.greeter.scales, [(OUTPUT + 1, 2.0)]);
 }
