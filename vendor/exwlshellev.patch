@@ -20,7 +20,7 @@
                  if let Some(i) = unit_index {
 --- /dev/null
 +++ b/src/layout_tests.rs
-@@ -0,0 +1,429 @@
+@@ -0,0 +1,456 @@
 +//! The requests a layer resize sends, read back from the other end of the socket.
 +use std::io::Read;
 +use std::os::unix::net::UnixStream;
@@ -57,7 +57,18 @@
 +}
 +
 +impl Fixture {
++    /// A layer that has drawn two frames.
 +    fn new() -> Self {
++        let mut fixture = Self::opened();
++        fixture.unit.request_refresh(RefreshRequest::NextFrame);
++        assert_eq!(fixture.present(), Some(SHOWN.height));
++        fixture.done();
++        fixture.sent();
++        fixture
++    }
++
++    /// A layer that has drawn its first frame only.
++    fn opened() -> Self {
 +        let (client, server) = UnixStream::pair().unwrap();
 +        server.set_nonblocking(true).unwrap();
 +        let connection = Connection::from_socket(client).unwrap();
@@ -176,6 +187,22 @@
 +}
 +
 +#[test]
++fn a_shrink_after_the_first_frame_waits_for_two_callbacks() {
++    let mut f = Fixture::opened();
++    f.unit.set_size(px(179));
++    f.settle();
++    f.unit.set_size(px(95));
++    f.settle();
++    assert_eq!(f.present(), Some(95));
++    f.done();
++    assert_eq!(f.sent(), ["frame", "commit", "size 95", "commit"]);
++
++    f.unit.set_size(px(60));
++    f.settle();
++    assert_eq!(f.present(), Some(60), "one is enough later");
++}
++
++#[test]
 +fn a_smaller_buffer_goes_before_its_size() {
 +    let mut f = Fixture::new();
 +    f.unit.set_size(px(179));
@@ -206,7 +233,7 @@
 +#[test]
 +fn a_smaller_size_before_the_first_buffer_comes_with_it() {
 +    let mut f = Fixture::new();
-+    f.unit.presented = false;
++    f.unit.presented = 0;
 +    f.unit.set_size(px(179));
 +    assert_eq!(f.present(), Some(179));
 +    assert_eq!(f.sent(), ["size 179", "frame", "commit"]);
@@ -473,7 +500,7 @@
                  request_flag: Default::default(),
                  present_available_state: Default::default(),
                  frame_callback: None,
-+                presented: false,
++                presented: 0,
              },
          }
      }
@@ -490,8 +517,8 @@
      request_flag: WindowStateUnitRequestFlag,
      present_available_state: PresentAvailableState,
      frame_callback: Option<WlCallback>,
-+    /// True once a frame was presented.
-+    presented: bool,
++    /// How many frames were presented.
++    presented: u32,
  }
  
 +/// A smaller layer size the compositor was not told yet. It squashes the old buffer into a box
@@ -500,8 +527,8 @@
 +struct Shrink {
 +    /// The size the compositor still has.
 +    from: PhysicalSize<u32>,
-+    /// The empty commit that waits for the last frame at the old size is sent.
-+    settled: bool,
++    /// How many empty commits were sent to wait for the last frame at the old size.
++    settled: u32,
 +    /// The smaller buffer is committed.
 +    drawn: bool,
 +    /// How often a missed present may still ask for another draw.
@@ -516,7 +543,7 @@
  /// wayland-rs sends nothing on drop.
  /// A destructor request has to be issued, so every object the unit owns is released.
  impl<T> Drop for ExWlShellState<T> {
-@@ -956,14 +983,93 @@
+@@ -956,14 +983,94 @@
  
      /// commit anchor and size, while adding required edges for size
      fn commit_layout(&mut self, anchor: Anchor, size: LayerSize) {
@@ -526,7 +553,7 @@
 +        }
 +        let (from, settled, drawn) = match self.shrink.take() {
 +            Some(shrink) => (shrink.from, shrink.settled, shrink.drawn),
-+            None => (self.physical_size, false, false),
++            None => (self.physical_size, 0, false),
          };
 -        let (width, height) = size.to_set();
 -        layer_shell.set_anchor(size.resolve_anchor(anchor));
@@ -537,7 +564,7 @@
 +        if self.configured && !moved && size.shrinks(from) {
 +            self.shrink = Some(Shrink {
 +                from,
-+                settled: settled && !drawn,
++                settled: if drawn { 0 } else { settled },
 +                drawn: false,
 +                retries: SHRINK_RETRIES,
 +            });
@@ -585,7 +612,8 @@
 +    }
 +
 +    fn shrink_presents(&mut self) {
-+        let mapped = std::mem::replace(&mut self.presented, true);
++        let mapped = self.presented > 0;
++        self.presented = self.presented.saturating_add(1);
 +        let Some(shrink) = &mut self.shrink else {
 +            return;
 +        };
@@ -614,7 +642,7 @@
          self.window.wl_surface.commit();
      }
  
-@@ -974,7 +1080,7 @@
+@@ -974,7 +1081,7 @@
  
      /// you can reset the margin which bind to the surface
      pub fn set_margin(
@@ -623,7 +651,7 @@
          Margin {
              top,
              right,
-@@ -984,15 +1090,15 @@
+@@ -984,15 +1091,15 @@
      ) {
          if let Shell::LayerShell(layer_shell) = &self.shell {
              layer_shell.set_margin(top, right, bottom, left);
@@ -642,7 +670,7 @@
          }
      }
  
-@@ -1008,19 +1114,19 @@
+@@ -1008,19 +1115,19 @@
      }
  
      /// set current exclusive_zone
@@ -666,7 +694,7 @@
          }
      }
  
-@@ -1179,6 +1285,24 @@
+@@ -1179,6 +1286,24 @@
          }
      }
  
@@ -691,7 +719,7 @@
      pub fn take_present_slot(&mut self) -> Option<RefreshState> {
          if !self.configured || !self.should_refresh() {
              return None;
-@@ -1186,6 +1310,9 @@
+@@ -1186,6 +1311,9 @@
          if self.present_available_state != PresentAvailableState::Available {
              return None;
          }
@@ -701,7 +729,7 @@
          let state = RefreshState {
              resized: self.request_flag.resized,
              scale_factor_changed: self.request_flag.scale_factor_changed,
-@@ -1197,27 +1324,33 @@
+@@ -1197,27 +1325,39 @@
          Some(state)
      }
  
@@ -711,15 +739,21 @@
 -            true
 -        } else {
 -            false
-+    /// Hyprland holds the smaller buffer if the last frame is presented while Mesa swaps the fifo
-+    /// object for the new size. The callback of an empty commit normally comes after that frame.
++    /// Hyprland holds the smaller buffer if the old frame is presented while Mesa swaps the fifo
++    /// object, so an empty commit waits for it. The first buffer is answered undrawn and needs two.
 +    fn shrink_settles(&mut self) -> bool {
 +        let Some(shrink) = &mut self.shrink else {
 +            return false;
 +        };
-+        if !self.presented || std::mem::replace(&mut shrink.settled, true) {
++        let needed = match self.presented {
++            0 => 0,
++            1 => 2,
++            _ => 1,
++        };
++        if shrink.settled >= needed {
 +            return false;
          }
++        shrink.settled += 1;
 +        self.request_frame();
 +        self.window.wl_surface.commit();
 +        true
@@ -751,7 +785,7 @@
              PresentAvailableState::Requested | PresentAvailableState::Available => {}
          }
      }
-@@ -1636,6 +1769,30 @@
+@@ -1636,6 +1776,30 @@
          }
      }
  
@@ -782,7 +816,7 @@
      /// remove a shell, destroy the surface
      fn remove_shell(&mut self, id: id::Id) -> Option<()> {
          let index = self.shells.iter().position(|unit| unit.id == id)?;
-@@ -2788,8 +2945,7 @@
+@@ -2788,8 +2952,7 @@
          if let WlCallbackEvent::Done { callback_data: _ } = event
              && let Some(unit) = state.shell_state_mut(data.0)
          {
@@ -792,7 +826,7 @@
          }
      }
  }
-@@ -3502,6 +3658,9 @@
+@@ -3502,6 +3665,9 @@
                      .collect_descendants_then_self(root, &mut to_be_closed_ids);
              }
              for id in to_be_closed_ids {

@@ -34,7 +34,18 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// A layer that has drawn two frames.
     fn new() -> Self {
+        let mut fixture = Self::opened();
+        fixture.unit.request_refresh(RefreshRequest::NextFrame);
+        assert_eq!(fixture.present(), Some(SHOWN.height));
+        fixture.done();
+        fixture.sent();
+        fixture
+    }
+
+    /// A layer that has drawn its first frame only.
+    fn opened() -> Self {
         let (client, server) = UnixStream::pair().unwrap();
         server.set_nonblocking(true).unwrap();
         let connection = Connection::from_socket(client).unwrap();
@@ -153,6 +164,22 @@ fn a_shrink_waits_until_the_last_frame_was_presented() {
 }
 
 #[test]
+fn a_shrink_after_the_first_frame_waits_for_two_callbacks() {
+    let mut f = Fixture::opened();
+    f.unit.set_size(px(179));
+    f.settle();
+    f.unit.set_size(px(95));
+    f.settle();
+    assert_eq!(f.present(), Some(95));
+    f.done();
+    assert_eq!(f.sent(), ["frame", "commit", "size 95", "commit"]);
+
+    f.unit.set_size(px(60));
+    f.settle();
+    assert_eq!(f.present(), Some(60), "one is enough later");
+}
+
+#[test]
 fn a_smaller_buffer_goes_before_its_size() {
     let mut f = Fixture::new();
     f.unit.set_size(px(179));
@@ -183,7 +210,7 @@ fn a_smaller_size_that_moves_the_corner_comes_with_its_buffer() {
 #[test]
 fn a_smaller_size_before_the_first_buffer_comes_with_it() {
     let mut f = Fixture::new();
-    f.unit.presented = false;
+    f.unit.presented = 0;
     f.unit.set_size(px(179));
     assert_eq!(f.present(), Some(179));
     assert_eq!(f.sent(), ["size 179", "frame", "commit"]);
