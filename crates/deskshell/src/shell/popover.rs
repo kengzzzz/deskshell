@@ -4,10 +4,6 @@ use deskshell_hypr::State;
 
 pub(super) const GAP: i32 = 6;
 
-/// Clear rows below an auth sheet. When a surface grows, Hyprland stretches the last row of the
-/// old buffer over the new area until the next buffer, and the card's border would show as a box.
-pub(super) const EDGE: u32 = 1;
-
 /// The part of the gap that belongs to the surface, so the card can start above its place.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Room {
@@ -47,6 +43,15 @@ impl Room {
 
     pub fn hang(self, card_top: i32) -> Hang {
         Hang { top: card_top - self.height, room: self.height as u32 }
+    }
+
+    /// Clear rows below an auth sheet, whole in physical pixels where a few are. A growing surface
+    /// shows the last row of its old buffer over the new area, and that row was the card's border.
+    pub fn edge(self) -> u32 {
+        let parts = (self.scale_factor * 120.0).round() as u32;
+        (1..=GAP as u32)
+            .find(|rows| (rows * parts).is_multiple_of(120))
+            .unwrap_or(1)
     }
 }
 
@@ -164,8 +169,8 @@ mod tests {
 
         fn physical(&self) -> Size<u32> {
             Size::new(
-                (self.size.width * self.scale).round() as u32,
-                (self.size.height * self.scale).round() as u32,
+                (self.size.width * self.scale).ceil() as u32,
+                (self.size.height * self.scale).ceil() as u32,
             )
         }
 
@@ -275,6 +280,16 @@ mod tests {
                 "the card's place at rest"
             );
         }
+    }
+
+    #[test]
+    fn the_clear_rows_are_whole_in_physical_pixels() {
+        for (scale, rows) in
+            [(1.0, 1), (1.25, 4), (4.0 / 3.0, 3), (1.5, 2), (1.6, 5), (2.0, 1), (1.0666667, 1)]
+        {
+            assert_eq!(Room::at(scale).edge(), rows, "scale {scale}");
+        }
+        assert_eq!(Room::default().edge(), 1, "an unknown monitor");
     }
 
     #[test]
@@ -621,13 +636,18 @@ mod tests {
             for surface in [Surface::Sheet(SheetKind::Polkit), Surface::Touch] {
                 let room = Room::at(scale);
                 let id = place_at(&mut shell, surface, room);
-                let size = sheet_size(surface, 220, room.hang(60));
+                let size = sheet_size(surface, 220, room);
                 let mut screen = Screen::new(id, size.to_set());
                 screen.scale = scale as f32;
                 let (_, _, below) = screen.rest(&shell);
                 assert!(
                     below < screen.physical().height as usize,
                     "{surface:?} at scale {scale} draws into its last row"
+                );
+                assert_eq!(
+                    below as f64,
+                    f64::from(220 + room.height) * scale,
+                    "{surface:?} at scale {scale} ends where it would with no clear row"
                 );
             }
         }

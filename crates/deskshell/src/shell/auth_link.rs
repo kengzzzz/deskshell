@@ -16,7 +16,7 @@ use iced_exwlshell::reexport::{
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
-use super::popover::{EDGE, Hang, Room};
+use super::popover::{Hang, Room};
 use super::{LOCK_UNIT, Message, Shell, changes, session_locked};
 use crate::auth::keyring::service::{self as keyring, Command as KeyringCommand};
 use crate::auth::{self, Auth, Event, Request, Surface, faillock};
@@ -236,7 +236,7 @@ impl Shell {
                 let room = self.bar_room(output);
                 self.auth.surfaces[slot] = Some(Open { id, output, height, top, room });
                 let shot = if surface.keyboard() { self.screenshot_yield() } else { Task::none() };
-                let settings = auth_settings(surface, output, height, room.hang(top));
+                let settings = auth_settings(surface, output, height, room, top);
                 Some(Task::batch([
                     shot,
                     self.margins.hold(
@@ -261,7 +261,7 @@ impl Shell {
                 Some(self.margins.layout(
                     open.id,
                     Anchor::Top,
-                    sheet_size(surface, height, open.room.hang(open.top)),
+                    sheet_size(surface, height, open.room),
                 ))
             }
             _ => None,
@@ -279,7 +279,7 @@ impl Shell {
         let card = panel::hanging(sheet, room.height, room.scale_factor, false);
         Some(
             container(card)
-                .padding(padding::bottom(EDGE as f32))
+                .padding(padding::bottom(room.edge() as f32))
                 .into(),
         )
     }
@@ -489,22 +489,26 @@ fn below_bar(hang: Hang) -> Margin {
     Margin { top: hang.top, right: 0, bottom: 0, left: 0 }
 }
 
-pub(super) fn sheet_size(surface: Surface, height: u32, hang: Hang) -> LayerSize {
-    LayerSize::px(surface.width(), height.max(1) + hang.room + EDGE)
+pub(super) fn sheet_size(surface: Surface, height: u32, room: Room) -> LayerSize {
+    LayerSize::px(
+        surface.width(),
+        height.max(1) + room.height as u32 + room.edge(),
+    )
 }
 
 fn auth_settings(
     surface: Surface,
     output: Option<u32>,
     height: u32,
-    hang: Hang,
+    room: Room,
+    top: i32,
 ) -> NewLayerShellSettings {
     NewLayerShellSettings {
-        size: sheet_size(surface, height, hang),
+        size: sheet_size(surface, height, room),
         layer: Layer::Top,
         anchor: Anchor::Top,
         exclusive_zone: Some(-1),
-        margin: Some(below_bar(hang)),
+        margin: Some(below_bar(room.hang(top))),
         keyboard_interactivity: if surface.keyboard() {
             KeyboardInteractivity::Exclusive
         } else {
@@ -978,12 +982,14 @@ pub(super) mod tests {
 
     #[test]
     fn auth_surface_settings() {
-        let hang = Room::at(1.0).hang(shell().popover_top(Some(3)));
+        let room = Room::at(1.0);
+        let top = shell().popover_top(Some(3));
         let sheet = auth_settings(
             Surface::Sheet(SheetKind::Polkit),
             Some(3),
             220,
-            hang,
+            room,
+            top,
         );
         assert_eq!(
             sheet.namespace.as_deref(),
@@ -1007,14 +1013,14 @@ pub(super) mod tests {
             "the card, the room above it and a clear row below"
         );
         assert_eq!(sheet.output_option, OutputOption::GlobalName(3));
-        let touch = auth_settings(Surface::Touch, None, 108, hang);
+        let touch = auth_settings(Surface::Touch, None, 108, room, top);
         assert_eq!(
             touch.keyboard_interactivity,
             KeyboardInteractivity::None
         );
         assert_eq!(touch.size, LayerSize::px(480, 115));
         assert_eq!(touch.output_option, OutputOption::Active);
-        let keyring = auth_settings(Surface::Keyring, None, 0, hang);
+        let keyring = auth_settings(Surface::Keyring, None, 0, room, top);
         assert_eq!(keyring.size, LayerSize::px(700, 8), "never 0");
         assert_eq!(
             keyring.keyboard_interactivity,
