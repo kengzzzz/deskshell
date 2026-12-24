@@ -72,9 +72,11 @@ pub fn frame<'a, Message: 'a>(
             border: Border { color: colors.border, width: BORDER, radius: radius.into() },
             ..container::Style::default()
         });
+    // A form laid out before its surface has grown must not draw into the clear rows below.
     stack![ring, content.into()]
         .width(Length::Fill)
         .height(Length::Fill)
+        .clip(true)
         .into()
 }
 

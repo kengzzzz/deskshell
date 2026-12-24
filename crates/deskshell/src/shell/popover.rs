@@ -629,6 +629,25 @@ mod tests {
     }
 
     #[test]
+    fn a_form_taller_than_its_surface_leaves_the_last_row_clear() {
+        let _motion = isolate(motion::State::DEFAULT);
+        for scale in [1.0, 1.25] {
+            let (mut shell, _) = one_output();
+            let surface = Surface::Sheet(SheetKind::Polkit);
+            let room = Room::at(scale);
+            let id = place_at(&mut shell, surface, room);
+            let size = sheet_size(surface, 100, room);
+            let mut screen = Screen::new(id, size.to_set());
+            screen.scale = scale as f32;
+            let (_, _, below) = screen.rest(&shell);
+            assert!(
+                below < screen.physical().height as usize,
+                "at scale {scale} the form draws into the last row"
+            );
+        }
+    }
+
+    #[test]
     fn an_auth_sheet_leaves_its_last_row_clear() {
         let _motion = isolate(motion::State::DEFAULT);
         for scale in [1.0, 1.25, 1.5, 2.0] {
