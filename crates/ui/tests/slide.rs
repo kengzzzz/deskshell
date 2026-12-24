@@ -140,6 +140,8 @@ struct Surface {
     scale: f32,
     cursor: mouse::Cursor,
     built: Built,
+    /// Before these frames of a build the surface gets a new size, which diffs that build again.
+    resizes: &'static [usize],
 }
 
 #[derive(Debug)]
@@ -188,6 +190,7 @@ impl Surface {
             scale: 1.0,
             cursor: AWAY,
             built: Built::default(),
+            resizes: &[],
         }
     }
 
@@ -214,7 +217,13 @@ impl Surface {
             UserInterface::build(view, SURFACE, cache, &mut self.renderer)
         });
         let mut drawn = Vec::new();
-        for event in events {
+        for (nth, event) in events.into_iter().enumerate() {
+            if self.resizes.contains(&nth)
+                && let Event::Window(window::Event::RedrawRequested(now)) = event
+            {
+                let size = SURFACE + Size::new(0.0, 10.0 * nth as f32);
+                ui = clock::at(now, || ui.relayout(size, &mut self.renderer));
+            }
             let mut messages = Vec::new();
             let (state, _) = ui.update(
                 &[event],
@@ -411,6 +420,32 @@ fn a_rebuild_on_every_frame_changes_nothing() {
         assert_eq!(again.pages, drawn.pages, "{time:?}");
         assert_eq!(again.redraw, drawn.redraw, "{time:?}");
     }
+}
+
+#[test]
+fn a_resize_on_the_way_changes_nothing() {
+    let _motion = isolate(State::DEFAULT);
+    let start = Instant::now();
+    let slide = |resizes| {
+        let mut surface = Surface::on(page(1), start - MS);
+        surface.rebuild(page(2), start);
+        surface.frame(page(2), start + 100 * MS);
+        surface.resizes = resizes;
+        surface.built.borrow_mut().clear();
+        let frames = surface.slide(page(3), start + 104 * MS);
+        (frames, surface.built.take())
+    };
+    let ((plain, built), (resized, again)) = (slide(&[]), slide(&[0, 12, 13, 30]));
+    assert_eq!(resized.len(), plain.len());
+    for ((time, resized), (_, plain)) in resized.iter().zip(&plain) {
+        assert_eq!(resized.pages, plain.pages, "{time:?}");
+        assert_eq!(resized.redraw, plain.redraw, "{time:?}");
+    }
+    assert_eq!(
+        built,
+        [(page(3), false), (page(1), true), (page(2), true)]
+    );
+    assert_eq!(again, built, "no page is built again");
 }
 
 #[test]
