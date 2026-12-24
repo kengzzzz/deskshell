@@ -784,6 +784,18 @@ fn a_drop_on_nothing_glides_back_at_once() {
 }
 
 #[test]
+fn a_dropped_card_under_the_still_pointer_is_hovered() {
+    let mut rig = Rig::new();
+    let to = center(rig.shown(B3)) + Vector::new(20.0, 0.0);
+    rig.drag(B3, to);
+    assert_eq!(rig.panel.hovered(), None, "not in the hand");
+    rig.input(&[released()]);
+    rig.rest();
+    assert!(rig.shown(B3).contains(to));
+    assert_eq!(rig.panel.hovered(), Some(B3));
+}
+
+#[test]
 fn cards_that_come_and_go_do_not_disturb_the_others() {
     let mut rig = Rig::new();
     rig.change(close(B1));
