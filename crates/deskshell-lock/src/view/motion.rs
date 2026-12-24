@@ -1,7 +1,8 @@
-//! The lock's shake and touch view, driven frame by frame with made-up instants.
+//! The lock's shake, touch view and places, driven frame by frame with made-up instants.
 
 use std::assert_matches;
 use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -41,6 +42,7 @@ struct Shot {
 }
 
 struct Rig {
+    window: Size,
     lock: Lock,
     renderer: iced::Renderer,
     tree: Tree,
@@ -60,6 +62,10 @@ fn load_fonts() {
 
 impl Rig {
     fn new() -> Self {
+        Self::on(WINDOW)
+    }
+
+    fn on(window: Size) -> Self {
         load_fonts();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -88,7 +94,8 @@ impl Rig {
         });
         lock.clock =
             clock::Clock { time: String::from("12:34"), date: String::from("Friday 1 May") };
-        let mut rig = Self { lock, renderer, tree: Tree::empty(), start, _runtime: runtime };
+        let mut rig =
+            Self { window, lock, renderer, tree: Tree::empty(), start, _runtime: runtime };
         rig.shoot(0);
         rig.shoot(1000);
         rig
@@ -143,14 +150,14 @@ impl Rig {
     /// The rebuild a message brings, and the frame if one comes.
     fn run(&mut self, ms: u32, events: &[Event]) -> Shot {
         let now = self.at(ms);
-        let viewport = Rectangle::with_size(WINDOW);
+        let viewport = Rectangle::with_size(self.window);
         let mut root = view(&self.lock);
         let node = instants::at(now, || {
             self.tree.diff(root.as_widget());
             root.as_widget_mut().layout(
                 &mut self.tree,
                 &self.renderer,
-                &layout::Limits::new(Size::ZERO, WINDOW),
+                &layout::Limits::new(Size::ZERO, self.window),
             )
         });
         let mut messages = Vec::new();
@@ -173,7 +180,7 @@ impl Rig {
         let node = root.as_widget_mut().layout(
             &mut self.tree,
             &self.renderer,
-            &layout::Limits::new(Size::ZERO, WINDOW),
+            &layout::Limits::new(Size::ZERO, self.window),
         );
         self.renderer.reset(viewport);
         root.as_widget().draw(
@@ -185,11 +192,19 @@ impl Rig {
             mouse::Cursor::Unavailable,
             &viewport,
         );
-        let size = Size::new(WINDOW.width as u32, WINDOW.height as u32);
-        let pixels = self
-            .renderer
-            .screenshot(size, 1.0, BACKDROP);
+        drop(root);
+        let pixels = self.picture(1.0);
         Shot { redraw, messages, pixels }
+    }
+
+    /// The last frame on an output of this scale.
+    fn picture(&mut self, scale: f32) -> Vec<u8> {
+        let size = Size::new(
+            (self.window.width * scale).round() as u32,
+            (self.window.height * scale).round() as u32,
+        );
+        self.renderer
+            .screenshot(size, scale, BACKDROP)
     }
 
     fn shoot(&mut self, ms: u32) -> Shot {
@@ -295,7 +310,7 @@ fn a_wrong_pin_shakes_the_field_once() {
     let shifts: Vec<i32> = (0..=100)
         .map(|frame| rig.shoot(LATER + frame * 4).shift())
         .collect();
-    let reach = |range: std::ops::Range<usize>| {
+    let reach = |range: Range<usize>| {
         let swing = &shifts[range];
         (
             *swing.iter().min().unwrap(),
@@ -572,4 +587,88 @@ fn a_success_unlocks_in_the_middle_of_a_fade() {
         None,
         "no shake for a right PIN"
     );
+}
+
+/// The rows of each piece from the top down, told apart by the blank rows between them.
+fn pieces(pixels: &[u8], width: usize) -> Vec<Range<usize>> {
+    let mut pieces: Vec<Range<usize>> = Vec::new();
+    let mut blank = true;
+    for (y, row) in pixels
+        .chunks_exact(width * 4)
+        .enumerate()
+    {
+        let empty = row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel == &row[..4]);
+        match pieces.last_mut() {
+            Some(piece) if !empty && !blank => piece.end = y + 1,
+            _ if !empty => pieces.push(y..y + 1),
+            _ => {}
+        }
+        blank = empty;
+    }
+    pieces
+}
+
+/// The date, the clock, the avatar or the ring, the field or the title, the line under it, and the
+/// chips with the layout warning, in logical pixels.
+fn places(window: Size, scale: f32, touch: bool) -> Vec<Range<f32>> {
+    let mut rig = Rig::on(window);
+    rig.lock.notifications = Some(String::from("12"));
+    rig.lock
+        .handle(Input::Layout("Thai".into()));
+    let attempt = rig.send_pin(1000, "123456");
+    if touch {
+        rig.ask_for_touch(1000, attempt);
+    } else {
+        let status = Status { known: true, failures: 1, attempts_left: Some(2), locked: None };
+        rig.lock.texts = Texts::new(&status, &Config::default(), 0);
+        rig.refuse(1000, attempt);
+    }
+    rig.shoot(1000);
+    // Two whole pulses of the ring.
+    rig.shoot(1000 + 2800);
+    let pixels = rig.picture(scale);
+    pieces(&pixels, (window.width * scale).round() as usize)
+        .into_iter()
+        .map(|rows| rows.start as f32 / scale..rows.end as f32 / scale)
+        .collect()
+}
+
+#[test]
+fn every_piece_is_whole_on_a_short_output() {
+    let _motion = isolate(State::DEFAULT);
+    for touch in [false, true] {
+        let whole = places(Size::new(1920.0, 1080.0), 1.0, touch);
+        assert_eq!(whole.len(), 6, "{whole:?}");
+        for (width, height, scale) in [
+            (1920.0, 1080.0, 1.0),
+            (1280.0, 720.0, 1.0),
+            (1280.0, 720.0, 1.5),
+            (1280.0, 600.0, 1.0),
+            (1280.0, 600.0, 1.25),
+            (960.0, 600.0, 2.0),
+        ] {
+            let places = places(Size::new(width, height), scale, touch);
+            let at = format!("{width}x{height} at {scale}, touch {touch}: {places:?}");
+            let [date, clock, picture, .., line, chips] = &places[..] else {
+                panic!("{at}");
+            };
+            assert_eq!(places.len(), whole.len(), "{at}");
+            for (piece, whole) in places.iter().zip(&whole).skip(2) {
+                let (high, full) = (piece.end - piece.start, whole.end - whole.start);
+                assert!((high - full).abs() <= 2.0, "{at}");
+            }
+            assert!(date.start >= 48.0, "{at}");
+            assert!(clock.start - date.end >= 8.0, "{at}");
+            assert!(picture.start - clock.end >= 16.0, "{at}");
+            assert!(chips.start - line.end >= 8.0, "{at}");
+            assert!(
+                (chips.end - (height - MARGIN)).abs() <= 1.0,
+                "{at}"
+            );
+        }
+    }
 }

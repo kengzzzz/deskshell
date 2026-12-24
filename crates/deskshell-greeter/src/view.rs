@@ -12,8 +12,7 @@ use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Pi
 use deskshell_auth::faillock::{Locked, Status};
 use deskshell_ui::fade_through::inked;
 use deskshell_ui::lock::{
-    FieldLook, fade, lock_chip, offset_top, round_button, size, spaced_text, status_line,
-    touch_ring,
+    FieldLook, fade, lock_chip, offset_top, round_button, size, status_line, touch_ring,
 };
 use deskshell_ui::theme::dim;
 use deskshell_ui::{
@@ -25,8 +24,9 @@ use crate::flow::{Flow, Power, View};
 
 pub const BACKGROUND: Color = Color::from_rgb8(0x0d, 0x0e, 0x14);
 const SCRIM: Color = Color::from_rgba8(0x0d, 0x0e, 0x14, 0x59 as f32 / 255.0);
-const TOP: f32 = 0.21;
 const BOX_HEIGHT: f32 = 260.0;
+/// The PIN step with its message on two lines, the tallest one.
+const STEP_HEIGHT: f32 = 248.6;
 const EDGE: f32 = 64.0;
 const AVATAR: f32 = 70.0;
 const SIDE_AVATAR: f32 = 52.0;
@@ -312,12 +312,7 @@ pub fn view(scene: Scene<'_>) -> Element<'_, Ui> {
                     ..container::Style::default()
                 }),
         )
-        .push(offset_top(
-            container(center(scene))
-                .width(Length::Fill)
-                .align_x(Horizontal::Center),
-            TOP,
-        ))
+        .push(center(scene))
         .push(corner(chips(scene), Horizontal::Left))
         .push(corner(power_buttons(scene), Horizontal::Right));
     let leaving = matches!(scene.login, Login::Ready { flow, .. } if flow.leaving());
@@ -338,31 +333,23 @@ fn corner<'a>(content: impl Into<Element<'a, Ui>>, side: Horizontal) -> Element<
 
 fn center(scene: Scene<'_>) -> Element<'_, Ui> {
     let theme = scene.theme;
-    let colors = &theme.colors;
     let content: Element<'_, Ui> = match scene.login {
         Login::Broken(reason) => broken(theme, reason),
         Login::Ready { flow, texts, avatars } => sign_in(scene, flow, texts, avatars),
     };
-    column![
+    offset_top(
+        theme,
         text(&scene.clock.date)
             .font(theme.font(Weight::Medium))
             .size(26)
             .line_height(QT_LINE_DATE)
-            .color(colors.text_secondary),
-        Space::new().height(8),
-        spaced_text(
-            &scene.clock.time,
-            theme.font(Weight::Semibold),
-            280.0,
-            -6.0,
-            colors.text_primary,
-        ),
-        Space::new().height(48),
+            .color(theme.colors.text_secondary),
+        &scene.clock.time,
         container(content)
             .width(size::FIELD_WIDTH)
             .height(BOX_HEIGHT),
-    ]
-    .align_x(Alignment::Center)
+        STEP_HEIGHT,
+    )
     .into()
 }
 

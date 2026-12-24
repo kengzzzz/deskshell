@@ -9,7 +9,7 @@ mod tone;
 use iced::alignment::Horizontal;
 use iced::font::Weight;
 use iced::widget::image::Handle;
-use iced::widget::text::Wrapping;
+use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{Row, Space, container, row, stack, text};
 use iced::{Alignment, Background, Border, Color, Element, Font, Padding};
 
@@ -106,12 +106,31 @@ pub fn spaced_text<'a, Message: 'a>(
     spacing: f32,
     color: Color,
 ) -> Element<'a, Message> {
+    spaced_line(
+        content,
+        font,
+        size,
+        LineHeight::default(),
+        spacing,
+        color,
+    )
+}
+
+fn spaced_line<'a, Message: 'a>(
+    content: &'a str,
+    font: Font,
+    size: f32,
+    line_height: LineHeight,
+    spacing: f32,
+    color: Color,
+) -> Element<'a, Message> {
     let chars = content
         .char_indices()
         .map(|(start, c)| {
             text(&content[start..start + c.len_utf8()])
                 .font(font)
                 .size(size)
+                .line_height(line_height)
                 .color(color)
                 .wrapping(Wrapping::None)
                 .into()

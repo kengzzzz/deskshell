@@ -4,7 +4,7 @@ use deskshell_auth::faillock::{Config, Locked, Status};
 use deskshell_auth::flow::View;
 use deskshell_ui::fade_through::inked;
 use deskshell_ui::lock::{
-    FieldLook, fade, lock_chip, offset_top, round_button, spaced_text, status_line, touch_ring,
+    FieldLook, fade, lock_chip, offset_top, round_button, status_line, touch_ring,
 };
 use deskshell_ui::theme::dim;
 use deskshell_ui::{Picture, Theme, avatar, card_edge, fade_through, pin_field, primed, shake};
@@ -22,6 +22,8 @@ const SCRIM: Color = Color::from_rgba8(0x0d, 0x0e, 0x14, 0x59 as f32 / 255.0);
 const MARGIN: f32 = 64.0;
 const CONTENT_WIDTH: f32 = 560.0;
 const CONTENT_HEIGHT: f32 = 260.0;
+/// The touch view, the taller step.
+const STEP_HEIGHT: f32 = 198.0;
 const THAI_WARNING: &str = "Thai layout · PIN needs EN (Super+Space)";
 
 /// Made when the faillock state changes, so the view only borrows them.
@@ -197,15 +199,7 @@ pub fn view(lock: &Lock) -> Element<'_, Message> {
             })
             .into(),
     );
-    layers.push(
-        offset_top(
-            container(center(lock))
-                .width(Length::Fill)
-                .align_x(Horizontal::Center),
-            0.21,
-        )
-        .into(),
-    );
+    layers.push(center(lock));
     if let Some(count) = &lock.notifications {
         layers.push(corner(
             lock_chip(theme, count)
@@ -247,31 +241,23 @@ pub fn view(lock: &Lock) -> Element<'_, Message> {
 
 fn center(lock: &Lock) -> Element<'_, Message> {
     let theme = &lock.theme;
-    let colors = &theme.colors;
     let flow = lock.driver.flow();
     let steps = fade_through(flow.view() == View::Touch, |touching| {
         if touching { touch_step(theme) } else { pin_step(lock) }
     })
     .still(flow.pin_len() > 0);
-    column![
+    offset_top(
+        theme,
         text(&lock.clock.date)
             .font(theme.font(Weight::Medium))
             .size(26)
-            .color(colors.text_secondary),
-        Space::new().height(8),
-        spaced_text(
-            &lock.clock.time,
-            theme.font(Weight::Semibold),
-            280.0,
-            -6.0,
-            colors.text_primary,
-        ),
-        Space::new().height(48),
+            .color(theme.colors.text_secondary),
+        &lock.clock.time,
         container(steps)
             .width(CONTENT_WIDTH)
             .height(CONTENT_HEIGHT),
-    ]
-    .align_x(Alignment::Center)
+        STEP_HEIGHT,
+    )
     .into()
 }
 

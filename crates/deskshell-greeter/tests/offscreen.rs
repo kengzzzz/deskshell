@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -27,12 +28,13 @@ const SIZE: Size = Size::new(1920.0, 1080.0);
 const PULSE: Duration = Duration::from_millis(1400);
 
 struct Surface {
+    size: Size,
     renderer: iced::Renderer,
     cache: user_interface::Cache,
 }
 
 impl Surface {
-    fn new() -> Self {
+    fn new(size: Size) -> Self {
         let mut system = font_system()
             .write()
             .expect("font system");
@@ -46,7 +48,7 @@ impl Surface {
             Some("tiny-skia"),
         ))
         .expect("a tiny-skia renderer");
-        Self { renderer, cache: user_interface::Cache::new() }
+        Self { size, renderer, cache: user_interface::Cache::new() }
     }
 
     fn frame(
@@ -56,7 +58,7 @@ impl Surface {
         render: Option<&Path>,
     ) -> RedrawRequest {
         let cache = std::mem::replace(&mut self.cache, user_interface::Cache::new());
-        let mut ui = UserInterface::build(view, SIZE, cache, &mut self.renderer);
+        let mut ui = UserInterface::build(view, self.size, cache, &mut self.renderer);
         let mut messages = Vec::new();
         let (state, _) = ui.update(
             &[IcedEvent::Window(window::Event::RedrawRequested(now))],
@@ -76,7 +78,7 @@ impl Surface {
                 &renderer::Style { text_color: Color::WHITE },
                 mouse::Cursor::Unavailable,
             );
-            let (width, height) = (SIZE.width as u32, SIZE.height as u32);
+            let (width, height) = (self.size.width as u32, self.size.height as u32);
             let rgba = self
                 .renderer
                 .screenshot(Size::new(width, height), 1.0, view::BACKGROUND);
@@ -176,6 +178,19 @@ fn state(name: &str) -> State {
                 },
             ));
             flow.handle(status(2, None));
+        }
+        "message" => {
+            submitted(&mut flow);
+            flow.handle(reply(
+                Kind::CreateSession,
+                Response::Error {
+                    error_type: ErrorType::Error,
+                    description: String::from(
+                        "greetd could not open a session for this user, so sign in on a text \
+                         login and look at its journal",
+                    ),
+                },
+            ));
         }
         "locked" => {
             flow.handle(status(0, Some(Locked::Until(4_000_000_000))));
@@ -283,10 +298,11 @@ fn render(
     clock: &Clock,
     name: &str,
     wallpaper: Option<&Handle>,
+    size: Size,
     path: &Path,
 ) -> RedrawRequest {
     let state = state(name);
-    let mut surface = Surface::new();
+    let mut surface = Surface::new(size);
     let start = Instant::now();
     let mut now = start;
     while now - start < state.run {
@@ -339,6 +355,7 @@ fn renders_every_view() {
             &clock,
             name,
             None,
+            SIZE,
             &dir.join(format!("{name}.png")),
         );
         if name != "touch" {
@@ -362,8 +379,63 @@ fn renders_every_view() {
     for (picture, handle) in &pictures {
         for name in ["typing", "wrong", "touch", "broken"] {
             let path = dir.join(format!("{name}-{picture}.png"));
-            render(&theme, &clock, name, Some(handle), &path);
+            render(&theme, &clock, name, Some(handle), SIZE, &path);
         }
     }
     println!("greeter renders in {}", dir.display());
+}
+
+/// The rows of each piece from the top down, told apart by the blank rows between them.
+fn pieces(path: &Path) -> Vec<Range<u32>> {
+    let picture = image::open(path)
+        .expect("read PNG")
+        .to_rgba8();
+    let mut pieces: Vec<Range<u32>> = Vec::new();
+    let mut blank = true;
+    for (y, row) in (0..).zip(picture.rows()) {
+        let mut row = row;
+        let first = row.next();
+        let empty = row.all(|pixel| Some(pixel) == first);
+        match pieces.last_mut() {
+            Some(piece) if !empty && !blank => piece.end = y + 1,
+            _ if !empty => pieces.push(y..y + 1),
+            _ => {}
+        }
+        blank = empty;
+    }
+    pieces
+}
+
+#[test]
+fn every_piece_is_whole_on_a_short_output() {
+    let theme = Theme::default();
+    let clock = Clock { date: String::from("Friday, 13 November"), time: String::from("07:05") };
+    let dir = out_dir();
+    // The date, the clock and the chips, and what the step itself has.
+    for (name, count) in [("multi", 7), ("wrong", 7), ("message", 7), ("touch", 6), ("broken", 7)] {
+        let places = |width: u32, height: u32| {
+            let path = dir.join(format!("{name}-{width}x{height}.png"));
+            let size = Size::new(width as f32, height as f32);
+            render(&theme, &clock, name, None, size, &path);
+            pieces(&path)
+        };
+        let whole = places(1920, 1080);
+        assert_eq!(whole.len(), count, "{name}: {whole:?}");
+        for (width, height) in [(1280, 720), (1024, 768), (1280, 600)] {
+            let places = places(width, height);
+            let at = format!("{name} on {width}x{height}: {places:?}");
+            let [date, clock, picture, .., line, chips] = &places[..] else {
+                panic!("{at}");
+            };
+            assert_eq!(places.len(), whole.len(), "{at}");
+            for (piece, whole) in places.iter().zip(&whole).skip(2) {
+                assert!(piece.len().abs_diff(whole.len()) <= 1, "{at}");
+            }
+            assert!(date.start >= 48, "{at}");
+            assert!(clock.start >= date.end + 8, "{at}");
+            assert!(picture.start >= clock.end + 16, "{at}");
+            assert!(chips.start >= line.end + 8, "{at}");
+            assert!(chips.end.abs_diff(height - 64) <= 1, "{at}");
+        }
+    }
 }
