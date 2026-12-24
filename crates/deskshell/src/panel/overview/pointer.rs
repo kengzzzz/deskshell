@@ -170,6 +170,8 @@ impl Widget<panel::Message, Theme, iced::Renderer> for Pointer<'_> {
                         publish(shell, Message::DragMove(point.x, point.y));
                     } else if moved {
                         state.dragging = true;
+                        // The panel drops its hover with this message too.
+                        state.hover = None;
                         publish(
                             shell,
                             Message::DragStart {

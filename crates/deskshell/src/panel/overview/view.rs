@@ -13,6 +13,7 @@ use iced::{
 };
 
 use super::cards::{Cards, Place};
+use super::line::Line;
 use super::pointer::Pointer;
 use super::strip::{Axis, Strip};
 use super::{Drag, Overview};
@@ -24,6 +25,9 @@ const RADIUS: f32 = 12.0;
 const PREVIEW_ICON: f32 = 64.0;
 const PREVIEW_ICON_OPACITY: f32 = 0.6;
 const FOOTER_ICON: f32 = 26.0;
+const FOOTER_SIDE: f32 = 14.0;
+const FOOTER_SPACING: f32 = 10.0;
+const DOT: f32 = 8.0;
 const DRAGGED_OPACITY: f32 = 0.3;
 const FLOATING_OPACITY: f32 = 0.92;
 
@@ -138,7 +142,7 @@ impl Overview {
         let row = Strip::new(Axis::Horizontal, 0.0, 1).push(
             place.x,
             place.width,
-            self.card(env, window, look),
+            self.card(env, window, place.width, look),
         );
         Strip::new(Axis::Vertical, 0.0, 1)
             .push(place.y, place.height, row)
@@ -191,6 +195,22 @@ impl Overview {
             .into()
     }
 
+    /// The overview stays on its output while the focus follows the pointer to another one.
+    fn scale_factor(&self, env: &Env<'_>) -> f32 {
+        let own = env.hypr_state.and_then(|state| {
+            let state = state.borrow();
+            let own = self.output.as_deref()?;
+            state
+                .monitors
+                .iter()
+                .find(|monitor| monitor.name == own && monitor.scale > 0.0)
+                // Rounded as in `focused_scale`.
+                .map(|monitor| (monitor.scale * 120.0).round().max(1.0) as f32 / 120.0)
+        });
+        own.or_else(|| focused_scale(env))
+            .unwrap_or(1.0)
+    }
+
     fn cards<'a>(
         &'a self,
         env: &Env<'a>,
@@ -205,7 +225,7 @@ impl Overview {
         let mut cards = Cards::new(strips, RADIUS, self.lanes.order.len())
             .revision(self.revision)
             .landing(self.landing)
-            .scale_factor(focused_scale(env).unwrap_or(1.0));
+            .scale_factor(self.scale_factor(env));
         for ((lane, place), &scroll) in self
             .lanes
             .lanes
@@ -244,7 +264,7 @@ impl Overview {
                 cards.push(
                     Place { address, lane: lane.id, rest, along: card.x, scroll },
                     dim(colors.solid, look.opacity),
-                    self.card(env, window, look),
+                    self.card(env, window, rest.width, look),
                 );
             }
         }
@@ -368,7 +388,14 @@ impl Overview {
             .into()
     }
 
-    fn card<'a>(&'a self, env: &Env<'a>, window: usize, look: Look) -> Element<'a, panel::Message> {
+    /// `width` is the card's at rest.
+    fn card<'a>(
+        &'a self,
+        env: &Env<'a>,
+        window: usize,
+        width: f32,
+        look: Look,
+    ) -> Element<'a, panel::Message> {
         let theme = env.theme;
         let colors = &theme.colors;
         let card = &self.cards[window];
@@ -423,38 +450,41 @@ impl Overview {
             });
 
         let title = if card.title.is_empty() { "Untitled" } else { card.title.as_str() };
+        let active = self.active_window == Some(address);
+        // What the row below leaves at rest, in the row's own order of subtraction.
+        let inside = width - 2.0 * FOOTER_SIDE;
+        let line_width = if active {
+            inside - 2.0 * FOOTER_SPACING - FOOTER_ICON - DOT
+        } else {
+            inside - FOOTER_SPACING - FOOTER_ICON
+        };
+        let line = |text| clip_x(container(Line::new(text, line_width)).width(Length::Fill));
         let texts = column![
-            clip_x(
-                container(
-                    text::mixed(theme, title, Tone::Primary, Weight::Bold)
-                        .size(13)
-                        .color(dim(colors.text_primary, opacity))
-                        .wrapping(Wrapping::None)
-                )
-                .width(Length::Fill)
+            line(
+                text::mixed(theme, title, Tone::Primary, Weight::Bold)
+                    .size(13)
+                    .color(dim(colors.text_primary, opacity))
+                    .wrapping(Wrapping::None)
             ),
-            clip_x(
-                container(
-                    text::mixed(theme, &card.app, Tone::Muted, Weight::Normal)
-                        .size(12)
-                        .color(dim(colors.text_muted, opacity))
-                        .wrapping(Wrapping::None)
-                )
-                .width(Length::Fill)
+            line(
+                text::mixed(theme, &card.app, Tone::Muted, Weight::Normal)
+                    .size(12)
+                    .color(dim(colors.text_muted, opacity))
+                    .wrapping(Wrapping::None)
             ),
         ]
         .width(Length::Fill);
         let mut footer = Row::with_capacity(3)
             .push(app(theme, handle, FOOTER_ICON, opacity))
             .push(texts)
-            .spacing(10)
+            .spacing(FOOTER_SPACING)
             .align_y(Alignment::Center);
-        if self.active_window == Some(address) {
+        if active {
             let dot = dim(colors.tint, opacity);
             footer = footer.push(
                 container(Space::new())
-                    .width(8)
-                    .height(8)
+                    .width(DOT)
+                    .height(DOT)
                     .style(move |_| container::Style {
                         background: Some(Background::Color(dot)),
                         border: Border { radius: 4.0.into(), ..Border::default() },
@@ -465,7 +495,7 @@ impl Overview {
         let footer = container(footer)
             .width(Length::Fill)
             .height(FOOTER)
-            .padding(Padding { top: 16.0, right: 14.0, bottom: 10.0, left: 14.0 })
+            .padding(Padding { top: 16.0, right: FOOTER_SIDE, bottom: 10.0, left: FOOTER_SIDE })
             .center_y(FOOTER);
 
         let background = dim(background, opacity);

@@ -6,15 +6,20 @@ use deskshell_core::overview::lua;
 use deskshell_hypr::{Address, Monitor, State as Desk, Window, Workspace, WorkspaceRef};
 use deskshell_ui::Theme as ShellTheme;
 use iced::advanced::clipboard;
+use iced::advanced::graphics::text::Text;
 use iced::advanced::renderer::Headless;
+use iced::advanced::text::Paragraph as _;
 use iced::widget::container;
 use iced::{Background, Pixels, Vector};
 use iced_test::futures::futures::executor::block_on;
+use iced_test::futures::futures::stream::{self, BoxStream};
+use iced_test::futures::futures::{FutureExt as _, StreamExt as _};
+use iced_test::futures::subscription::into_recipes;
 use iced_test::runtime::user_interface::{self, UserInterface};
 use tokio::sync::watch;
 
 use super::*;
-use crate::panel::overview::{Message, Overview};
+use crate::panel::overview::{Message, OPENING, Overview};
 use crate::panel::{Effect, Message as PanelMessage, Sources};
 
 const MS: Duration = Duration::from_millis(1);
@@ -104,6 +109,11 @@ fn swap(desk: &mut Desk) {
     find(desk, B2).at[0] = 0;
 }
 
+fn back(desk: &mut Desk) {
+    find(desk, B1).at[0] = 0;
+    find(desk, B2).at[0] = 1500;
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Seen {
     place: Place,
@@ -137,10 +147,20 @@ impl Operation for Look {
     }
 }
 
+/// A text of the last frame.
+struct Drawn {
+    /// A text that is laid out again gets a new one, because the renderer still holds the old.
+    id: usize,
+    size: Pixels,
+    width: f32,
+    clip: f32,
+}
+
 struct Surface {
     renderer: iced::Renderer,
     cache: user_interface::Cache,
     pointer: mouse::Cursor,
+    shape: mouse::Interaction,
     redraw: RedrawRequest,
     seen: Vec<Seen>,
     boxes: Vec<Rectangle>,
@@ -158,6 +178,7 @@ impl Surface {
             renderer,
             cache: user_interface::Cache::new(),
             pointer: mouse::Cursor::Unavailable,
+            shape: mouse::Interaction::default(),
             redraw: RedrawRequest::Wait,
             seen: Vec::new(),
             boxes: Vec::new(),
@@ -177,6 +198,39 @@ impl Surface {
             UserInterface::build(view(), SURFACE, cache, &mut self.renderer)
         });
         between();
+        let messages = self.show(&mut ui, events);
+        self.cache = ui.into_cache();
+        messages
+    }
+
+    /// Draws one view again and again, as between two messages. `next` sees each frame and gives
+    /// the time of the one after it.
+    fn live<'a, M: 'a>(
+        &mut self,
+        mut now: Instant,
+        view: impl FnOnce() -> Element<'a, M>,
+        mut next: impl FnMut(&mut Self, Instant) -> Option<Instant>,
+    ) {
+        let cache = std::mem::take(&mut self.cache);
+        let mut ui = clock::at(now, || {
+            UserInterface::build(view(), SURFACE, cache, &mut self.renderer)
+        });
+        loop {
+            let messages = self.show(&mut ui, &[redraw(now)]);
+            assert!(messages.is_empty(), "a frame sends no message");
+            let Some(later) = next(self, now) else {
+                break;
+            };
+            now = later;
+        }
+        self.cache = ui.into_cache();
+    }
+
+    fn show<M>(
+        &mut self,
+        ui: &mut UserInterface<'_, M, Theme, iced::Renderer>,
+        events: &[Event],
+    ) -> Vec<M> {
         let mut messages = Vec::new();
         let (state, _) = ui.update(
             events,
@@ -185,10 +239,11 @@ impl Surface {
             &mut clipboard::Null,
             &mut messages,
         );
-        let user_interface::State::Updated { redraw_request, .. } = state else {
+        let user_interface::State::Updated { redraw_request, mouse_interaction, .. } = state else {
             panic!("the widgets are outdated");
         };
         self.redraw = redraw_request;
+        self.shape = mouse_interaction;
         let mut look = Look::default();
         ui.operate(&self.renderer, &mut look);
         self.seen = look.cards;
@@ -199,8 +254,31 @@ impl Surface {
             &renderer::Style { text_color: Color::WHITE },
             self.pointer,
         );
-        self.cache = ui.into_cache();
         messages
+    }
+
+    fn texts(&mut self) -> Vec<Drawn> {
+        let iced::Renderer::Secondary(renderer) = &mut self.renderer else {
+            panic!("not the software renderer");
+        };
+        renderer
+            .layers()
+            .iter()
+            .flat_map(|layer| &layer.text)
+            .flat_map(|item| item.as_slice())
+            .filter_map(|text| {
+                let Text::Paragraph { paragraph, clip_bounds, .. } = text else {
+                    return None;
+                };
+                let paragraph = paragraph.upgrade()?;
+                Some(Drawn {
+                    id: std::ptr::from_ref(paragraph.buffer()) as usize,
+                    size: paragraph.size(),
+                    width: paragraph.bounds().width,
+                    clip: clip_bounds.width,
+                })
+            })
+            .collect()
     }
 
     fn pixels(&mut self) -> Vec<u8> {
@@ -241,15 +319,21 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        let mut rig = Self::opened(desk());
-        rig.change(|_| {});
+        Self::rested(desk())
+    }
+
+    fn rested(desk: Desk) -> Self {
+        let mut rig = Self::opened(desk);
         rig.rest();
+        rig.after(OPENING);
         rig.effects.clear();
         rig
     }
 
+    /// The store filled its state after the shell got the receiver.
     fn opened(desk: Desk) -> Self {
-        let (sender, receiver) = watch::channel(desk);
+        let (sender, receiver) = watch::channel(Desk::default());
+        sender.send_replace(desk);
         let mut rig = Self {
             theme: ShellTheme::default(),
             sources: Sources::default(),
@@ -261,12 +345,26 @@ impl Rig {
             now: Instant::now() + Duration::from_secs(1),
             _motion: motion::isolate(motion::State::DEFAULT),
         };
-        let mut env = rig.sources.env(&rig.theme);
-        env.hypr_state = Some(&rig.receiver);
-        let _ = rig.panel.open(&env);
-        rig.send(Message::Opened);
-        rig.rest();
+        rig.open();
         rig
+    }
+
+    /// Each open gets a new surface.
+    fn open(&mut self) {
+        self.surface = Surface::new();
+        let mut env = self.sources.env(&self.theme);
+        env.hypr_state = Some(&self.receiver);
+        let _ = clock::at(self.now, || self.panel.open(&env));
+        self.send(Message::Opened);
+        self.frame();
+    }
+
+    /// The messages of the panel's own subscriptions.
+    fn listen(&self) -> BoxStream<'static, Message> {
+        let streams = into_recipes(self.panel.subscription())
+            .into_iter()
+            .map(|recipe| recipe.stream(stream::pending().boxed()));
+        stream::select_all(streams).boxed()
     }
 
     fn send(&mut self, message: Message) {
@@ -277,18 +375,30 @@ impl Rig {
             .update_at(message, &env, &mut self.effects, self.now);
     }
 
-    fn input_after(&mut self, events: &[Event], between: impl FnOnce()) -> Vec<Message> {
+    fn published(&mut self, events: &[Event], between: impl FnOnce()) -> Vec<PanelMessage> {
         let mut env = self.sources.env(&self.theme);
         env.hypr_state = Some(&self.receiver);
         let panel = &self.panel;
         self.surface
             .run(self.now, || panel.view(&env), events, between)
+    }
+
+    fn input_after(&mut self, events: &[Event], between: impl FnOnce()) -> Vec<Message> {
+        self.published(events, between)
             .into_iter()
             .filter_map(|message| match message {
                 PanelMessage::Overview(message) => Some(message),
                 _ => None,
             })
             .collect()
+    }
+
+    fn live(&mut self, next: impl FnMut(&mut Surface, Instant) -> Option<Instant>) {
+        let mut env = self.sources.env(&self.theme);
+        env.hypr_state = Some(&self.receiver);
+        let panel = &self.panel;
+        self.surface
+            .live(self.now, || panel.view(&env), next);
     }
 
     /// As the shell does it, each message reaches the panel before the next frame.
@@ -382,16 +492,35 @@ impl Rig {
     }
 }
 
+/// What came already.
+fn heard(messages: &mut BoxStream<'static, Message>) -> Vec<Message> {
+    std::iter::from_fn(|| messages.next().now_or_never()?).collect()
+}
+
 fn center(rect: Rectangle) -> Point {
     rect.center()
 }
 
-/// What is left of a way after some time, in whole pixels.
-fn left_of(way: f32, time: Duration) -> f32 {
+/// What is left of a way after some time, in whole physical pixels.
+fn left_at(way: f32, time: Duration, scale_factor: f32) -> f32 {
     let start = Instant::now();
     let mut spring = glide(way, 0.0, start);
-    spring.settle(start + time, 1.0);
-    spring.value().round()
+    spring.settle(start + time, scale_factor);
+    (spring.value() * scale_factor).round() / scale_factor
+}
+
+fn left_of(way: f32, time: Duration) -> f32 {
+    left_at(way, time, 1.0)
+}
+
+/// The same surface on an output with another scale.
+fn scaled(scale: f64) -> Desk {
+    let mut desk = desk();
+    let monitor = &mut desk.monitors[0];
+    monitor.scale = scale;
+    monitor.width = (1280.0 * scale) as i32;
+    monitor.height = (720.0 * scale) as i32;
+    desk
 }
 
 #[test]
@@ -418,7 +547,6 @@ fn a_lane_closes_up_on_the_spring() {
             assert!(frame > 50 && time < 260 * MS, "{time:?}");
             break;
         }
-        assert_eq!(rig.surface.redraw, RedrawRequest::NextFrame);
         let messages = rig.after(FRAME);
         assert!(messages.is_empty(), "{messages:?}");
         assert!(!rig.panel.animating() || time < 130 * MS);
@@ -435,6 +563,43 @@ fn a_lane_closes_up_on_the_spring() {
         .filter(|effect| matches!(effect, Effect::Capture(_)))
         .count();
     assert_eq!(captures, 1, "one for the change, none a frame");
+}
+
+#[test]
+fn cards_glide_by_the_pixels_of_their_own_output() {
+    for scale in [1.25, 2.0] {
+        let mut desk = scaled(scale);
+        desk.monitors.push(Monitor {
+            name: String::from("DP-2"),
+            width: 1280,
+            height: 720,
+            x: 1280,
+            scale: 1.0,
+            ..Monitor::default()
+        });
+        let mut rig = Rig::rested(desk);
+        let way = rig.shown(B2).x - rig.shown(B1).x;
+        // The focus follows the pointer to the other output, the surface stays.
+        rig.change(|desk| desk.focused_monitor = Some(String::from("DP-2")));
+        rig.rest();
+        let start = rig.now;
+        rig.change(close(B1));
+        let mut parts = 0;
+        while rig.surface.redraw != RedrawRequest::Wait {
+            let left = rig.shown(B4).x - rig.seen(B4).place.rest.x;
+            let expected = left_at(way, rig.now - start, scale as f32);
+            assert!(
+                (left - expected).abs() < 0.001,
+                "{left} for {expected}"
+            );
+            parts += usize::from(expected.fract() != 0.0);
+            rig.after(FRAME);
+        }
+        assert!(parts > 20, "{parts}");
+        assert!(rig.rests());
+        assert_eq!(left_at(way, rig.now - start, scale as f32), 0.0);
+        assert!(left_at(way, rig.now - start - FRAME, scale as f32) > 0.0);
+    }
 }
 
 #[test]
@@ -457,6 +622,54 @@ fn a_card_flies_to_another_lane() {
     }
     assert!(flew > 50, "{flew}");
     assert!(rig.rests());
+}
+
+#[test]
+fn a_flying_card_stays_in_the_air_when_a_lane_moves() {
+    let mut rig = Rig::new();
+    rig.change(send_to(A2, 3, 700));
+    rig.after(40 * MS);
+    let before = rig.seen(A2);
+    assert_eq!(before.level, Level::Flies);
+    rig.change(|desk| {
+        desk.workspaces.push(workspace(2));
+        desk.windows.push(window(NEW, 2, 0));
+    });
+    let after = rig.seen(A2);
+    assert!(after.place.rest.y > before.place.rest.y + 20.0);
+    assert_eq!(
+        after.shown.position(),
+        before.shown.position(),
+        "it lies on no lane"
+    );
+    let mut last = after.shown.y;
+    while rig.surface.redraw != RedrawRequest::Wait {
+        rig.after(FRAME);
+        assert!(rig.shown(A2).y >= last);
+        last = rig.shown(A2).y;
+    }
+    assert!(rig.rests());
+}
+
+#[test]
+fn the_pointer_shape_follows_the_cards_as_drawn() {
+    let mut rig = Rig::new();
+    let card = rig.shown(A2);
+    let gap = Point::new(card.x - 6.0, card.y + 40.0);
+    let over = |rig: &Rig| rig.surface.shape == mouse::Interaction::Pointer;
+    for (at, card) in [(card.center(), true), (gap, false), (Point::new(5.0, 5.0), false)] {
+        rig.point(at);
+        rig.frame();
+        assert_eq!(over(&rig), card, "{at:?}");
+    }
+    // The last card slides away from the pointer over its right edge.
+    let edge = Point::new(card.x + card.width - 9.0, card.y + 40.0);
+    rig.point(edge);
+    rig.change(close(A1));
+    assert!(over(&rig));
+    rig.rest();
+    assert!(!over(&rig));
+    assert!(!rig.shown(A2).contains(edge));
 }
 
 #[test]
@@ -607,6 +820,66 @@ fn an_answer_that_never_comes_sends_the_card_back() {
 }
 
 #[test]
+fn the_wait_for_an_answer_does_not_follow_the_motion_scale() {
+    for scale in [0.2, 4.0] {
+        let mut rig = Rig::new();
+        let to = rig.lane_center(0);
+        motion::set_scale(scale);
+        let hand = rig.drag(B3, to);
+        rig.input(&[released()]);
+        rig.frame();
+        assert_eq!(
+            rig.surface.redraw,
+            RedrawRequest::At(rig.now + ANSWER)
+        );
+        rig.after(ANSWER - MS);
+        assert_eq!(rig.shown(B3), hand, "scale {scale}");
+        rig.after(MS);
+        rig.after(30 * MS);
+        assert_ne!(rig.shown(B3), hand, "scale {scale}");
+    }
+}
+
+#[test]
+fn a_held_card_outside_the_panel_takes_the_press() {
+    let mut rig = Rig::new();
+    let lane = rig
+        .panel
+        .layout()
+        .lane_rect(0, rig.panel.list_scroll())
+        .expect("a lane");
+    let to = Point::new(lane.x + 3.0, lane.y + lane.height / 2.0);
+    let hand = rig.drag(B3, to);
+    let at = hand.position() + Vector::new(4.0, 40.0);
+    assert!(
+        rig.panel.hit(at.x, at.y).backdrop,
+        "outside the panel"
+    );
+    rig.input(&[released()]);
+    rig.after(FRAME);
+    assert_eq!(rig.shown(B3), hand);
+    rig.point(at);
+    rig.input(&[moved(at)]);
+    assert_eq!(rig.surface.shape, mouse::Interaction::Pointer);
+    let press = [pressed(), released()];
+    let messages = rig.published(&press, || {});
+    assert!(
+        matches!(
+            messages[..],
+            [PanelMessage::Overview(Message::Click(B3))]
+        ),
+        "{messages:?}"
+    );
+
+    rig.rest();
+    let messages = rig.published(&press, || {});
+    assert!(
+        matches!(messages[..], [PanelMessage::Backdrop]),
+        "{messages:?}"
+    );
+}
+
+#[test]
 fn a_drop_on_nothing_glides_back_at_once() {
     let mut rig = Rig::new();
     let old = rig.shown(B3);
@@ -617,9 +890,21 @@ fn a_drop_on_nothing_glides_back_at_once() {
     assert_eq!(rig.shown(B3), hand);
     rig.after(20 * MS);
     assert!(rig.shown(B3).y > hand.y);
-    assert_eq!(rig.surface.redraw, RedrawRequest::NextFrame);
+    assert_ne!(rig.surface.redraw, RedrawRequest::Wait);
     rig.rest();
     assert_eq!(rig.shown(B3), old);
+}
+
+#[test]
+fn a_dropped_card_under_the_still_pointer_is_hovered() {
+    let mut rig = Rig::new();
+    let to = center(rig.shown(B3)) + Vector::new(20.0, 0.0);
+    rig.drag(B3, to);
+    assert_eq!(rig.panel.hovered(), None, "not in the hand");
+    rig.input(&[released()]);
+    rig.rest();
+    assert!(rig.shown(B3).contains(to));
+    assert_eq!(rig.panel.hovered(), Some(B3));
 }
 
 #[test]
@@ -699,6 +984,22 @@ fn a_change_of_the_motion_settings_lands_the_cards() {
         rig.input_after(&[redraw(rig.now)], set);
         assert!(rig.rests(), "a held card too");
     }
+}
+
+#[test]
+fn the_first_glide_after_a_change_of_the_motion_settings_plays() {
+    let mut rig = Rig::new();
+    motion::set_on(false);
+    rig.change(close(B1));
+    assert!(rig.rests());
+    // Hyprland's switch does not redraw the overview.
+    motion::set_on(true);
+    let before = rig.shown(B4);
+    rig.change(close(B2));
+    assert_eq!(rig.shown(B4), before);
+    rig.after(20 * MS);
+    let (shown, rest) = (rig.shown(B4), rig.seen(B4).place.rest);
+    assert!(shown.x < before.x && shown.x > rest.x);
 }
 
 #[test]
@@ -951,16 +1252,108 @@ fn the_gap_between_cards_stays_while_a_card_gets_wider() {
 }
 
 #[test]
-fn the_refresh_of_the_open_and_a_new_size_jump() {
-    let mut rig = Rig::opened(desk());
-    rig.change(swap);
-    assert!(rig.rests(), "the store was behind");
-    rig.change(|desk| {
-        find(desk, B1).at[0] = 0;
-        find(desk, B2).at[0] = 1500;
-    });
-    assert!(!rig.rests());
+fn an_open_hears_what_the_store_learns_after_it() {
+    let rig = Rig::opened(desk());
+    rig.sender
+        .send_modify(|desk| desk.active_window = Some(Address(A1)));
+    let mut messages = rig.listen();
+    assert!(
+        matches!(heard(&mut messages)[..], [Message::Changed]),
+        "between the open and the first look"
+    );
+    rig.sender.send_modify(swap);
+    assert!(matches!(
+        heard(&mut messages)[..],
+        [Message::Changed]
+    ));
+    assert!(heard(&mut messages).is_empty());
 
+    let mut rig = Rig::opened(desk());
+    let mut messages = rig.listen();
+    let mut hear = |rig: &mut Rig| {
+        let heard = heard(&mut messages);
+        for message in &heard {
+            rig.send(message.clone());
+        }
+        rig.frame();
+        heard.len()
+    };
+    assert_eq!(
+        hear(&mut rig),
+        0,
+        "the open itself has read what came before it"
+    );
+    rig.after(40 * MS);
+    let before = rig.shown(B1);
+    rig.sender.send_modify(swap);
+    assert_eq!(hear(&mut rig), 1);
+    assert!(
+        rig.shown(B1).x > before.x && rig.rests(),
+        "the store was behind"
+    );
+}
+
+#[test]
+fn every_change_jumps_until_the_refresh_of_the_open_could_answer() {
+    let title = |desk: &mut Desk| find(desk, B1).title.push('!');
+    for scale in [0.3, 1.0, 3.0] {
+        let mut rig = Rig::opened(desk());
+        motion::set_scale(scale);
+        rig.open();
+        rig.after(10 * MS);
+        rig.change(title);
+        assert!(rig.rests());
+        rig.after(OPENING - 11 * MS);
+        rig.change(swap);
+        assert!(rig.rests(), "the answer comes second");
+        rig.after(MS);
+        rig.change(back);
+        assert!(!rig.rests(), "scale {scale}");
+        rig.rest();
+        assert!(rig.rests());
+    }
+
+    // The toolkit rebuilds once for all the messages it has.
+    let mut rig = Rig::opened(desk());
+    rig.sender.send_modify(swap);
+    rig.send(Message::Changed);
+    rig.now += OPENING;
+    rig.sender.send_modify(title);
+    rig.send(Message::Changed);
+    rig.frame();
+    assert!(rig.rests(), "the older one has to jump");
+    rig.change(back);
+    assert!(!rig.rests());
+}
+
+#[test]
+fn a_drop_ends_the_jumps_and_the_next_open_brings_them_back() {
+    let mut rig = Rig::opened(desk());
+    let to = rig.lane_center(0);
+    let hand = rig.drag(B3, to);
+    rig.input(&[released()]);
+    rig.after(FRAME);
+    assert_eq!(rig.shown(B3), hand);
+    rig.change(send_to(B3, 1, 700));
+    assert_eq!(
+        rig.shown(B3),
+        hand,
+        "its answer moves it from the hand"
+    );
+    rig.after(20 * MS);
+    let (shown, rest) = (rig.shown(B3), rig.seen(B3).place.rest);
+    assert!(shown != hand && shown != rest);
+    rig.rest();
+
+    rig.open();
+    rig.after(40 * MS);
+    rig.change(swap);
+    assert!(rig.rests());
+}
+
+#[test]
+fn a_new_size_of_the_surface_jumps() {
+    let rig = Rig::new();
     let place = |size: f32| Place {
         address: 1,
         lane: 1,
@@ -971,7 +1364,7 @@ fn the_refresh_of_the_open_and_a_new_size_jump() {
     let strips = Rectangle::with_size(SURFACE);
     let mut tree = Tree::empty();
     let mut lay_out = |size: f32, count| {
-        let mut cards = Cards::<()>::new(strips, 0.0, 1).revision(Revision { count, still: false });
+        let mut cards = Cards::<()>::new(strips, 0.0, 1).revision(Revision { count, jump: 0 });
         cards.push(
             place(size),
             Color::BLACK,
@@ -990,6 +1383,155 @@ fn the_refresh_of_the_open_and_a_new_size_jump() {
     lay_out(400.0, 1);
     let (shown, rest) = lay_out(500.0, 2);
     assert_eq!(shown, rest, "another surface size");
+}
+
+#[test]
+fn a_width_on_the_spring_lays_out_no_text() {
+    for size in [[2600, 1000], [900, 1000]] {
+        let mut rig = Rig::new();
+        rig.change(|desk| {
+            // Two cards fit, so none comes into view on the way.
+            close(B3)(desk);
+            close(B4)(desk);
+            find(desk, B2).title = String::from("A title that is longer than any of the cards");
+            find(desk, B2).size = [1900, 1000];
+            desk.active_window = Some(Address(B2));
+        });
+        rig.rest();
+        let from = rig.shown(B2).width;
+        rig.sender
+            .send_modify(|desk| find(desk, B2).size = size);
+        rig.send(Message::Changed);
+        let mut texts = Vec::new();
+        let (mut widths, mut last) = (0, from);
+        rig.live(|surface, now| {
+            let shown = surface
+                .seen
+                .iter()
+                .find(|seen| seen.place.address == B2)?
+                .shown;
+            widths += usize::from(shown.width != last);
+            last = shown.width;
+            let drawn = surface.texts();
+            assert!(drawn.len() > 8);
+            if !texts.is_empty() {
+                let again = drawn
+                    .iter()
+                    .filter(|text| !texts.contains(&text.id))
+                    .count();
+                assert_eq!(again, 0, "at {last} px");
+            }
+            texts.clear();
+            texts.extend(drawn.iter().map(|text| text.id));
+            (surface.redraw != RedrawRequest::Wait).then_some(now + FRAME)
+        });
+        assert!(widths > 20 && (last - from).abs() > 40.0);
+        let titles = rig.surface.texts();
+        let titles = titles
+            .iter()
+            .filter(|text| text.size == Pixels(13.0));
+        assert_eq!(titles.clone().count(), 4);
+        for title in titles {
+            assert!(
+                (title.width - title.clip).abs() < 0.01,
+                "at rest a line is as wide as its box"
+            );
+        }
+    }
+}
+
+type Change = fn(&mut Desk);
+
+/// Every frame of the second change until it rests, at its time. The first one still glides. The
+/// display takes a frame each `period` and draws when it is asked to, or always.
+fn frames(
+    scale: f64,
+    [first, second]: [Change; 2],
+    period: Duration,
+    always: bool,
+) -> Vec<(Duration, Vec<Seen>)> {
+    let mut rig = Rig::rested(scaled(scale));
+    rig.change(first);
+    rig.after(50 * MS);
+    rig.sender.send_modify(second);
+    rig.send(Message::Changed);
+    let start = rig.now;
+    let mut frames = Vec::new();
+    rig.live(|surface, now| {
+        let time = now - start;
+        frames.push((time, surface.seen.clone()));
+        assert!(
+            frames.len() < 1_000 && time < 1_000 * MS,
+            "never rests"
+        );
+        let vblank = start + period * (time.div_duration_f64(period) as u32 + 1);
+        match surface.redraw {
+            RedrawRequest::Wait => None,
+            RedrawRequest::At(at) if !always => {
+                assert!(at > now);
+                Some(at.max(vblank))
+            }
+            _ => Some(vblank),
+        }
+    });
+    frames
+}
+
+#[test]
+fn the_tail_of_a_glide_draws_only_its_steps() {
+    let changes: [[Change; 2]; 6] = [
+        [|_| {}, |desk| close(B1)(desk)],
+        [|_| {}, |desk| send_to(B2, 1, 700)(desk)],
+        [
+            |_| {},
+            |desk| {
+                close(B1)(desk);
+                find(desk, B2).size = [2600, 1000];
+                find(desk, A1).at[0] = 3000;
+            },
+        ],
+        [|_| {}, |desk| find(desk, B1).size = [1505, 1000]],
+        [swap, back],
+        [|desk| close(A1)(desk), swap],
+    ];
+    for (index, change) in changes.into_iter().enumerate() {
+        for scale in [1.0, 1.5] {
+            let all = frames(scale, change, MS, true);
+            for hertz in [60, 144, 240, 500] {
+                let what = format!("change {index}, scale {scale}, {hertz} Hz");
+                let period = Duration::from_secs(1) / hertz;
+                let drawn = frames(scale, change, period, false);
+                assert_eq!(
+                    drawn.last().map(|(_, cards)| cards),
+                    all.last().map(|(_, cards)| cards),
+                    "{what}"
+                );
+                for pair in drawn.windows(2) {
+                    let [(from, shown), (to, _)] = pair else {
+                        unreachable!();
+                    };
+                    let missed = all
+                        .iter()
+                        .filter(|(at, _)| at > from && *at + period < *to)
+                        .find(|(_, cards)| cards != shown);
+                    assert!(
+                        missed.is_none(),
+                        "{what}: the step at {:?} waits for {to:?}",
+                        missed.map(|(at, _)| at)
+                    );
+                }
+                let repeats = drawn
+                    .windows(2)
+                    .filter(|pair| pair[0].1 == pair[1].1)
+                    .count();
+                assert!(
+                    repeats <= usize::from(index == 4),
+                    "{what}: {repeats} of {}, a turn may draw one twice",
+                    drawn.len()
+                );
+            }
+        }
+    }
 }
 
 /// Remembers the card its tree was made for and counts the layouts.
@@ -1048,7 +1590,7 @@ fn plain<'a>(
 ) -> Element<'a, ()> {
     let strips = Rectangle::new(Point::new(60.0, 40.0), Size::new(300.0, 260.0));
     let mut cards = Cards::new(strips, 0.0, 8)
-        .revision(Revision { count: revision, still: false })
+        .revision(Revision { count: revision, jump: 0 })
         .landing(landing);
     for (lane, addresses) in (0_u8..).zip(lanes) {
         for (index, &address) in (0_u8..).zip(addresses) {
@@ -1190,6 +1732,68 @@ fn the_card_under_the_pointer_is_the_one_drawn_there() {
         outside > 20,
         "a dropped card is not cut: {outside}"
     );
+}
+
+#[test]
+fn nothing_cuts_a_held_card_and_its_old_place_cuts_a_gliding_one() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let strips = Rectangle::new(Point::new(100.0, 80.0), Size::new(300.0, 200.0));
+    let size = Size::new(80.0, 60.0);
+    let sides = [
+        ((60.0, 150.0), (45.0, 150.0)),
+        ((360.0, 150.0), (375.0, 150.0)),
+        ((200.0, 50.0), (200.0, 35.0)),
+        ((200.0, 250.0), (200.0, 265.0)),
+    ];
+    for (rest, hand) in sides {
+        let (rest, hand) = (
+            Rectangle::new(Point::from(rest), size),
+            Rectangle::new(Point::from(hand), size),
+        );
+        let start = Instant::now();
+        let landing = Landing { at: start, address: 1, place: hand, waits: true };
+        let view = |landing| {
+            let mut cards = Cards::<()>::new(strips, 0.0, 1).landing(landing);
+            let white = container(iced::widget::Space::new())
+                .center(Length::Fill)
+                .style(|_| container::background(Color::WHITE));
+            let place = Place { address: 1, lane: 1, rest, along: 0.0, scroll: 0.0 };
+            cards.push(place, Color::BLACK, white);
+            Element::from(cards)
+        };
+        let mut surface = Surface::new();
+        let mut drawn = |landing, after: Duration| {
+            let now = start + after;
+            surface.run(now, || view(landing), &[redraw(now)], || {});
+            let shown = surface.seen[0].shown;
+            let pixels = surface.pixels();
+            let lit = |point: Point| {
+                pixels[4 * (point.y as usize * SURFACE.width as usize + point.x as usize)] > 0
+            };
+            let (mut inside, mut outside) = (0, 0);
+            for x in [0.1, 0.5, 0.9] {
+                for y in [0.1, 0.5, 0.9] {
+                    let point = shown.position() + Vector::new(80.0 * x, 60.0 * y);
+                    match strips.contains(point) {
+                        true => inside += usize::from(lit(point)),
+                        false => outside += usize::from(lit(point)),
+                    }
+                }
+            }
+            (shown, inside, outside)
+        };
+        drawn(None, Duration::ZERO);
+        for after in [Duration::ZERO, ANSWER - MS] {
+            let (shown, inside, outside) = drawn(Some(landing), after);
+            assert_eq!(shown, hand);
+            assert_eq!(inside + outside, 9, "cut at {rest:?}");
+            assert!(outside > 2);
+        }
+        let (shown, inside, outside) = drawn(Some(landing), ANSWER + 20 * MS);
+        assert!(shown != hand && shown != rest);
+        assert!(inside > 0);
+        assert_eq!(outside, 0, "not cut at {rest:?}");
+    }
 }
 
 #[test]
