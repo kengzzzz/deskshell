@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 use deskshell::notification::Message as EntryMessage;
 use deskshell::panel;
 use deskshell::panel::hub::{
-    CONTENT, ConnectionsMessage as Conn, Hub, Message, NotificationsMessage as Note, Sources, Tab,
+    CONTENT, ConnectionsMessage as Conn, ControlsMessage as Ctl, Hub, Message,
+    NotificationsMessage as Note, Sources, Tab,
 };
+use deskshell::updates::View;
 use deskshell_net::{Adapter, ConnState, FailReason, NetError, NetErrorReason};
 use deskshell_notify::Entry;
 use deskshell_system::{Isolation, PowerMode};
@@ -106,6 +108,7 @@ struct Rig {
     theme: Theme,
     panel: panel::Sources,
     sources: Sources,
+    install: Option<View>,
     all: Vec<Arc<Entry>>,
     hub: Hub,
     cursor: mouse::Cursor,
@@ -129,6 +132,7 @@ impl Rig {
             panel: panel::Sources::default(),
             all: sources.notify.history.clone(),
             sources,
+            install: None,
             hub: Hub::default(),
             cursor: mouse::Cursor::Unavailable,
             now: Instant::now(),
@@ -211,7 +215,8 @@ impl Rig {
             &mut iced::Renderer,
         ) -> T,
     ) -> T {
-        let env = self.panel.env(&self.theme);
+        let mut env = self.panel.env(&self.theme);
+        env.updates = self.install.as_ref();
         let cache = std::mem::replace(&mut self.cache, user_interface::Cache::new());
         let mut ui = clock::at(self.now, || {
             UserInterface::build(
@@ -1409,6 +1414,28 @@ fn a_double_click_on_clear_all_only_clears() {
     let found = rig.found();
     assert_eq!(found.text("clear_all"), None);
     assert_eq!(found.text("notifications_paused"), Some(quiet));
+}
+
+#[test]
+fn a_press_on_details_does_not_refresh_when_the_install_ends() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    rig.sources.system.updates.total = 0;
+    rig.install = Some(View { active: true, indeterminate: false, ..View::default() });
+    rig.change(MS, Rig::refresh);
+    rig.play(rig.now);
+    let details = rig.found().text("Details").unwrap();
+    let sent = press_through(&mut rig, details.center(), |_| ());
+    assert!(
+        matches!(sent.as_slice(), [Message::Controls(Ctl::Details)]),
+        "{sent:?}"
+    );
+    let sent = press_through(&mut rig, details.center(), |rig| {
+        rig.install = None
+    });
+    let refresh = rig.found().text("refresh").unwrap();
+    assert!((refresh.center_x() - details.center_x()).abs() < 20.0);
+    assert!(sent.is_empty(), "{sent:?}");
 }
 
 /// Replaces an entry in place, as an app does with a notification it updates.

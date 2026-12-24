@@ -632,13 +632,7 @@ fn updates<'a>(
         .width(Length::Fill)
         .clip(true),
     );
-    if active {
-        content = content.push(
-            pill_button(theme, "chevron_right", "Details")
-                .height(40.0)
-                .on_press(Message::Details),
-        );
-    } else if pending {
+    if pending && !active {
         content = content
             .push(round_button(
                 "terminal",
@@ -654,13 +648,21 @@ fn updates<'a>(
                     .on_press(Message::Install),
             );
     } else {
-        content = content.push(round_button(
-            "refresh",
-            Round::new(theme, 40.0),
-            updates
-                .ready
-                .then_some(Message::RefreshUpdates),
-        ));
+        let details = active.then(|| {
+            pill_button(theme, "chevron_right", "Details")
+                .height(40.0)
+                .on_press(Message::Details)
+        });
+        let refresh = (!active).then(|| {
+            round_button(
+                "refresh",
+                Round::new(theme, 40.0),
+                updates
+                    .ready
+                    .then_some(Message::RefreshUpdates),
+            )
+        });
+        content = content.push(row![slot(details), slot(refresh)]);
     }
     card(content, colors.container, module_radius(theme))
         .padding(Padding { left: 12.0, right: 10.0, ..Padding::ZERO })
