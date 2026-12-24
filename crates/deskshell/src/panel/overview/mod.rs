@@ -1,6 +1,7 @@
 //! The window overview: a lane per workspace with a live thumbnail card per window.
 
 mod cards;
+mod line;
 mod pointer;
 mod strip;
 mod view;

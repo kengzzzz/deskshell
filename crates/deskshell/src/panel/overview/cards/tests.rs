@@ -6,7 +6,9 @@ use deskshell_core::overview::lua;
 use deskshell_hypr::{Address, Monitor, State as Desk, Window, Workspace, WorkspaceRef};
 use deskshell_ui::Theme as ShellTheme;
 use iced::advanced::clipboard;
+use iced::advanced::graphics::text::Text;
 use iced::advanced::renderer::Headless;
+use iced::advanced::text::Paragraph as _;
 use iced::widget::container;
 use iced::{Background, Pixels, Vector};
 use iced_test::futures::futures::executor::block_on;
@@ -145,6 +147,15 @@ impl Operation for Look {
     }
 }
 
+/// A text of the last frame.
+struct Drawn {
+    /// A text that is laid out again gets a new one, because the renderer still holds the old.
+    id: usize,
+    size: Pixels,
+    width: f32,
+    clip: f32,
+}
+
 struct Surface {
     renderer: iced::Renderer,
     cache: user_interface::Cache,
@@ -187,6 +198,39 @@ impl Surface {
             UserInterface::build(view(), SURFACE, cache, &mut self.renderer)
         });
         between();
+        let messages = self.show(&mut ui, events);
+        self.cache = ui.into_cache();
+        messages
+    }
+
+    /// Draws one view again and again, as between two messages. `next` sees each frame and gives
+    /// the time of the one after it.
+    fn live<'a, M: 'a>(
+        &mut self,
+        mut now: Instant,
+        view: impl FnOnce() -> Element<'a, M>,
+        mut next: impl FnMut(&mut Self, Instant) -> Option<Instant>,
+    ) {
+        let cache = std::mem::take(&mut self.cache);
+        let mut ui = clock::at(now, || {
+            UserInterface::build(view(), SURFACE, cache, &mut self.renderer)
+        });
+        loop {
+            let messages = self.show(&mut ui, &[redraw(now)]);
+            assert!(messages.is_empty(), "a frame sends no message");
+            let Some(later) = next(self, now) else {
+                break;
+            };
+            now = later;
+        }
+        self.cache = ui.into_cache();
+    }
+
+    fn show<M>(
+        &mut self,
+        ui: &mut UserInterface<'_, M, Theme, iced::Renderer>,
+        events: &[Event],
+    ) -> Vec<M> {
         let mut messages = Vec::new();
         let (state, _) = ui.update(
             events,
@@ -210,8 +254,31 @@ impl Surface {
             &renderer::Style { text_color: Color::WHITE },
             self.pointer,
         );
-        self.cache = ui.into_cache();
         messages
+    }
+
+    fn texts(&mut self) -> Vec<Drawn> {
+        let iced::Renderer::Secondary(renderer) = &mut self.renderer else {
+            panic!("not the software renderer");
+        };
+        renderer
+            .layers()
+            .iter()
+            .flat_map(|layer| &layer.text)
+            .flat_map(|item| item.as_slice())
+            .filter_map(|text| {
+                let Text::Paragraph { paragraph, clip_bounds, .. } = text else {
+                    return None;
+                };
+                let paragraph = paragraph.upgrade()?;
+                Some(Drawn {
+                    id: std::ptr::from_ref(paragraph.buffer()) as usize,
+                    size: paragraph.size(),
+                    width: paragraph.bounds().width,
+                    clip: clip_bounds.width,
+                })
+            })
+            .collect()
     }
 
     fn pixels(&mut self) -> Vec<u8> {
@@ -320,6 +387,14 @@ impl Rig {
                 _ => None,
             })
             .collect()
+    }
+
+    fn live(&mut self, next: impl FnMut(&mut Surface, Instant) -> Option<Instant>) {
+        let mut env = self.sources.env(&self.theme);
+        env.hypr_state = Some(&self.receiver);
+        let panel = &self.panel;
+        self.surface
+            .live(self.now, || panel.view(&env), next);
     }
 
     /// As the shell does it, each message reaches the panel before the next frame.
@@ -1184,6 +1259,61 @@ fn a_new_size_of_the_surface_jumps() {
     lay_out(400.0, 1);
     let (shown, rest) = lay_out(500.0, 2);
     assert_eq!(shown, rest, "another surface size");
+}
+
+#[test]
+fn a_width_on_the_spring_lays_out_no_text() {
+    for size in [[2600, 1000], [900, 1000]] {
+        let mut rig = Rig::new();
+        rig.change(|desk| {
+            // Two cards fit, so none comes into view on the way.
+            close(B3)(desk);
+            close(B4)(desk);
+            find(desk, B2).title = String::from("A title that is longer than any of the cards");
+            find(desk, B2).size = [1900, 1000];
+            desk.active_window = Some(Address(B2));
+        });
+        rig.rest();
+        let from = rig.shown(B2).width;
+        rig.sender
+            .send_modify(|desk| find(desk, B2).size = size);
+        rig.send(Message::Changed);
+        let mut texts = Vec::new();
+        let (mut widths, mut last) = (0, from);
+        rig.live(|surface, now| {
+            let shown = surface
+                .seen
+                .iter()
+                .find(|seen| seen.place.address == B2)?
+                .shown;
+            widths += usize::from(shown.width != last);
+            last = shown.width;
+            let drawn = surface.texts();
+            assert!(drawn.len() > 8);
+            if !texts.is_empty() {
+                let again = drawn
+                    .iter()
+                    .filter(|text| !texts.contains(&text.id))
+                    .count();
+                assert_eq!(again, 0, "at {last} px");
+            }
+            texts.clear();
+            texts.extend(drawn.iter().map(|text| text.id));
+            (surface.redraw != RedrawRequest::Wait).then_some(now + FRAME)
+        });
+        assert!(widths > 20 && (last - from).abs() > 40.0);
+        let titles = rig.surface.texts();
+        let titles = titles
+            .iter()
+            .filter(|text| text.size == Pixels(13.0));
+        assert_eq!(titles.clone().count(), 4);
+        for title in titles {
+            assert!(
+                (title.width - title.clip).abs() < 0.01,
+                "at rest a line is as wide as its box"
+            );
+        }
+    }
 }
 
 /// Remembers the card its tree was made for and counts the layouts.
