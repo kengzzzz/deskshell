@@ -503,8 +503,8 @@ pub enum ExWlShellBroadcast {
 }
 
 impl DispatchMessage {
-    /// Whether this moves a pointer or a finger after a press or a release in the same batch.
-    /// iced tests a whole dispatch at the last position, so the press has to go out first.
+    /// Whether this moves a pointer or a finger after a press, a release or a wheel step in the
+    /// same batch. iced tests a whole dispatch at the last position, so those have to go out first.
     pub(crate) fn moves_after_press(&self, pressed: &mut bool) -> bool {
         let moves = matches!(
             self,
@@ -519,7 +519,10 @@ impl DispatchMessage {
         let splits = moves && std::mem::take(pressed);
         *pressed |= matches!(
             self,
-            Self::MouseButton { .. } | Self::TouchDown { .. } | Self::TouchUp { .. }
+            Self::MouseButton { .. }
+                | Self::Axis { .. }
+                | Self::TouchDown { .. }
+                | Self::TouchUp { .. }
         );
         splits
     }

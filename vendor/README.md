@@ -80,9 +80,9 @@ Drop this change when exwlshellev sends a smaller size after its buffer, or Hypr
 
 ### A press before the pointer moves on
 
-Why: exwlshellev hands iced_exwlshell every event of one read from the socket and then asks it once to act. iced_exwlshell passes them all to the widgets with one pointer position, the last one. When the shell was busy for a moment, a release and the motion after it come in one read. The release is then tested where the pointer is now, so the click is lost, or a press goes to the button beside the one that was meant.
+Why: exwlshellev hands iced_exwlshell every event of one read from the socket and then asks it once to act. iced_exwlshell passes them all to the widgets with one pointer position, the last one. When the shell was busy for a moment, a release and the motion after it come in one read. The release is then tested where the pointer is now, so the click is lost, or a press goes to the button beside the one that was meant. A wheel step goes to the slider beside it in the same way.
 
-The change: when a pointer or a finger moves, enters or leaves after a press or a release in the same read, iced_exwlshell acts on the press first. `moves_after_press` in `src/events.rs` decides that, and a test in `src/layout_tests.rs` covers it. A read without such a pair goes out in one piece, as upstream.
+The change: when a pointer or a finger moves, enters or leaves after a press, a release or a wheel step in the same read, iced_exwlshell acts on what came before the move first. `moves_after_press` in `src/events.rs` decides that, and the loop in `src/lib.rs` calls it. `src/layout_tests.rs` has a test for each. The one for the loop plays the compositor on a socket and sends a release and a motion in one write. A read without such a pair goes out in one piece, as upstream.
 
 Drop this change when iced_exwlshell keeps the pointer position of each event.
 
