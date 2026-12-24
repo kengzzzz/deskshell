@@ -538,7 +538,7 @@ impl<T> ExWlShellStateBuilder<T> {
                 request_flag: Default::default(),
                 present_available_state: Default::default(),
                 frame_callback: None,
-                presented: false,
+                presented: 0,
             },
         }
     }
@@ -678,8 +678,8 @@ pub struct ExWlShellState<T> {
     request_flag: WindowStateUnitRequestFlag,
     present_available_state: PresentAvailableState,
     frame_callback: Option<WlCallback>,
-    /// True once a frame was presented.
-    presented: bool,
+    /// How many frames were presented.
+    presented: u32,
 }
 
 /// A smaller layer size the compositor was not told yet. It squashes the old buffer into a box
@@ -688,8 +688,8 @@ pub struct ExWlShellState<T> {
 struct Shrink {
     /// The size the compositor still has.
     from: PhysicalSize<u32>,
-    /// The empty commit that waits for the last frame at the old size is sent.
-    settled: bool,
+    /// How many empty commits were sent to wait for the last frame at the old size.
+    settled: u32,
     /// The smaller buffer is committed.
     drawn: bool,
     /// How often a missed present may still ask for another draw.
@@ -988,7 +988,7 @@ impl<T> ExWlShellState<T> {
         }
         let (from, settled, drawn) = match self.shrink.take() {
             Some(shrink) => (shrink.from, shrink.settled, shrink.drawn),
-            None => (self.physical_size, false, false),
+            None => (self.physical_size, 0, false),
         };
         let moved = size.resolve_anchor(anchor) != self.layer_size.resolve_anchor(self.anchor);
         self.anchor = anchor;
@@ -996,7 +996,7 @@ impl<T> ExWlShellState<T> {
         if self.configured && !moved && size.shrinks(from) {
             self.shrink = Some(Shrink {
                 from,
-                settled: settled && !drawn,
+                settled: if drawn { 0 } else { settled },
                 drawn: false,
                 retries: SHRINK_RETRIES,
             });
@@ -1044,7 +1044,8 @@ impl<T> ExWlShellState<T> {
     }
 
     fn shrink_presents(&mut self) {
-        let mapped = std::mem::replace(&mut self.presented, true);
+        let mapped = self.presented > 0;
+        self.presented = self.presented.saturating_add(1);
         let Some(shrink) = &mut self.shrink else {
             return;
         };
@@ -1324,15 +1325,21 @@ impl<T: 'static> ExWlShellState<T> {
         Some(state)
     }
 
-    /// Hyprland holds the smaller buffer if the last frame is presented while Mesa swaps the fifo
-    /// object for the new size. The callback of an empty commit normally comes after that frame.
+    /// Hyprland holds the smaller buffer if the old frame is presented while Mesa swaps the fifo
+    /// object, so an empty commit waits for it. The first buffer is answered undrawn and needs two.
     fn shrink_settles(&mut self) -> bool {
         let Some(shrink) = &mut self.shrink else {
             return false;
         };
-        if !self.presented || std::mem::replace(&mut shrink.settled, true) {
+        let needed = match self.presented {
+            0 => 0,
+            1 => 2,
+            _ => 1,
+        };
+        if shrink.settled >= needed {
             return false;
         }
+        shrink.settled += 1;
         self.request_frame();
         self.window.wl_surface.commit();
         true

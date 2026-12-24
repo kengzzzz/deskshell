@@ -34,7 +34,18 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// A layer that has drawn two frames.
     fn new() -> Self {
+        let mut fixture = Self::opened();
+        fixture.unit.request_refresh(RefreshRequest::NextFrame);
+        assert_eq!(fixture.present(), Some(SHOWN.height));
+        fixture.done();
+        fixture.sent();
+        fixture
+    }
+
+    /// A layer that has drawn its first frame only.
+    fn opened() -> Self {
         let (client, server) = UnixStream::pair().unwrap();
         server.set_nonblocking(true).unwrap();
         let connection = Connection::from_socket(client).unwrap();
@@ -102,6 +113,16 @@ impl Fixture {
         assert!(self.unit.reset_present_slot());
     }
 
+    /// The length of what a close sends.
+    fn close(mut self) -> usize {
+        self.sent();
+        drop(self.unit);
+        self.connection.flush().unwrap();
+        let mut bytes = Vec::new();
+        let _ = self.server.read_to_end(&mut bytes);
+        bytes.len()
+    }
+
     fn sent(&mut self) -> Vec<String> {
         self.connection.flush().unwrap();
         let mut bytes = Vec::new();
@@ -153,6 +174,22 @@ fn a_shrink_waits_until_the_last_frame_was_presented() {
 }
 
 #[test]
+fn a_shrink_after_the_first_frame_waits_for_two_callbacks() {
+    let mut f = Fixture::opened();
+    f.unit.set_size(px(179));
+    f.settle();
+    f.unit.set_size(px(95));
+    f.settle();
+    assert_eq!(f.present(), Some(95));
+    f.done();
+    assert_eq!(f.sent(), ["frame", "commit", "size 95", "commit"]);
+
+    f.unit.set_size(px(60));
+    f.settle();
+    assert_eq!(f.present(), Some(60), "one is enough later");
+}
+
+#[test]
 fn a_smaller_buffer_goes_before_its_size() {
     let mut f = Fixture::new();
     f.unit.set_size(px(179));
@@ -183,7 +220,7 @@ fn a_smaller_size_that_moves_the_corner_comes_with_its_buffer() {
 #[test]
 fn a_smaller_size_before_the_first_buffer_comes_with_it() {
     let mut f = Fixture::new();
-    f.unit.presented = false;
+    f.unit.presented = 0;
     f.unit.set_size(px(179));
     assert_eq!(f.present(), Some(179));
     assert_eq!(f.sent(), ["size 179", "frame", "commit"]);
@@ -316,6 +353,26 @@ fn a_margin_after_the_smaller_buffer_takes_the_size_along() {
 }
 
 #[test]
+fn other_layer_state_takes_the_size_along_too() {
+    let setters: [fn(&mut ExWlShellState<()>); 3] = [
+        |unit| unit.set_layer(Layer::Overlay),
+        |unit| unit.set_exclusive_zone(-1),
+        |unit| unit.set_keyboard_interactivity(KeyboardInteractivity::OnDemand),
+    ];
+    for set in setters {
+        let mut f = Fixture::new();
+        f.unit.set_size(px(179));
+        f.settle();
+        assert_eq!(f.present(), Some(179));
+        f.sent();
+        set(&mut f.unit);
+        assert_eq!(f.sent(), ["size 179", "commit"]);
+        f.done();
+        assert!(f.sent().is_empty(), "sent once");
+    }
+}
+
+#[test]
 fn a_size_after_the_margin_starts_from_the_size_it_took_along() {
     let mut f = Fixture::new();
     f.unit.set_size(px(179));
@@ -411,19 +468,35 @@ fn a_filled_axis_shrinks_on_the_other_one() {
 
 #[test]
 fn a_surface_that_closes_sends_no_size() {
+    for drawn in [false, true] {
+        let mut f = Fixture::new();
+        f.unit.set_size(px(179));
+        if drawn {
+            f.settle();
+            assert_eq!(f.present(), Some(179));
+        } else {
+            assert_eq!(f.present(), None, "the callback of the empty commit is out");
+        }
+        assert_eq!(f.close(), 16, "only the role and the surface are destroyed");
+    }
+}
+
+#[test]
+fn nothing_is_drawn_while_the_empty_commit_waits() {
     let mut f = Fixture::new();
     f.unit.set_size(px(179));
-    f.settle();
-    assert_eq!(f.present(), Some(179));
+    assert_eq!(f.present(), None);
     f.sent();
-    let connection = f.connection.clone();
-    drop(f.unit);
-    connection.flush().unwrap();
-    let mut bytes = Vec::new();
-    let _ = f.server.read_to_end(&mut bytes);
-    assert_eq!(
-        bytes.len(),
-        16,
-        "only the role and the surface are destroyed"
-    );
+    f.unit.request_refresh(RefreshRequest::NextFrame);
+    assert_eq!(f.present(), None);
+    assert!(!f.unit.reset_present_slot(), "no present was missed");
+    assert_eq!(f.unit.refresh_timeout(), None);
+    f.configure(SHOWN.height);
+    assert_eq!(f.present(), None);
+    assert!(f.sent().is_empty());
+    f.done();
+    assert!(f.sent().is_empty());
+    assert_eq!(f.present(), Some(179));
+    f.done();
+    assert_eq!(f.sent(), ["frame", "commit", "size 179", "commit"]);
 }
