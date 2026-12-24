@@ -609,7 +609,7 @@ fn a_cover_waits_only_so_long_for_the_next() {
     rig.frame(start + 252 * MS);
     let quiet = start + 490 * MS;
     let step = rig.frame(start + 390 * MS);
-    assert_eq!(step.redraw, RedrawRequest::NextFrame);
+    assert_eq!(step.redraw, RedrawRequest::At(start + HOLD));
     near(mix(&rig.pixels(), RED, GREEN), 0.0);
 
     let half = start + HOLD + TRAVEL / 2;
@@ -686,14 +686,100 @@ fn art_that_fails_does_not_wait() {
 }
 
 #[test]
+fn a_title_that_keeps_changing_stays_readable() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let test = "ticker";
+    let titled = |n| Track { title: format!("Evening Drive {n:02}"), ..first(test) };
+    let rests: Vec<RgbaImage> = (0..=20)
+        .map(|n| at_rest(titled(n)))
+        .collect();
+    let start = Instant::now();
+    let mut rig = Rig::resting(titled(0), start);
+    rig.frame(start);
+    for ms in (0..1_000).step_by(10) {
+        let now = start + ms * MS;
+        let title = ms / 50 + 1;
+        if ms % 50 == 0 {
+            rig.play(now, titled(title));
+        }
+        let image = rig.picture(now);
+        let (title, alone) = if ms < 90 {
+            (0, 1.0 - ms as f32 / 90.0)
+        } else {
+            (title, ((ms - 90) as f32 / 130.0).min(1.0))
+        };
+        let (shown, other) = opacity(&image, &rests[title as usize], TITLE);
+        assert!(
+            shown > alone - 0.02,
+            "{shown} at {ms} ms, the first change alone shows {alone}"
+        );
+        assert!(
+            other <= ROUNDING,
+            "{ms} ms: only title {title}, {other}"
+        );
+        assert!(same(&image, &rests[0], ARTIST) && same(&image, &rests[0], CHIP));
+    }
+    let end = start + Duration::from_secs(1);
+    assert_eq!(rig.frame(end).redraw, RedrawRequest::Wait);
+    assert!(same(&rig.pixels(), &rests[20], [0, 0, 480, 686]));
+
+    // The next one after a pause fades through as the first did.
+    let start = start + 950 * MS + TRAVEL;
+    rig.play(start, titled(1));
+    let (shown, _) = opacity(&rig.picture(start + QUICK / 2), &rests[20], TITLE);
+    near(shown, 0.5);
+    let half = rig.picture(start + QUICK + (TRAVEL - QUICK) / 2);
+    near(opacity(&half, &rests[1], TITLE).0, 0.5);
+}
+
+#[test]
+fn texts_that_come_back_do_not_blink() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let test = "blink";
+    let old = at_rest(first(test));
+    // Without the player, as half a text on half a plate is no half of both.
+    const LINES: Part = [128, 58, 464, 116];
+    // The last two move the lines too.
+    for (title, artist) in
+        [("Morning Coffee", "Another Band"), (LONG, "Another Band"), ("Morning Coffee", "")]
+    {
+        let other = track(title, artist, &first(test).art_url);
+        for back in [0, 1, 60, 80] {
+            let start = Instant::now();
+            let mut rig = Rig::resting(first(test), start);
+            rig.frame(start);
+            rig.play(start, other.clone());
+            let mut last = 1.0;
+            for ms in (0..back).step_by(10) {
+                let image = rig.picture(start + ms * MS);
+                last = 1.0 - ms as f32 / 90.0;
+                near(opacity(&image, &old, LINES).0, last);
+            }
+            // It takes the part of the way in that is left.
+            let turn = start + back * MS;
+            let left = 130.0 * (1.0 - last);
+            rig.play(turn, first(test));
+            for ms in (0..200).step_by(10) {
+                let step = rig.frame(turn + ms * MS);
+                let (shown, other) = opacity(&rig.pixels(), &old, LINES);
+                near(shown, (last + ms as f32 / 130.0).min(1.0));
+                assert!(other <= ROUNDING, "only the first texts, {other}");
+                assert_eq!(
+                    step.redraw == RedrawRequest::Wait,
+                    ms as f32 >= left,
+                    "{title:?} by {artist:?}, back at {back} ms, {ms} ms later"
+                );
+            }
+            assert!(same(&rig.pixels(), &old, [0, 0, 480, 686]));
+        }
+    }
+}
+
+#[test]
 fn a_second_track_starts_from_the_picture_on_screen() {
     let _motion = motion::isolate(motion::State::DEFAULT);
     let test = "again";
-    let (old, new, last) = (
-        at_rest(first(test)),
-        at_rest(second(test)),
-        at_rest(third(test)),
-    );
+    let (old, last) = (at_rest(first(test)), at_rest(third(test)));
     // While the first title fades out, while the second fades in, and at the turn.
     for ms in [45_u32, 90, 155] {
         let start = Instant::now();
@@ -703,33 +789,23 @@ fn a_second_track_starts_from_the_picture_on_screen() {
         let turn = start + ms * MS;
         let before = rig.picture(turn);
         rig.next(turn, third(test));
+        let at_once = rig.picture(turn);
         assert!(
-            same(&rig.picture(turn), &before, [0, 0, 480, 686]),
+            same(&at_once, &before, ART) && same(&at_once, &before, BELOW),
             "{ms} ms: nothing jumps"
         );
-        // The third title comes in as soon as what showed is gone.
-        let gone = match ms {
-            45 => 45 * MS,
-            90 => Duration::ZERO,
-            _ => 45 * MS,
-        };
-        if gone > Duration::ZERO {
-            let half = rig.picture(turn + gone / 2);
-            let shown = if ms == 45 { &old } else { &new };
-            let (strength, other) = opacity(&half, shown, TITLE);
-            near(strength, 0.25);
-            assert!(
-                other <= ROUNDING,
-                "{ms} ms: only that title, {other}"
-            );
+        // The third title comes in where the second would have, and takes the opacity it had.
+        for at in [ms, 60, 80, 90, 110, 155, 185, 215]
+            .into_iter()
+            .filter(|at| *at >= ms)
+        {
+            let image = rig.picture(start + at * MS);
+            for part in [TITLE, ARTIST] {
+                let (gone, come) = through(&image, &old, &last, part);
+                near(gone, (1.0 - at as f32 / 90.0).max(0.0));
+                near(come, (at as f32 - 90.0).max(0.0) / 130.0);
+            }
         }
-        let half = rig.picture(turn + gone + (TRAVEL - QUICK) / 2);
-        let (strength, other) = opacity(&half, &last, TITLE);
-        near(strength, 0.5);
-        assert!(
-            other <= ROUNDING,
-            "{ms} ms: only the third title, {other}"
-        );
         let step = rig.frame(turn + TRAVEL);
         assert_eq!(step.redraw, RedrawRequest::Wait, "{ms} ms");
         assert!(same(&rig.pixels(), &last, [0, 0, 480, 686]));
