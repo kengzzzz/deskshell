@@ -2,7 +2,7 @@
 
 use deskshell_core::calendar::{self as core, Holiday, PickerCell, View, WEEKDAYS_SHORT};
 use deskshell_ui::text::{self as ui_text, Tone};
-use deskshell_ui::{Theme, clip_x, icon, inner_radius, panel_frame, pressable};
+use deskshell_ui::{Theme, clip_x, icon, inner_radius, panel_frame, pressable, slide};
 use iced::alignment::{Horizontal, Vertical};
 use iced::font::Weight;
 use iced::widget::text::{Rich, Wrapping};
@@ -21,7 +21,7 @@ const PICKER_WIDTH: f32 = 88.0;
 const PICKER_HEIGHT: f32 = 82.0;
 const GAP: f32 = 6.0;
 
-pub(super) fn view<'a>(calendar: &'a Calendar, theme: &Theme) -> Element<'a, Message> {
+pub(super) fn view<'a>(calendar: &'a Calendar, theme: &'a Theme) -> Element<'a, Message> {
     let left = column![header(calendar, theme), grid(calendar, theme)]
         .spacing(8)
         .width(LEFT)
@@ -86,14 +86,14 @@ fn round_button<'a>(theme: &Theme, name: &'static str, message: Message) -> Elem
     .into()
 }
 
-fn grid<'a>(calendar: &'a Calendar, theme: &Theme) -> Element<'a, Message> {
+fn grid<'a>(calendar: &'a Calendar, theme: &'a Theme) -> Element<'a, Message> {
     match calendar.state().view() {
         View::Days => days(calendar, theme),
         View::Months | View::Years => pickers(calendar, theme),
     }
 }
 
-fn days<'a>(calendar: &'a Calendar, theme: &Theme) -> Element<'a, Message> {
+fn days<'a>(calendar: &'a Calendar, theme: &'a Theme) -> Element<'a, Message> {
     let muted = theme.colors.text_muted;
     let bold = theme.font(Weight::Bold);
     // One px taller with the rows 1 px closer, so the day cells can hold the dot that hangs
@@ -115,10 +115,21 @@ fn days<'a>(calendar: &'a Calendar, theme: &Theme) -> Element<'a, Message> {
     }))
     .spacing(GAP);
     let hovered = calendar.hovered();
-    let mut grid = Column::with_capacity(7)
+    let weeks = slide(
+        calendar.state().shown(),
+        &calendar.cache.days,
+        move |days: &Vec<DayCell>, old| weeks(theme, days, hovered.filter(|_| !old)),
+    )
+    .gap(GAP)
+    .scale_factor(calendar.scale_factor());
+    column![weekdays, weeks]
         .spacing(GAP - 1.0)
-        .push(weekdays);
-    for (week, cells) in calendar.days().chunks(7).enumerate() {
+        .into()
+}
+
+fn weeks<'a>(theme: &Theme, days: &[DayCell], hovered: Option<usize>) -> Element<'a, Message> {
+    let mut grid = Column::with_capacity(6).spacing(GAP - 1.0);
+    for (week, cells) in days.chunks(7).enumerate() {
         grid = grid.push(
             Row::with_children(
                 cells
