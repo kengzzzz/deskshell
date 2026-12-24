@@ -688,9 +688,14 @@ pub struct ExWlShellState<T> {
 struct Shrink {
     /// The size the compositor still has.
     from: PhysicalSize<u32>,
+    /// The last frame at the old size is presented once the present slot is free.
+    settled: bool,
     /// The smaller buffer is committed.
     drawn: bool,
 }
+
+/// A held surface misses every present, so a retry waits this long to not spin.
+const SHRINK_RETRY: Duration = Duration::from_millis(16);
 
 /// wayland-rs sends nothing on drop.
 /// A destructor request has to be issued, so every object the unit owns is released.
@@ -977,21 +982,28 @@ impl<T> ExWlShellState<T> {
         if !matches!(self.shell, Shell::LayerShell(_)) {
             return;
         }
-        let from = self
-            .shrink
-            .take()
-            .map_or(self.physical_size, |shrink| shrink.from);
+        let (from, settled, drawn) = match self.shrink.take() {
+            Some(shrink) => (shrink.from, shrink.settled, shrink.drawn),
+            None => (self.physical_size, false, false),
+        };
         let moved = size.resolve_anchor(anchor) != self.layer_size.resolve_anchor(self.anchor);
         self.anchor = anchor;
         self.layer_size = size;
         if self.configured && !moved && size.shrinks(from) {
-            self.shrink = Some(Shrink { from, drawn: false });
+            self.shrink = Some(Shrink {
+                from,
+                settled: settled && !drawn,
+                drawn: false,
+            });
             self.update_size(size.within(from));
             self.request_refresh(RefreshRequest::NextFrame);
             return;
         }
-        if self.physical_size != from {
-            self.update_size(from);
+        // Hyprland already fits the box to a drawn buffer and may send no configure. Drawing at
+        // the old size would bring the old box back.
+        let back = if drawn { size.within(from) } else { from };
+        if self.physical_size != back {
+            self.update_size(back);
             self.request_refresh(RefreshRequest::NextFrame);
         }
         self.send_layout();
@@ -1016,6 +1028,14 @@ impl<T> ExWlShellState<T> {
             None => size,
         };
         self.update_size(next);
+        self.configured = true;
+        self.request_refresh(RefreshRequest::NextFrame);
+    }
+
+    fn frame_done(&mut self, state: PresentAvailableState) {
+        self.frame_callback = None;
+        self.present_available_state = state;
+        self.shrink_presented();
     }
 
     fn shrink_presents(&mut self) {
@@ -1041,8 +1061,8 @@ impl<T> ExWlShellState<T> {
 
     /// Any layer state makes the compositor arrange the layer again, so a size that is already
     /// drawn goes along.
-    fn commit_layer(&self) {
-        if self.shrink.as_ref().is_some_and(|shrink| shrink.drawn) {
+    fn commit_layer(&mut self) {
+        if self.shrink.take_if(|shrink| shrink.drawn).is_some() {
             self.send_layout();
         }
         self.window.wl_surface.commit();
@@ -1055,7 +1075,7 @@ impl<T> ExWlShellState<T> {
 
     /// you can reset the margin which bind to the surface
     pub fn set_margin(
-        &self,
+        &mut self,
         Margin {
             top,
             right,
@@ -1070,7 +1090,7 @@ impl<T> ExWlShellState<T> {
     }
 
     /// set the layer
-    pub fn set_layer(&self, layer: Layer) {
+    pub fn set_layer(&mut self, layer: Layer) {
         if let Shell::LayerShell(layer_shell) = &self.shell {
             layer_shell.set_layer(layer);
             self.commit_layer();
@@ -1089,7 +1109,7 @@ impl<T> ExWlShellState<T> {
     }
 
     /// set current exclusive_zone
-    pub fn set_exclusive_zone(&self, zone: i32) {
+    pub fn set_exclusive_zone(&mut self, zone: i32) {
         if let Shell::LayerShell(layer_shell) = &self.shell {
             warn_if_exclusive_zone_ignored(zone, self.get_effective_anchor());
             layer_shell.set_exclusive_zone(zone);
@@ -1098,7 +1118,7 @@ impl<T> ExWlShellState<T> {
     }
 
     /// set keyboard interactivity
-    pub fn set_keyboard_interactivity(&self, keyboard_interactivity: KeyboardInteractivity) {
+    pub fn set_keyboard_interactivity(&mut self, keyboard_interactivity: KeyboardInteractivity) {
         if let Shell::LayerShell(layer_shell) = &self.shell {
             layer_shell.set_keyboard_interactivity(keyboard_interactivity);
             self.commit_layer();
@@ -1260,11 +1280,29 @@ impl<T> ExWlShellState<T> {
         }
     }
 
+    pub fn reset_present_slot(&mut self) -> bool {
+        if self.present_available_state == PresentAvailableState::Taken {
+            self.present_available_state = PresentAvailableState::Available;
+            // iced only logs a present that timed out, and nothing else may redraw the surface.
+            if self.shrink.is_some() {
+                self.request_refresh(RefreshRequest::At(Instant::now() + SHRINK_RETRY));
+            }
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl<T: 'static> ExWlShellState<T> {
     pub fn take_present_slot(&mut self) -> Option<RefreshState> {
         if !self.configured || !self.should_refresh() {
             return None;
         }
         if self.present_available_state != PresentAvailableState::Available {
+            return None;
+        }
+        if self.shrink_settles() {
             return None;
         }
         let state = RefreshState {
@@ -1278,28 +1316,34 @@ impl<T> ExWlShellState<T> {
         Some(state)
     }
 
-    pub fn reset_present_slot(&mut self) -> bool {
-        if self.present_available_state == PresentAvailableState::Taken {
-            self.present_available_state = PresentAvailableState::Available;
-            true
-        } else {
-            false
+    /// Mesa makes a new fifo object with each swapchain size. If the old one goes before the last
+    /// frame is presented, Hyprland holds the smaller buffer until something else draws. The
+    /// callback of an empty commit comes after that presentation.
+    fn shrink_settles(&mut self) -> bool {
+        let Some(shrink) = &mut self.shrink else {
+            return false;
+        };
+        if !self.presented || std::mem::replace(&mut shrink.settled, true) {
+            return false;
         }
+        self.request_frame();
+        self.window.wl_surface.commit();
+        true
     }
-}
 
-impl<T: 'static> ExWlShellState<T> {
+    fn request_frame(&mut self) {
+        self.present_available_state = PresentAvailableState::Requested;
+        self.frame_callback = Some(
+            self.window
+                .wl_surface
+                .frame(&self.qh, (self.id, PresentAvailableState::Available)),
+        );
+    }
+
     pub fn request_next_present(&mut self) {
         self.shrink_presents();
         match self.present_available_state {
-            PresentAvailableState::Taken => {
-                self.present_available_state = PresentAvailableState::Requested;
-                self.frame_callback = Some(
-                    self.window
-                        .wl_surface
-                        .frame(&self.qh, (self.id, PresentAvailableState::Available)),
-                );
-            }
+            PresentAvailableState::Taken => self.request_frame(),
             PresentAvailableState::Requested | PresentAvailableState::Available => {}
         }
     }
@@ -2894,9 +2938,7 @@ impl<T> Dispatch<WlCallback, (id::Id, PresentAvailableState)> for ExWlGlobalShel
         if let WlCallbackEvent::Done { callback_data: _ } = event
             && let Some(unit) = state.shell_state_mut(data.0)
         {
-            unit.frame_callback = None;
-            unit.present_available_state = data.1;
-            unit.shrink_presented();
+            unit.frame_done(data.1);
         }
     }
 }

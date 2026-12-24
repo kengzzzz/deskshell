@@ -50,11 +50,23 @@ Drop this change when an exwlshellev release unmaps before `Closed` itself.
 
 Why: upstream commits a new layer size at once and draws the new buffer after the configure. Hyprland resizes the box on the first commit and scales the old, larger buffer into it, so a layer that shrinks shows its old content squashed until the new buffer comes.
 
-The change: a size that is smaller on an axis and larger on none is not sent at first. The surface draws at the smaller size, and `set_size` goes out in a second commit after the frame callback of that buffer. Hyprland fits a mapped layer to a buffer that comes without layer state, so the box and the buffer change in the same frame. It keeps the top left corner when it does that. A size that moves the corner, for example on a layer anchored to the bottom, goes out in the same commit as its buffer instead, and so does a size that is set before the first frame. Sending both in one commit every time was tried first. Hyprland then moves the box on its next animation tick, and a media popover that shrank while it faded in had a stretched last row for one frame in 4 of 15 opens.
+The change: a size that is smaller on an axis and larger on none is not sent at first. The surface draws at the smaller size, and `set_size` goes out in a second commit after the frame callback of that buffer. Hyprland fits a mapped layer to a buffer that comes without layer state, so the box and the buffer change in the same frame, unless Hyprland arranges the monitor before the size goes out (see the limit below). It keeps the top left corner when it does that. A size that moves the corner, for example on a layer anchored to the bottom, goes out in the same commit as its buffer instead, and so does a size that is set before the first frame. Sending both in one commit every time was tried first. Hyprland then moves the box on its next animation tick, and a media popover that shrank while it faded in had a stretched last row for one frame in 4 of 15 opens.
 
 A larger size, a new anchor and a size before the first configure go out at once, as upstream. A later size replaces one that waits. Other layer state that is sent between the smaller buffer and its size takes the size along, because Hyprland arranges the layer again on any layer state.
 
-`src/layout_tests.rs` reads the requests from the other end of a socket. `vendor` is outside the workspace, so `cargo test --workspace` does not run these tests. Copy the crate to a scratch directory and run `cargo test --lib` there.
+Before the smaller buffer goes one empty commit with a frame callback. Mesa makes a new fifo object for each swapchain size. If the last frame at the old size is presented between the old object and the new one, Hyprland misses it and holds the smaller buffer until something else draws on that monitor. Everything the surface sends after that waits too, so no timer in the client can free it. The callback of the empty commit comes after that presentation. In the guest 2 of 133 shrinks hung for 1.5 to 2.4 s without it. With a draw made 20 ms slower on purpose 2 of 12 hung without it and 0 of 42 with it. The code before this change hung too. A larger size has no such commit and can still hang. One grow of the media popover did in the guest.
+
+A present that fails draws nothing, and iced only logs a timeout. While a smaller size waits, the surface is drawn again 16 ms after each missed present, so the smaller buffer does not wait for the next change on that surface.
+
+The size waits for a frame callback on purpose, although nothing in deskshell may wait for a frame to finish its business. This is bounded, because the buffer decides what is seen and what is hit. Hyprland tests the pointer against the surface's own size, not against the box. A hidden layer gets no callback and keeps the old size at the compositor until it is shown again, and then the buffer and the size follow within a few frames. There is no deadline that sends the size alone. It would squash the old buffer, the old buffer would still take clicks below the new edge, and a held buffer would hold the size back as well.
+
+The limit: between the smaller buffer and its size Hyprland still knows the old size. If another layer on that monitor maps, unmaps or sends layer state in that time, Hyprland arranges every layer and puts the old box back for one frame. The last row of the smaller buffer is then stretched over the old area. The size that follows puts the box right.
+
+`src/layout_tests.rs` reads the requests from the other end of a socket. `vendor` is outside the workspace, so `cargo test --workspace` does not run these tests. Run them after every change here, in a copy outside the repository:
+
+```sh
+dir=$(mktemp -d) && cp -r vendor/exwlshellev/. "$dir" && (cd "$dir" && cargo test --lib)
+```
 
 Drop this change when exwlshellev sends a smaller size after its buffer, or Hyprland keeps the old box until a layer commits a buffer of the new size.
 

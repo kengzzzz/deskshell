@@ -75,8 +75,6 @@ impl Fixture {
 
     fn configure(&mut self, height: u32) {
         self.unit.configure_layer(PhysicalSize { height, ..SHOWN });
-        self.unit.configured = true;
-        self.unit.request_refresh(RefreshRequest::NextFrame);
     }
 
     /// Draws and commits like the renderer. Returns the height drawn.
@@ -87,11 +85,21 @@ impl Fixture {
         Some(self.unit.physical_size().height)
     }
 
-    /// The frame callback, as its event handler takes it.
+    /// The empty frame that goes before the first buffer of a shrink.
+    fn settle(&mut self) {
+        assert_eq!(self.present(), None);
+        assert_eq!(self.sent(), ["frame", "commit"]);
+        self.done();
+    }
+
     fn done(&mut self) {
-        self.unit.frame_callback = None;
-        self.unit.present_available_state = PresentAvailableState::Available;
-        self.unit.shrink_presented();
+        self.unit.frame_done(PresentAvailableState::Available);
+    }
+
+    /// The renderer takes the slot and presents nothing.
+    fn miss(&mut self) {
+        assert!(self.unit.take_present_slot().is_some());
+        assert!(self.unit.reset_present_slot());
     }
 
     fn sent(&mut self) -> Vec<String> {
@@ -122,9 +130,33 @@ fn px(height: u32) -> LayerSize {
 }
 
 #[test]
+fn a_shrink_waits_until_the_last_frame_was_presented() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(179));
+    assert_eq!(f.present(), None);
+    assert_eq!(f.sent(), ["frame", "commit"], "a frame without a buffer");
+    assert_eq!(f.unit.refresh_timeout(), None, "sleeps until the callback");
+    f.unit.set_size(px(95));
+    assert_eq!(f.present(), None);
+    f.done();
+    assert!(f.sent().is_empty());
+    assert_eq!(f.present(), Some(95));
+    assert_eq!(f.sent(), ["frame", "commit"]);
+
+    f.unit.set_size(px(60));
+    f.done();
+    assert_eq!(
+        f.present(),
+        None,
+        "the frame at 95 may not be presented yet"
+    );
+}
+
+#[test]
 fn a_smaller_buffer_goes_before_its_size() {
     let mut f = Fixture::new();
     f.unit.set_size(px(179));
+    f.settle();
     assert!(f.sent().is_empty());
     assert_eq!(f.present(), Some(179));
     assert_eq!(f.sent(), ["frame", "commit"]);
@@ -141,6 +173,7 @@ fn a_smaller_buffer_goes_before_its_size() {
 fn a_smaller_size_that_moves_the_corner_comes_with_its_buffer() {
     let mut f = Fixture::new();
     f.unit.set_size(LayerSize::px(400, 179));
+    f.settle();
     assert_eq!(f.present(), Some(179));
     assert_eq!(f.sent(), ["size 179", "frame", "commit"]);
     f.done();
@@ -179,6 +212,33 @@ fn a_size_before_the_first_configure_or_with_a_new_anchor_goes_out_at_once() {
 }
 
 #[test]
+fn a_new_anchor_keeps_a_smaller_buffer_that_is_drawn() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(179));
+    f.settle();
+    assert_eq!(f.present(), Some(179));
+    f.sent();
+    f.unit.set_anchor(Anchor::Bottom);
+    assert_eq!(f.sent(), ["size 179", "commit"]);
+    f.done();
+    assert!(f.sent().is_empty());
+    // The box already fits the smaller buffer, so no configure comes.
+    f.unit.request_refresh(RefreshRequest::NextFrame);
+    assert_eq!(f.present(), Some(179));
+}
+
+#[test]
+fn a_new_anchor_before_the_smaller_buffer_waits_for_the_configure() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(179));
+    f.unit.set_anchor(Anchor::Bottom);
+    assert_eq!(f.sent(), ["size 179", "commit"]);
+    assert_eq!(f.unit.physical_size(), SHOWN);
+    f.configure(179);
+    assert_eq!(f.present(), Some(179));
+}
+
+#[test]
 fn a_covered_surface_keeps_the_last_smaller_size() {
     let mut f = Fixture::new();
     f.unit.present_available_state = PresentAvailableState::Requested;
@@ -190,21 +250,56 @@ fn a_covered_surface_keeps_the_last_smaller_size() {
 
     f.done();
     assert!(f.sent().is_empty(), "the callback of an older frame");
+    f.settle();
     assert_eq!(f.present(), Some(95));
     f.done();
     assert_eq!(f.sent(), ["frame", "commit", "size 95", "commit"]);
 }
 
 #[test]
+fn a_missed_present_draws_a_smaller_size_again() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(179));
+    f.settle();
+    f.miss();
+    let wait = f.unit.refresh_timeout().expect("a redraw is due");
+    assert!(!wait.is_zero(), "a held surface misses every present");
+    std::thread::sleep(wait);
+    assert_eq!(f.present(), Some(179));
+    f.done();
+    assert_eq!(f.sent(), ["frame", "commit", "size 179", "commit"]);
+
+    f.unit.request_refresh(RefreshRequest::NextFrame);
+    f.miss();
+    assert_eq!(f.unit.refresh_timeout(), None, "nothing waits");
+}
+
+#[test]
 fn a_margin_after_the_smaller_buffer_takes_the_size_along() {
     let mut f = Fixture::new();
     f.unit.set_size(px(179));
+    f.settle();
     assert_eq!(f.present(), Some(179));
     f.sent();
     f.unit.set_margin(Margin::default());
     let mut sent = f.sent();
     sent.sort();
     assert_eq!(sent, ["commit", "margin", "size 179"]);
+    f.done();
+    assert!(f.sent().is_empty(), "sent once");
+}
+
+#[test]
+fn a_size_after_the_margin_starts_from_the_size_it_took_along() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(179));
+    f.settle();
+    assert_eq!(f.present(), Some(179));
+    f.unit.set_margin(Margin::default());
+    f.sent();
+    f.unit.set_size(px(200));
+    assert_eq!(f.sent(), ["size 200", "commit"], "a grow goes out at once");
+    assert_eq!(f.unit.physical_size().height, 179);
 }
 
 #[test]
@@ -212,12 +307,11 @@ fn the_old_size_comes_back_while_a_smaller_one_waits() {
     for drawn in [false, true] {
         let mut f = Fixture::new();
         f.unit.set_size(px(179));
+        f.settle();
         if drawn {
             assert_eq!(f.present(), Some(179));
         } else {
-            // The renderer took the slot and skipped the present.
-            assert!(f.unit.take_present_slot().is_some());
-            f.unit.reset_present_slot();
+            f.miss();
         }
         f.sent();
         f.unit.set_size(px(262));
@@ -233,10 +327,12 @@ fn the_old_size_comes_back_while_a_smaller_one_waits() {
 fn a_second_smaller_size_replaces_a_drawn_one() {
     let mut f = Fixture::new();
     f.unit.set_size(px(179));
+    f.settle();
     assert_eq!(f.present(), Some(179));
     f.unit.set_size(px(95));
     f.done();
     assert_eq!(f.sent(), ["frame", "commit"]);
+    f.settle();
     assert_eq!(f.present(), Some(95));
     f.done();
     assert_eq!(f.sent(), ["frame", "commit", "size 95", "commit"]);
@@ -249,15 +345,49 @@ fn an_older_configure_does_not_undo_a_waiting_size() {
     f.unit.set_size(px(179));
     f.sent();
     f.configure(366);
+    f.settle();
     assert_eq!(f.present(), Some(179));
     f.done();
     assert_eq!(f.sent(), ["frame", "commit", "size 179", "commit"]);
 }
 
 #[test]
+fn a_configure_of_the_old_size_does_not_undo_a_drawn_one() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(179));
+    f.settle();
+    assert_eq!(f.present(), Some(179));
+    // Another layer makes the compositor arrange this one at the size it still asks for.
+    f.configure(262);
+    assert_eq!(f.present(), None, "the callback is out");
+    f.done();
+    assert_eq!(f.sent(), ["frame", "commit", "size 179", "commit"]);
+    assert_eq!(f.present(), Some(179));
+}
+
+#[test]
+fn a_filled_axis_shrinks_on_the_other_one() {
+    let mut f = Fixture::new();
+    f.unit.set_size(LayerSize::fill_width(262));
+    f.sent();
+    f.configure(262);
+    assert_eq!(f.present(), Some(262));
+    f.done();
+    f.sent();
+    f.unit.set_size(LayerSize::fill_width(179));
+    f.settle();
+    assert_eq!(f.present(), Some(179));
+    assert_eq!(f.unit.physical_size().width, SHOWN.width);
+    assert_eq!(f.sent(), ["frame", "commit"]);
+    f.done();
+    assert_eq!(f.sent(), ["size 179", "commit"]);
+}
+
+#[test]
 fn a_surface_that_closes_sends_no_size() {
     let mut f = Fixture::new();
     f.unit.set_size(px(179));
+    f.settle();
     assert_eq!(f.present(), Some(179));
     f.sent();
     let connection = f.connection.clone();

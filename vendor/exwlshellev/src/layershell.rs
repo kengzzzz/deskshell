@@ -1,5 +1,5 @@
 use super::{
-    ExWlGlobalShellState, ExWlShellStateBuilder, Margin, RefreshRequest, Shell, dpi::PhysicalSize,
+    ExWlGlobalShellState, ExWlShellStateBuilder, Margin, Shell, dpi::PhysicalSize,
     warn_if_exclusive_zone_ignored,
 };
 use crate::NewLayerShellSettings;
@@ -33,8 +33,6 @@ impl<T> Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for ExWlGlobalSh
                     return;
                 };
                 state.shells[unit_index].configure_layer(PhysicalSize { width, height });
-                state.shells[unit_index].configured = true;
-                state.shells[unit_index].request_refresh(RefreshRequest::NextFrame);
             }
             zwlr_layer_surface_v1::Event::Closed => {
                 if let Some(i) = unit_index {
