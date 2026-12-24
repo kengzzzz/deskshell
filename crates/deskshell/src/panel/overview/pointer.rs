@@ -6,6 +6,7 @@ use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
 use iced::{Element, Event, Length, Point, Rectangle, Size, Theme, Vector, mouse, window};
 
+use super::cards::CardAt;
 use super::{Message, Overview};
 use crate::panel;
 
@@ -30,8 +31,9 @@ struct Press {
     origin: Point,
     /// The same place on the surface, which stays put while the cards rise.
     on_surface: Point,
-    grab: (f32, f32),
-    size: (f32, f32),
+    /// The card as it was drawn, on the surface. It can glide away under a still pointer.
+    card: Rectangle,
+    scrolled: bool,
 }
 
 impl<'a> Pointer<'a> {
@@ -39,15 +41,29 @@ impl<'a> Pointer<'a> {
         Self { overview, content: content.into() }
     }
 
-    fn hover(&self, state: &mut State, point: Point, shell: &mut Shell<'_, panel::Message>) {
-        let hover = self
-            .overview
-            .card_at(point.x, point.y)
-            .map(|(address, _)| address);
-        if hover != state.hover {
-            state.hover = hover;
-            publish(shell, Message::Hover(hover));
-        }
+    /// The card drawn there. Only the cards know where they are while they glide.
+    fn card_at(
+        &mut self,
+        trees: &mut [Tree],
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        point: Point,
+    ) -> Option<(u64, Rectangle)> {
+        let mut find = CardAt::new(point);
+        self.content.as_widget_mut().operate(
+            &mut trees[0],
+            layout.children().next()?,
+            renderer,
+            &mut find,
+        );
+        find.card
+    }
+}
+
+fn hover(state: &mut State, card: Option<u64>, shell: &mut Shell<'_, panel::Message>) {
+    if card != state.hover {
+        state.hover = card;
+        publish(shell, Message::Hover(card));
     }
 }
 
@@ -128,7 +144,8 @@ impl Widget<panel::Message, Theme, iced::Renderer> for Pointer<'_> {
                 viewport,
             );
         }
-        let state = tree.state.downcast_mut::<State>();
+        let Tree { state, children: trees, .. } = tree;
+        let state = state.downcast_mut::<State>();
         let bounds = layout.bounds();
         let size = bounds.size();
         if self.overview.size() != Some((size.width, size.height)) {
@@ -157,23 +174,28 @@ impl Widget<panel::Message, Theme, iced::Renderer> for Pointer<'_> {
                             shell,
                             Message::DragStart {
                                 address: press.address,
-                                grab: press.grab,
-                                size: press.size,
+                                grab: (
+                                    press.on_surface.x - press.card.x,
+                                    press.on_surface.y - press.card.y,
+                                ),
+                                size: (press.card.width, press.card.height),
                                 pointer: (point.x, point.y),
                             },
                         );
                     }
                     return;
                 }
-                self.hover(state, point, shell);
+                let card = self.card_at(trees, layout, renderer, point);
+                hover(state, card.map(|(address, _)| address), shell);
             }
             Event::Window(window::Event::RedrawRequested(_)) => {
-                // Retest the hover each frame, so a card that scrolls under a still pointer takes
-                // it, unless a press holds the grab.
+                // Retest the hover each frame, so a card that scrolls or glides under a still
+                // pointer takes it, unless a press holds the grab.
                 if state.press.is_none()
                     && let Some(point) = position
                 {
-                    self.hover(state, point, shell);
+                    let card = self.card_at(trees, layout, renderer, point);
+                    hover(state, card.map(|(address, _)| address), shell);
                 }
             }
             Event::Mouse(mouse::Event::CursorLeft) => {
@@ -186,25 +208,24 @@ impl Widget<panel::Message, Theme, iced::Renderer> for Pointer<'_> {
                     return;
                 };
                 shell.capture_event();
-                if self
-                    .overview
-                    .hit(point.x, point.y)
-                    .backdrop
+                let card = self.card_at(trees, layout, renderer, point);
+                if card.is_none()
+                    && self
+                        .overview
+                        .hit(point.x, point.y)
+                        .backdrop
                 {
                     shell.publish(panel::Message::Backdrop);
                     return;
                 }
                 state.dragging = false;
-                state.press = self
-                    .overview
-                    .card_at(point.x, point.y)
-                    .map(|(address, card)| Press {
-                        address,
-                        origin: point,
-                        on_surface: point + offset,
-                        grab: (point.x - card.x, point.y - card.y),
-                        size: (card.width, card.height),
-                    });
+                state.press = card.map(|(address, card)| Press {
+                    address,
+                    origin: point,
+                    on_surface: point + offset,
+                    card: card + offset,
+                    scrolled: false,
+                });
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 let Some(press) = state.press.take() else {
@@ -214,10 +235,10 @@ impl Widget<panel::Message, Theme, iced::Renderer> for Pointer<'_> {
                 let point = position.unwrap_or(press.origin);
                 if std::mem::take(&mut state.dragging) {
                     publish(shell, Message::Drop(point.x, point.y));
-                } else if self
-                    .overview
-                    .card_at(point.x, point.y)
-                    .is_some_and(|(address, _)| address == press.address)
+                } else if (!press.scrolled && press.card.contains(point + offset))
+                    || self
+                        .card_at(trees, layout, renderer, point)
+                        .is_some_and(|(address, _)| address == press.address)
                 {
                     publish(shell, Message::Click(press.address));
                 }
@@ -229,6 +250,9 @@ impl Widget<panel::Message, Theme, iced::Renderer> for Pointer<'_> {
                 let (mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. }) =
                     *delta;
                 if y != 0.0 {
+                    if let Some(press) = &mut state.press {
+                        press.scrolled = true;
+                    }
                     shell.capture_event();
                     publish(
                         shell,
@@ -268,24 +292,27 @@ impl Widget<panel::Message, Theme, iced::Renderer> for Pointer<'_> {
         tree: &Tree,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
-        _viewport: &Rectangle,
-        _renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
     ) -> mouse::Interaction {
         let state = tree.state.downcast_ref::<State>();
         if state.dragging {
             return mouse::Interaction::Grabbing;
         }
-        match cursor.position_in(layout.bounds()) {
-            Some(point)
-                if self
-                    .overview
-                    .card_at(point.x, point.y)
-                    .is_some() =>
-            {
-                mouse::Interaction::Pointer
-            }
-            _ => mouse::Interaction::default(),
-        }
+        layout
+            .children()
+            .next()
+            .map_or_else(mouse::Interaction::default, |child| {
+                self.content
+                    .as_widget()
+                    .mouse_interaction(
+                        &tree.children[0],
+                        child,
+                        cursor,
+                        viewport,
+                        renderer,
+                    )
+            })
     }
 }
 

@@ -1,5 +1,6 @@
 //! The window overview: a lane per workspace with a live thumbnail card per window.
 
+mod cards;
 mod pointer;
 mod strip;
 mod view;
@@ -23,9 +24,11 @@ use deskshell_ui::scroll::{Bounds, Wheel};
 use deskshell_ui::theme::Colors;
 use iced::futures::{Stream, stream};
 use iced::keyboard::{self, Key, Modifiers, key};
-use iced::{Color, Event, Subscription, Task, event, mouse, window};
+use iced::{Color, Event, Point, Rectangle, Size, Subscription, Task, event, mouse, window};
 use tokio::sync::{mpsc, watch};
 use tracing::debug;
+
+use cards::{Landing, Revision};
 
 use super::keybindings::Keys;
 use super::{Effect, Env};
@@ -111,6 +114,19 @@ pub struct Drag {
     pub pointer: (f32, f32),
 }
 
+impl Drag {
+    /// Where the card in the hand is drawn, on the surface.
+    fn place(&self) -> Rectangle {
+        Rectangle::new(
+            Point::new(
+                self.pointer.0 - self.grab.0,
+                self.pointer.1 - self.grab.1,
+            ),
+            Size::new(self.size.0, self.size.1),
+        )
+    }
+}
+
 // Hashed with the open count, so each open subscribes anew.
 #[derive(Debug, Clone)]
 struct Source {
@@ -142,6 +158,10 @@ pub struct Overview {
     layout: Layout,
     hovered: Option<u64>,
     drag: Option<Drag>,
+    landing: Option<Landing>,
+    revision: Revision,
+    /// The window list is up to date since the open.
+    fresh: bool,
     auto_scroll: bool,
     scratch: Vec<usize>,
     source: Option<Source>,
@@ -177,6 +197,9 @@ impl Default for Overview {
             layout: Layout::default(),
             hovered: None,
             drag: None,
+            landing: None,
+            revision: Revision::default(),
+            fresh: false,
             auto_scroll: false,
             scratch: Vec::new(),
             source: None,
@@ -198,6 +221,8 @@ impl Overview {
     pub fn open(&mut self, env: &Env<'_>) -> Task<Message> {
         self.opens += 1;
         self.drag = None;
+        self.landing = None;
+        self.fresh = false;
         self.hovered = None;
         self.auto_scroll = false;
         self.captured.clear();
@@ -397,6 +422,13 @@ impl Overview {
                 };
                 let icons = self.sync(&receiver.borrow(), env);
                 self.relayout();
+                self.shorten_strips();
+                // The first change answers the refresh at the open. It puts right what the store
+                // had not heard of, so nothing glides.
+                self.revision = Revision {
+                    count: self.revision.count + 1,
+                    still: !std::mem::replace(&mut self.fresh, true),
+                };
                 self.ask_captures(effects, false);
                 icons
             }
@@ -505,7 +537,13 @@ impl Overview {
             Message::Drop(x, y) => {
                 if let Some(drag) = self.drag.take() {
                     self.auto_scroll = false;
-                    self.dropped(drag.address, x, y, effects);
+                    self.fresh = true;
+                    self.landing = Some(Landing {
+                        at: now,
+                        address: drag.address,
+                        place: drag.place(),
+                        waits: self.dropped(drag.address, x, y, effects),
+                    });
                 }
                 Task::none()
             }
@@ -644,24 +682,26 @@ impl Overview {
         }
     }
 
-    fn dropped(&mut self, address: u64, x: f32, y: f32, effects: &mut Vec<Effect>) {
+    /// The target is where the cards will be, as the lit card shows, not where they glide.
+    /// True when Hyprland was asked to move the window.
+    fn dropped(&mut self, address: u64, x: f32, y: f32, effects: &mut Vec<Effect>) -> bool {
         let Some(window) = self
             .windows
             .iter()
             .position(|window| window.address == address)
         else {
-            return;
+            return false;
         };
         let hit = self.hit(x, y);
         let Some(lane) = hit.lane else {
-            return;
+            return false;
         };
         let target = match hit.drop {
             Some(card) => DropTarget::Window(self.lanes.order[card]),
             None => DropTarget::Workspace(self.lanes.lanes[lane].id),
         };
         let mut lua = match logic::drop_move(&self.windows, window, target, &mut self.scratch) {
-            Move::Nothing => return,
+            Move::Nothing => return false,
             Move::ToWorkspace(workspace) => {
                 vec![lua::move_to_workspace(workspace, address)]
             }
@@ -675,6 +715,7 @@ impl Overview {
         let (cursor_x, cursor_y) = self.global(x, y);
         lua.push(lua::move_cursor(cursor_x, cursor_y));
         effects.push(Effect::Dispatches { lua, refresh: true });
+        true
     }
 
     /// Hyprland's cursor move takes global layout coordinates, so a surface point needs the
@@ -795,6 +836,23 @@ impl Overview {
         self.list.set_max(max);
         if self.list.position() > max {
             self.list.jump(max);
+        }
+    }
+
+    // The cards glide from where they show, so the strip under them must not ease as well.
+    fn shorten_strips(&mut self) {
+        let area = self.layout.area_width();
+        for ((motion, shown), lane) in self
+            .lane_motion
+            .iter_mut()
+            .zip(&mut self.lane_shown)
+            .zip(&self.layout.lanes)
+        {
+            let max = logic::max_scroll(lane.row, area);
+            if motion.value() > max {
+                motion.jump(max);
+                *shown = max;
+            }
         }
     }
 
