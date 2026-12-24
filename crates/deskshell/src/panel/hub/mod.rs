@@ -274,15 +274,17 @@ impl Hub {
         self.connections.end_exits();
     }
 
-    // A covered surface gets no frames, so only this timer drops what leaves.
-    fn time_exits(&mut self) -> Task<Message> {
-        let next = self
-            .notifications
+    pub fn next_exit(&self) -> Option<Instant> {
+        self.notifications
             .next_deadline()
             .into_iter()
             .chain(self.connections.next_deadline())
-            .min();
-        let Some(next) = next else {
+            .min()
+    }
+
+    // A covered surface gets no frames, so only this timer drops what leaves.
+    fn time_exits(&mut self) -> Task<Message> {
+        let Some(next) = self.next_exit() else {
             return Task::none();
         };
         if self
