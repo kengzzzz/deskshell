@@ -275,6 +275,32 @@ fn a_missed_present_draws_a_smaller_size_again() {
 }
 
 #[test]
+fn a_smaller_size_stops_drawing_again_after_many_missed_presents() {
+    let mut f = Fixture::new();
+    f.unit.set_size(px(179));
+    f.settle();
+    f.miss();
+    for _ in 0..8 {
+        std::thread::sleep(f.unit.refresh_timeout().expect("a redraw is due"));
+        f.miss();
+    }
+    assert_eq!(f.unit.refresh_timeout(), None, "gave up");
+    f.unit.request_refresh(RefreshRequest::NextFrame);
+    f.miss();
+    assert_eq!(f.unit.refresh_timeout(), None, "still no retry of its own");
+
+    f.unit.request_refresh(RefreshRequest::NextFrame);
+    assert_eq!(f.present(), Some(179), "the next redraw still shrinks");
+    f.done();
+    assert_eq!(f.sent(), ["frame", "commit", "size 179", "commit"]);
+
+    f.unit.set_size(px(95));
+    f.settle();
+    f.miss();
+    assert!(f.unit.refresh_timeout().is_some(), "a new size tries again");
+}
+
+#[test]
 fn a_margin_after_the_smaller_buffer_takes_the_size_along() {
     let mut f = Fixture::new();
     f.unit.set_size(px(179));

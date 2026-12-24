@@ -32,7 +32,7 @@ Drop the copy when none of the changes is needed.
 
 To update: copy the new release from the cargo registry, apply `iced_wgpu.patch`, and add the `LICENSE` file (MIT, from the iced repository at the release tag).
 
-After an update, check the held frame by hand. No test in the gate fails when it stops working, because the tests draw offscreen, where the mark is ignored. Three parts can get lost: the skip in `present`, the clear in `reset` and the mark in `Hold::draw`. In a guest from `dev/vm`, close a panel by its own message, for example with Esc, and see that it fades out. Without the skip or the mark it vanishes at once. A lost clear does not show there, because every surface has its own renderer and does not come back after its close, so look for that line in the diff.
+After an update, check the held frame by hand. No test in the gate fails when it stops working, because the tests draw offscreen, where the mark is ignored. Three parts can get lost: the skip in `present`, the clear in `reset` and the mark in `Hold::draw`. In a guest from `dev/vm`, open the launcher, click outside its card and see that it fades out. Without the skip or the mark it vanishes at once. Do not use Esc for this check. The launcher faded on Esc without the fix too, in all ten trials. A lost clear does not show there, because every surface has its own renderer and does not come back after its close, so look for that line in the diff.
 
 ## exwlshellev 0.21.4
 
@@ -54,9 +54,11 @@ The change: a size that is smaller on an axis and larger on none is not sent at 
 
 A larger size, a new anchor and a size before the first configure go out at once, as upstream. A later size replaces one that waits. Other layer state that is sent between the smaller buffer and its size takes the size along, because Hyprland arranges the layer again on any layer state.
 
-Before the smaller buffer goes one empty commit with a frame callback. Mesa makes a new fifo object for each swapchain size. If the last frame at the old size is presented between the old object and the new one, Hyprland misses it and holds the smaller buffer until something else draws on that monitor. Everything the surface sends after that waits too, so no timer in the client can free it. The callback of the empty commit comes after that presentation. In the guest 2 of 133 shrinks hung for 1.5 to 2.4 s without it. With a draw made 20 ms slower on purpose 2 of 12 hung without it and 0 of 42 with it. The code before this change hung too. A larger size has no such commit and can still hang. One grow of the media popover did in the guest.
+Before the smaller buffer goes one empty commit with a frame callback. Mesa makes a new fifo object for each swapchain size. Hyprland keeps the wait for a presentation on the surface, but `CFifoProtocol::onMonitorPresent` clears it only through the fifo objects that exist at that moment (seen in 0.57.2). If the last frame at the old size is presented after the old object is gone and before the new one is there, the surface keeps waiting, and the smaller buffer is held until that monitor presents again. This is a Hyprland bug. Everything the surface sends after that waits too, so no timer in the client can free it. The callback of the empty commit normally comes after that presentation. It only makes the hold less likely. With `render:new_render_scheduling` Hyprland can draw ahead and send the callback before the last frame is presented. In the guest 2 of 133 shrinks hung for 1.5 to 2.4 s without it. With a draw made 20 ms slower on purpose 2 of 12 hung without it and 0 of 42 with it. The code before this change hung too. A larger size has no such commit and can still hang. One grow of the media popover did in the guest.
 
-A present that fails draws nothing, and iced only logs a timeout. While a smaller size waits, the surface is drawn again 16 ms after each missed present, so the smaller buffer does not wait for the next change on that surface.
+A present that fails draws nothing, and iced only logs a timeout. While a smaller size waits, the surface is drawn again 16 ms after each missed present, so the smaller buffer does not wait for the next change on that surface. It tries 8 times for each new size and then waits for the next ordinary redraw, because a held, hidden or broken surface can miss every present. When the present fails at once that is about 130 ms. A present that times out blocks the loop for a second each time, so there it can be 8 s.
+
+Not covered: a present that Vulkan rejects after iced asked for the frame callback commits nothing, so the callback never comes and the surface draws nothing until something else commits it. Upstream has this for every draw, but a waiting shrink makes it worse, because it sends no commit of its own while the slot is taken and the old buffer keeps its picture and its clicks.
 
 The size waits for a frame callback on purpose, although nothing in deskshell may wait for a frame to finish its business. This is bounded, because the buffer decides what is seen and what is hit. Hyprland tests the pointer against the surface's own size, not against the box. A hidden layer gets no callback and keeps the old size at the compositor until it is shown again, and then the buffer and the size follow within a few frames. There is no deadline that sends the size alone. It would squash the old buffer, the old buffer would still take clicks below the new edge, and a held buffer would hold the size back as well.
 
@@ -67,6 +69,8 @@ The limit: between the smaller buffer and its size Hyprland still knows the old 
 ```sh
 dir=$(mktemp -d) && cp -r vendor/exwlshellev/. "$dir" && (cd "$dir" && cargo test --lib)
 ```
+
+Drop the empty commit when Hyprland clears that wait on the surface itself, with or without a fifo object.
 
 Drop this change when exwlshellev sends a smaller size after its buffer, or Hyprland keeps the old box until a layer commits a buffer of the new size.
 

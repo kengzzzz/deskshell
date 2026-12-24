@@ -688,14 +688,18 @@ pub struct ExWlShellState<T> {
 struct Shrink {
     /// The size the compositor still has.
     from: PhysicalSize<u32>,
-    /// The last frame at the old size is presented once the present slot is free.
+    /// The empty commit that waits for the last frame at the old size is sent.
     settled: bool,
     /// The smaller buffer is committed.
     drawn: bool,
+    /// How often a missed present may still ask for another draw.
+    retries: u8,
 }
 
 /// A held surface misses every present, so a retry waits this long to not spin.
 const SHRINK_RETRY: Duration = Duration::from_millis(16);
+/// Presents may fail for good. The shrink then waits for the next ordinary redraw.
+const SHRINK_RETRIES: u8 = 8;
 
 /// wayland-rs sends nothing on drop.
 /// A destructor request has to be issued, so every object the unit owns is released.
@@ -994,6 +998,7 @@ impl<T> ExWlShellState<T> {
                 from,
                 settled: settled && !drawn,
                 drawn: false,
+                retries: SHRINK_RETRIES,
             });
             self.update_size(size.within(from));
             self.request_refresh(RefreshRequest::NextFrame);
@@ -1284,7 +1289,10 @@ impl<T> ExWlShellState<T> {
         if self.present_available_state == PresentAvailableState::Taken {
             self.present_available_state = PresentAvailableState::Available;
             // iced only logs a present that timed out, and nothing else may redraw the surface.
-            if self.shrink.is_some() {
+            if let Some(shrink) = &mut self.shrink
+                && shrink.retries > 0
+            {
+                shrink.retries -= 1;
                 self.request_refresh(RefreshRequest::At(Instant::now() + SHRINK_RETRY));
             }
             true
@@ -1316,9 +1324,8 @@ impl<T: 'static> ExWlShellState<T> {
         Some(state)
     }
 
-    /// Mesa makes a new fifo object with each swapchain size. If the old one goes before the last
-    /// frame is presented, Hyprland holds the smaller buffer until something else draws. The
-    /// callback of an empty commit comes after that presentation.
+    /// Hyprland holds the smaller buffer if the last frame is presented while Mesa swaps the fifo
+    /// object for the new size. The callback of an empty commit normally comes after that frame.
     fn shrink_settles(&mut self) -> bool {
         let Some(shrink) = &mut self.shrink else {
             return false;
