@@ -23,6 +23,9 @@ const FORM_GUESS: f32 = 172.0;
 /// How long the surface waits for the height of a form that came back. The faillock poll looks
 /// again every 2 s, so a surface that gets no frames still grows.
 const FORM_WAIT: Duration = Duration::from_millis(250);
+/// The touch step's Cancel comes where the submit arrow was, so the second click of a double click
+/// must not reach it. It is a wait and no motion, so the scale does not change it.
+const CANCEL_WAIT: Duration = Duration::from_millis(400);
 const DEFAULT_FAILED: &str = "Check the PIN and touch the key when it blinks.";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -173,6 +176,7 @@ pub struct Sheet {
     touched: bool,
     seen: Source,
     left: Left,
+    touch_asked: Option<Instant>,
     request: u64,
     failure: Failure,
     form_height: Option<f32>,
@@ -188,6 +192,7 @@ impl Sheet {
             touched: false,
             seen: Source::HIDDEN,
             left: Left::default(),
+            touch_asked: None,
             request: 0,
             failure: Failure::default(),
             form_height: None,
@@ -249,6 +254,7 @@ impl Sheet {
         }
         if source.touching() != seen.touching() {
             self.left = Left { source: seen, touched: self.touched };
+            self.touch_asked = source.touching().then(clock::now);
             self.returned = seen
                 .touching()
                 .then(|| Returned { at: clock::now(), details_height: self.details_height });
@@ -341,7 +347,11 @@ impl Sheet {
                 .into()
         })
         .subject(self.request)
-        .still(!self.pin.is_empty());
+        .still(!self.pin.is_empty())
+        .presses_from(
+            self.touch_asked
+                .map(|asked| asked + CANCEL_WAIT),
+        );
         frame(theme, steps)
     }
 

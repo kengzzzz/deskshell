@@ -422,6 +422,43 @@ fn the_new_step_takes_keys_from_the_first_frame_and_the_pointer_once_it_is_drawn
 }
 
 #[test]
+fn a_step_can_wait_for_its_first_press() {
+    let start = Instant::now();
+    let wait = 400 * MS;
+    let states = [State::DEFAULT, State { scale: 0.0, on: true }, State { scale: 1.0, on: false }];
+    for state in states {
+        let _motion = isolate(state);
+        for press in [press(), finger()] {
+            let mut surface = Surface::at_rest(Step::Pin, start);
+            let cache = std::mem::take(&mut surface.cache);
+            // No frame and no rebuild comes in between, and the wait still ends.
+            let mut ui = clock::at(start, || {
+                let view = steps(Step::Touch).presses_from(Some(start + wait));
+                UserInterface::build(view, surface.size, cache, &mut surface.renderer)
+            });
+            let mut send = |ms: u32, event: &Event| {
+                let now = start + ms * MS;
+                clock::at(now, || {
+                    surface.update(
+                        &mut ui,
+                        &[redraw(now), event.clone()],
+                        mouse::Cursor::Available(AT),
+                    )
+                })
+            };
+            let dropped = send(399, &press);
+            assert_eq!(dropped.messages, [Message::Drawn(Step::Touch)]);
+            assert_eq!(dropped.pointer, mouse::Interaction::Pointer);
+            assert_shown(&dropped, [0.0, 1.0, 0.0]);
+            assert_eq!(
+                send(400, &press).messages,
+                [Message::Drawn(Step::Touch), Message::Pressed(Step::Touch)]
+            );
+        }
+    }
+}
+
+#[test]
 fn the_fade_goes_on_with_no_rebuild_between_its_frames() {
     let _motion = isolate(State::DEFAULT);
     let start = Instant::now();

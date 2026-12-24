@@ -241,13 +241,15 @@ impl Rig {
                     &mut self.renderer,
                 )
             });
-            let (state, _) = ui.update(
-                &events,
-                self.cursor,
-                &mut self.renderer,
-                &mut clipboard::Null,
-                &mut messages,
-            );
+            let (state, _) = clock::at(now, || {
+                ui.update(
+                    &events,
+                    self.cursor,
+                    &mut self.renderer,
+                    &mut clipboard::Null,
+                    &mut messages,
+                )
+            });
             let user_interface::State::Updated { redraw_request, .. } = state else {
                 panic!("the widgets are outdated");
             };
@@ -669,24 +671,70 @@ fn the_steps_and_the_shake_go_on_with_no_rebuild_between_frames() {
 
 #[test]
 fn a_double_click_on_the_arrow_does_not_cancel_the_request() {
+    let long = State { scale: 3.0, on: true };
+    let zero = State { scale: 0.0, on: true };
+    let off = State { scale: 1.0, on: false };
+    for state in [State::DEFAULT, long, zero, off] {
+        let _motion = isolate(state);
+        for ms in [0, 1, 45, 89, 90, 150, 250, 399] {
+            let mut rig = Rig::polkit();
+            rig.type_pin(LATER, "123456");
+            rig.shoot(LATER);
+            rig.click(LATER, ARROW);
+            assert_eq!(rig.sent().as_deref(), Some("123456"));
+            // The key asks for the touch in between, which does not start the wait again.
+            rig.wait_for_touch(LATER, 1);
+            rig.click(LATER + ms, ARROW);
+            assert!(!rig.cancelled(), "{ms} ms at {state:?}");
+            rig.event(LATER + 399, Event::Touch(IDLE));
+            rig.click(LATER + 400, ARROW);
+            assert!(rig.cancelled(), "now Cancel works, at {state:?}");
+        }
+    }
+}
+
+#[test]
+fn a_press_in_the_wait_does_not_cancel_on_its_release() {
     let _motion = isolate(State::DEFAULT);
-    for ms in [0, 1, 45, 89] {
+    let mut rig = Rig::polkit();
+    rig.type_pin(LATER, "123456");
+    rig.shoot(LATER);
+    rig.click(LATER, ARROW);
+    rig.cursor = mouse::Cursor::Available(ARROW);
+    let left = mouse::Button::Left;
+    rig.send(
+        LATER + 300,
+        &[IcedEvent::Mouse(mouse::Event::ButtonPressed(left))],
+    );
+    rig.send(
+        LATER + 500,
+        &[IcedEvent::Mouse(mouse::Event::ButtonReleased(left))],
+    );
+    assert!(!rig.cancelled());
+}
+
+#[test]
+fn the_wait_is_for_the_pointer_and_does_not_show() {
+    let _motion = isolate(State::DEFAULT);
+    let waiting = || {
         let mut rig = Rig::polkit();
         rig.type_pin(LATER, "123456");
         rig.shoot(LATER);
-        rig.click(LATER, ARROW);
-        assert_eq!(rig.sent().as_deref(), Some("123456"));
-        rig.click(LATER + ms, ARROW);
-        assert!(
-            !rig.cancelled(),
-            "{ms} ms: the arrow is still what is drawn there"
-        );
-        rig.click(LATER + 300, ARROW);
-        assert!(
-            rig.cancelled(),
-            "now it is the touch step's Cancel"
-        );
-    }
+        rig.submit(LATER);
+        rig.cursor = mouse::Cursor::Available(ARROW);
+        rig
+    };
+    let mut rig = waiting();
+    rig.shoot(LATER);
+    let wait = rig.shoot(LATER + 399);
+    assert!(
+        wait.pixels == rig.mounted(LATER + 1000, LATER + 1399),
+        "Cancel looks as it does after the wait"
+    );
+
+    let mut rig = waiting();
+    rig.message(LATER + 1, Message::Escape);
+    assert!(rig.cancelled(), "Escape does not wait");
 }
 
 #[test]
