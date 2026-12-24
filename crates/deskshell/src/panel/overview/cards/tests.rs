@@ -1,5 +1,7 @@
 //! The gliding cards, driven at made-up instants as iced_exwlshell drives a surface.
 
+use std::cell::Cell;
+
 use deskshell_core::overview::lua;
 use deskshell_hypr::{Address, Monitor, State as Desk, Window, Workspace, WorkspaceRef};
 use deskshell_ui::Theme as ShellTheme;
@@ -110,16 +112,23 @@ struct Seen {
 }
 
 #[derive(Default)]
-struct Look(Vec<Seen>);
+struct Look {
+    cards: Vec<Seen>,
+    boxes: Vec<Rectangle>,
+}
 
 impl Operation for Look {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
         operate(self);
     }
 
+    fn container(&mut self, _id: Option<&Id>, bounds: Rectangle) {
+        self.boxes.push(bounds);
+    }
+
     fn custom(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Any) {
         if let Some(state) = state.downcast_ref::<State>() {
-            self.0 = state
+            self.cards = state
                 .slots
                 .iter()
                 .map(|slot| Seen { place: slot.place, shown: slot.shown, level: slot.level() })
@@ -134,6 +143,7 @@ struct Surface {
     pointer: mouse::Cursor,
     redraw: RedrawRequest,
     seen: Vec<Seen>,
+    boxes: Vec<Rectangle>,
 }
 
 impl Surface {
@@ -150,6 +160,7 @@ impl Surface {
             pointer: mouse::Cursor::Unavailable,
             redraw: RedrawRequest::Wait,
             seen: Vec::new(),
+            boxes: Vec::new(),
         }
     }
 
@@ -180,7 +191,8 @@ impl Surface {
         self.redraw = redraw_request;
         let mut look = Look::default();
         ui.operate(&self.renderer, &mut look);
-        self.seen = look.0;
+        self.seen = look.cards;
+        self.boxes = look.boxes;
         ui.draw(
             &mut self.renderer,
             &Theme::Dark,
@@ -548,6 +560,7 @@ fn a_dropped_card_waits_for_the_answer_and_glides_from_the_pointer() {
     }
     // The focus that comes with a move is a change of its own.
     rig.change(|desk| desk.active_window = Some(Address(B3)));
+    rig.after(20 * MS);
     assert_eq!(rig.shown(B3), hand);
     for (card, place) in others {
         assert_eq!(rig.shown(card), place);
@@ -907,22 +920,29 @@ fn a_lane_that_moves_takes_its_cards_along() {
 #[test]
 fn the_gap_between_cards_stays_while_a_card_gets_wider() {
     let mut rig = Rig::new();
-    let narrow = rig.shown(B1).width;
-    rig.change(|desk| find(desk, B1).size = [2600, 1000]);
+    let narrow = rig.shown(B2).width;
+    rig.change(|desk| {
+        close(B1)(desk);
+        find(desk, B2).size = [2600, 1000];
+    });
     let mut widths = 0;
     let mut last = narrow;
-    let start = rig.shown(B1).width;
+    let start = rig.shown(B2).width;
     assert!(
         (start - narrow).abs() <= 0.5,
         "half a pixel at most"
     );
     while rig.surface.redraw != RedrawRequest::Wait {
         rig.after(FRAME);
-        let cards = [B1, B2, B3, B4].map(|card| rig.shown(card));
+        let cards = [B2, B3, B4].map(|card| rig.shown(card));
         for pair in cards.windows(2) {
             let gap = pair[1].x - (pair[0].x + pair[0].width);
             assert!((gap - 12.0).abs() < 0.01, "{gap}");
         }
+        let filled = rig.surface.boxes.iter().any(|inner| {
+            (inner.x - cards[0].x).abs() < 0.01 && (inner.width - cards[0].width).abs() < 0.01
+        });
+        assert!(filled, "what is in the card has its width");
         widths += usize::from(cards[0].width > last);
         last = cards[0].width;
     }
@@ -972,16 +992,19 @@ fn the_refresh_of_the_open_and_a_new_size_jump() {
     assert_eq!(shown, rest, "another surface size");
 }
 
-/// Remembers the card its tree was made for.
-struct Born(u64);
+/// Remembers the card its tree was made for and counts the layouts.
+struct Born<'a> {
+    card: u64,
+    layouts: &'a Cell<usize>,
+}
 
-impl<M> Widget<M, Theme, iced::Renderer> for Born {
+impl<M> Widget<M, Theme, iced::Renderer> for Born<'_> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<u64>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(self.0)
+        tree::State::new(self.card)
     }
 
     fn size(&self) -> Size<Length> {
@@ -994,6 +1017,7 @@ impl<M> Widget<M, Theme, iced::Renderer> for Born {
         _renderer: &iced::Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
+        self.layouts.set(self.layouts.get() + 1);
         layout::Node::new(limits.max())
     }
 
@@ -1009,7 +1033,7 @@ impl<M> Widget<M, Theme, iced::Renderer> for Born {
     ) {
         assert_eq!(
             *tree.state.downcast_ref::<u64>(),
-            self.0,
+            self.card,
             "the tree of another card"
         );
     }
@@ -1048,6 +1072,7 @@ fn plain<'a>(
 #[test]
 fn trees_follow_their_cards() {
     let _motion = motion::isolate(motion::State::DEFAULT);
+    let layouts = Cell::new(0);
     let mut surface = Surface::new();
     let start = Instant::now();
     let orders: [[&[u64]; 2]; 5] = [
@@ -1063,11 +1088,16 @@ fn trees_follow_their_cards() {
             now,
             || {
                 plain(lanes, u64::from(revision), None, |card| {
-                    Element::new(Born(card))
+                    Element::new(Born { card, layouts: &layouts })
                 })
             },
             &[redraw(now)],
             || {},
+        );
+        assert_eq!(
+            layouts.take(),
+            lanes.concat().len(),
+            "a frame of a glide lays nothing out again"
         );
         let seen: Vec<u64> = surface
             .seen
@@ -1081,7 +1111,7 @@ fn trees_follow_their_cards() {
 #[test]
 fn the_card_under_the_pointer_is_the_one_drawn_there() {
     let _motion = motion::isolate(motion::State::DEFAULT);
-    let color = |card: u64| Color::from_rgb8(40 * card as u8, 200, 90);
+    let color = |card: u64| Color::from_rgb8(36 * card as u8, 200, 90);
     let content = |card: u64| {
         container(iced::widget::Space::new())
             .width(Length::Fill)
@@ -1102,7 +1132,7 @@ fn the_card_under_the_pointer_is_the_one_drawn_there() {
     let mut surface = Surface::new();
     surface.run(
         start,
-        || plain([&[1, 2, 3], &[4, 5]], 1, None, content),
+        || plain([&[1, 2, 3], &[4, 5, 7]], 1, None, content),
         &[redraw(start)],
         || {},
     );
@@ -1114,7 +1144,7 @@ fn the_card_under_the_pointer_is_the_one_drawn_there() {
             now,
             || {
                 plain(
-                    [&[2, 6, 1, 4], &[3, 5]],
+                    [&[2, 6, 1, 4], &[3, 5, 7]],
                     2,
                     Some(landing),
                     content,
@@ -1130,7 +1160,7 @@ fn the_card_under_the_pointer_is_the_one_drawn_there() {
             let mut ui = clock::at(now, || {
                 UserInterface::build(
                     plain(
-                        [&[2, 6, 1, 4], &[3, 5]],
+                        [&[2, 6, 1, 4], &[3, 5, 7]],
                         2,
                         Some(landing),
                         content,
@@ -1147,7 +1177,7 @@ fn the_card_under_the_pointer_is_the_one_drawn_there() {
         for x in (3..480).step_by(7) {
             for y in (3..340).step_by(7) {
                 let at = 4 * (y * SURFACE.width as usize + x);
-                let drawn = (pixels[at + 1] > 0).then(|| u64::from(pixels[at]).div_ceil(40));
+                let drawn = (pixels[at + 1] > 0).then(|| u64::from(pixels[at]).div_ceil(36));
                 let point = Point::new(x as f32 + 0.5, y as f32 + 0.5);
                 assert_eq!(find(point), drawn, "{ms} ms, {point:?}");
                 covered += usize::from(drawn.is_some());

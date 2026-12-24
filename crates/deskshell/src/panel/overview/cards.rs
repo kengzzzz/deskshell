@@ -467,16 +467,8 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Cards<'_, Message> {
         let Tree { state, children: trees, .. } = tree;
         let state = state.downcast_mut::<State>();
         let now = clock::now();
-        let motion = motion::current();
-        if state.motion != motion {
-            state.motion = motion;
-            state
-                .slots
-                .iter_mut()
-                .for_each(Slot::land);
-        }
         let changed = state.changes != self.revision.count;
-        let jumps = motion.off() || (changed && self.revision.still);
+        let jumps = changed && self.revision.still;
         state.changes = self.revision.count;
         state.strips = self.strips;
         let slots = &mut state.slots;
@@ -510,7 +502,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Cards<'_, Message> {
             && state.landed != Some(landing.at)
         {
             state.landed = Some(landing.at);
-            if !motion.off()
+            if !motion::off()
                 && let Some(slot) = slots
                     .iter_mut()
                     .find(|slot| slot.place.address == landing.address)

@@ -535,10 +535,9 @@ impl Overview {
                 Task::none()
             }
             Message::Drop(x, y) => {
-                if let Some(mut drag) = self.drag.take() {
+                if let Some(drag) = self.drag.take() {
                     self.auto_scroll = false;
                     self.fresh = true;
-                    drag.pointer = (x, y);
                     self.landing = Some(Landing {
                         at: now,
                         address: drag.address,
