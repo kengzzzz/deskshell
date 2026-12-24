@@ -19,8 +19,8 @@ use iced::{
 
 use super::fade::{Gate, Other};
 
-/// Art comes later than its title, from a file or the network. The last cover stays this long
-/// for it, so the note does not flash between two covers. A wait, so no scale changes it.
+/// Art comes later than its title, so the last cover stays this long for it and no note flashes
+/// between two covers. It is a wait, so it is as long at any motion scale and with motion off.
 pub const HOLD: Duration = Duration::from_millis(400);
 /// More pictures than this at once are too faint to tell apart.
 const MOST_UNDER: usize = 4;
@@ -156,10 +156,10 @@ impl State {
 
     fn give_up(&mut self, now: Instant) {
         if let Some(end) = self.stale.map(|since| since + HOLD)
-            && (now >= end || motion::off())
+            && now >= end
         {
             self.stale = None;
-            self.turn(Face::Note, end.min(now));
+            self.turn(Face::Note, end);
         }
     }
 

@@ -804,18 +804,48 @@ fn motion_off_jumps_in_one_frame() {
             [0, 0, 480, 686]
         ));
         let bare = Track { art_url: String::new(), ..third(test) };
-        rig.play(start + MS, bare.clone());
-        let step = rig.frame(start + MS);
+        let none = at_rest(bare.clone());
+        let change = start + MS;
+        rig.play(change, bare);
+        let step = rig.frame(change);
         assert_eq!(
             step.redraw,
-            RedrawRequest::Wait,
-            "no wait for art"
+            RedrawRequest::At(change + HOLD),
+            "only the cover waits, for art that may come"
         );
-        assert!(same(
-            &rig.pixels(),
-            &at_rest(bare),
-            [0, 0, 480, 686]
-        ));
+        assert!(same(&rig.pixels(), &none, TEXTS));
+        near(mix(&rig.pixels(), BLUE, GREEN), 0.0);
+        let step = rig.frame(change + HOLD);
+        assert_eq!(step.redraw, RedrawRequest::Wait);
+        assert!(same(&rig.pixels(), &none, [0, 0, 480, 686]));
+    }
+}
+
+#[test]
+fn late_art_takes_the_place_of_the_cover_with_motion_off() {
+    let test = "off-late";
+    for off in [motion::State { scale: 0.0, on: true }, motion::State { scale: 1.0, on: false }] {
+        let _motion = motion::isolate(off);
+        let (old, new) = (at_rest(first(test)), at_rest(second(test)));
+        let start = Instant::now();
+        let mut rig = Rig::resting(first(test), start);
+        rig.frame(start);
+        rig.play(start, second(test));
+        for ms in [0, 60, 120] {
+            let step = rig.frame(start + ms * MS);
+            assert_eq!(step.redraw, RedrawRequest::At(start + HOLD));
+            assert!(
+                same(&rig.pixels(), &old, ART),
+                "no note between the covers, {ms} ms"
+            );
+            assert!(same(&rig.pixels(), &new, TEXTS));
+        }
+        rig.arrive(start + 130 * MS);
+        for ms in [130, 390, 410, 700] {
+            let step = rig.frame(start + ms * MS);
+            assert_eq!(step.redraw, RedrawRequest::Wait, "{ms} ms");
+            assert!(same(&rig.pixels(), &new, [0, 0, 480, 686]));
+        }
     }
 }
 
