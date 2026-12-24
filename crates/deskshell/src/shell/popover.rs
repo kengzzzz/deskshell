@@ -4,6 +4,10 @@ use deskshell_hypr::State;
 
 pub(super) const GAP: i32 = 6;
 
+/// Clear rows below an auth sheet. When a surface grows, Hyprland stretches the last row of the
+/// old buffer over the new area until the next buffer, and the card's border would show as a box.
+pub(super) const EDGE: u32 = 1;
+
 /// The part of the gap that belongs to the surface, so the card can start above its place.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Room {
@@ -75,7 +79,8 @@ mod tests {
     use iced_test::runtime::user_interface::{self, UserInterface};
     use tokio::sync::{mpsc, watch};
 
-    use super::super::auth_link::tests::place;
+    use super::super::auth_link::sheet_size;
+    use super::super::auth_link::tests::{place, place_at};
     use super::super::tests::{
         Change, deliver, installing, known_output, one_output, one_output_with, open, output,
         playing,
@@ -605,6 +610,26 @@ mod tests {
                 screen.press(&shell, 3.0).is_empty(),
                 "a press beside a prompt does nothing"
             );
+        }
+    }
+
+    #[test]
+    fn an_auth_sheet_leaves_its_last_row_clear() {
+        let _motion = isolate(motion::State::DEFAULT);
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let (mut shell, _) = one_output();
+            for surface in [Surface::Sheet(SheetKind::Polkit), Surface::Touch] {
+                let room = Room::at(scale);
+                let id = place_at(&mut shell, surface, room);
+                let size = sheet_size(surface, 220, room.hang(60));
+                let mut screen = Screen::new(id, size.to_set());
+                screen.scale = scale as f32;
+                let (_, _, below) = screen.rest(&shell);
+                assert!(
+                    below < screen.physical().height as usize,
+                    "{surface:?} at scale {scale} draws into its last row"
+                );
+            }
         }
     }
 }
