@@ -515,8 +515,9 @@ fn actions_view<'a>(
         };
         pills = pills.push(
             pill_button(theme, "", &action.label)
-                .base(dim(base, alpha))
-                .ink(dim(ink, alpha))
+                .base(base)
+                .ink(ink)
+                .opacity(alpha)
                 .max_label_width(ACTION_LABEL)
                 .height(ACTION_HEIGHT)
                 .on_press(Message::Action(index)),
@@ -525,8 +526,8 @@ fn actions_view<'a>(
     if entry.actions.len() > 2 && !state.show_all_actions {
         pills = pills.push(
             pill_button(theme, "more_horiz", "")
-                .base(dim(colors.container_high, alpha))
-                .ink(dim(colors.text_primary, alpha))
+                .ink(colors.text_primary)
+                .opacity(alpha)
                 .width(ACTION_HEIGHT)
                 .height(ACTION_HEIGHT)
                 .on_press(Message::ShowAllActions),

@@ -29,6 +29,7 @@ pub use connections::{Message as ConnectionsMessage, Secret, Tab};
 pub use controls::{Message as ControlsMessage, Slider};
 pub use notifications::{Loaded, Message as NotificationsMessage, Notifications};
 pub use slider::Event as SliderEvent;
+pub(super) use widgets::slot;
 
 use super::{Effect as PanelEffect, Env};
 use crate::clock;

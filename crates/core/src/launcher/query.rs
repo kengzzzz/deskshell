@@ -109,6 +109,10 @@ pub struct Input {
     filter_key: Option<char>,
     bang: Option<String>,
     text: String,
+    /// Counts the times the text lost something that the field did not delete.
+    rewrites: u64,
+    /// What a field from before those rewrites still holds in front of the text.
+    stale: String,
 }
 
 impl Input {
@@ -128,15 +132,47 @@ impl Input {
         &self.text
     }
 
+    pub fn rewrites(&self) -> u64 {
+        self.rewrites
+    }
+
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
         self.filter_key = None;
         self.bang = None;
+        self.take_text();
+    }
+
+    fn take_text(&mut self) {
+        self.stale.push_str(&self.text);
         self.text.clear();
+        self.rewrites += 1;
+    }
+
+    /// Takes the text of a field built at `rewrites`. Keys that come in one batch all edit one
+    /// field, which does not know yet what the first of them took out of the text.
+    pub fn handle_field(&mut self, text: &str, rewrites: u64) {
+        if rewrites == self.rewrites {
+            self.handle_input(text);
+        } else if let Some(text) = text.strip_prefix(self.stale.as_str()) {
+            self.parse(text);
+        } else if self.stale.starts_with(text) {
+            // A Backspace into what was taken out, which an up to date field sends as a step back.
+            self.stale.truncate(text.len());
+            self.step_back();
+            self.text.clear();
+        } else {
+            self.handle_input(text);
+        }
     }
 
     pub fn handle_input(&mut self, text: &str) -> bool {
-        let mut text = text;
+        self.stale.clear();
+        self.parse(text)
+    }
+
+    fn parse(&mut self, typed: &str) -> bool {
+        let mut text = typed;
         let mut rewritten = false;
         loop {
             if self.mode == Mode::Apps
@@ -159,6 +195,11 @@ impl Input {
             }
             break;
         }
+        if rewritten {
+            self.stale
+                .push_str(&typed[..typed.len() - text.len()]);
+            self.rewrites += 1;
+        }
         self.text.clear();
         self.text.push_str(text);
         rewritten
@@ -180,12 +221,12 @@ impl Input {
 
     pub fn use_filter(&mut self, key: char) {
         self.filter_key = Some(key);
-        self.text.clear();
+        self.take_text();
     }
 
     pub fn use_bang(&mut self, trigger: &str) {
         self.bang = Some(trigger.to_owned());
-        self.text.clear();
+        self.take_text();
     }
 
     pub fn launcher_query(&self) -> Cow<'_, str> {

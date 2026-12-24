@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 use deskshell::notification::Message as EntryMessage;
 use deskshell::panel;
 use deskshell::panel::hub::{
-    CONTENT, ConnectionsMessage as Conn, Hub, Message, NotificationsMessage as Note, Sources, Tab,
+    CONTENT, ConnectionsMessage as Conn, ControlsMessage as Ctl, Hub, Message,
+    NotificationsMessage as Note, Sources, Tab,
 };
+use deskshell::updates::View;
 use deskshell_net::{Adapter, ConnState, FailReason, NetError, NetErrorReason};
 use deskshell_notify::Entry;
 use deskshell_system::{Isolation, PowerMode};
@@ -106,6 +108,7 @@ struct Rig {
     theme: Theme,
     panel: panel::Sources,
     sources: Sources,
+    install: Option<View>,
     all: Vec<Arc<Entry>>,
     hub: Hub,
     cursor: mouse::Cursor,
@@ -129,6 +132,7 @@ impl Rig {
             panel: panel::Sources::default(),
             all: sources.notify.history.clone(),
             sources,
+            install: None,
             hub: Hub::default(),
             cursor: mouse::Cursor::Unavailable,
             now: Instant::now(),
@@ -211,7 +215,8 @@ impl Rig {
             &mut iced::Renderer,
         ) -> T,
     ) -> T {
-        let env = self.panel.env(&self.theme);
+        let mut env = self.panel.env(&self.theme);
+        env.updates = self.install.as_ref();
         let cache = std::mem::replace(&mut self.cache, user_interface::Cache::new());
         let mut ui = clock::at(self.now, || {
             UserInterface::build(
@@ -1366,8 +1371,8 @@ fn the_first_notification_leaves_the_hover_beside_it_to_fade() {
     rig.play(rig.now + MS);
     let lit = red(&mut rig);
     assert!(lit > rest + 4, "{rest} {lit}");
-    // The button moves away from under the pointer.
     let start = rig.change(MS, |rig| rig.history(&["20-2"]));
+    rig.cursor = mouse::Cursor::Unavailable;
     rig.frame(start);
     assert_eq!(red(&mut rig), lit);
     rig.frame(start + QUICK / 2);
@@ -1376,6 +1381,61 @@ fn the_first_notification_leaves_the_hover_beside_it_to_fade() {
         half.abs_diff(rest.midpoint(lit)) <= 1,
         "{rest} {half} {lit}"
     );
+}
+
+#[test]
+fn a_double_click_on_clear_all_only_clears() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    let clear = rig.found().text("clear_all").unwrap();
+    let quiet = rig
+        .found()
+        .text("notifications_paused")
+        .unwrap();
+    over(&mut rig, clear.center());
+    rig.events(&[press()]);
+    rig.events(&[release()]);
+    let first = clicks(&mut rig);
+    assert!(
+        matches!(
+            first.as_slice(),
+            [Message::Notifications(Note::Clear)]
+        ),
+        "{first:?}"
+    );
+    let start = rig.change(MS, |rig| rig.history(&[]));
+    for after in [0, 100, 300] {
+        rig.frame(start + after * MS);
+        rig.events(&[press()]);
+        rig.events(&[release()]);
+        let second = clicks(&mut rig);
+        assert!(second.is_empty(), "after {after} ms: {second:?}");
+    }
+    let found = rig.found();
+    assert_eq!(found.text("clear_all"), None);
+    assert_eq!(found.text("notifications_paused"), Some(quiet));
+}
+
+#[test]
+fn a_press_on_details_does_not_refresh_when_the_install_ends() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    rig.sources.system.updates.total = 0;
+    rig.install = Some(View { active: true, indeterminate: false, ..View::default() });
+    rig.change(MS, Rig::refresh);
+    rig.play(rig.now);
+    let details = rig.found().text("Details").unwrap();
+    let sent = press_through(&mut rig, details.center(), |_| ());
+    assert!(
+        matches!(sent.as_slice(), [Message::Controls(Ctl::Details)]),
+        "{sent:?}"
+    );
+    let sent = press_through(&mut rig, details.center(), |rig| {
+        rig.install = None
+    });
+    let refresh = rig.found().text("refresh").unwrap();
+    assert!((refresh.center_x() - details.center_x()).abs() < 20.0);
+    assert!(sent.is_empty(), "{sent:?}");
 }
 
 /// Replaces an entry in place, as an app does with a notification it updates.

@@ -20,6 +20,7 @@ use iced::{Alignment, Background, Border, Color, ContentFit, Element, Font, Leng
 
 use super::row::{self as list_row, Row as ListRow};
 use super::{Clipboard, LIST, LIST_HEIGHT, Message, ROW_HEIGHT, ROW_SPACING};
+use crate::panel::hub::slot;
 use crate::panel::keybindings::Keys;
 use crate::panel::{self, Env};
 
@@ -29,6 +30,7 @@ const LIST_SHARE: f32 = 0.4;
 const ICON_SIZE: f32 = 36.0;
 const BUTTON: f32 = 32.0;
 const PRIMARY: f32 = 40.0;
+const BAR_SPACING: f32 = 8.0;
 const SWATCH_BORDER: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0x26 as f32 / 255.0 };
 const URL_LINE: f32 = 13.0 * 1.3;
 static FILTER_TIPS: LazyLock<Vec<String>> = LazyLock::new(|| {
@@ -290,32 +292,33 @@ impl Clipboard {
         .width(Length::Fill)
         .clip(true);
 
-        let mut bar = Row::with_capacity(4)
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .push(info)
-            .push(tip(
-                theme,
-                remove_button(theme, msg(Message::Delete)),
-                "Remove  Delete",
-                Position::Top,
-            ));
-        if entry.kind == Kind::Link {
-            bar = bar.push(
+        let open = (entry.kind == Kind::Link).then(|| {
+            container(
                 pill_button(theme, "open_in_new", "Open")
                     .height(PRIMARY)
                     .fade_out(FULL_OUTPUT_FADE)
                     .on_press(msg(Message::OpenLink)),
-            );
-        }
-        bar = bar.push(
-            pill_button(theme, "content_copy", "Copy")
-                .base(colors.accent)
-                .ink(colors.accent_text)
-                .height(PRIMARY)
-                .fade_out(FULL_OUTPUT_FADE)
-                .on_press(msg(Message::Copy)),
-        );
+            )
+            .padding(Padding { right: BAR_SPACING, ..Padding::ZERO })
+        });
+        let copy = pill_button(theme, "content_copy", "Copy")
+            .base(colors.accent)
+            .ink(colors.accent_text)
+            .height(PRIMARY)
+            .fade_out(FULL_OUTPUT_FADE)
+            .on_press(msg(Message::Copy));
+        let bar = row![
+            info,
+            tip(
+                theme,
+                remove_button(theme, msg(Message::Delete)),
+                "Remove  Delete",
+                Position::Top,
+            ),
+            row![slot(open), copy],
+        ]
+        .spacing(BAR_SPACING)
+        .align_y(Alignment::Center);
 
         let well_background = colors.well;
         let radius = inner_radius(theme, theme.sizes.card_padding);

@@ -36,7 +36,7 @@ After an update, check the held frame by hand. No test in the gate fails when it
 
 ## exwlshellev 0.21.4
 
-A copy of the crates.io release with two changes, kept in `exwlshellev.patch`. The root `Cargo.toml` swaps it in through `[patch.crates-io]`, so iced_exwlshell builds against it.
+A copy of the crates.io release with three changes, kept in `exwlshellev.patch`. The root `Cargo.toml` swaps it in through `[patch.crates-io]`, so iced_exwlshell builds against it.
 
 ### Unmap before the close
 
@@ -78,6 +78,14 @@ Drop the empty commits when Hyprland clears that wait with the fifo object, or o
 
 Drop this change when exwlshellev sends a smaller size after its buffer, or Hyprland keeps the old box until a layer commits a buffer of the new size.
 
-Drop the copy when neither change is needed.
+### A press before the pointer moves on
+
+Why: exwlshellev hands iced_exwlshell every event of one read from the socket and then asks it once to act. iced_exwlshell passes them all to the widgets with one pointer position, the last one. When the shell was busy for a moment, a release and the motion after it come in one read. The release is then tested where the pointer is now, so the click is lost, or a press goes to the button beside the one that was meant.
+
+The change: when a pointer or a finger moves, enters or leaves after a press or a release in the same read, iced_exwlshell acts on the press first. `moves_after_press` in `src/events.rs` decides that, and a test in `src/layout_tests.rs` covers it. A read without such a pair goes out in one piece, as upstream.
+
+Drop this change when iced_exwlshell keeps the pointer position of each event.
+
+Drop the copy when none of the changes is needed.
 
 To update: copy `Cargo.toml`, `README.md` and `src` of the new release from the cargo registry, apply `exwlshellev.patch`, and add the `LICENSE` file (MIT, from waycrate/exwlshelleventloop at the release tag).

@@ -3291,6 +3291,7 @@ impl<T: 'static, W: ExWlShellHandler<T>> ExWlEventLoop<T, W> {
         let process_window_state = |context: &mut Self| {
             let mut messages = Vec::new();
             std::mem::swap(&mut messages, &mut context.state.messages);
+            let mut pressed = false;
 
             for msg in messages {
                 match msg {
@@ -3510,6 +3511,9 @@ impl<T: 'static, W: ExWlShellHandler<T>> ExWlEventLoop<T, W> {
                         }
                     },
                     QueuedMessage::Targeted(id, message) => {
+                        if message.moves_after_press(&mut pressed) {
+                            context.call_normal_dispatch();
+                        }
                         context.handle_window_event(message.into(), id);
                     }
                 }

@@ -1,4 +1,4 @@
-//! The requests a layer resize sends, read back from the other end of the socket.
+//! The requests a layer resize sends, read back from the other end of the socket, and where a batch of input splits.
 use std::io::Read;
 use std::os::unix::net::UnixStream;
 
@@ -499,4 +499,72 @@ fn nothing_is_drawn_while_the_empty_commit_waits() {
     assert_eq!(f.present(), Some(179));
     f.done();
     assert_eq!(f.sent(), ["frame", "commit", "size 179", "commit"]);
+}
+
+#[test]
+fn a_batch_splits_where_the_pointer_moves_after_a_press() {
+    use wayland_client::WEnum;
+    use wayland_client::protocol::wl_pointer::ButtonState;
+    use wayland_client::protocol::wl_seat::WlSeat;
+
+    let (client, _server) = UnixStream::pair().unwrap();
+    let connection = Connection::from_socket(client).unwrap();
+    let globals = connection.new_event_queue::<Globals>();
+    let qh = connection
+        .new_event_queue::<ExWlGlobalShellState<()>>()
+        .handle();
+    let registry = connection.display().get_registry(&globals.handle(), ());
+    let seat: WlSeat = registry.bind(1, 5, &qh, ());
+    let pointer = seat.get_pointer(&qh, ());
+
+    let at = |step: char| match step {
+        'b' => DispatchMessage::MouseButton {
+            pointer: pointer.clone(),
+            state: WEnum::Value(ButtonState::Released),
+            serial: 0,
+            button: 0x110,
+            time: 0,
+        },
+        'm' => DispatchMessage::MouseMotion {
+            pointer: pointer.clone(),
+            time: 0,
+            surface_x: 0.0,
+            surface_y: 0.0,
+        },
+        'l' => DispatchMessage::MouseLeave(pointer.clone()),
+        'd' => DispatchMessage::TouchDown {
+            serial: 0,
+            time: 0,
+            id: 0,
+            x: 0.0,
+            y: 0.0,
+        },
+        'u' => DispatchMessage::TouchUp {
+            serial: 0,
+            time: 0,
+            id: 0,
+            x: 0.0,
+            y: 0.0,
+        },
+        _ => DispatchMessage::Unfocus,
+    };
+    for (batch, split) in [
+        ("mmbb", "mmbb"),
+        ("mbmmm", "mb|mmm"),
+        ("bl", "b|l"),
+        ("bkm", "bk|m"),
+        ("bmbm", "b|mb|m"),
+        ("du", "d|u"),
+        ("dudu", "d|u|d|u"),
+    ] {
+        let mut pressed = false;
+        let mut seen = String::new();
+        for step in batch.chars() {
+            if at(step).moves_after_press(&mut pressed) {
+                seen.push('|');
+            }
+            seen.push(step);
+        }
+        assert_eq!(seen, split);
+    }
 }

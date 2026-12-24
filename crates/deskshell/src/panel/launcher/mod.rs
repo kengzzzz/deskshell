@@ -77,7 +77,11 @@ pub struct Shared {
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    Input(String),
+    /// From [`Launcher::typed`].
+    Input {
+        text: String,
+        rewrites: u64,
+    },
     StepBack,
     /// Move the selection by this many rows, wrapping around.
     Move(i32),
@@ -224,6 +228,11 @@ impl Launcher {
         self.input.text()
     }
 
+    /// What the field sends when its text changes.
+    pub fn typed(&self, text: String) -> Message {
+        Message::Input { text, rewrites: self.input.rewrites() }
+    }
+
     pub fn selected(&self) -> usize {
         self.selected
     }
@@ -269,8 +278,8 @@ impl Launcher {
         effects: &mut Vec<Effect>,
     ) -> Task<Message> {
         match message {
-            Message::Input(text) => {
-                self.input.handle_input(&text);
+            Message::Input { text, rewrites } => {
+                self.input.handle_field(&text, rewrites);
                 self.selected = 0;
                 Task::batch([self.rebuild(env), self.scroll_to_top()])
             }

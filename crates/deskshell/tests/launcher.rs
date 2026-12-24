@@ -55,7 +55,8 @@ impl Harness {
     }
 
     fn input(&mut self, text: &str) {
-        let _ = self.send(Message::Input(text.to_owned()));
+        let message = self.launcher.typed(text.to_owned());
+        let _ = self.send(message);
     }
 
     fn items(&self) -> Vec<Item> {

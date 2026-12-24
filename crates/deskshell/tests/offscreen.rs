@@ -150,30 +150,24 @@ fn launcher_renders(dir: &Path, theme: &Theme) {
         size,
         on_wallpaper(launcher.view(&env).map(|_| ())),
     );
-    send(
-        &mut launcher,
-        LauncherMessage::Input(String::from("o")),
-    );
+    let typed = launcher.typed(String::from("o"));
+    send(&mut launcher, typed);
     render(
         dir,
         "launcher-search",
         size,
         on_wallpaper(launcher.view(&env).map(|_| ())),
     );
-    send(
-        &mut launcher,
-        LauncherMessage::Input(String::from("2+2")),
-    );
+    let typed = launcher.typed(String::from("2+2"));
+    send(&mut launcher, typed);
     render(
         dir,
         "launcher-calculator",
         size,
         on_wallpaper(launcher.view(&env).map(|_| ())),
     );
-    send(
-        &mut launcher,
-        LauncherMessage::Input(String::from(">")),
-    );
+    let typed = launcher.typed(String::from(">"));
+    send(&mut launcher, typed);
     send(
         &mut launcher,
         LauncherMessage::Binds(vec![
@@ -204,10 +198,8 @@ fn launcher_renders(dir: &Path, theme: &Theme) {
         size,
         on_wallpaper(launcher.view(&env).map(|_| ())),
     );
-    send(
-        &mut launcher,
-        LauncherMessage::Input(String::from("c ")),
-    );
+    let typed = launcher.typed(String::from("c "));
+    send(&mut launcher, typed);
     render(
         dir,
         "launcher-filter-categories",
@@ -224,10 +216,8 @@ fn launcher_renders(dir: &Path, theme: &Theme) {
         size,
         on_wallpaper(launcher.view(&env).map(|_| ())),
     );
-    send(
-        &mut launcher,
-        LauncherMessage::Input(String::from("yt cats")),
-    );
+    let typed = launcher.typed(String::from("yt cats"));
+    send(&mut launcher, typed);
     render(
         dir,
         "launcher-bang-search",
@@ -238,10 +228,8 @@ fn launcher_renders(dir: &Path, theme: &Theme) {
         &mut launcher,
         LauncherMessage::SetMode(deskshell_core::launcher::query::Mode::Apps),
     );
-    send(
-        &mut launcher,
-        LauncherMessage::Input(String::from("zzzz qqqq")),
-    );
+    let typed = launcher.typed(String::from("zzzz qqqq"));
+    send(&mut launcher, typed);
     render(
         dir,
         "launcher-web",
@@ -252,10 +240,8 @@ fn launcher_renders(dir: &Path, theme: &Theme) {
         &mut launcher,
         LauncherMessage::SetMode(deskshell_core::launcher::query::Mode::Filters),
     );
-    send(
-        &mut launcher,
-        LauncherMessage::Input(String::from("zzzz")),
-    );
+    let typed = launcher.typed(String::from("zzzz"));
+    send(&mut launcher, typed);
     render(
         dir,
         "launcher-no-match",

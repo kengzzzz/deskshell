@@ -1,4 +1,4 @@
-//! The launcher's and the clipboard's card while its height moves, driven frame by frame.
+//! The launcher's and the clipboard's card under frames, keys and clicks.
 
 mod common;
 
@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use deskshell::panel::clipboard::store::Store;
 use deskshell::panel::clipboard::{self, Clipboard, StoreHandle};
-use deskshell::panel::launcher::{self, Launcher, Usage};
-use deskshell::panel::{Message, Sources};
+use deskshell::panel::launcher::{self, Item, Launcher, Usage};
+use deskshell::panel::{Effect, Message, Sources};
 use deskshell_core::launcher::query::Mode;
 use deskshell_ui::{Theme, fonts};
 use iced::advanced::graphics::text::font_system;
@@ -18,6 +18,7 @@ use iced::advanced::renderer::{self, Headless};
 use iced::advanced::widget::operation::{Scrollable, scrollable as scroll_op};
 use iced::advanced::widget::{Id, Operation};
 use iced::advanced::{clipboard as iced_clipboard, mouse};
+use iced::keyboard::{self, Key, key};
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::window::{self, RedrawRequest};
 use iced::{Color, Element, Event, Pixels, Point, Rectangle, Size, Vector};
@@ -76,6 +77,21 @@ impl Operation for Probe {
         _state: &mut dyn Scrollable,
     ) {
         self.offset.get_or_insert(translation.y);
+    }
+}
+
+/// Where the first piece with this text is.
+struct Find<'a>(&'a str, Option<Rectangle>);
+
+impl Operation for Find<'_> {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
+        if text == self.0 {
+            self.1.get_or_insert(bounds);
+        }
     }
 }
 
@@ -162,6 +178,22 @@ impl Surface {
         self.run(view, event, Some(at), None).0
     }
 
+    /// What events bring that all reach one view, as they do when the shell was busy.
+    fn batch(&mut self, view: Element<'_, Message>, events: &[Event]) -> Vec<Message> {
+        let cache = std::mem::take(&mut self.cache);
+        let mut ui = UserInterface::build(view, SIZE, cache, &mut self.renderer);
+        let mut messages = Vec::new();
+        let _ = ui.update(
+            events,
+            mouse::Cursor::Unavailable,
+            &mut self.renderer,
+            &mut iced_clipboard::Null,
+            &mut messages,
+        );
+        self.cache = ui.into_cache();
+        messages
+    }
+
     fn operate(&mut self, view: Element<'_, Message>, operation: &mut dyn Operation) {
         let cache = std::mem::take(&mut self.cache);
         let mut ui = UserInterface::build(view, SIZE, cache, &mut self.renderer);
@@ -189,6 +221,26 @@ fn moved(position: Point) -> Event {
 fn wheel() -> Event {
     Event::Mouse(mouse::Event::WheelScrolled {
         delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+    })
+}
+
+/// `\n` is Enter and `\u{8}` is Backspace.
+fn typed(letter: char) -> Event {
+    let text = letter.to_string();
+    let key = match letter {
+        '\n' => Key::Named(key::Named::Enter),
+        '\u{8}' => Key::Named(key::Named::Backspace),
+        ' ' => Key::Named(key::Named::Space),
+        _ => Key::Character(text.as_str().into()),
+    };
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        modified_key: key.clone(),
+        key,
+        physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::empty(),
+        text: Some(text.into()),
+        repeat: false,
     })
 }
 
@@ -241,7 +293,7 @@ impl Launch {
     }
 
     fn input(&mut self, text: &str) {
-        self.update(launcher::Message::Input(text.to_owned()));
+        self.update(self.launcher.typed(text.to_owned()));
     }
 
     fn frame(&mut self, now: Instant, at: Option<Point>) -> Frame {
@@ -256,6 +308,23 @@ impl Launch {
             .launcher
             .view(&self.sources.env(&self.theme));
         self.surface.send(view, event, at)
+    }
+
+    fn batch(&mut self, events: &[Event]) -> Vec<Effect> {
+        let view = self
+            .launcher
+            .view(&self.sources.env(&self.theme));
+        let mut effects = Vec::new();
+        for message in self.surface.batch(view, events) {
+            let Message::Launcher(message) = message else {
+                panic!("{message:?}");
+            };
+            let env = self.sources.env(&self.theme);
+            let _ = self
+                .launcher
+                .update(message, &env, &mut effects);
+        }
+        effects
     }
 
     fn rest(&mut self, start: Instant) -> f32 {
@@ -475,6 +544,49 @@ fn the_plate_ends_at_the_edge_and_no_row_shows_below_it() {
     }
 }
 
+#[test]
+fn keys_in_one_batch_do_what_they_do_one_by_one() {
+    for keys in [
+        ">p",
+        ">power menu",
+        ">power menu\n",
+        ">\u{8}x",
+        ">p\u{8}\u{8}x",
+        "@k",
+        "@k fi",
+        "@k  fi",
+        "@k \u{8}x",
+        "@\nfoot",
+        "!yt",
+        "!yt\ncats",
+        "!yt\ncats\n",
+        "!yt\n\u{8}gh",
+        "fire",
+    ] {
+        let events: Vec<Event> = keys.chars().map(typed).collect();
+        let mut slow = Launch::new();
+        let expected: Vec<Effect> = events
+            .iter()
+            .flat_map(|event| slow.batch(std::slice::from_ref(event)))
+            .collect();
+        let mut quick = Launch::new();
+        let effects = quick.batch(&events);
+        let state = |launch: &Launch| -> (Mode, String, Vec<Item>) {
+            (
+                launch.launcher.mode(),
+                launch.launcher.text().to_owned(),
+                launch
+                    .launcher
+                    .items()
+                    .cloned()
+                    .collect(),
+            )
+        };
+        assert_eq!(state(&quick), state(&slow), "{keys:?}");
+        assert_eq!(effects, expected, "{keys:?}");
+    }
+}
+
 struct Clip {
     theme: Theme,
     sources: Sources,
@@ -485,18 +597,24 @@ struct Clip {
 
 impl Clip {
     fn new(name: &str) -> Self {
+        let texts = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(|number| format!("copied text {number}"));
+        Self::of(name, &texts.each_ref().map(String::as_str))
+    }
+
+    /// The last text is the newest entry.
+    fn of(name: &str, texts: &[&str]) -> Self {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
             "card-height-{name}-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
         let mut store = Store::open(&dir);
-        for number in 1..=9 {
+        for text in texts {
             store.add(
                 0,
                 vec![(
                     String::from("text/plain;charset=utf-8"),
-                    format!("copied text {number}").into_bytes(),
+                    text.as_bytes().to_vec(),
                 )],
             );
         }
@@ -561,6 +679,17 @@ impl Clip {
             .find(|frame| frame.redraw == RedrawRequest::Wait)
             .expect("the card never rests")
             .height
+    }
+}
+
+impl Clip {
+    fn center(&mut self, text: &str) -> Point {
+        let view = self
+            .panel
+            .view(&self.sources.env(&self.theme));
+        let mut find = Find(text, None);
+        self.surface.operate(view, &mut find);
+        find.1.expect(text).center()
     }
 }
 
@@ -676,5 +805,39 @@ async fn a_growing_clipboard_shows_nothing_outside_its_plate() {
         for y in edge - 8..SIZE.height as usize {
             assert!(is_plain(&pixels, y, 160, 1120), "{name} {y}");
         }
+    }
+}
+
+#[tokio::test]
+async fn a_press_on_open_or_copy_stays_with_its_button() {
+    let mut clip = Clip::of(
+        "press",
+        &["copied text", "https://example.org/docs"],
+    );
+    clip.open();
+    clip.listed(1).await;
+    clip.frame(Instant::now());
+    let (open, copy) = (clip.center("Open"), clip.center("Copy"));
+    let mut through = |from: usize, target: Point, to: Point| {
+        clip.update(clipboard::Message::Select(from));
+        clip.send(moved(target), target);
+        clip.send(press(), target);
+        clip.update(clipboard::Message::Select(1 - from));
+        clip.send(moved(to), to);
+        clip.send(release(), to).messages
+    };
+    let sent = through(0, open, copy);
+    assert!(sent.is_empty(), "from Open to Copy: {sent:?}");
+    let sent = through(1, copy, open);
+    assert!(sent.is_empty(), "from Copy to Open: {sent:?}");
+    for from in [0, 1] {
+        let sent = through(from, copy, copy);
+        assert!(
+            matches!(
+                sent[..],
+                [Message::Clipboard(clipboard::Message::Copy)]
+            ),
+            "{from}: {sent:?}"
+        );
     }
 }
