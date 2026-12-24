@@ -1,9 +1,11 @@
-//! Tells the owner which request a surface has drawn, so keys act only on what was on screen.
+//! Tells the owner which request a surface has drawn, so keys act only on what was on screen, and
+//! keeps the keyboard on a field.
 
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::widget::operation::{self, Outcome, focusable};
+use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay, renderer};
-use iced::{Element, Event, Length, Rectangle, Size, Vector, mouse, window};
+use iced::{Element, Event, Length, Rectangle, Size, Vector, keyboard, mouse, touch, window};
 
 pub struct Shown<'a, Message, Theme, Renderer> {
     content: Element<'a, Message, Theme, Renderer>,
@@ -19,6 +21,35 @@ pub fn shown<'a, Message, Theme, Renderer>(
     on_shown: Message,
 ) -> Shown<'a, Message, Theme, Renderer> {
     Shown { content: content.into(), token, on_shown }
+}
+
+impl<Message, Theme, Renderer> Shown<'_, Message, Theme, Renderer>
+where
+    Renderer: renderer::Renderer,
+{
+    fn focused(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer) -> Option<Id> {
+        let mut find = focusable::find_focused();
+        self.content.as_widget_mut().operate(
+            tree,
+            layout,
+            renderer,
+            &mut operation::black_box(&mut find),
+        );
+        match find.finish() {
+            Outcome::Some(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
+// A text input gives up the focus on a press outside it and on Esc.
+fn may_unfocus(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Mouse(mouse::Event::ButtonPressed(_))
+            | Event::Touch(touch::Event::FingerPressed { .. })
+            | Event::Keyboard(keyboard::Event::KeyPressed { .. })
+    )
 }
 
 #[derive(Debug, Default)]
@@ -82,16 +113,23 @@ where
                 shell.publish(self.on_shown.clone());
             }
         }
+        let tree = &mut tree.children[0];
+        let focused = if may_unfocus(event) { self.focused(tree, layout, renderer) } else { None };
         self.content.as_widget_mut().update(
-            &mut tree.children[0],
-            event,
-            layout,
-            cursor,
-            renderer,
-            clipboard,
-            shell,
-            viewport,
+            tree, event, layout, cursor, renderer, clipboard, shell, viewport,
         );
+        if let Some(field) = focused
+            && self
+                .focused(tree, layout, renderer)
+                .is_none()
+        {
+            self.content.as_widget_mut().operate(
+                tree,
+                layout,
+                renderer,
+                &mut focusable::focus::<()>(field),
+            );
+        }
     }
 
     fn draw(

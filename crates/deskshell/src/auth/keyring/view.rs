@@ -308,7 +308,7 @@ impl KeyringPrompt {
             let field = field(
                 theme,
                 Field::Password,
-                prompt.token.serial,
+                prompt,
                 &self.password,
                 if state.pending {
                     "Checking…"
@@ -326,7 +326,7 @@ impl KeyringPrompt {
             form = form.push(field(
                 theme,
                 Field::Confirm,
-                prompt.token.serial,
+                prompt,
                 &self.confirm,
                 if state.pending { "Checking…" } else { "Confirm password" },
                 self.mismatch(prompt),
@@ -502,13 +502,14 @@ fn entity(name: &str) -> Option<char> {
 fn field<'a>(
     theme: &'a Theme,
     which: Field,
-    serial: u64,
+    prompt: &Prompt,
     value: &'a Secret,
     placeholder: &'a str,
     alert: bool,
     enabled: bool,
 ) -> Element<'a, Message> {
     let colors = theme.colors;
+    let serial = prompt.token.serial;
     const TEXT_START: f32 = 14.0 + 20.0 + 10.0;
     let vertical = (FIELD - 18.0 * LINE) / 2.0;
     let (icon, on_input, on_submit): (_, fn(u64, Secret) -> Message, _) = match which {
@@ -526,6 +527,8 @@ fn field<'a>(
     let input = text_input::TextInput::new("", value.as_str())
         .id(which.id())
         .secure(true)
+        // Of two fields only one can have it.
+        .keep_focus(!prompt.password_new)
         .on_input_maybe(enabled.then_some(move |text: String| on_input(serial, Secret::new(text))))
         .on_submit(on_submit)
         .submit_once(true)

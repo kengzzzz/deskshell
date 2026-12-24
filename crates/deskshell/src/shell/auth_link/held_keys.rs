@@ -1,4 +1,4 @@
-//! A held Enter on the keyring prompt, driven through the real widget tree.
+//! Keys on the keyring prompt, driven through the real widget tree.
 
 use std::assert_matches;
 use std::time::{Duration, Instant};
@@ -8,7 +8,7 @@ use iced::advanced::widget::operation::focusable;
 use iced::advanced::{clipboard, mouse};
 use iced::keyboard::{self, key};
 use iced::widget::Id;
-use iced::{Event as IcedEvent, Pixels, Size, window};
+use iced::{Event as IcedEvent, Pixels, Point, Size, window};
 use iced_test::futures::futures::executor::block_on;
 use iced_test::runtime::user_interface::{self, UserInterface};
 
@@ -27,6 +27,7 @@ struct KeyringSurface {
     cache: user_interface::Cache,
     focus: Option<&'static str>,
     window: window::Id,
+    cursor: mouse::Cursor,
     sent: Vec<KeyringCommand>,
     field_enters: Vec<form::Message>,
     start: Instant,
@@ -47,6 +48,7 @@ impl KeyringSurface {
             cache: user_interface::Cache::new(),
             focus: None,
             window: window::Id::unique(),
+            cursor: mouse::Cursor::Unavailable,
             sent: Vec::new(),
             field_enters: Vec::new(),
             start: Instant::now(),
@@ -101,7 +103,7 @@ impl KeyringSurface {
             }
             let (_, statuses) = ui.update(
                 &events,
-                mouse::Cursor::Unavailable,
+                self.cursor,
                 &mut self.renderer,
                 &mut clipboard::Null,
                 &mut messages,
@@ -129,6 +131,29 @@ impl KeyringSurface {
         self.requests(requests);
     }
 
+    fn button(&mut self, pressed: bool, at: Point, ms: u64) {
+        self.cursor = mouse::Cursor::Available(at);
+        let left = mouse::Button::Left;
+        self.batch(
+            &[IcedEvent::Mouse(if pressed {
+                mouse::Event::ButtonPressed(left)
+            } else {
+                mouse::Event::ButtonReleased(left)
+            })],
+            ms,
+        );
+    }
+
+    fn click(&mut self, at: Point, ms: u64) {
+        self.button(true, at, ms);
+        self.button(false, at, ms + 1);
+    }
+
+    fn typed(&self) -> [&str; 2] {
+        let keyring = self.auth.keyring();
+        [keyring.password(), keyring.confirm()]
+    }
+
     // iced_exwlshell sends repeats as plain presses with `repeat` false, 600 ms after the press and
     // then every 40 ms with Hyprland's defaults.
     fn repeats(&mut self, from: u64, until: u64) {
@@ -141,7 +166,24 @@ impl KeyringSurface {
 }
 
 fn enter(pressed: bool) -> IcedEvent {
-    let key = keyboard::Key::Named(key::Named::Enter);
+    named(key::Named::Enter, pressed)
+}
+
+fn letter(text: &str) -> IcedEvent {
+    let key = keyboard::Key::Character(text.into());
+    IcedEvent::Keyboard(keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::empty(),
+        text: Some(text.into()),
+        repeat: false,
+    })
+}
+
+fn named(named: key::Named, pressed: bool) -> IcedEvent {
+    let key = keyboard::Key::Named(named);
     let physical_key = key::Physical::Unidentified(key::NativeCode::Unidentified);
     IcedEvent::Keyboard(if pressed {
         keyboard::Event::KeyPressed {
@@ -163,6 +205,8 @@ fn enter(pressed: bool) -> IcedEvent {
         }
     })
 }
+
+const PASSWORD_FIELD: Point = Point::new(300.0, 110.0);
 
 fn new_password() -> Prompt {
     Prompt { password_new: true, ..test_prompt(Kind::Password, 0) }
@@ -229,6 +273,56 @@ fn a_held_enter_answers_nothing_on_the_prompt_that_replaces_its_own() {
         Some(CONFIRM_ID),
         "a new press acts on the new prompt"
     );
+}
+
+/// Bare parts of the card: its corner, beside the title, and its last row.
+const BESIDE: [Point; 3] = [Point::new(5.0, 60.0), Point::new(400.0, 30.0), Point::new(300.0, 206.0)];
+
+#[test]
+fn typing_reaches_the_field_after_a_press_beside_it() {
+    for (index, at) in BESIDE.into_iter().enumerate() {
+        let mut surface = KeyringSurface::new();
+        surface.prompt(test_prompt(Kind::Password, 0), 1);
+        surface.batch(&[], 0);
+        surface.batch(&[letter("a"), letter("c")], 100);
+        surface.batch(&[named(key::Named::ArrowLeft, true)], 150);
+        surface.click(at, 200);
+        surface.batch(&[letter("b")], 300);
+        assert_eq!(surface.typed(), ["abc", ""], "press {index}, and the caret stays");
+    }
+}
+
+#[test]
+fn a_press_beside_the_two_fields_leaves_the_focus_where_it_was() {
+    let mut surface = KeyringSurface::new();
+    surface.prompt(new_password(), 1);
+    surface.batch(&[], 0);
+    surface.click(BESIDE[1], 100);
+    surface.batch(&[letter("a")], 200);
+    surface.batch(&[enter(true), enter(false)], 300);
+    surface.batch(&[letter("b")], 400);
+    surface.click(BESIDE[0], 500);
+    surface.batch(&[letter("c")], 600);
+    assert_eq!(surface.typed(), ["a", "bc"]);
+    surface.click(PASSWORD_FIELD, 700);
+    surface.batch(&[letter("d")], 800);
+    assert_eq!(surface.typed(), ["ad", "bc"], "a press in a field moves the focus");
+}
+
+#[test]
+fn typing_reaches_the_field_after_an_escape_that_did_not_cancel() {
+    for prompt in [test_prompt(Kind::Password, 0), new_password()] {
+        let mut surface = KeyringSurface::new();
+        surface.prompt(test_prompt(Kind::Confirm, 0), 1);
+        surface.batch(&[], 0);
+        surface.prompt(prompt, 2);
+        surface.batch(&[], 100);
+        let escape = |pressed| named(key::Named::Escape, pressed);
+        surface.batch(&[escape(true), escape(false)], 200);
+        assert!(surface.sent.is_empty(), "too new for a cancel");
+        surface.batch(&[letter("a")], 300);
+        assert_eq!(surface.typed(), ["a", ""]);
+    }
 }
 
 fn kstate(prompt: Prompt, serial: u64) -> KeyringState {
