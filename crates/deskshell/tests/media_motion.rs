@@ -118,6 +118,7 @@ struct Rig {
     media: Media,
     players: Players,
     size: Size,
+    built: Option<Instant>,
 }
 
 impl Rig {
@@ -145,6 +146,7 @@ impl Rig {
             media: Media::default(),
             players: Players { list, active: Some(0), playing_count: 0 },
             size: SURFACE,
+            built: None,
         }
     }
 
@@ -207,11 +209,18 @@ impl Rig {
         self.build(now);
     }
 
+    /// A frame comes without a rebuild in the shell. The view cannot be kept here, so a frame
+    /// builds it as of the last rebuild, which leaves all the work of the frame to `update`.
     fn run(&mut self, now: Instant, event: Option<Event>) -> Step {
+        let built = match (&event, self.built) {
+            (Some(_), Some(built)) => built,
+            _ => now,
+        };
+        self.built = Some(built);
         let sources = Sources::default();
         let env = sources.env(&self.theme);
         let cache = std::mem::take(&mut self.cache);
-        let mut ui = clock::at(now, || {
+        let mut ui = clock::at(built, || {
             UserInterface::build(
                 self.media.view(&env, &self.players),
                 self.size,

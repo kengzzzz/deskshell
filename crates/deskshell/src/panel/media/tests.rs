@@ -865,8 +865,15 @@ fn headless() -> iced::Renderer {
     .expect("a tiny-skia renderer")
 }
 
-fn drawn(renderer: &mut iced::Renderer, cache: &mut Cache, element: Element<'_, ()>, now: Instant) {
-    let mut ui = clock::at(now, || {
+/// Draws the view of the rebuild at `built` with a frame at `now`.
+fn drawn(
+    renderer: &mut iced::Renderer,
+    cache: &mut Cache,
+    element: Element<'_, ()>,
+    built: Instant,
+    now: Instant,
+) {
+    let mut ui = clock::at(built, || {
         UserInterface::build(element, FULL, std::mem::take(cache), renderer)
     });
     ui.update(
@@ -1043,7 +1050,13 @@ fn at_rest_the_card_looks_as_it_did_as_plain_widgets() {
         for (index, (title, artist, player)) in cases.into_iter().enumerate() {
             for handle in [Some(&art.large.handle), None] {
                 let mut shot = |element: Element<'_, ()>| {
-                    drawn(&mut renderer, &mut Cache::new(), element, now);
+                    drawn(
+                        &mut renderer,
+                        &mut Cache::new(),
+                        element,
+                        now,
+                        now,
+                    );
                     renderer.screenshot(
                         Size::new(
                             (FULL.width * scale) as u32,
@@ -1093,21 +1106,22 @@ fn the_old_art_goes_with_the_fade() {
     let mut cache = Cache::new();
     let start = Instant::now();
     let (old, new) = (color(40), color(200));
-    let mut show = |handle, now| {
+    let mut show = |handle, built, now| {
         drawn(
             &mut renderer,
             &mut cache,
             rest_cover(&theme, Some(handle), 96.0, 20.0).into(),
+            built,
             now,
         );
     };
-    show(&old, start);
+    show(&old, start, start);
     let changed = start + Duration::from_secs(1);
-    show(&new, changed);
+    show(&new, changed, changed);
     assert!(!released(&old));
-    show(&new, changed + motion::TRAVEL / 2);
+    show(&new, changed, changed + motion::TRAVEL / 2);
     assert!(!released(&old), "it still shows");
-    show(&new, changed + motion::TRAVEL);
+    show(&new, changed, changed + motion::TRAVEL);
     assert!(released(&old));
     assert!(!released(&new));
 
@@ -1148,7 +1162,7 @@ fn a_run_of_skips_keeps_few_covers() {
         let mut show = |handle, now, frame| {
             let element: Element<'_, ()> = rest_cover(&theme, Some(handle), 96.0, 20.0).into();
             if frame {
-                drawn(&mut renderer, &mut cache, element, now);
+                drawn(&mut renderer, &mut cache, element, now, now);
             } else {
                 clock::at(now, || {
                     let ui = UserInterface::build(
