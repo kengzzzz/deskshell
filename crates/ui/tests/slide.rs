@@ -494,6 +494,42 @@ fn several_changes_before_a_frame_are_one_slide() {
 }
 
 #[test]
+fn changes_before_a_frame_take_the_curve_of_one() {
+    let _motion = isolate(State::DEFAULT);
+    let start = Instant::now();
+    let mut surface = Surface::on(page(1), start - MS);
+    surface.rebuild(page(2), start - MS);
+    surface.rebuild(page(3), start);
+    for (time, drawn) in surface.slide(page(3), start) {
+        let at = (PITCH as f32 * left(Easing::InOut, time)).round() as i32;
+        let wanted: Vec<_> = [cut(1, at - PITCH), cut(3, at)]
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!(drawn.pages, wanted, "from rest at {time:?}");
+    }
+
+    let mut surface = Surface::on(page(1), start - MS);
+    surface.rebuild(page(2), start);
+    let before = surface.frame(page(2), start + 100 * MS);
+    let second = start + 104 * MS;
+    surface.rebuild(page(3), second - MS);
+    surface.rebuild(page(4), second);
+    // Page 3 never came into view, so page 4 takes its place.
+    let from = (1.0 + left(Easing::InOut, 100 * MS)) * PITCH as f32;
+    let frames = surface.slide(page(4), second);
+    assert_eq!(frames[0].1.pages, before.pages);
+    for (time, drawn) in frames {
+        let at = (from * left(Easing::OutCubic, time)).round() as i32;
+        let wanted: Vec<_> = [cut(1, at - 2 * PITCH), cut(2, at - PITCH), cut(4, at)]
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!(drawn.pages, wanted, "on the way at {time:?}");
+    }
+}
+
+#[test]
 fn quick_input_never_lags_or_piles_up() {
     let _motion = isolate(State::DEFAULT);
     let start = Instant::now();

@@ -406,6 +406,16 @@ fn notches_that_come_faster_than_frames_end_at_their_month() {
             "it starts on what was on screen"
         );
         let frames = popover.slide(start);
+        let (time, frame) = &frames[18];
+        assert!(
+            shows(
+                &frame.image,
+                &rest,
+                left(PITCH, *time),
+                Area::weeks(1.0)
+            ),
+            "one batch or three, it starts slowly"
+        );
         let (time, last) = frames.last().expect("frames");
         assert!(*time <= motion::TRAVEL && last.image == rest);
     }
