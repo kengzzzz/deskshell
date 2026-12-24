@@ -345,6 +345,15 @@ impl Pill {
         true
     }
 
+    /// From here on the pill is never narrower than its parts, or it would cut the one that
+    /// opens.
+    fn hug(&mut self) {
+        self.hugs = true;
+        if self.rest.value() < 0.0 {
+            self.rest.jump(0.0);
+        }
+    }
+
     fn rests(&self) -> bool {
         !self.hugs && !self.rest.moving()
     }
@@ -471,11 +480,16 @@ impl Anim {
         self.drop_gone();
 
         let holds = self.pill_holds();
-        let opens = self.parts_move();
+        let osd_here = self.osd_here;
+        let opens = !osd_here && self.parts_move();
         redraw |= match &mut self.pill {
             Some(pill) if animate && !(late && pill.rests()) => {
-                pill.hugs |= opens;
-                pill.ease_to(holds, now)
+                let moved = pill.ease_to(holds, now);
+                pill.hugs &= !osd_here;
+                if opens {
+                    pill.hug();
+                }
+                moved
             }
             Some(pill) => pill.jump(holds),
             None => {
@@ -816,13 +830,14 @@ impl Anim {
         moving |= self.flash.settle(now);
         let holds = self.pill_holds();
         if let Some(pill) = &mut self.pill {
+            pill.rest.settle(now);
             if pill.hugs {
                 pill.holds = holds;
                 pill.hugs = parts;
             } else {
                 pill.ease_to(holds, now);
             }
-            moving |= pill.rest.settle(now);
+            moving |= pill.rest.moving();
         }
         moving
     }
