@@ -3451,8 +3451,25 @@ mod tests {
         }
     }
 
+    /// Hyprland knows the one output, at scale 1.
+    pub(super) fn known_output() -> Boot {
+        let name = String::from("TEST-1");
+        let state = State {
+            focused_monitor: Some(name.clone()),
+            monitors: vec![deskshell_hypr::Monitor {
+                name,
+                scale: 1.0,
+                ..deskshell_hypr::Monitor::default()
+            }],
+            ..State::default()
+        };
+        let mut boot = Boot::inert();
+        boot.hypr_state = Some(watch::channel(state).1);
+        boot
+    }
+
     pub(super) fn one_output() -> (Shell, window::Id) {
-        one_output_with(Boot::inert())
+        one_output_with(known_output())
     }
 
     pub(super) fn one_output_with(boot: Boot) -> (Shell, window::Id) {
@@ -3661,7 +3678,7 @@ mod tests {
     #[test]
     fn the_media_popover_falls_back_to_the_right_pill() {
         let _motion = motion::isolate(motion::State { on: false, ..motion::State::DEFAULT });
-        let mut boot = Boot::inert();
+        let mut boot = known_output();
         let (players, receiver) = watch::channel(deskshell_media::Players::default());
         boot.bar.mpris = Some((mpsc::unbounded_channel().0, receiver));
         let (mut shell, bar) = one_output_with(boot);
@@ -4042,7 +4059,7 @@ mod tests {
             Some((
                 id,
                 Anchor::Top | Anchor::Right,
-                LayerSize::px(828, 462)
+                LayerSize::px(828, 456)
             ))
         );
         shell.theme.sizes.panel_padding = 24.0;
@@ -4051,7 +4068,7 @@ mod tests {
             Some((
                 id,
                 Anchor::Top | Anchor::Right,
-                LayerSize::px(856, 490)
+                LayerSize::px(856, 484)
             ))
         );
         let _ = shell.panels.command(
