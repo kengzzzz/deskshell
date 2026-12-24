@@ -454,6 +454,9 @@ fn cluster<'a>(bars: &'a Bars, theme: &'a Theme, hub: bool, still: bool) -> Elem
     area.into()
 }
 
+const BELL: f32 = 26.0;
+const BELL_GLYPH: f32 = 16.0;
+
 fn bell<'a>(bars: &'a Bars, theme: &'a Theme, still: bool) -> Element<'a, Message> {
     let colors = &theme.colors;
     let status = &bars.status;
@@ -482,7 +485,7 @@ fn bell<'a>(bars: &'a Bars, theme: &'a Theme, still: bool) -> Element<'a, Messag
             Item::Glyph,
             false,
             icon(name)
-                .size(16.0)
+                .size(BELL_GLYPH)
                 .fill(status.count > 0)
                 .color(color),
         )
@@ -494,11 +497,12 @@ fn bell<'a>(bars: &'a Bars, theme: &'a Theme, still: bool) -> Element<'a, Messag
         .push(Item::Trail, empty, side());
     let chip = spot(
         container(content)
-            .height(26)
-            .center_y(26),
+            .height(BELL)
+            .center_y(BELL),
     )
-    .radius(13.0)
-    .least(26.0)
+    .radius(BELL / 2.0)
+    .least(BELL)
+    .hit_margin(if empty { (BELL - BELL_GLYPH) / 2.0 } else { 0.0 })
     .ease(still)
     .on_press(|button, _| Some(Message::Bell(button)));
     if status.dnd {

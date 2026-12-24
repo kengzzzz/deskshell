@@ -193,6 +193,7 @@ struct Rig {
     size: Size,
     hovers: Vec<(Hover, bool, Rectangle)>,
     moves: Vec<(Instant, Hover, Rectangle)>,
+    presses: Vec<Message>,
 }
 
 impl Rig {
@@ -231,6 +232,7 @@ impl Rig {
             size: BAR,
             hovers: Vec::new(),
             moves: Vec::new(),
+            presses: Vec::new(),
         }
     }
 
@@ -318,7 +320,7 @@ impl Rig {
                     self.surface.hovered = entered.then_some(target);
                 }
                 Message::HoverMoved(target, bounds) => self.moves.push((now, target, bounds)),
-                _ => {}
+                other => self.presses.push(other),
             }
         }
         Step { redraw: redraw_request, left: extents.left, right: extents.right, reports }
@@ -926,6 +928,45 @@ fn a_width_that_changes_after_a_cover_eases() {
         seen.iter().filter(between).count() > 15,
         "{seen:?}"
     );
+}
+
+#[test]
+fn the_bell_takes_presses_on_its_whole_plate() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let start = Instant::now();
+    for count in [0, 12] {
+        let mut rig = Rig::ready(start);
+        rig.bars
+            .status
+            .sync_notify(false, count);
+        rig.play(start);
+        let mut taken = Vec::new();
+        for x in (0..BAR.width as u32).rev().take(400) {
+            let x = x as f32 + 0.5;
+            rig.cursor = mouse::Cursor::Available(Point::new(x, 24.0));
+            rig.presses.clear();
+            rig.event(&Event::Mouse(mouse::Event::ButtonPressed(
+                mouse::Button::Left,
+            )));
+            match rig.presses[..] {
+                [Message::Bell(_)] => taken.push((x, true)),
+                [Message::Mic] => taken.push((x, false)),
+                _ => {}
+            }
+        }
+        let width = |bell| {
+            taken
+                .iter()
+                .filter(|(_, bells)| *bells == bell)
+                .count() as f32
+        };
+        assert_eq!(width(false), 32.0, "the mic keeps its area");
+        if count == 0 {
+            assert_eq!(width(true), 26.0);
+        } else {
+            assert!(width(true) > 34.0, "{taken:?}");
+        }
+    }
 }
 
 #[test]
