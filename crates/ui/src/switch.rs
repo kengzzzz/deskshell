@@ -1,4 +1,4 @@
-//! A 44x26 toggle switch whose knob slides.
+//! A 44x26 toggle switch whose knob slides while its colours ease.
 
 use std::time::Instant;
 
@@ -8,13 +8,16 @@ use iced::advanced::{Clipboard, Shell, renderer};
 use iced::{Border, Color, Element, Event, Length, Rectangle, Size, mouse, touch, window};
 
 use crate::Theme;
-use crate::anim::motion::SHORT;
-use crate::anim::{Easing, Tween};
+use crate::anim::motion::{self, SHORT};
+use crate::anim::{Easing, Tween, clock};
+use crate::ease::Tints;
 use crate::pill::DISABLED;
 use crate::theme::dim;
 
 const WIDTH: f32 = 44.0;
 const HEIGHT: f32 = 26.0;
+const BORDER: f32 = 2.0;
+const STEPS: u32 = 8;
 
 /// Without `on_toggle` the switch is disabled.
 pub fn switch<'a, Message: Clone + 'a>(
@@ -24,34 +27,37 @@ pub fn switch<'a, Message: Clone + 'a>(
 ) -> Element<'a, Message> {
     let colors = &theme.colors;
     let opacity = if on_toggle.is_some() { 1.0 } else { DISABLED };
-    let (track, border_width, knob) = if checked {
-        (colors.accent, 0.0, colors.accent_text)
+    // A border takes the place of the track under it, so it goes by taking the track's colour.
+    let tints = if checked {
+        [colors.accent, colors.accent, colors.accent_text]
     } else {
-        (
+        [
             colors.container_highest,
-            2.0,
+            colors.border,
             colors.text_secondary,
-        )
+        ]
     };
     Element::new(Switch {
         checked,
         on_press: on_toggle.map(|on_toggle| on_toggle(!checked)),
-        track: dim(track, opacity),
-        border: Border {
-            color: dim(colors.border, opacity),
-            width: border_width,
-            radius: (HEIGHT / 2.0).into(),
-        },
-        knob: dim(knob, opacity),
+        tints: tints.map(|color| dim(color, opacity)),
     })
 }
 
 struct Switch<Message> {
     checked: bool,
     on_press: Option<Message>,
-    track: Color,
-    border: Border,
-    knob: Color,
+    /// Of the track, its border and the knob.
+    tints: [Color; 3],
+}
+
+#[derive(Debug)]
+struct State {
+    checked: bool,
+    changed: Option<Instant>,
+    motion: motion::State,
+    knob: Knob,
+    tints: Tints<3>,
 }
 
 fn knob_size(checked: bool) -> f32 {
@@ -86,6 +92,20 @@ impl Knob {
         self.moving()
     }
 
+    /// `x` chases `size` from frame to frame, so the frames that did not come are made up.
+    fn catch_up(&mut self, checked: bool, from: Instant, now: Instant) {
+        let step = motion::length(SHORT) / STEPS;
+        if step.is_zero() {
+            return;
+        }
+        for at in (0..=2 * STEPS)
+            .map(|count| from + step * count)
+            .take_while(|at| *at < now)
+        {
+            self.frame(checked, at);
+        }
+    }
+
     fn moving(&self) -> bool {
         self.size.moving() || self.x.moving()
     }
@@ -93,11 +113,31 @@ impl Knob {
 
 impl<Message: Clone, Theme, R: renderer::Renderer> Widget<Message, Theme, R> for Switch<Message> {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<Knob>()
+        tree::Tag::of::<State>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(Knob::new(self.checked))
+        tree::State::new(State {
+            checked: self.checked,
+            changed: None,
+            motion: motion::current(),
+            knob: Knob::new(self.checked),
+            tints: Tints::new(self.tints),
+        })
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        let state = tree.state.downcast_mut::<State>();
+        let before = std::mem::replace(&mut state.motion, motion::current());
+        if before != state.motion {
+            state.changed = None;
+            state.knob = Knob::new(state.checked);
+        }
+        if self.checked != state.checked {
+            state.checked = self.checked;
+            state.changed = Some(clock::now());
+        }
+        state.tints.aim(self.tints);
     }
 
     fn size(&self) -> Size<Length> {
@@ -121,11 +161,11 @@ impl<Message: Clone, Theme, R: renderer::Renderer> Widget<Message, Theme, R> for
     ) {
         match event {
             Event::Window(window::Event::RedrawRequested(now)) => {
-                if tree
-                    .state
-                    .downcast_mut::<Knob>()
-                    .frame(self.checked, *now)
-                {
+                let State { changed, knob, tints, .. } = tree.state.downcast_mut::<State>();
+                if let Some(changed) = changed.take() {
+                    knob.catch_up(self.checked, changed, *now);
+                }
+                if knob.frame(self.checked, *now) | tints.settle(*now) {
                     shell.request_redraw();
                 }
             }
@@ -153,11 +193,20 @@ impl<Message: Clone, Theme, R: renderer::Renderer> Widget<Message, Theme, R> for
         _viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
+        let State { knob, tints, .. } = tree.state.downcast_ref::<State>();
+        let [track, border, ink] = tints.colors();
         renderer.fill_quad(
-            renderer::Quad { bounds, border: self.border, ..renderer::Quad::default() },
-            self.track,
+            renderer::Quad {
+                bounds,
+                border: Border {
+                    color: border,
+                    width: if self.checked && !tints.moving() { 0.0 } else { BORDER },
+                    radius: (HEIGHT / 2.0).into(),
+                },
+                ..renderer::Quad::default()
+            },
+            track,
         );
-        let knob = tree.state.downcast_ref::<Knob>();
         let size = knob.size.value();
         let rest = renderer::Quad::default();
         renderer.fill_quad(
@@ -174,7 +223,7 @@ impl<Message: Clone, Theme, R: renderer::Renderer> Widget<Message, Theme, R> for
                 snap: rest.snap && !knob.moving(),
                 ..rest
             },
-            self.knob,
+            ink,
         );
     }
 

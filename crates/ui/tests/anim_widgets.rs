@@ -5,7 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use deskshell_ui::anim::motion::{State, isolate};
+use deskshell_ui::anim::clock;
+use deskshell_ui::anim::motion::{self, State, isolate};
 use deskshell_ui::text_input::TextInput;
 use deskshell_ui::touch_indicator::PERIOD;
 use deskshell_ui::{Theme, fonts, scroll, switch, touch_indicator};
@@ -32,6 +33,7 @@ struct Surface {
     renderer: iced::Renderer,
     cache: user_interface::Cache,
     size: Size,
+    now: Instant,
 }
 
 struct Update {
@@ -54,7 +56,7 @@ impl Surface {
             Some("tiny-skia"),
         ))
         .expect("a tiny-skia renderer");
-        Self { renderer, cache: user_interface::Cache::new(), size }
+        Self { renderer, cache: user_interface::Cache::new(), size, now: Instant::now() }
     }
 
     fn update(
@@ -65,7 +67,12 @@ impl Surface {
         render: Option<&Path>,
     ) -> Update {
         let cache = std::mem::replace(&mut self.cache, user_interface::Cache::new());
-        let mut ui = UserInterface::build(view, self.size, cache, &mut self.renderer);
+        if let [Event::Window(window::Event::RedrawRequested(now)), ..] = events {
+            self.now = *now;
+        }
+        let mut ui = clock::at(self.now, || {
+            UserInterface::build(view, self.size, cache, &mut self.renderer)
+        });
         let mut messages = Vec::new();
         let (state, _) = ui.update(
             events,

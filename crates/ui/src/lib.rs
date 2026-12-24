@@ -6,6 +6,7 @@ pub mod card;
 mod chip;
 mod clip;
 pub mod divider;
+pub mod ease;
 pub mod focus_grab;
 mod follow_height;
 pub mod fonts;
