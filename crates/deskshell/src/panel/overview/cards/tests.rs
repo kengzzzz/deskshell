@@ -422,12 +422,26 @@ fn center(rect: Rectangle) -> Point {
     rect.center()
 }
 
-/// What is left of a way after some time, in whole pixels.
-fn left_of(way: f32, time: Duration) -> f32 {
+/// What is left of a way after some time, in whole physical pixels.
+fn left_at(way: f32, time: Duration, scale_factor: f32) -> f32 {
     let start = Instant::now();
     let mut spring = glide(way, 0.0, start);
-    spring.settle(start + time, 1.0);
-    spring.value().round()
+    spring.settle(start + time, scale_factor);
+    (spring.value() * scale_factor).round() / scale_factor
+}
+
+fn left_of(way: f32, time: Duration) -> f32 {
+    left_at(way, time, 1.0)
+}
+
+/// The same surface on an output with another scale.
+fn scaled(scale: f64) -> Desk {
+    let mut desk = desk();
+    let monitor = &mut desk.monitors[0];
+    monitor.scale = scale;
+    monitor.width = (1280.0 * scale) as i32;
+    monitor.height = (720.0 * scale) as i32;
+    desk
 }
 
 #[test]
@@ -471,6 +485,43 @@ fn a_lane_closes_up_on_the_spring() {
         .filter(|effect| matches!(effect, Effect::Capture(_)))
         .count();
     assert_eq!(captures, 1, "one for the change, none a frame");
+}
+
+#[test]
+fn cards_glide_by_the_pixels_of_their_own_output() {
+    for scale in [1.25, 2.0] {
+        let mut desk = scaled(scale);
+        desk.monitors.push(Monitor {
+            name: String::from("DP-2"),
+            width: 1280,
+            height: 720,
+            x: 1280,
+            scale: 1.0,
+            ..Monitor::default()
+        });
+        let mut rig = Rig::rested(desk);
+        let way = rig.shown(B2).x - rig.shown(B1).x;
+        // The focus follows the pointer to the other output, the surface stays.
+        rig.change(|desk| desk.focused_monitor = Some(String::from("DP-2")));
+        rig.rest();
+        let start = rig.now;
+        rig.change(close(B1));
+        let mut parts = 0;
+        while rig.surface.redraw != RedrawRequest::Wait {
+            let left = rig.shown(B4).x - rig.seen(B4).place.rest.x;
+            let expected = left_at(way, rig.now - start, scale as f32);
+            assert!(
+                (left - expected).abs() < 0.001,
+                "{left} for {expected}"
+            );
+            parts += usize::from(expected.fract() != 0.0);
+            rig.after(FRAME);
+        }
+        assert!(parts > 20, "{parts}");
+        assert!(rig.rests());
+        assert_eq!(left_at(way, rig.now - start, scale as f32), 0.0);
+        assert!(left_at(way, rig.now - start - FRAME, scale as f32) > 0.0);
+    }
 }
 
 #[test]

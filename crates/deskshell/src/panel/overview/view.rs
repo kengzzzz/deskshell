@@ -191,6 +191,22 @@ impl Overview {
             .into()
     }
 
+    /// The overview stays on its output while the focus follows the pointer to another one.
+    fn scale_factor(&self, env: &Env<'_>) -> f32 {
+        let own = env.hypr_state.and_then(|state| {
+            let state = state.borrow();
+            let own = self.output.as_deref()?;
+            state
+                .monitors
+                .iter()
+                .find(|monitor| monitor.name == own && monitor.scale > 0.0)
+                // Rounded as in `focused_scale`.
+                .map(|monitor| (monitor.scale * 120.0).round().max(1.0) as f32 / 120.0)
+        });
+        own.or_else(|| focused_scale(env))
+            .unwrap_or(1.0)
+    }
+
     fn cards<'a>(
         &'a self,
         env: &Env<'a>,
@@ -205,7 +221,7 @@ impl Overview {
         let mut cards = Cards::new(strips, RADIUS, self.lanes.order.len())
             .revision(self.revision)
             .landing(self.landing)
-            .scale_factor(focused_scale(env).unwrap_or(1.0));
+            .scale_factor(self.scale_factor(env));
         for ((lane, place), &scroll) in self
             .lanes
             .lanes
