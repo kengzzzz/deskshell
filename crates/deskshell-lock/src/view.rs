@@ -351,6 +351,9 @@ fn corner<'a>(content: impl Into<Element<'a, Message>>, side: Horizontal) -> Ele
 }
 
 #[cfg(test)]
+mod motion;
+
+#[cfg(test)]
 mod tests {
     use std::time::Instant;
 
@@ -534,9 +537,7 @@ mod tests {
         }
 
         fn flow(&mut self, event: FlowEvent) -> Vec<Effect> {
-            self.lock
-                .driver
-                .handle(Input::Flow(event))
+            self.lock.handle(Input::Flow(event))
         }
 
         fn update(

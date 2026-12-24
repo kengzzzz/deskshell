@@ -1035,6 +1035,9 @@ impl<T> Hash for Feed<T> {
 }
 
 #[cfg(test)]
+mod motion;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::flow::Session;

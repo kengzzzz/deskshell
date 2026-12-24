@@ -1,0 +1,844 @@
+//! The auth sheets' shake and step change, driven frame by frame with made-up instants.
+
+use std::borrow::Cow;
+use std::sync::{Arc, Once};
+use std::time::{Duration, Instant, SystemTime};
+
+use deskshell::auth::faillock::Faillock;
+use deskshell::auth::keyring::service::{Kind, Prompt, State as KeyringState, Token};
+use deskshell::auth::keyring::view::{Message as KeyringMessage, PASSWORD_ID};
+use deskshell::auth::sheet::Message as SheetMessage;
+use deskshell::auth::{Auth, Event, Message, Request, Secret, SheetKind, Surface, TAKEOVER_GRACE};
+use deskshell_auth::touch::TouchState;
+use deskshell_polkit::{Command, Flow, Identity, Stage as FlowStage};
+use deskshell_system::install::{self, Job, PamStage, Phase};
+use deskshell_system::{Package, Updates};
+use deskshell_ui::anim::clock;
+use deskshell_ui::anim::motion::{State, isolate};
+use deskshell_ui::{Theme, fonts};
+use iced::advanced::graphics::text::font_system;
+use iced::advanced::renderer::{self, Headless};
+use iced::advanced::widget::{Id, Operation, operation};
+use iced::advanced::{clipboard, mouse};
+use iced::futures::executor::block_on;
+use iced::keyboard::{self, Key, key};
+use iced::window::{self, RedrawRequest};
+use iced::{Color, Event as IcedEvent, Pixels, Rectangle, Size};
+use iced_test::runtime::user_interface::{self, UserInterface};
+use jiff::tz::TimeZone;
+
+const POLKIT: Surface = Surface::Sheet(SheetKind::Polkit);
+const UPDATES: Surface = Surface::Sheet(SheetKind::Updates);
+const POLKIT_PIN: &str = "auth-polkit-pin";
+const UPDATES_PIN: &str = "auth-updates-pin";
+const BACK: Color = Color::from_rgb8(0x3a, 0x4a, 0x6b);
+const WAITING: TouchState = TouchState { gpg: None, u2f: Some(true) };
+const IDLE: TouchState = TouchState { gpg: None, u2f: Some(false) };
+/// Past every grace, fade and shake.
+const LATER: u32 = 2000;
+
+fn load_fonts() {
+    static FONTS: Once = Once::new();
+    FONTS.call_once(|| {
+        let mut system = font_system().write().unwrap();
+        for font in fonts::all() {
+            system.load_font(Cow::Borrowed(font));
+        }
+    });
+}
+
+fn flow(cookie: &str, conversation: u64, stage: FlowStage) -> Flow {
+    Flow {
+        prompt: conversation,
+        cookie: cookie.to_owned(),
+        action_id: String::from("org.example.test"),
+        message: String::from("Authentication is required to restart 'example.service'."),
+        icon_name: String::new(),
+        identity: Identity { uid: 1000, name: Some(String::from("tester")) },
+        conversation,
+        stage,
+        submitted: false,
+        failed: false,
+        error: None,
+        info: None,
+    }
+}
+
+fn prompt() -> FlowStage {
+    FlowStage::Prompt { text: String::from("PIN:"), echo: false }
+}
+
+struct FindInput {
+    id: Id,
+    bounds: Option<Rectangle>,
+}
+
+impl Operation for FindInput {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn text_input(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        _state: &mut dyn operation::TextInput,
+    ) {
+        if id == Some(&self.id) {
+            self.bounds = Some(bounds);
+        }
+    }
+}
+
+struct Shot {
+    redraw: RedrawRequest,
+    /// How many rounds of messages the frame brought.
+    rounds: usize,
+    /// The PIN input's left edge.
+    field: Option<f32>,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+struct Rig {
+    auth: Auth,
+    surface: Surface,
+    input: Id,
+    theme: Theme,
+    scale: f32,
+    renderer: iced::Renderer,
+    cache: user_interface::Cache,
+    start: Instant,
+    requests: Vec<Request>,
+}
+
+impl Rig {
+    fn new(surface: Surface, input: &'static str) -> Self {
+        load_fonts();
+        let renderer = block_on(iced::Renderer::new(
+            fonts::PLEX,
+            Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("a tiny-skia renderer");
+        Self {
+            auth: Auth::new(Faillock::new(TimeZone::UTC)),
+            surface,
+            input: Id::new(input),
+            theme: Theme::default(),
+            scale: 1.0,
+            renderer,
+            cache: user_interface::Cache::new(),
+            start: Instant::now(),
+            requests: Vec::new(),
+        }
+    }
+
+    /// A polkit sheet at rest that asks for a PIN.
+    fn polkit() -> Self {
+        let mut rig = Self::new(POLKIT, POLKIT_PIN);
+        rig.event(0, Event::Touch(IDLE));
+        rig.event(0, Event::Flow(Some(flow("a", 1, prompt()))));
+        rig.shoot(0);
+        rig
+    }
+
+    fn at(&self, ms: u32) -> Instant {
+        self.start + Duration::from_millis(ms.into())
+    }
+
+    fn event(&mut self, ms: u32, event: Event) {
+        let Self { auth, requests, .. } = self;
+        let now = self.start + Duration::from_millis(ms.into());
+        clock::at(now, || auth.event(event, requests));
+    }
+
+    fn message(&mut self, ms: u32, message: Message) {
+        let now = self.at(ms);
+        let Self { auth, requests, surface, .. } = self;
+        clock::at(now, || {
+            auth.message_at(*surface, message, now, requests);
+        });
+    }
+
+    fn type_pin(&mut self, ms: u32, pin: &str) {
+        self.message(
+            ms,
+            Message::Sheet(SheetMessage::Input(Secret::new(pin))),
+        );
+    }
+
+    fn submit(&mut self, ms: u32) {
+        self.message(ms, Message::Sheet(SheetMessage::Submit));
+    }
+
+    /// What the agent and the reader report between a sent PIN and the touch.
+    fn wait_for_touch(&mut self, ms: u32, conversation: u64) {
+        let checking = Flow { submitted: true, ..flow("a", conversation, FlowStage::Checking) };
+        self.event(ms, Event::Flow(Some(checking)));
+        self.event(ms, Event::Touch(WAITING));
+    }
+
+    fn refuse(&mut self, ms: u32, conversation: u64) {
+        self.event(ms, Event::Touch(IDLE));
+        let failed = Flow { failed: true, ..flow("a", conversation, prompt()) };
+        self.event(ms, Event::Flow(Some(failed)));
+    }
+
+    /// Types and sends a PIN, waits for the touch at rest, then refuses it at `ms`.
+    fn refused(ms: u32) -> Self {
+        let mut rig = Self::polkit();
+        rig.type_pin(100, "123456");
+        rig.submit(100);
+        rig.wait_for_touch(110, 1);
+        rig.shoot(100);
+        rig.shoot(ms - 1);
+        rig.refuse(ms, 2);
+        rig
+    }
+
+    fn send(&mut self, ms: u32, events: &[IcedEvent]) -> Shot {
+        let now = self.at(ms);
+        let mut rounds = 0;
+        let mut events = events.to_vec();
+        events.push(IcedEvent::Window(window::Event::RedrawRequested(
+            now,
+        )));
+        loop {
+            let height = self.auth.height(self.surface);
+            let size = Size::new(self.surface.width() as f32, height as f32);
+            let cache = std::mem::take(&mut self.cache);
+            let mut messages = Vec::new();
+            let mut ui = clock::at(now, || {
+                UserInterface::build(
+                    self.auth
+                        .view(self.surface, &self.theme, self.scale),
+                    size,
+                    cache,
+                    &mut self.renderer,
+                )
+            });
+            let (state, _) = ui.update(
+                &events,
+                mouse::Cursor::Unavailable,
+                &mut self.renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+            let user_interface::State::Updated { redraw_request, .. } = state else {
+                panic!("the widgets are outdated");
+            };
+            if messages.is_empty() {
+                let mut find = FindInput { id: self.input.clone(), bounds: None };
+                ui.operate(&self.renderer, &mut find);
+                ui.draw(
+                    &mut self.renderer,
+                    &iced::Theme::Dark,
+                    &renderer::Style { text_color: Color::WHITE },
+                    mouse::Cursor::Unavailable,
+                );
+                self.cache = ui.into_cache();
+                let pixels = Size::new(size.width as u32, height);
+                return Shot {
+                    redraw: redraw_request,
+                    rounds,
+                    field: find.bounds.map(|bounds| bounds.x),
+                    height,
+                    pixels: self
+                        .renderer
+                        .screenshot(pixels, 1.0, BACK),
+                };
+            }
+            self.cache = ui.into_cache();
+            rounds += 1;
+            assert!(rounds < 6, "it never settles: {messages:?}");
+            for message in messages {
+                self.message(ms, message);
+            }
+            events.drain(..events.len() - 1);
+        }
+    }
+
+    fn shoot(&mut self, ms: u32) -> Shot {
+        self.send(ms, &[])
+    }
+
+    /// The same state on a surface that mounted at `since`, so only the rings move.
+    fn mounted(&mut self, since: u32, ms: u32) -> Vec<u8> {
+        let kept = std::mem::take(&mut self.cache);
+        self.shoot(since);
+        let shot = self.shoot(ms);
+        self.cache = kept;
+        shot.pixels
+    }
+
+    fn fresh(&mut self, ms: u32) -> Vec<u8> {
+        self.mounted(ms, ms)
+    }
+
+    /// The rebuild a message brings, on a surface that gets no frame.
+    fn rebuild(&mut self, ms: u32) {
+        let size = Size::new(
+            self.surface.width() as f32,
+            self.auth.height(self.surface) as f32,
+        );
+        let cache = std::mem::take(&mut self.cache);
+        let ui = clock::at(self.at(ms), || {
+            UserInterface::build(
+                self.auth
+                    .view(self.surface, &self.theme, self.scale),
+                size,
+                cache,
+                &mut self.renderer,
+            )
+        });
+        self.cache = ui.into_cache();
+    }
+
+    /// The PIN that went to the agent since the last call.
+    fn sent(&mut self) -> Option<String> {
+        self.requests
+            .drain(..)
+            .find_map(|request| match request {
+                Request::Polkit(Command::Respond { response, .. }) => {
+                    Some(response.as_str().to_owned())
+                }
+                _ => None,
+            })
+    }
+}
+
+fn digit(text: &str) -> IcedEvent {
+    let key = Key::Character(text.into());
+    IcedEvent::Keyboard(keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::empty(),
+        text: Some(text.into()),
+        repeat: false,
+    })
+}
+
+fn difference(a: &[u8], b: &[u8]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| f64::from(a.abs_diff(*b)))
+        .sum()
+}
+
+/// The furthest left and right in a stretch of a shake.
+fn reach(shifts: &[f32]) -> (f32, f32) {
+    shifts
+        .iter()
+        .fold((0.0, 0.0), |(low, high), shift| {
+            (shift.min(low), shift.max(high))
+        })
+}
+
+#[test]
+fn a_refused_pin_shakes_the_field_once() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::polkit();
+    let rest = rig
+        .shoot(0)
+        .field
+        .expect("the PIN field");
+    let mut rig = Rig::refused(LATER);
+    let shifts: Vec<f32> = (0..=600)
+        .map(|ms| {
+            rig.shoot(LATER + ms)
+                .field
+                .expect("the PIN field")
+                - rest
+        })
+        .collect();
+    assert!(
+        shifts[..90]
+            .iter()
+            .all(|shift| *shift == 0.0),
+        "it waits until the field comes back"
+    );
+    assert_eq!(reach(&shifts[90..223]), (-8.0, 8.0));
+    assert_eq!(reach(&shifts[224..356]), (-8.0, 8.0));
+    assert_eq!(reach(&shifts[357..490]), (-4.0, 4.0));
+    assert!(
+        shifts[490..]
+            .iter()
+            .all(|shift| *shift == 0.0),
+        "back in its place"
+    );
+
+    // The error stays on the sheet, and every event builds it again.
+    for tick in 0..20 {
+        let ms = LATER + 700 + tick * 50;
+        rig.event(ms, Event::Clock(36_000 + u64::from(tick)));
+        let failed = Flow { failed: true, ..flow("a", 2, prompt()) };
+        rig.event(ms, Event::Flow(Some(failed)));
+        let shot = rig.shoot(ms);
+        assert_eq!(shot.field, Some(rest));
+        assert_eq!(shot.redraw, RedrawRequest::Wait);
+    }
+}
+
+#[test]
+fn each_refused_pin_shakes_again() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::refused(LATER);
+    let rest = rig.shoot(LATER).field;
+    rig.sent();
+    // The next PIN goes out in the middle of the shake and is refused fast.
+    rig.shoot(LATER + 150);
+    rig.type_pin(LATER + 160, "654321");
+    rig.shoot(LATER + 160);
+    rig.submit(LATER + 170);
+    assert_eq!(rig.sent().as_deref(), Some("654321"));
+    rig.wait_for_touch(LATER + 171, 2);
+    rig.shoot(LATER + 171);
+    rig.refuse(LATER + 200, 3);
+    rig.shoot(LATER + 200);
+    assert_eq!(
+        rig.shoot(LATER + 200 + 90 + 33).field,
+        rest.map(|x| x - 8.0),
+        "a whole new shake"
+    );
+    let end = rig.shoot(LATER + 200 + 490);
+    assert_eq!(
+        (end.field, end.redraw),
+        (rest, RedrawRequest::Wait)
+    );
+}
+
+#[test]
+fn typing_and_submit_work_from_the_first_frame_after_a_refusal() {
+    let _motion = isolate(State::DEFAULT);
+    for ms in [0, 1, 40, 89, 120, 200, 400] {
+        let mut rig = Rig::refused(LATER);
+        rig.shoot(LATER);
+        rig.shoot(LATER + ms);
+        let shot = rig.send(LATER + ms, &[digit("7")]);
+        let sheet = rig.auth.sheet(SheetKind::Polkit);
+        assert_eq!(sheet.pin(), "7", "{ms} ms");
+        if ms < 90 {
+            assert!(
+                shot.pixels == rig.fresh(LATER + ms),
+                "{ms} ms: the dot shows whole in the frame of its key"
+            );
+        }
+        rig.sent();
+        rig.submit(LATER + ms);
+        assert_eq!(rig.sent().as_deref(), Some("7"), "{ms} ms");
+    }
+}
+
+#[test]
+fn the_steps_fade_through_and_the_card_does_not() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::polkit();
+    rig.type_pin(100, "123456");
+    let form = rig.shoot(100).pixels;
+    rig.submit(LATER);
+    rig.wait_for_touch(LATER, 1);
+    let first = rig.shoot(LATER).pixels;
+    let empty = rig.shoot(LATER + 90).pixels;
+    assert!(
+        difference(&first, &empty) > 0.8 * difference(&form, &empty),
+        "the form is still there"
+    );
+    let left =
+        |ms, rig: &mut Rig| difference(&rig.shoot(ms).pixels, &empty) / difference(&first, &empty);
+    let mut again = Rig::polkit();
+    again.type_pin(100, "123456");
+    again.shoot(100);
+    again.submit(LATER);
+    again.wait_for_touch(LATER, 1);
+    again.shoot(LATER);
+    assert!((0.45..0.55).contains(&left(LATER + 45, &mut again)));
+
+    // The radius' corner, the ring and the glass, which no step covers.
+    let width = POLKIT.width() as usize;
+    for (x, y) in [(0, 0), (350, 0), (350, 1), (10, 100), (690, 100)] {
+        let at = (y * width + x) * 4;
+        assert_eq!(empty[at..at + 4], form[at..at + 4], "{x} {y}");
+    }
+    let glass = &empty[(100 * width + 10) * 4..][..4];
+    for y in 30..190 {
+        for x in 28..672 {
+            let at = (y * width + x) * 4;
+            assert_eq!(
+                &empty[at..at + 4],
+                glass,
+                "a piece does not fade at {x} {y}"
+            );
+        }
+    }
+
+    let half = rig.shoot(LATER + 160).pixels;
+    let touch = rig.shoot(LATER + 230).pixels;
+    assert!(
+        touch == rig.mounted(LATER, LATER + 230),
+        "at rest it is today's step"
+    );
+    let share = difference(&half, &empty) / difference(&touch, &empty);
+    assert!((0.4..0.6).contains(&share), "{share}");
+
+    let back = LATER + 1000;
+    rig.event(back, Event::Touch(IDLE));
+    let checking = rig.shoot(back).pixels;
+    rig.refuse(back, 2);
+    let first = rig.shoot(back).pixels;
+    assert_ne!(
+        first.len(),
+        checking.len(),
+        "the card grew for the form"
+    );
+    // Only the rows both cards have compare.
+    let rows = 0..190 * width * 4;
+    assert!(
+        first[rows.clone()] == checking[rows.clone()],
+        "the old step is there, and in its place"
+    );
+    assert!(
+        rig.shoot(back + 90).pixels[rows.clone()] == empty[rows],
+        "the same empty card both ways"
+    );
+    let rest = rig.shoot(back + 700).pixels;
+    assert!(rest == rig.fresh(back + 700));
+}
+
+#[test]
+fn the_fading_form_takes_no_pin() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::polkit();
+    rig.type_pin(100, "123456");
+    rig.shoot(100);
+    rig.submit(LATER);
+    rig.sent();
+    for ms in [0, 10, 50] {
+        rig.send(LATER + ms, &[digit("7")]);
+        assert_eq!(rig.auth.sheet(SheetKind::Polkit).pin(), "");
+        rig.submit(LATER + ms);
+        assert_eq!(rig.sent(), None);
+    }
+}
+
+#[test]
+fn a_new_request_shows_whole_at_once() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::polkit();
+    rig.type_pin(100, "123456");
+    rig.submit(100);
+    rig.wait_for_touch(100, 1);
+    rig.shoot(100);
+    rig.shoot(LATER);
+    rig.event(LATER, Event::Touch(IDLE));
+    rig.event(LATER, Event::Flow(Some(flow("b", 1, prompt()))));
+    let shot = rig.shoot(LATER);
+    assert!(shot.pixels == rig.fresh(LATER));
+    assert_eq!(shot.redraw, RedrawRequest::Wait);
+
+    rig.message(LATER + 10, Message::Escape);
+    let cancels = |requests: &mut Vec<Request>| {
+        requests
+            .drain(..)
+            .any(|request| matches!(request, Request::Polkit(Command::Cancel { .. })))
+    };
+    assert!(!cancels(&mut rig.requests), "the grace holds");
+    rig.message(
+        LATER + 20,
+        Message::Released(deskshell::auth::Key::Escape),
+    );
+    let grace = LATER + TAKEOVER_GRACE.as_millis() as u32;
+    rig.message(grace, Message::Escape);
+    assert!(
+        cancels(&mut rig.requests),
+        "and is as long as before"
+    );
+}
+
+#[test]
+fn a_new_request_drops_the_shake_of_the_last_one() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::refused(LATER);
+    let rest = rig.shoot(LATER).field;
+    assert_ne!(rig.shoot(LATER + 123).field, rest);
+    rig.event(
+        LATER + 124,
+        Event::Flow(Some(flow("b", 1, prompt()))),
+    );
+    let shot = rig.shoot(LATER + 124);
+    assert_eq!(
+        (shot.field, shot.redraw),
+        (rest, RedrawRequest::Wait)
+    );
+}
+
+#[test]
+fn the_motion_sends_no_messages() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::refused(LATER);
+    rig.shoot(LATER);
+    for ms in 1..490 {
+        let shot = rig.shoot(LATER + ms);
+        assert_eq!(shot.rounds, 0, "{ms} ms");
+        assert_eq!(shot.redraw, RedrawRequest::NextFrame, "{ms} ms");
+    }
+}
+
+#[test]
+fn a_sheet_without_frames_shows_the_end() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::polkit();
+    rig.type_pin(100, "123456");
+    rig.shoot(100);
+    rig.submit(100);
+    rig.wait_for_touch(110, 1);
+    rig.rebuild(110);
+    let shot = rig.shoot(5000);
+    assert!(shot.pixels == rig.fresh(5000));
+
+    let mut rig = Rig::refused(LATER);
+    rig.rebuild(LATER);
+    let shot = rig.shoot(LATER + 5000);
+    assert_eq!(shot.redraw, RedrawRequest::Wait);
+    assert!(shot.pixels == rig.fresh(LATER + 5000));
+}
+
+#[test]
+fn motion_off_changes_the_step_and_reports_the_error_in_one_frame() {
+    for off in [State { scale: 0.0, on: true }, State { scale: 1.0, on: false }] {
+        let _motion = isolate(off);
+        let mut rig = Rig::polkit();
+        let rest = rig.shoot(50).field;
+        rig.type_pin(100, "123456");
+        rig.shoot(100);
+        rig.submit(100);
+        // The rings go on, as they did before, so only the picture tells.
+        rig.event(
+            100,
+            Event::Flow(Some(Flow {
+                submitted: true,
+                ..flow("a", 1, FlowStage::Checking)
+            })),
+        );
+        let shot = rig.shoot(100);
+        assert!(shot.pixels == rig.fresh(100));
+        assert_eq!(shot.redraw, RedrawRequest::Wait);
+        rig.refuse(200, 2);
+        for ms in [200, 233, 300, 323] {
+            let shot = rig.shoot(ms);
+            assert_eq!(
+                (shot.field, shot.redraw),
+                (rest, RedrawRequest::Wait)
+            );
+        }
+    }
+}
+
+#[test]
+fn the_field_moves_by_whole_physical_pixels() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::refused(LATER);
+    rig.scale = 1.25;
+    let rest = rig
+        .shoot(LATER)
+        .field
+        .expect("the PIN field");
+    let mut furthest: f32 = 0.0;
+    for ms in 90..490 {
+        let shift = rig
+            .shoot(LATER + ms)
+            .field
+            .expect("the PIN field")
+            - rest;
+        let pixels = shift * 1.25;
+        assert!(
+            (pixels - pixels.round()).abs() < 1e-3,
+            "{ms} ms: {pixels}"
+        );
+        furthest = furthest.max(shift.abs());
+    }
+    assert_eq!(furthest, 8.0);
+}
+
+fn install(stage: PamStage, attempt: i64) -> install::State {
+    install::State {
+        run_id: String::from("1"),
+        unit_active: true,
+        pam_stage: stage,
+        auth_attempt: Some(attempt),
+        job: Job { id: Some(String::from("1")), phase: Some(Phase::Auth), ..Job::default() },
+        ..install::State::default()
+    }
+}
+
+fn updates_sheet() -> Rig {
+    let mut rig = Rig::new(UPDATES, UPDATES_PIN);
+    let package = |name: &str, aur, reboot| Package {
+        name: name.to_owned(),
+        old: String::from("1.0-1"),
+        new: String::from("1.1-1"),
+        aur,
+        reboot,
+    };
+    let packages = vec![
+        package("linux", false, true),
+        package("example", false, false),
+        package("example-git", true, false),
+    ];
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let updates = Updates {
+        total: packages.len() as u32,
+        packages,
+        checked_at: Some(now),
+        ..Updates::default()
+    };
+    rig.auth
+        .updates
+        .set_updates(&updates, now);
+    rig.stage(0, PamStage::Pin, 1);
+    rig.shoot(0);
+    rig
+}
+
+impl Rig {
+    fn stage(&mut self, ms: u32, stage: PamStage, attempt: i64) {
+        self.auth
+            .updates
+            .set_job(&install(stage, attempt));
+        self.event(ms, Event::Updates);
+    }
+}
+
+#[test]
+fn the_updates_sheet_resizes_once_and_its_list_fades() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = updates_sheet();
+    let tall = rig.shoot(LATER).height;
+    rig.stage(LATER, PamStage::Touch, 1);
+    let heights: Vec<u32> = (0..=300)
+        .map(|ms| rig.shoot(LATER + ms).height)
+        .collect();
+    let low = heights[0];
+    assert!(low < tall, "the list leaves with the PIN step");
+    assert!(
+        heights
+            .iter()
+            .all(|height| *height == low),
+        "one resize, at the step change"
+    );
+
+    let mut rig = updates_sheet();
+    rig.shoot(LATER);
+    rig.stage(LATER, PamStage::Touch, 1);
+    rig.shoot(LATER);
+    let empty = rig.shoot(LATER + 90).pixels;
+    let width = UPDATES.width() as usize;
+    let glass = &empty[(100 * width + 10) * 4..][..4];
+    for y in 30..(low as usize - 30) {
+        for x in 28..672 {
+            let at = (y * width + x) * 4;
+            assert_eq!(
+                &empty[at..at + 4],
+                glass,
+                "a piece of the list does not fade at {x} {y}"
+            );
+        }
+    }
+
+    let back = LATER + 1000;
+    rig.stage(back, PamStage::Pin, 2);
+    let heights: Vec<u32> = (0..=600)
+        .map(|ms| rig.shoot(back + ms).height)
+        .collect();
+    assert!(
+        heights
+            .iter()
+            .all(|height| *height == heights[0] && *height > low),
+        "and once back, {heights:?}"
+    );
+}
+
+#[test]
+fn a_refused_pin_shakes_the_updates_sheet() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = updates_sheet();
+    let rest = rig
+        .shoot(LATER)
+        .field
+        .expect("the PIN field");
+    rig.stage(LATER, PamStage::Checking, 1);
+    rig.shoot(LATER);
+    let back = LATER + 1000;
+    rig.stage(back, PamStage::Pin, 2);
+    rig.shoot(back);
+    assert_eq!(rig.shoot(back + 123).field, Some(rest - 8.0));
+    assert_eq!(rig.shoot(back + 490).field, Some(rest));
+}
+
+fn password_prompt(sender: &str, serial: u64, warning: &str) -> Event {
+    Event::Keyring(KeyringState {
+        prompt: Some(Arc::new(Prompt {
+            token: Token {
+                sender: Arc::from(sender),
+                callback: Arc::from("/org/gnome/keyring/Prompt/p1"),
+                round: serial,
+                serial,
+            },
+            kind: Kind::Password,
+            title: String::from("Unlock Keyring"),
+            message: String::from("Authentication required"),
+            description: String::new(),
+            warning: warning.to_owned(),
+            password_new: false,
+            choice_label: String::new(),
+            choice_chosen: false,
+            continue_label: String::new(),
+            cancel_label: String::new(),
+            yubikey_available: false,
+            password_fallback: false,
+        })),
+        pending: false,
+    })
+}
+
+#[test]
+fn a_refused_keyring_password_shakes_at_once() {
+    let _motion = isolate(State::DEFAULT);
+    let keyring = |sender: &str| {
+        let mut rig = Rig::new(Surface::Keyring, PASSWORD_ID);
+        rig.event(0, password_prompt(":1.7", 1, ""));
+        let rest = rig
+            .shoot(0)
+            .field
+            .expect("the password field");
+        rig.message(
+            LATER,
+            Message::Keyring(KeyringMessage::Password(1, Secret::new("wrong"))),
+        );
+        rig.message(LATER, Message::Keyring(KeyringMessage::Continue));
+        rig.shoot(LATER);
+        rig.event(
+            LATER + 100,
+            password_prompt(sender, 2, "The unlock password was incorrect"),
+        );
+        rig.shoot(LATER + 100);
+        let swung = rig
+            .shoot(LATER + 133)
+            .field
+            .map(|x| x - rest);
+        let over = rig
+            .shoot(LATER + 500)
+            .field
+            .map(|x| x - rest);
+        (swung, over)
+    };
+    assert_eq!(keyring(":1.7"), (Some(-8.0), Some(0.0)));
+    assert_eq!(
+        keyring(":1.9"),
+        (Some(0.0), Some(0.0)),
+        "another client's warning is not about this password"
+    );
+}
