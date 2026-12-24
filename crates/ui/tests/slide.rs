@@ -6,11 +6,13 @@ use std::time::{Duration, Instant};
 use deskshell_ui::anim::motion::{self, State, isolate};
 use deskshell_ui::anim::{Easing, clock, progress};
 use deskshell_ui::{fonts, slide};
+use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Headless};
-use iced::advanced::{clipboard, mouse};
+use iced::advanced::widget::{Tree, Widget};
+use iced::advanced::{Renderer as _, clipboard, mouse};
 use iced::widget::{Space, container, mouse_area, responsive};
 use iced::window::{self, RedrawRequest};
-use iced::{Background, Color, Element, Event, Padding, Pixels, Point, Size};
+use iced::{Background, Color, Element, Event, Length, Padding, Pixels, Point, Rectangle, Size};
 use iced_test::futures::futures::executor::block_on;
 use iced_test::runtime::user_interface::{self, UserInterface};
 
@@ -71,6 +73,47 @@ fn plate<'a>(page: Page) -> Element<'a, Message> {
             ..container::Style::default()
         })
         .into()
+}
+
+/// A plate that takes this tone while the pointer is over it, which only `draw` tells it.
+struct Lit(Page);
+
+impl Lit {
+    const TONE: u8 = 90;
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for Lit {
+    fn size(&self) -> Size<Length> {
+        Size::new(WIDTH.into(), 20.into())
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &iced::Renderer,
+        _limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::Node::new(Size::new(WIDTH, 20.0))
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let tone = if cursor.is_over(bounds) { Self::TONE } else { 0 };
+        let color = Page { tone, ..self.0 }.color();
+        renderer.fill_quad(
+            renderer::Quad { bounds, ..renderer::Quad::default() },
+            color,
+        );
+    }
 }
 
 fn placed<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
@@ -671,6 +714,40 @@ fn the_new_page_takes_input_at_its_place_from_the_start() {
         now += FRAME;
     }
     assert!(now > start + 100 * MS);
+}
+
+#[test]
+fn an_old_page_gets_no_cursor() {
+    let _motion = isolate(State::DEFAULT);
+    let start = Instant::now();
+    let view = |page: &'static Page| {
+        placed(slide(page.key, page, |page, _| {
+            Element::new(Lit(*page))
+        }))
+    };
+    let mut surface = Surface::new();
+    // Only the drawing moves, so it is over the layout of both pages in every frame.
+    surface.cursor = mouse::Cursor::Available(Point::new(LEFT + 50.0, TOP + 5.0));
+    let lit = |key| Page { key, tone: Lit::TONE };
+    let still = surface.run(
+        view(const { &page(1) }),
+        start - MS,
+        [redraw(start - MS)],
+    );
+    assert!(still[0].rests_on(lit(1)));
+    let times = [40, 80, 110, 140, 180, 220].map(|ms| redraw(start + ms * MS));
+    let frames = surface.run(view(const { &page(2) }), start, times);
+    let (last, moving) = frames.split_last().expect("frames");
+    assert_eq!(moving.len(), 5);
+    for drawn in moving {
+        let shown: Vec<Page> = drawn
+            .pages
+            .iter()
+            .map(|(page, ..)| *page)
+            .collect();
+        assert_eq!(shown, [page(1), lit(2)]);
+    }
+    assert!(last.rests_on(lit(2)));
 }
 
 #[test]
