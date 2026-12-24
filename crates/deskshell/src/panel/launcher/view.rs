@@ -116,7 +116,7 @@ impl Launcher {
             .placeholder(&info.placeholder)
             .token(&info.token)
             .trailing(self.modes(theme))
-            .on_input(|text| msg(Message::Input(text)))
+            .on_input(|text| msg(self.typed(text)))
             .on_key(move |key, modifiers| key_message(key, modifiers, can_step_back));
 
         let mut content = Column::with_capacity(3)

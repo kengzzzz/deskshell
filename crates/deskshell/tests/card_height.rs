@@ -1,4 +1,4 @@
-//! The launcher's and the clipboard's card while its height moves, driven frame by frame.
+//! The launcher's and the clipboard's card under frames, keys and clicks.
 
 mod common;
 
@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use deskshell::panel::clipboard::store::Store;
 use deskshell::panel::clipboard::{self, Clipboard, StoreHandle};
-use deskshell::panel::launcher::{self, Launcher, Usage};
-use deskshell::panel::{Message, Sources};
+use deskshell::panel::launcher::{self, Item, Launcher, Usage};
+use deskshell::panel::{Effect, Message, Sources};
 use deskshell_core::launcher::query::Mode;
 use deskshell_ui::{Theme, fonts};
 use iced::advanced::graphics::text::font_system;
@@ -18,6 +18,7 @@ use iced::advanced::renderer::{self, Headless};
 use iced::advanced::widget::operation::{Scrollable, scrollable as scroll_op};
 use iced::advanced::widget::{Id, Operation};
 use iced::advanced::{clipboard as iced_clipboard, mouse};
+use iced::keyboard::{self, Key, key};
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::window::{self, RedrawRequest};
 use iced::{Color, Element, Event, Pixels, Point, Rectangle, Size, Vector};
@@ -162,6 +163,22 @@ impl Surface {
         self.run(view, event, Some(at), None).0
     }
 
+    /// What events bring that all reach one view, as they do when the shell was busy.
+    fn batch(&mut self, view: Element<'_, Message>, events: &[Event]) -> Vec<Message> {
+        let cache = std::mem::take(&mut self.cache);
+        let mut ui = UserInterface::build(view, SIZE, cache, &mut self.renderer);
+        let mut messages = Vec::new();
+        let _ = ui.update(
+            events,
+            mouse::Cursor::Unavailable,
+            &mut self.renderer,
+            &mut iced_clipboard::Null,
+            &mut messages,
+        );
+        self.cache = ui.into_cache();
+        messages
+    }
+
     fn operate(&mut self, view: Element<'_, Message>, operation: &mut dyn Operation) {
         let cache = std::mem::take(&mut self.cache);
         let mut ui = UserInterface::build(view, SIZE, cache, &mut self.renderer);
@@ -189,6 +206,26 @@ fn moved(position: Point) -> Event {
 fn wheel() -> Event {
     Event::Mouse(mouse::Event::WheelScrolled {
         delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+    })
+}
+
+/// `\n` is Enter and `\u{8}` is Backspace.
+fn typed(letter: char) -> Event {
+    let text = letter.to_string();
+    let key = match letter {
+        '\n' => Key::Named(key::Named::Enter),
+        '\u{8}' => Key::Named(key::Named::Backspace),
+        ' ' => Key::Named(key::Named::Space),
+        _ => Key::Character(text.as_str().into()),
+    };
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        modified_key: key.clone(),
+        key,
+        physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::empty(),
+        text: Some(text.into()),
+        repeat: false,
     })
 }
 
@@ -241,7 +278,7 @@ impl Launch {
     }
 
     fn input(&mut self, text: &str) {
-        self.update(launcher::Message::Input(text.to_owned()));
+        self.update(self.launcher.typed(text.to_owned()));
     }
 
     fn frame(&mut self, now: Instant, at: Option<Point>) -> Frame {
@@ -256,6 +293,23 @@ impl Launch {
             .launcher
             .view(&self.sources.env(&self.theme));
         self.surface.send(view, event, at)
+    }
+
+    fn batch(&mut self, events: &[Event]) -> Vec<Effect> {
+        let view = self
+            .launcher
+            .view(&self.sources.env(&self.theme));
+        let mut effects = Vec::new();
+        for message in self.surface.batch(view, events) {
+            let Message::Launcher(message) = message else {
+                panic!("{message:?}");
+            };
+            let env = self.sources.env(&self.theme);
+            let _ = self
+                .launcher
+                .update(message, &env, &mut effects);
+        }
+        effects
     }
 
     fn rest(&mut self, start: Instant) -> f32 {
@@ -472,6 +526,49 @@ fn the_plate_ends_at_the_edge_and_no_row_shows_below_it() {
             "the plate's own border"
         );
         assert_ne!(rgb(edge), rgb(edge - 2), "the wallpaper");
+    }
+}
+
+#[test]
+fn keys_in_one_batch_do_what_they_do_one_by_one() {
+    for keys in [
+        ">p",
+        ">power menu",
+        ">power menu\n",
+        ">\u{8}x",
+        ">p\u{8}\u{8}x",
+        "@k",
+        "@k fi",
+        "@k  fi",
+        "@k \u{8}x",
+        "@\nfoot",
+        "!yt",
+        "!yt\ncats",
+        "!yt\ncats\n",
+        "!yt\n\u{8}gh",
+        "fire",
+    ] {
+        let events: Vec<Event> = keys.chars().map(typed).collect();
+        let mut slow = Launch::new();
+        let expected: Vec<Effect> = events
+            .iter()
+            .flat_map(|event| slow.batch(std::slice::from_ref(event)))
+            .collect();
+        let mut quick = Launch::new();
+        let effects = quick.batch(&events);
+        let state = |launch: &Launch| -> (Mode, String, Vec<Item>) {
+            (
+                launch.launcher.mode(),
+                launch.launcher.text().to_owned(),
+                launch
+                    .launcher
+                    .items()
+                    .cloned()
+                    .collect(),
+            )
+        };
+        assert_eq!(state(&quick), state(&slow), "{keys:?}");
+        assert_eq!(effects, expected, "{keys:?}");
     }
 }
 
