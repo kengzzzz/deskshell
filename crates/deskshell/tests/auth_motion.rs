@@ -117,6 +117,8 @@ struct Rig {
     cache: user_interface::Cache,
     start: Instant,
     requests: Vec<Request>,
+    /// How far the surface is behind the height it was asked for.
+    behind: u32,
     height: u32,
     /// Every new height the surface got. The shell sizes it after each event and each message.
     heights: Vec<u32>,
@@ -142,6 +144,7 @@ impl Rig {
             cache: user_interface::Cache::new(),
             start: Instant::now(),
             requests: Vec::new(),
+            behind: 0,
             height: 0,
             heights: Vec::new(),
         }
@@ -228,7 +231,7 @@ impl Rig {
             now,
         )));
         loop {
-            let height = self.auth.height(self.surface);
+            let height = self.auth.height(self.surface) - self.behind;
             let size = Size::new(self.surface.width() as f32, height as f32);
             let cache = std::mem::take(&mut self.cache);
             let mut messages = Vec::new();
@@ -1176,6 +1179,31 @@ fn password_prompt(sender: &str, serial: u64, warning: &str) -> Event {
         })),
         pending: false,
     })
+}
+
+#[test]
+fn a_form_on_a_card_that_is_too_short_keeps_its_place() {
+    let _motion = isolate(State::DEFAULT);
+    let refused = Rig::refused(LATER);
+    let updates = updates_sheet();
+    let mut keyring = Rig::new(Surface::Keyring, PASSWORD_ID);
+    keyring.event(0, password_prompt(":1.7", 1, ""));
+    for (name, mut rig) in [("polkit", refused), ("updates", updates), ("keyring", keyring)] {
+        rig.shoot(LATER);
+        let whole = rig.shoot(2 * LATER);
+        for behind in [1, 23, 40] {
+            rig.behind = behind;
+            let short = rig.shoot(2 * LATER);
+            assert_eq!(short.height, whole.height - behind);
+            // The card's own round corners are at its bottom.
+            let rows = short.height as usize - 30;
+            let kept = rows * rig.surface.width() as usize * 4;
+            assert!(
+                short.pixels[..kept] == whole.pixels[..kept],
+                "the {name} form moved on a card {behind} px too short"
+            );
+        }
+    }
 }
 
 #[test]

@@ -13,7 +13,7 @@ use tracing::debug;
 use super::service::{Command, Kind, Prompt, State, Token};
 use crate::auth::secret::Secret;
 use crate::auth::style::{
-    INDICATOR, INDICATOR_CORE, LINE, MARGIN, SIDE, frame, label, mixed_label,
+    INDICATOR, INDICATOR_CORE, LINE, MARGIN, SIDE, body, frame, label, mixed_label,
 };
 use crate::toasts::measure::Measure;
 
@@ -356,7 +356,7 @@ impl KeyringPrompt {
         form = form.push(self.footer(theme, state, prompt, gpg));
         frame(
             theme,
-            container(Measure::new(form, Message::FormHeight))
+            container(body(Measure::new(form, Message::FormHeight)))
                 .padding(Padding { top: MARGIN, bottom: MARGIN, left: SIDE, right: SIDE })
                 .width(Length::Fill)
                 .height(Length::Fill),

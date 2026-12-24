@@ -80,6 +80,15 @@ pub fn frame<'a, Message: 'a>(
         .into()
 }
 
+/// The room a form has on its card. iced's container takes its top padding from a content that is
+/// too tall, so the form stands in a box that never is, and is cut at the card's bottom.
+pub fn body<'a, Message: 'a>(form: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(form)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
 pub fn badge<'a, Message: 'a>(
     name: &'a str,
     size: f32,

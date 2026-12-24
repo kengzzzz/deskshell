@@ -13,7 +13,7 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use super::faillock::Lockout;
 use super::secret::Secret;
-use super::style::{self, LINE, MARGIN, SIDE, frame, label, mixed_label};
+use super::style::{self, LINE, MARGIN, SIDE, body, frame, label, mixed_label};
 use crate::toasts::measure::Measure;
 
 pub const MIN_HEIGHT: f32 = 208.0;
@@ -339,7 +339,7 @@ impl Sheet {
                     details.take(),
                     field.into(),
                 );
-                container(Measure::new(form, Message::FormHeight)).height(Length::Fill)
+                container(body(Measure::new(form, Message::FormHeight)))
             };
             content
                 .padding(Padding { top: MARGIN, bottom: MARGIN, left: SIDE, right: SIDE })
