@@ -62,6 +62,7 @@ pub struct FadeThrough<'a, K, Message> {
     step: K,
     subject: u64,
     still: bool,
+    presses_from: Option<Instant>,
     build: Box<dyn FnMut(K) -> Element<'a, Message> + 'a>,
     content: Element<'a, Message>,
     leaving: Option<Element<'a, Message>>,
@@ -73,7 +74,15 @@ pub fn fade_through<'a, K: Copy, Message>(
     mut build: impl FnMut(K) -> Element<'a, Message> + 'a,
 ) -> FadeThrough<'a, K, Message> {
     let content = build(step);
-    FadeThrough { step, subject: 0, still: false, build: Box::new(build), content, leaving: None }
+    FadeThrough {
+        step,
+        subject: 0,
+        still: false,
+        presses_from: None,
+        build: Box::new(build),
+        content,
+        leaving: None,
+    }
 }
 
 impl<K, Message> FadeThrough<'_, K, Message> {
@@ -87,6 +96,13 @@ impl<K, Message> FadeThrough<'_, K, Message> {
     /// Ends a fade at once, for content that must be seen now.
     pub fn still(mut self, still: bool) -> Self {
         self.still = still;
+        self
+    }
+
+    /// Drops every press before this moment on [`clock`], for a step that comes under the pointer
+    /// of a double click. A press counts by when it began, and nothing shows the wait.
+    pub fn presses_from(mut self, from: Option<Instant>) -> Self {
+        self.presses_from = from;
         self
     }
 }
@@ -378,6 +394,13 @@ impl<K: Copy + PartialEq + 'static, Message> Widget<Message, Theme, Renderer>
                 state.pressed = true;
                 shell.request_redraw();
             }
+            return;
+        }
+        if is_press(event)
+            && self
+                .presses_from
+                .is_some_and(|from| clock::now() < from)
+        {
             return;
         }
         let cursor = state.cursor(cursor);

@@ -1,25 +1,75 @@
-//! Tells the owner which request a surface has drawn, so keys act only on what was on screen.
+//! Tells the owner which request a surface has drawn, so keys and presses act only on what was on
+//! screen, and keeps the keyboard on a field.
 
+use std::time::Instant;
+
+use deskshell_ui::anim::clock;
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::widget::operation::{self, Outcome, focusable};
+use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay, renderer};
-use iced::{Element, Event, Length, Rectangle, Size, Vector, mouse, window};
+use iced::{
+    Element, Event, Length, Point, Rectangle, Size, Vector, keyboard, mouse, touch, window,
+};
 
 pub struct Shown<'a, Message, Theme, Renderer> {
     content: Element<'a, Message, Theme, Renderer>,
     token: u64,
+    presses_from: Option<Instant>,
     on_shown: Message,
 }
 
 // A new request can replace the one on a sheet without the surface closing. A second Esc meant
-// for the old request must not cancel one that was never on screen.
+// for the old request must not cancel one that was never on screen. A button acts on its release,
+// so the owner says from when a press may begin.
 pub fn shown<'a, Message, Theme, Renderer>(
     content: impl Into<Element<'a, Message, Theme, Renderer>>,
     token: u64,
+    presses_from: Option<Instant>,
     on_shown: Message,
 ) -> Shown<'a, Message, Theme, Renderer> {
-    Shown { content: content.into(), token, on_shown }
+    Shown { content: content.into(), token, presses_from, on_shown }
 }
+
+impl<Message, Theme, Renderer> Shown<'_, Message, Theme, Renderer>
+where
+    Renderer: renderer::Renderer,
+{
+    fn focused(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer) -> Option<Id> {
+        let mut find = focusable::find_focused();
+        self.content.as_widget_mut().operate(
+            tree,
+            layout,
+            renderer,
+            &mut operation::black_box(&mut find),
+        );
+        match find.finish() {
+            Outcome::Some(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
+fn is_press(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Mouse(mouse::Event::ButtonPressed(_))
+            | Event::Touch(touch::Event::FingerPressed { .. })
+    )
+}
+
+// A text input gives up the focus on a press outside it and on Esc.
+fn may_unfocus(event: &Event) -> bool {
+    is_press(event)
+        || matches!(
+            event,
+            Event::Keyboard(keyboard::Event::KeyPressed { .. })
+        )
+}
+
+// Every button lets go of its press on this one, also of a mouse press.
+const LET_GO: Event =
+    Event::Touch(touch::Event::FingerLost { id: touch::Finger(0), position: Point::ORIGIN });
 
 #[derive(Debug, Default)]
 struct Reported(Option<u64>);
@@ -75,23 +125,44 @@ where
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        if is_press(event)
+            && self
+                .presses_from
+                .is_none_or(|from| clock::now() < from)
+        {
+            return;
+        }
+        let mut replaced = false;
         if let Event::Window(window::Event::RedrawRequested(_)) = event {
             let reported = tree.state.downcast_mut::<Reported>();
             if reported.0 != Some(self.token) {
+                replaced = reported.0.is_some();
                 reported.0 = Some(self.token);
                 shell.publish(self.on_shown.clone());
             }
         }
+        let tree = &mut tree.children[0];
+        if replaced {
+            self.content.as_widget_mut().update(
+                tree, &LET_GO, layout, cursor, renderer, clipboard, shell, viewport,
+            );
+        }
+        let focused = if may_unfocus(event) { self.focused(tree, layout, renderer) } else { None };
         self.content.as_widget_mut().update(
-            &mut tree.children[0],
-            event,
-            layout,
-            cursor,
-            renderer,
-            clipboard,
-            shell,
-            viewport,
+            tree, event, layout, cursor, renderer, clipboard, shell, viewport,
         );
+        if let Some(field) = focused
+            && self
+                .focused(tree, layout, renderer)
+                .is_none()
+        {
+            self.content.as_widget_mut().operate(
+                tree,
+                layout,
+                renderer,
+                &mut focusable::focus::<()>(field),
+            );
+        }
     }
 
     fn draw(

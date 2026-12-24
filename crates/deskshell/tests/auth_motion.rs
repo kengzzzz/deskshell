@@ -117,6 +117,8 @@ struct Rig {
     cache: user_interface::Cache,
     start: Instant,
     requests: Vec<Request>,
+    /// How far the surface is behind the height it was asked for.
+    behind: u32,
     height: u32,
     /// Every new height the surface got. The shell sizes it after each event and each message.
     heights: Vec<u32>,
@@ -142,6 +144,7 @@ impl Rig {
             cache: user_interface::Cache::new(),
             start: Instant::now(),
             requests: Vec::new(),
+            behind: 0,
             height: 0,
             heights: Vec::new(),
         }
@@ -228,7 +231,7 @@ impl Rig {
             now,
         )));
         loop {
-            let height = self.auth.height(self.surface);
+            let height = self.auth.height(self.surface) - self.behind;
             let size = Size::new(self.surface.width() as f32, height as f32);
             let cache = std::mem::take(&mut self.cache);
             let mut messages = Vec::new();
@@ -241,13 +244,15 @@ impl Rig {
                     &mut self.renderer,
                 )
             });
-            let (state, _) = ui.update(
-                &events,
-                self.cursor,
-                &mut self.renderer,
-                &mut clipboard::Null,
-                &mut messages,
-            );
+            let (state, _) = clock::at(now, || {
+                ui.update(
+                    &events,
+                    self.cursor,
+                    &mut self.renderer,
+                    &mut clipboard::Null,
+                    &mut messages,
+                )
+            });
             let user_interface::State::Updated { redraw_request, .. } = state else {
                 panic!("the widgets are outdated");
             };
@@ -669,24 +674,70 @@ fn the_steps_and_the_shake_go_on_with_no_rebuild_between_frames() {
 
 #[test]
 fn a_double_click_on_the_arrow_does_not_cancel_the_request() {
+    let long = State { scale: 3.0, on: true };
+    let zero = State { scale: 0.0, on: true };
+    let off = State { scale: 1.0, on: false };
+    for state in [State::DEFAULT, long, zero, off] {
+        let _motion = isolate(state);
+        for ms in [0, 1, 45, 89, 90, 150, 250, 399] {
+            let mut rig = Rig::polkit();
+            rig.type_pin(LATER, "123456");
+            rig.shoot(LATER);
+            rig.click(LATER, ARROW);
+            assert_eq!(rig.sent().as_deref(), Some("123456"));
+            // The key asks for the touch in between, which does not start the wait again.
+            rig.wait_for_touch(LATER, 1);
+            rig.click(LATER + ms, ARROW);
+            assert!(!rig.cancelled(), "{ms} ms at {state:?}");
+            rig.event(LATER + 399, Event::Touch(IDLE));
+            rig.click(LATER + 400, ARROW);
+            assert!(rig.cancelled(), "now Cancel works, at {state:?}");
+        }
+    }
+}
+
+#[test]
+fn a_press_in_the_wait_does_not_cancel_on_its_release() {
     let _motion = isolate(State::DEFAULT);
-    for ms in [0, 1, 45, 89] {
+    let mut rig = Rig::polkit();
+    rig.type_pin(LATER, "123456");
+    rig.shoot(LATER);
+    rig.click(LATER, ARROW);
+    rig.cursor = mouse::Cursor::Available(ARROW);
+    let left = mouse::Button::Left;
+    rig.send(
+        LATER + 300,
+        &[IcedEvent::Mouse(mouse::Event::ButtonPressed(left))],
+    );
+    rig.send(
+        LATER + 500,
+        &[IcedEvent::Mouse(mouse::Event::ButtonReleased(left))],
+    );
+    assert!(!rig.cancelled());
+}
+
+#[test]
+fn the_wait_is_for_the_pointer_and_does_not_show() {
+    let _motion = isolate(State::DEFAULT);
+    let waiting = || {
         let mut rig = Rig::polkit();
         rig.type_pin(LATER, "123456");
         rig.shoot(LATER);
-        rig.click(LATER, ARROW);
-        assert_eq!(rig.sent().as_deref(), Some("123456"));
-        rig.click(LATER + ms, ARROW);
-        assert!(
-            !rig.cancelled(),
-            "{ms} ms: the arrow is still what is drawn there"
-        );
-        rig.click(LATER + 300, ARROW);
-        assert!(
-            rig.cancelled(),
-            "now it is the touch step's Cancel"
-        );
-    }
+        rig.submit(LATER);
+        rig.cursor = mouse::Cursor::Available(ARROW);
+        rig
+    };
+    let mut rig = waiting();
+    rig.shoot(LATER);
+    let wait = rig.shoot(LATER + 399);
+    assert!(
+        wait.pixels == rig.mounted(LATER + 1000, LATER + 1399),
+        "Cancel looks as it does after the wait"
+    );
+
+    let mut rig = waiting();
+    rig.message(LATER + 1, Message::Escape);
+    assert!(rig.cancelled(), "Escape does not wait");
 }
 
 #[test]
@@ -753,6 +804,30 @@ fn a_new_request_shows_whole_at_once() {
     let grace = LATER + TAKEOVER_GRACE.as_millis() as u32;
     rig.message(grace, Message::Escape);
     assert!(rig.cancelled(), "and is as long as before");
+}
+
+#[test]
+fn a_press_held_over_a_new_request_does_not_cancel_it() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::polkit();
+    rig.cursor = mouse::Cursor::Available(FORM_CANCEL);
+    let left = mouse::Button::Left;
+    rig.send(
+        LATER,
+        &[IcedEvent::Mouse(mouse::Event::ButtonPressed(left))],
+    );
+    rig.event(
+        LATER + 100,
+        Event::Flow(Some(flow("b", 1, prompt()))),
+    );
+    rig.shoot(LATER + 100);
+    rig.send(
+        LATER + 1000,
+        &[IcedEvent::Mouse(mouse::Event::ButtonReleased(left))],
+    );
+    assert!(!rig.cancelled(), "the press was for the last one");
+    rig.click(LATER + 1001, FORM_CANCEL);
+    assert!(rig.cancelled(), "a press of its own cancels it");
 }
 
 #[test]
@@ -1128,6 +1203,31 @@ fn password_prompt(sender: &str, serial: u64, warning: &str) -> Event {
         })),
         pending: false,
     })
+}
+
+#[test]
+fn a_form_on_a_card_that_is_too_short_keeps_its_place() {
+    let _motion = isolate(State::DEFAULT);
+    let refused = Rig::refused(LATER);
+    let updates = updates_sheet();
+    let mut keyring = Rig::new(Surface::Keyring, PASSWORD_ID);
+    keyring.event(0, password_prompt(":1.7", 1, ""));
+    for (name, mut rig) in [("polkit", refused), ("updates", updates), ("keyring", keyring)] {
+        rig.shoot(LATER);
+        let whole = rig.shoot(2 * LATER);
+        for behind in [1, 23, 40] {
+            rig.behind = behind;
+            let short = rig.shoot(2 * LATER);
+            assert_eq!(short.height, whole.height - behind);
+            // The card's own round corners are at its bottom.
+            let rows = short.height as usize - 30;
+            let kept = rows * rig.surface.width() as usize * 4;
+            assert!(
+                short.pixels[..kept] == whole.pixels[..kept],
+                "the {name} form moved on a card {behind} px too short"
+            );
+        }
+    }
 }
 
 #[test]

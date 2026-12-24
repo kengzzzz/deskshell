@@ -19,6 +19,7 @@ use tracing::{debug, info, warn};
 use super::popover::{Hang, Room};
 use super::{LOCK_UNIT, Message, Shell, changes, session_locked};
 use crate::auth::keyring::service::{self as keyring, Command as KeyringCommand};
+use crate::auth::keyring::view::{CONFIRM_ID, PASSWORD_ID};
 use crate::auth::{self, Auth, Event, Request, Surface, faillock};
 use crate::feed::Feed;
 use crate::panel;
@@ -47,6 +48,7 @@ pub struct AuthLink {
     faillock: Option<Arc<faillock::Source>>,
     requests: Vec<Request>,
     focus: Option<&'static str>,
+    session_locked: bool,
 }
 
 impl AuthLink {
@@ -75,6 +77,7 @@ impl AuthLink {
             faillock: boot.faillock.map(Arc::new),
             requests: Vec::with_capacity(4),
             focus: None,
+            session_locked: false,
         }
     }
 
@@ -175,9 +178,7 @@ impl Shell {
                 self.auth.focus = Some(id);
                 Some(operation::focus(Id::new(id)))
             }
-            Request::FocusNext(back) => {
-                Some(if back { operation::focus_previous() } else { operation::focus_next() })
-            }
+            Request::OtherField => Some(other_field()),
             Request::ReadFaillock => {
                 let source = Arc::clone(self.auth.faillock.as_ref()?);
                 Some(Task::future(async move {
@@ -213,6 +214,10 @@ impl Shell {
         let slot = surface.index();
         match self.auth.surfaces[slot] {
             None if visible => {
+                let height = self
+                    .auth
+                    .state
+                    .open_height(surface, &self.theme);
                 let output = {
                     let state = self
                         .hypr_state
@@ -236,7 +241,8 @@ impl Shell {
                 let room = self.bar_room(output);
                 self.auth.surfaces[slot] = Some(Open { id, output, height, top, room });
                 let shot = if surface.keyboard() { self.screenshot_yield() } else { Task::none() };
-                let settings = auth_settings(surface, output, height, room, top);
+                let locked = self.auth.session_locked;
+                let settings = auth_settings(surface, output, height, room, top, locked);
                 Some(Task::batch([
                     shot,
                     self.margins.hold(
@@ -391,6 +397,19 @@ impl Shell {
         Task::batch(tasks)
     }
 
+    pub(super) fn auth_lock_changed(&mut self, locked: bool) -> Task<Message> {
+        self.auth.session_locked = locked;
+        let tasks = Surface::ALL
+            .into_iter()
+            .filter(|surface| surface.keyboard())
+            .filter_map(|surface| self.auth.surfaces[surface.index()])
+            .map(|open| {
+                self.margins
+                    .keyboard(open.id, keyboard_mode(locked))
+            });
+        Task::batch(tasks)
+    }
+
     pub(super) fn auth_output_removed(&mut self, output: u32) -> Task<Message> {
         let mut closes = Vec::new();
         for slot in &mut self.auth.surfaces {
@@ -436,16 +455,28 @@ impl Shell {
     }
 }
 
+// iced's own next and previous leave the last field with no focus, and count the fields of every
+// other surface. Without a confirm field nothing moves.
+fn other_field<T: Send + 'static>() -> Task<T> {
+    operation::is_focused(Id::new(CONFIRM_ID)).then(|confirm| {
+        operation::focus(Id::new(if confirm {
+            PASSWORD_ID
+        } else {
+            CONFIRM_ID
+        }))
+    })
+}
+
 // A press marked as a repeat is dropped. iced_exwlshell marks none, so [`Auth`] also tells
 // repeats by the missing release.
 fn auth_key(event: IcedEvent, status: event::Status, window: window::Id) -> Option<Message> {
     let message = match event {
         IcedEvent::Keyboard(keyboard::Event::KeyPressed { repeat: true, .. }) => return None,
-        IcedEvent::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => match key {
+        IcedEvent::Keyboard(keyboard::Event::KeyPressed { key, .. }) => match key {
             keyboard::Key::Named(key::Named::Escape) => auth::Message::Escape,
             _ if status == event::Status::Captured => return None,
             keyboard::Key::Named(key::Named::Enter) => auth::Message::Enter,
-            keyboard::Key::Named(key::Named::Tab) => auth::Message::Tab(modifiers.shift()),
+            keyboard::Key::Named(key::Named::Tab) => auth::Message::Tab,
             _ => return None,
         },
         IcedEvent::Keyboard(keyboard::Event::KeyReleased { key, .. }) => match key {
@@ -496,12 +527,19 @@ pub(super) fn sheet_size(surface: Surface, height: u32, room: Room) -> LayerSize
     )
 }
 
+/// Hyprland 0.57.2 gives the keyboard to a layer surface when it maps and when it turns exclusive,
+/// and a lock takes it away for good. So a surface turns exclusive again when the lock ends.
+fn keyboard_mode(locked: bool) -> KeyboardInteractivity {
+    if locked { KeyboardInteractivity::OnDemand } else { KeyboardInteractivity::Exclusive }
+}
+
 fn auth_settings(
     surface: Surface,
     output: Option<u32>,
     height: u32,
     room: Room,
     top: i32,
+    locked: bool,
 ) -> NewLayerShellSettings {
     NewLayerShellSettings {
         size: sheet_size(surface, height, room),
@@ -510,7 +548,7 @@ fn auth_settings(
         exclusive_zone: Some(-1),
         margin: Some(below_bar(room.hang(top))),
         keyboard_interactivity: if surface.keyboard() {
-            KeyboardInteractivity::Exclusive
+            keyboard_mode(locked)
         } else {
             KeyboardInteractivity::None
         },
@@ -544,7 +582,8 @@ pub(super) mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use deskshell_ui::theme;
+    use deskshell_ui::{focus_grab, theme};
+    use iced::futures::executor::block_on;
 
     use super::*;
     use crate::auth::SheetKind;
@@ -887,6 +926,252 @@ pub(super) mod tests {
         assert!(shell.auth.surfaces[Surface::Touch.index()].is_some());
     }
 
+    /// What the surface asks for once it has drawn.
+    fn first_frame(shell: &mut Shell, surface: Surface) -> Vec<Change> {
+        use iced::advanced::renderer::Headless as _;
+        use iced_test::runtime::user_interface::{Cache, UserInterface};
+
+        let Open { id, height, room, .. } =
+            shell.auth.surfaces[surface.index()].expect("it is open");
+        let mut renderer = block_on(iced::Renderer::new(
+            deskshell_ui::fonts::PLEX,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("a tiny-skia renderer");
+        let size = iced::Size::new(
+            surface.width() as f32,
+            (height + room.height as u32 + room.edge()) as f32,
+        );
+        let mut messages = Vec::new();
+        let _ = UserInterface::build(
+            shell.auth_view(id).expect("its view"),
+            size,
+            Cache::new(),
+            &mut renderer,
+        )
+        .update(
+            &[IcedEvent::Window(window::Event::RedrawRequested(
+                std::time::Instant::now(),
+            ))],
+            iced::mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        let mut changes = Vec::new();
+        for message in messages {
+            let task = shell.update(message);
+            changes.extend(deliver(shell, task));
+        }
+        changes
+    }
+
+    /// An event whose surface changes have all landed.
+    fn tell(shell: &mut Shell, event: Event) {
+        let task = shell.auth_event(event);
+        deliver(shell, task);
+    }
+
+    fn polkit_flow(cookie: &str, conversation: u64, message: &str) -> Event {
+        Event::Flow(Some(Flow {
+            prompt: conversation,
+            cookie: cookie.to_owned(),
+            action_id: String::from("org.example.test"),
+            message: message.to_owned(),
+            icon_name: String::new(),
+            identity: deskshell_polkit::Identity { uid: 1000, name: Some(String::from("tester")) },
+            conversation,
+            stage: deskshell_polkit::Stage::Prompt { text: String::from("PIN:"), echo: false },
+            submitted: false,
+            failed: conversation > 1,
+            error: None,
+            info: None,
+        }))
+    }
+
+    /// Runs `task` and gives back what the surface it opened asks of the keyboard.
+    fn opened(shell: &mut Shell, task: Task<Message>) -> Option<KeyboardInteractivity> {
+        use iced_test::runtime::{Action, task::into_stream};
+
+        let mut opened = None;
+        for action in block_on(into_stream(task)?.collect::<Vec<_>>()) {
+            match action {
+                Action::Output(Message::NewLayerShell { settings, .. }) => {
+                    opened = Some(settings.keyboard_interactivity);
+                }
+                Action::Output(Message::MarginSent(id)) => {
+                    let task = shell.update(Message::MarginSent(id));
+                    deliver(shell, task);
+                }
+                _ => {}
+            }
+        }
+        opened
+    }
+
+    fn lock_changed(shell: &mut Shell, locked: bool) -> Vec<Change> {
+        let task = shell.grab_event(focus_grab::Event::LockChanged(locked));
+        deliver(shell, task)
+    }
+
+    #[test]
+    fn a_sheet_asks_for_the_keyboard_again_after_a_lock() {
+        const POLKIT: Surface = Surface::Sheet(SheetKind::Polkit);
+        let mut shell = shell();
+        let task = shell.auth_event(polkit_flow("a", 1, "Authentication is needed"));
+        assert_eq!(
+            opened(&mut shell, task),
+            Some(KeyboardInteractivity::Exclusive)
+        );
+        place(&mut shell, Surface::Touch);
+        let id = shell.auth.surfaces[POLKIT.index()]
+            .unwrap()
+            .id;
+        assert_eq!(
+            lock_changed(&mut shell, true),
+            [Change::Keyboard(id, KeyboardInteractivity::OnDemand)]
+        );
+        assert_eq!(
+            lock_changed(&mut shell, false),
+            [Change::Keyboard(id, KeyboardInteractivity::Exclusive)]
+        );
+    }
+
+    #[test]
+    fn a_sheet_that_opens_under_the_lock_gets_the_keyboard_after_it() {
+        const POLKIT: Surface = Surface::Sheet(SheetKind::Polkit);
+        let mut shell = shell();
+        assert_eq!(lock_changed(&mut shell, true), []);
+        let task = shell.auth_event(polkit_flow("a", 1, "Authentication is needed"));
+        assert_eq!(
+            opened(&mut shell, task),
+            Some(KeyboardInteractivity::OnDemand)
+        );
+        let id = shell.auth.surfaces[POLKIT.index()]
+            .unwrap()
+            .id;
+        assert_eq!(
+            lock_changed(&mut shell, false),
+            [Change::Keyboard(id, KeyboardInteractivity::Exclusive)]
+        );
+    }
+
+    #[test]
+    fn a_polkit_sheet_opens_at_its_own_height() {
+        const POLKIT: Surface = Surface::Sheet(SheetKind::Polkit);
+        let short = "Authentication is needed to run a test";
+        let long = "Authentication is needed to run a test whose name is so long that the text \
+                    needs a second line on the card of the sheet";
+        let mut shell = shell();
+        let mut heights = Vec::new();
+        for (cookie, message) in [("a", short), ("b", short), ("c", long), ("d", short)] {
+            tell(&mut shell, polkit_flow(cookie, 1, message));
+            assert_eq!(
+                first_frame(&mut shell, POLKIT),
+                [],
+                "{cookie}: no resize after the map"
+            );
+            let open = shell.auth.surfaces[POLKIT.index()].unwrap();
+            heights.push(open.height);
+            tell(&mut shell, polkit_flow(cookie, 2, message));
+            let refused = first_frame(&mut shell, POLKIT);
+            assert!(
+                message == long || matches!(refused[..], [Change::Size(..)]),
+                "{cookie}: the error form is taller, {refused:?}"
+            );
+            tell(&mut shell, Event::Flow(None));
+        }
+        let [a, b, c, d] = heights[..] else { unreachable!() };
+        assert_eq!(
+            (a, b),
+            (b, d),
+            "the last request's form does not count"
+        );
+        assert!(c > a, "{c} for two lines and {a} for one");
+    }
+
+    #[test]
+    fn a_keyring_prompt_opens_at_its_own_height() {
+        let prompt = |kind, password_new, warning: &str| auth::keyring::service::Prompt {
+            password_new,
+            warning: warning.to_owned(),
+            ..test_prompt(kind, 0)
+        };
+        let mut shell = shell();
+        for (serial, prompt) in [
+            prompt(
+                Kind::Password,
+                true,
+                "The passwords did not match",
+            ),
+            prompt(Kind::Password, false, ""),
+            prompt(Kind::Confirm, false, ""),
+            prompt(Kind::Yubikey, false, ""),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let token = test_prompt(prompt.kind, serial as u64 + 1).token;
+            let state = test_state(auth::keyring::service::Prompt { token, ..prompt });
+            tell(&mut shell, Event::Keyring(state));
+            assert_eq!(
+                first_frame(&mut shell, Surface::Keyring),
+                [],
+                "prompt {serial}"
+            );
+            tell(
+                &mut shell,
+                Event::Keyring(KeyringState::default()),
+            );
+        }
+    }
+
+    #[test]
+    fn the_updates_sheet_opens_at_its_own_height() {
+        use deskshell_system::install::{Job, PamStage, Phase, State as Install};
+
+        const UPDATES: Surface = Surface::Sheet(SheetKind::Updates);
+        let mut shell = shell();
+        for total in [1, 9, 0] {
+            let packages = (0..total)
+                .map(|index| deskshell_system::Package {
+                    name: format!("example-{index}"),
+                    old: String::from("1.0-1"),
+                    new: String::from("1.1-1"),
+                    ..Default::default()
+                })
+                .collect();
+            let updates = deskshell_system::Updates { total, packages, ..Default::default() };
+            let link = &mut shell.auth.state.updates;
+            link.set_updates(&updates, std::time::SystemTime::UNIX_EPOCH);
+            link.set_job(&Install {
+                run_id: total.to_string(),
+                unit_active: true,
+                pam_stage: PamStage::Pin,
+                auth_attempt: Some(1),
+                job: Job {
+                    id: Some(total.to_string()),
+                    phase: Some(Phase::Auth),
+                    ..Job::default()
+                },
+                ..Install::default()
+            });
+            tell(&mut shell, Event::Updates);
+            assert_eq!(
+                first_frame(&mut shell, UPDATES),
+                [],
+                "{total} packages"
+            );
+            shell
+                .auth
+                .state
+                .updates
+                .set_job(&Install::default());
+            tell(&mut shell, Event::Updates);
+        }
+    }
+
     fn under_bar(top: i32) -> Margin {
         Margin { top, right: 0, bottom: 0, left: 0 }
     }
@@ -990,6 +1275,7 @@ pub(super) mod tests {
             220,
             room,
             top,
+            false,
         );
         assert_eq!(
             sheet.namespace.as_deref(),
@@ -1013,14 +1299,14 @@ pub(super) mod tests {
             "the card, the room above it and a clear row below"
         );
         assert_eq!(sheet.output_option, OutputOption::GlobalName(3));
-        let touch = auth_settings(Surface::Touch, None, 108, room, top);
+        let touch = auth_settings(Surface::Touch, None, 108, room, top, false);
         assert_eq!(
             touch.keyboard_interactivity,
             KeyboardInteractivity::None
         );
         assert_eq!(touch.size, LayerSize::px(480, 115));
         assert_eq!(touch.output_option, OutputOption::Active);
-        let keyring = auth_settings(Surface::Keyring, None, 0, room, top);
+        let keyring = auth_settings(Surface::Keyring, None, 0, room, top, false);
         assert_eq!(keyring.size, LayerSize::px(700, 8), "never 0");
         assert_eq!(
             keyring.keyboard_interactivity,
@@ -1132,7 +1418,7 @@ pub(super) mod tests {
         );
         assert_matches!(
             press(key::Named::Tab, event::Status::Ignored),
-            Some(Message::Auth(_, auth::Message::Tab(false)))
+            Some(Message::Auth(_, auth::Message::Tab))
         );
         assert!(press(key::Named::Space, event::Status::Ignored).is_none());
     }
