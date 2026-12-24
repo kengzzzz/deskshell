@@ -20,7 +20,7 @@
                  if let Some(i) = unit_index {
 --- /dev/null
 +++ b/src/layout_tests.rs
-@@ -0,0 +1,403 @@
+@@ -0,0 +1,429 @@
 +//! The requests a layer resize sends, read back from the other end of the socket.
 +use std::io::Read;
 +use std::os::unix::net::UnixStream;
@@ -298,6 +298,32 @@
 +}
 +
 +#[test]
++fn a_smaller_size_stops_drawing_again_after_many_missed_presents() {
++    let mut f = Fixture::new();
++    f.unit.set_size(px(179));
++    f.settle();
++    f.miss();
++    for _ in 0..8 {
++        std::thread::sleep(f.unit.refresh_timeout().expect("a redraw is due"));
++        f.miss();
++    }
++    assert_eq!(f.unit.refresh_timeout(), None, "gave up");
++    f.unit.request_refresh(RefreshRequest::NextFrame);
++    f.miss();
++    assert_eq!(f.unit.refresh_timeout(), None, "still no retry of its own");
++
++    f.unit.request_refresh(RefreshRequest::NextFrame);
++    assert_eq!(f.present(), Some(179), "the next redraw still shrinks");
++    f.done();
++    assert_eq!(f.sent(), ["frame", "commit", "size 179", "commit"]);
++
++    f.unit.set_size(px(95));
++    f.settle();
++    f.miss();
++    assert!(f.unit.refresh_timeout().is_some(), "a new size tries again");
++}
++
++#[test]
 +fn a_margin_after_the_smaller_buffer_takes_the_size_along() {
 +    let mut f = Fixture::new();
 +    f.unit.set_size(px(179));
@@ -460,7 +486,7 @@
      shell: Shell,
      parent: Option<id::Id>,
      fractional_scale: Option<WpFractionalScaleV1>,
-@@ -672,8 +678,25 @@
+@@ -672,8 +678,29 @@
      request_flag: WindowStateUnitRequestFlag,
      present_available_state: PresentAvailableState,
      frame_callback: Option<WlCallback>,
@@ -478,15 +504,19 @@
 +    settled: bool,
 +    /// The smaller buffer is committed.
 +    drawn: bool,
++    /// How often a missed present may still ask for another draw.
++    retries: u8,
 +}
 +
 +/// A held surface misses every present, so a retry waits this long to not spin.
 +const SHRINK_RETRY: Duration = Duration::from_millis(16);
++/// Presents may fail for good. The shrink then waits for the next ordinary redraw.
++const SHRINK_RETRIES: u8 = 8;
 +
  /// wayland-rs sends nothing on drop.
  /// A destructor request has to be issued, so every object the unit owns is released.
  impl<T> Drop for ExWlShellState<T> {
-@@ -956,14 +979,92 @@
+@@ -956,14 +983,93 @@
  
      /// commit anchor and size, while adding required edges for size
      fn commit_layout(&mut self, anchor: Anchor, size: LayerSize) {
@@ -509,6 +539,7 @@
 +                from,
 +                settled: settled && !drawn,
 +                drawn: false,
++                retries: SHRINK_RETRIES,
 +            });
 +            self.update_size(size.within(from));
 +            self.request_refresh(RefreshRequest::NextFrame);
@@ -583,7 +614,7 @@
          self.window.wl_surface.commit();
      }
  
-@@ -974,7 +1075,7 @@
+@@ -974,7 +1080,7 @@
  
      /// you can reset the margin which bind to the surface
      pub fn set_margin(
@@ -592,7 +623,7 @@
          Margin {
              top,
              right,
-@@ -984,15 +1085,15 @@
+@@ -984,15 +1090,15 @@
      ) {
          if let Shell::LayerShell(layer_shell) = &self.shell {
              layer_shell.set_margin(top, right, bottom, left);
@@ -611,7 +642,7 @@
          }
      }
  
-@@ -1008,19 +1109,19 @@
+@@ -1008,19 +1114,19 @@
      }
  
      /// set current exclusive_zone
@@ -635,7 +666,7 @@
          }
      }
  
-@@ -1179,6 +1280,21 @@
+@@ -1179,6 +1285,24 @@
          }
      }
  
@@ -643,7 +674,10 @@
 +        if self.present_available_state == PresentAvailableState::Taken {
 +            self.present_available_state = PresentAvailableState::Available;
 +            // iced only logs a present that timed out, and nothing else may redraw the surface.
-+            if self.shrink.is_some() {
++            if let Some(shrink) = &mut self.shrink
++                && shrink.retries > 0
++            {
++                shrink.retries -= 1;
 +                self.request_refresh(RefreshRequest::At(Instant::now() + SHRINK_RETRY));
 +            }
 +            true
@@ -657,7 +691,7 @@
      pub fn take_present_slot(&mut self) -> Option<RefreshState> {
          if !self.configured || !self.should_refresh() {
              return None;
-@@ -1186,6 +1302,9 @@
+@@ -1186,6 +1310,9 @@
          if self.present_available_state != PresentAvailableState::Available {
              return None;
          }
@@ -667,7 +701,7 @@
          let state = RefreshState {
              resized: self.request_flag.resized,
              scale_factor_changed: self.request_flag.scale_factor_changed,
-@@ -1197,27 +1316,34 @@
+@@ -1197,27 +1324,34 @@
          Some(state)
      }
  
@@ -718,7 +752,7 @@
              PresentAvailableState::Requested | PresentAvailableState::Available => {}
          }
      }
-@@ -1636,6 +1762,30 @@
+@@ -1636,6 +1770,30 @@
          }
      }
  
@@ -749,7 +783,7 @@
      /// remove a shell, destroy the surface
      fn remove_shell(&mut self, id: id::Id) -> Option<()> {
          let index = self.shells.iter().position(|unit| unit.id == id)?;
-@@ -2788,8 +2938,7 @@
+@@ -2788,8 +2946,7 @@
          if let WlCallbackEvent::Done { callback_data: _ } = event
              && let Some(unit) = state.shell_state_mut(data.0)
          {
@@ -759,7 +793,7 @@
          }
      }
  }
-@@ -3502,6 +3651,9 @@
+@@ -3502,6 +3659,9 @@
                      .collect_descendants_then_self(root, &mut to_be_closed_ids);
              }
              for id in to_be_closed_ids {

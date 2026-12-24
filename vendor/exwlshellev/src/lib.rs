@@ -692,10 +692,14 @@ struct Shrink {
     settled: bool,
     /// The smaller buffer is committed.
     drawn: bool,
+    /// How often a missed present may still ask for another draw.
+    retries: u8,
 }
 
 /// A held surface misses every present, so a retry waits this long to not spin.
 const SHRINK_RETRY: Duration = Duration::from_millis(16);
+/// Presents may fail for good. The shrink then waits for the next ordinary redraw.
+const SHRINK_RETRIES: u8 = 8;
 
 /// wayland-rs sends nothing on drop.
 /// A destructor request has to be issued, so every object the unit owns is released.
@@ -994,6 +998,7 @@ impl<T> ExWlShellState<T> {
                 from,
                 settled: settled && !drawn,
                 drawn: false,
+                retries: SHRINK_RETRIES,
             });
             self.update_size(size.within(from));
             self.request_refresh(RefreshRequest::NextFrame);
@@ -1284,7 +1289,10 @@ impl<T> ExWlShellState<T> {
         if self.present_available_state == PresentAvailableState::Taken {
             self.present_available_state = PresentAvailableState::Available;
             // iced only logs a present that timed out, and nothing else may redraw the surface.
-            if self.shrink.is_some() {
+            if let Some(shrink) = &mut self.shrink
+                && shrink.retries > 0
+            {
+                shrink.retries -= 1;
                 self.request_refresh(RefreshRequest::At(Instant::now() + SHRINK_RETRY));
             }
             true
