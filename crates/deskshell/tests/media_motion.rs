@@ -807,7 +807,7 @@ fn a_surface_without_frames_shows_the_end() {
     let start = Instant::now();
     let mut rig = Rig::resting(first(test), start);
     rig.frame(start);
-    rig.next(start, second(test));
+    rig.next(start + 5 * FRAME, second(test));
     let back = start + Duration::from_secs(1);
     let step = rig.frame(back);
     assert_eq!(step.redraw, RedrawRequest::Wait);
