@@ -543,7 +543,6 @@ fn a_lane_closes_up_on_the_spring() {
             assert!(frame > 50 && time < 260 * MS, "{time:?}");
             break;
         }
-        assert_eq!(rig.surface.redraw, RedrawRequest::NextFrame);
         let messages = rig.after(FRAME);
         assert!(messages.is_empty(), "{messages:?}");
         assert!(!rig.panel.animating() || time < 130 * MS);
@@ -779,7 +778,7 @@ fn a_drop_on_nothing_glides_back_at_once() {
     assert_eq!(rig.shown(B3), hand);
     rig.after(20 * MS);
     assert!(rig.shown(B3).y > hand.y);
-    assert_eq!(rig.surface.redraw, RedrawRequest::NextFrame);
+    assert_ne!(rig.surface.redraw, RedrawRequest::Wait);
     rig.rest();
     assert_eq!(rig.shown(B3), old);
 }
@@ -1312,6 +1311,100 @@ fn a_width_on_the_spring_lays_out_no_text() {
                 (title.width - title.clip).abs() < 0.01,
                 "at rest a line is as wide as its box"
             );
+        }
+    }
+}
+
+type Change = fn(&mut Desk);
+
+/// Every frame of the second change until it rests, at its time. The first one still glides. The
+/// display takes a frame each `period` and draws when it is asked to, or always.
+fn frames(
+    scale: f64,
+    [first, second]: [Change; 2],
+    period: Duration,
+    always: bool,
+) -> Vec<(Duration, Vec<Seen>)> {
+    let mut rig = Rig::rested(scaled(scale));
+    rig.change(first);
+    rig.after(50 * MS);
+    rig.sender.send_modify(second);
+    rig.send(Message::Changed);
+    let start = rig.now;
+    let mut frames = Vec::new();
+    rig.live(|surface, now| {
+        let time = now - start;
+        frames.push((time, surface.seen.clone()));
+        assert!(
+            frames.len() < 1_000 && time < 1_000 * MS,
+            "never rests"
+        );
+        let vblank = start + period * (time.div_duration_f64(period) as u32 + 1);
+        match surface.redraw {
+            RedrawRequest::Wait => None,
+            RedrawRequest::At(at) if !always => {
+                assert!(at > now);
+                Some(at.max(vblank))
+            }
+            _ => Some(vblank),
+        }
+    });
+    frames
+}
+
+#[test]
+fn the_tail_of_a_glide_draws_only_its_steps() {
+    let changes: [[Change; 2]; 6] = [
+        [|_| {}, |desk| close(B1)(desk)],
+        [|_| {}, |desk| send_to(B2, 1, 700)(desk)],
+        [
+            |_| {},
+            |desk| {
+                close(B1)(desk);
+                find(desk, B2).size = [2600, 1000];
+                find(desk, A1).at[0] = 3000;
+            },
+        ],
+        [|_| {}, |desk| find(desk, B1).size = [1505, 1000]],
+        [swap, back],
+        [|desk| close(A1)(desk), swap],
+    ];
+    for (index, change) in changes.into_iter().enumerate() {
+        for scale in [1.0, 1.5] {
+            let all = frames(scale, change, MS, true);
+            for hertz in [60, 144, 240, 500] {
+                let what = format!("change {index}, scale {scale}, {hertz} Hz");
+                let period = Duration::from_secs(1) / hertz;
+                let drawn = frames(scale, change, period, false);
+                assert_eq!(
+                    drawn.last().map(|(_, cards)| cards),
+                    all.last().map(|(_, cards)| cards),
+                    "{what}"
+                );
+                for pair in drawn.windows(2) {
+                    let [(from, shown), (to, _)] = pair else {
+                        unreachable!();
+                    };
+                    let missed = all
+                        .iter()
+                        .filter(|(at, _)| at > from && *at + period < *to)
+                        .find(|(_, cards)| cards != shown);
+                    assert!(
+                        missed.is_none(),
+                        "{what}: the step at {:?} waits for {to:?}",
+                        missed.map(|(at, _)| at)
+                    );
+                }
+                let repeats = drawn
+                    .windows(2)
+                    .filter(|pair| pair[0].1 == pair[1].1)
+                    .count();
+                assert!(
+                    repeats <= usize::from(index == 4),
+                    "{what}: {repeats} of {}, a turn may draw one twice",
+                    drawn.len()
+                );
+            }
         }
     }
 }

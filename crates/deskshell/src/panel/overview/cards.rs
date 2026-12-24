@@ -15,6 +15,10 @@ use iced::{Border, Color, Element, Event, Length, Point, Rectangle, Size, Theme,
 /// answer moves the card. It took up to 146 ms in a slow guest.
 pub const ANSWER: Duration = Duration::from_millis(250);
 
+/// How far ahead a glide looks for its next step, and how exactly it finds it.
+const LOOK: Duration = Duration::from_millis(64);
+const STEP: Duration = Duration::from_micros(250);
+
 /// An overlap this deep hides all of the card below.
 const COVERED: f32 = 24.0;
 
@@ -182,6 +186,51 @@ fn left_over(spring: &Spring) -> f32 {
     spring.value() - spring.target()
 }
 
+/// What is left of the way in whole physical pixels.
+fn snapped(spring: &Spring, scale_factor: f32) -> f32 {
+    (left_over(spring) * scale_factor).round() / scale_factor
+}
+
+/// When the spring is drawn elsewhere or rests, at the latest at `next`. The slow end of a glide
+/// draws nothing new for several frames at a time.
+fn next_step(
+    spring: &Spring,
+    now: Instant,
+    scale_factor: f32,
+    next: RedrawRequest,
+) -> RedrawRequest {
+    let most = match next {
+        RedrawRequest::NextFrame => return next,
+        RedrawRequest::At(at) => at
+            .saturating_duration_since(now)
+            .min(LOOK),
+        RedrawRequest::Wait => LOOK,
+    };
+    if left_over(spring) * spring.velocity() > 0.0 {
+        // It turns first, so it can come back to where it is drawn now.
+        return RedrawRequest::NextFrame;
+    }
+    let here = snapped(spring, scale_factor);
+    let changes = |after: Duration| {
+        let mut later = *spring;
+        !later.settle(now + after, scale_factor) || snapped(&later, scale_factor) != here
+    };
+    let mut after = most.saturating_sub(STEP);
+    if !changes(after) {
+        return RedrawRequest::At(now + most);
+    }
+    let mut before = Duration::ZERO;
+    while after - before > STEP {
+        let middle = (before + after) / 2;
+        if changes(middle) {
+            after = middle;
+        } else {
+            before = middle;
+        }
+    }
+    RedrawRequest::At(now + after)
+}
+
 impl Slot {
     fn new(place: Place) -> Self {
         Self {
@@ -272,19 +321,24 @@ impl Slot {
         self.top = glide(from.y, rest.y, start);
     }
 
-    fn step(&mut self, now: Instant, scale_factor: f32) -> RedrawRequest {
+    /// The next frame it needs, at the latest at `next`.
+    fn step(&mut self, now: Instant, scale_factor: f32, next: RedrawRequest) -> RedrawRequest {
         if let Some(held) = self.held {
             if now < held.until {
-                return RedrawRequest::At(held.until);
+                return next.min(RedrawRequest::At(held.until));
             }
             self.release(held.place, held.until);
         }
+        let mut next = next;
         let mut moving = false;
         for spring in self.springs() {
-            moving |= spring.settle(now, scale_factor);
+            if spring.settle(now, scale_factor) {
+                moving = true;
+                next = next_step(spring, now, scale_factor, next);
+            }
         }
         self.dropped &= moving;
-        if moving { RedrawRequest::NextFrame } else { RedrawRequest::Wait }
+        next
     }
 
     /// Whole physical pixels away from the place at rest, so texts keep their subpixel phase. The
@@ -295,7 +349,7 @@ impl Slot {
             self.shown = Rectangle { height: rest.height, ..held.place };
             return;
         }
-        let snap = |spring| (left_over(spring) * scale_factor).round() / scale_factor;
+        let snap = |spring| snapped(spring, scale_factor);
         let left = snap(&self.left);
         self.shown = Rectangle {
             x: rest.x + left,
@@ -412,7 +466,7 @@ impl State {
         self.check_motion();
         let mut next = RedrawRequest::Wait;
         for slot in &mut self.slots {
-            next = next.min(slot.step(now, scale_factor));
+            next = slot.step(now, scale_factor, next);
             slot.show(scale_factor);
         }
         if next == RedrawRequest::Wait {
