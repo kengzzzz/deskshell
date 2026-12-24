@@ -743,14 +743,16 @@ impl<'a, Message: 'a> Groups<'a, Message> {
         known: Option<f32>,
         report: impl Fn(f32) -> Message + Sync + 'a,
     ) -> Self {
-        self.watched.push(Watch {
-            id,
-            group: Group::Left,
-            edge: Edge::Left,
-            known,
-            moves: false,
-            report: Box::new(report),
-        });
+        if known.is_some() {
+            self.watched.push(Watch {
+                id,
+                group: Group::Left,
+                edge: Edge::Left,
+                known,
+                moves: false,
+                report: Box::new(report),
+            });
+        }
         self
     }
 
@@ -787,7 +789,9 @@ impl<'a, Message: 'a> Groups<'a, Message> {
         renderer: &iced::Renderer,
         shell: &mut Shell<'_, Message>,
     ) {
-        let moving = self.find_spots(tree, layout, renderer);
+        let state = tree.state.downcast_ref::<GroupsState>();
+        let width = self.report_again || state.width.sent != Some(state.max_width);
+        let moving = self.find_spots(tree, layout, renderer, width);
         let state = tree.state.downcast_mut::<GroupsState>();
         let first = !std::mem::replace(&mut state.drawn, true);
         // `layout` is that of the last frame. Something on the bar moves on in this one.
@@ -842,7 +846,7 @@ impl<'a, Message: 'a> Groups<'a, Message> {
         renderer: &iced::Renderer,
         shell: &mut Shell<'_, Message>,
     ) {
-        self.find_spots(tree, layout, renderer);
+        self.find_spots(tree, layout, renderer, false);
         let state = tree.state.downcast_mut::<GroupsState>();
         for ((spot, report), watch) in state
             .spots
@@ -863,11 +867,14 @@ impl<'a, Message: 'a> Groups<'a, Message> {
         }
     }
 
+    // At rest a redraw walks only the right group. The left one matters while the width is due or
+    // a menu hangs from it, the center while a tooltip does.
     fn find_spots(
         &mut self,
         tree: &mut Tree,
         layout: Layout<'_>,
         renderer: &iced::Renderer,
+        width: bool,
     ) -> bool {
         let state = tree.state.downcast_mut::<GroupsState>();
         state.spots.clear();
@@ -878,12 +885,13 @@ impl<'a, Message: 'a> Groups<'a, Message> {
             .places
             .resize(self.watched.len(), Report::default());
         let mut spots = Spots { watched: &self.watched, found: &mut state.spots, moving: false };
-        let center = self
-            .watched
-            .iter()
-            .any(|watch| watch.group == Group::Center);
+        let [left, center] = [Group::Left, Group::Center].map(|group| {
+            self.watched
+                .iter()
+                .any(|watch| watch.group == group)
+        });
         for (((group, walk), tree), layout) in
-            [(&mut self.left, true), (&mut self.built, center), (&mut self.right, true)]
+            [(&mut self.left, width || left), (&mut self.built, center), (&mut self.right, true)]
                 .into_iter()
                 .zip(&mut tree.children)
                 .zip(layout.children())
@@ -1293,6 +1301,7 @@ impl<'a, Message: 'a> From<Clip<'a, Message>> for Element<'a, Message> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::time::Instant;
 
     use deskshell_ui::anim::motion::QUICK;
@@ -1300,6 +1309,7 @@ mod tests {
     use iced::advanced::renderer::Headless;
     use iced::widget::Space;
     use iced::window::RedrawRequest;
+    use iced_test::runtime::user_interface::{self, UserInterface};
 
     use super::*;
 
@@ -1505,6 +1515,85 @@ mod tests {
     fn the_center_gets_what_the_wider_group_leaves() {
         assert_eq!(center_width(1260.0, 300.0, 340.0, 48.0), 532.0);
         assert_eq!(center_width(400.0, 300.0, 340.0, 48.0), 0.0);
+    }
+
+    /// Counts the walks over its group.
+    struct Walked<'a>(f32, &'a Cell<usize>);
+
+    impl<Message> Widget<Message, Theme, iced::Renderer> for Walked<'_> {
+        fn size(&self) -> Size<Length> {
+            Size::new(Length::Fixed(self.0), Length::Fixed(20.0))
+        }
+
+        fn layout(
+            &mut self,
+            _tree: &mut Tree,
+            _renderer: &iced::Renderer,
+            _limits: &layout::Limits,
+        ) -> layout::Node {
+            layout::Node::new(Size::new(self.0, 20.0))
+        }
+
+        fn operate(
+            &mut self,
+            _tree: &mut Tree,
+            _layout: Layout<'_>,
+            _renderer: &iced::Renderer,
+            _operation: &mut dyn Operation,
+        ) {
+            self.1.set(self.1.get() + 1);
+        }
+
+        fn draw(
+            &self,
+            _tree: &Tree,
+            _renderer: &mut iced::Renderer,
+            _theme: &Theme,
+            _style: &renderer::Style,
+            _layout: Layout<'_>,
+            _cursor: mouse::Cursor,
+            _viewport: &Rectangle,
+        ) {
+        }
+    }
+
+    #[test]
+    fn a_bar_at_rest_walks_the_left_group_only_for_a_menu() {
+        let mut renderer = Rig::new().renderer;
+        let walks = [(); 2].map(|()| Cell::new(0));
+        let mut cache = user_interface::Cache::new();
+        let now = Instant::now();
+        let mut frame = |left: f32, menu: Option<f32>| {
+            let view = groups(
+                Element::new(Walked(left, &walks[0])),
+                |_| Space::new().into(),
+                Element::new(Walked(50.0, &walks[1])),
+            )
+            .on_max_width(|width| width)
+            .on_place(Id::new("menu"), menu, |x| x);
+            let mut ui = UserInterface::build(
+                view,
+                Size::new(800.0, 48.0),
+                std::mem::replace(&mut cache, user_interface::Cache::new()),
+                &mut renderer,
+            );
+            let mut messages = Vec::new();
+            let _ = ui.update(
+                &[Event::Window(window::Event::RedrawRequested(now))],
+                mouse::Cursor::Unavailable,
+                &mut renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+            cache = ui.into_cache();
+            (walks.each_ref().map(Cell::take), messages)
+        };
+        assert_eq!(frame(100.0, None), ([1, 1], vec![552.0]));
+        assert_eq!(frame(100.0, None), ([0, 1], vec![]));
+        assert_eq!(frame(120.0, None), ([1, 1], vec![]));
+        assert_eq!(frame(120.0, None), ([1, 1], vec![512.0]));
+        assert_eq!(frame(120.0, None), ([0, 1], vec![]));
+        assert_eq!(frame(120.0, Some(30.0)), ([1, 1], vec![]));
     }
 
     #[test]
