@@ -2353,9 +2353,9 @@ impl Shell {
                 );
                 Task::none()
             }
-            focus_grab::Event::LockChanged => {
+            focus_grab::Event::LockChanged(locked) => {
                 self.session_lock_changed();
-                Task::none()
+                self.auth_lock_changed(locked)
             }
             focus_grab::Event::Cleared(serial) => {
                 if self
@@ -3514,6 +3514,7 @@ mod tests {
     pub(super) enum Change {
         Margin(window::Id, Margin),
         Size(window::Id, LayerSize),
+        Keyboard(window::Id, KeyboardInteractivity),
         Remove(window::Id),
     }
 
@@ -3536,6 +3537,12 @@ mod tests {
                 }
                 Action::Output(Message::LayoutChange { id, size, .. }) => {
                     changes.push(Change::Size(id, size));
+                }
+                Action::Output(Message::KeyboardInteractivityChange {
+                    id,
+                    keyboard_interactivity,
+                }) => {
+                    changes.push(Change::Keyboard(id, keyboard_interactivity));
                 }
                 Action::Output(Message::RemoveWindow(id)) => changes.push(Change::Remove(id)),
                 Action::Output(Message::MarginSent(id)) => {

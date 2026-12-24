@@ -27,8 +27,8 @@ pub enum Event {
     Ready(Grabber),
     Unavailable(String),
     Cleared(u64),
-    /// The session was locked or unlocked.
-    LockChanged,
+    /// Whether the session is locked now.
+    LockChanged(bool),
 }
 
 #[derive(Clone)]
@@ -124,14 +124,18 @@ impl Dispatch<HyprlandLockNotificationV1, ()> for State {
     fn event(
         state: &mut Self,
         _notification: &HyprlandLockNotificationV1,
-        _event: hyprland_lock_notification_v1::Event,
+        event: hyprland_lock_notification_v1::Event,
         (): &(),
         _connection: &Connection,
         _queue: &QueueHandle<Self>,
     ) {
+        let locked = matches!(
+            event,
+            hyprland_lock_notification_v1::Event::Locked
+        );
         let _ = state
             .output
-            .try_send(Event::LockChanged);
+            .try_send(Event::LockChanged(locked));
     }
 }
 

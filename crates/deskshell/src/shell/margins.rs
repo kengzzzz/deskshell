@@ -1,7 +1,8 @@
-//! Margin, size and close requests, one in flight per surface, so none overtakes an older one.
+//! Margin, size, keyboard and close requests, one in flight per surface, so none overtakes an
+//! older one.
 
 use iced::{Task, window};
-use iced_exwlshell::reexport::{Anchor, LayerSize, Margin};
+use iced_exwlshell::reexport::{Anchor, KeyboardInteractivity, LayerSize, Margin};
 
 use super::Message;
 
@@ -9,6 +10,7 @@ use super::Message;
 struct Pending {
     margin: Option<Margin>,
     layout: Option<(Anchor, LayerSize)>,
+    keyboard: Option<KeyboardInteractivity>,
 }
 
 #[derive(Debug)]
@@ -35,7 +37,10 @@ impl Margins {
     }
 
     pub(super) fn margin(&mut self, id: window::Id, margin: Margin) -> Task<Message> {
-        self.change(id, Pending { margin: Some(margin), layout: None })
+        self.change(
+            id,
+            Pending { margin: Some(margin), ..Pending::default() },
+        )
     }
 
     pub(super) fn layout(
@@ -56,7 +61,18 @@ impl Margins {
     ) -> Task<Message> {
         self.change(
             id,
-            Pending { margin, layout: Some((anchor, size)) },
+            Pending { margin, layout: Some((anchor, size)), ..Pending::default() },
+        )
+    }
+
+    pub(super) fn keyboard(
+        &mut self,
+        id: window::Id,
+        keyboard: KeyboardInteractivity,
+    ) -> Task<Message> {
+        self.change(
+            id,
+            Pending { keyboard: Some(keyboard), ..Pending::default() },
         )
     }
 
@@ -70,6 +86,7 @@ impl Margins {
             Some(Held { pending, .. }) => {
                 pending.margin = change.margin.or(pending.margin);
                 pending.layout = change.layout.or(pending.layout);
+                pending.keyboard = change.keyboard.or(pending.keyboard);
                 Task::none()
             }
             None => {
@@ -79,9 +96,18 @@ impl Margins {
                 let layout = change
                     .layout
                     .map(|(anchor, size)| Task::done(Message::LayoutChange { id, anchor, size }));
+                let keyboard = change
+                    .keyboard
+                    .map(|keyboard_interactivity| {
+                        Task::done(Message::KeyboardInteractivityChange {
+                            id,
+                            keyboard_interactivity,
+                        })
+                    });
                 let send = margin
                     .into_iter()
                     .chain(layout)
+                    .chain(keyboard)
                     .reduce(Task::chain)
                     .unwrap_or_else(Task::none);
                 self.track(id, change, send)
@@ -108,8 +134,11 @@ impl Margins {
             layout: pending
                 .layout
                 .filter(|layout| in_flight.layout != Some(*layout)),
+            keyboard: pending
+                .keyboard
+                .filter(|keyboard| in_flight.keyboard != Some(*keyboard)),
         };
-        if next.margin.is_none() && next.layout.is_none() {
+        if next.margin.is_none() && next.layout.is_none() && next.keyboard.is_none() {
             return Task::none();
         }
         self.change(id, next)
