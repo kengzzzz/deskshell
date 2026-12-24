@@ -121,7 +121,7 @@ fn days<'a>(calendar: &'a Calendar, theme: &'a Theme) -> Element<'a, Message> {
         move |days: &Vec<DayCell>, old| weeks(theme, days, hovered.filter(|_| !old)),
     )
     .gap(GAP)
-    .scale_factor(calendar.scale_factor);
+    .scale_factor(calendar.scale_factor());
     column![weekdays, weeks]
         .spacing(GAP - 1.0)
         .into()

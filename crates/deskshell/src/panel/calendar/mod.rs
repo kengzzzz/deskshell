@@ -111,6 +111,10 @@ impl Calendar {
         self.scale_factor = scale_factor;
     }
 
+    pub fn scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
+
     pub fn state(&self) -> &core::Calendar {
         &self.calendar
     }

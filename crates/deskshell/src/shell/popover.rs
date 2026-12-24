@@ -380,6 +380,22 @@ mod tests {
     }
 
     #[test]
+    fn the_calendar_slides_at_the_scale_of_its_own_output() {
+        let monitor =
+            |name: &str, scale| Monitor { name: name.to_owned(), scale, ..Monitor::default() };
+        let mut boot = Boot::inert();
+        let (_sender, state) = watch::channel(State {
+            monitors: vec![monitor("TEST-1", 1.25), monitor("TEST-2", 2.0)],
+            focused_monitor: Some(String::from("TEST-2")),
+            ..State::default()
+        });
+        boot.hypr_state = Some(state);
+        let (mut shell, _) = one_output_with(boot);
+        let _ = shell.panel_command_on(Panel::Calendar, Op::Toggle, Some(1));
+        assert_eq!(shell.contents.calendar.scale_factor(), 1.25);
+    }
+
+    #[test]
     fn a_press_in_the_gap_closes_the_popover() {
         let _motion = isolate(motion::State::DEFAULT);
         let mut shell = with_players();
