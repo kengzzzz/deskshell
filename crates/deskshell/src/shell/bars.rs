@@ -2916,6 +2916,30 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_motion_ends_the_exit_of_an_icon_that_stays_in_its_row() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut rig = BarRig::new(Boot::inert());
+        let start = Instant::now();
+        rig.shell.bar.bars.keep_awake = true;
+        rig.play(start);
+        let _ = rig
+            .shell
+            .update(Message::Theme(scaled(&rig.shell, 100.0)));
+        rig.shell.bar.bars.keep_awake = false;
+        let start = start + Duration::from_secs(1);
+        assert!(rig.frame(start).2);
+        assert!(
+            rig.frame(start + 2 * motion::EXIT).2,
+            "it leaves slowly"
+        );
+        let _ = rig
+            .shell
+            .update(Message::Theme(scaled(&rig.shell, 1.0)));
+        let (_, _, frames) = rig.play(start + 2 * motion::EXIT + Duration::from_millis(4));
+        assert!(frames <= 3, "{frames} frames");
+    }
+
+    #[test]
     fn a_change_of_motion_ends_every_exit() {
         let _motion = motion::isolate(motion::State::DEFAULT);
         let mut boot = Boot::inert();

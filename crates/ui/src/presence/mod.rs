@@ -26,7 +26,8 @@ pub const HOLD: Duration = motion::EXIT.saturating_add(Duration::from_millis(50)
 type OnExtent<'a, Message> = Box<dyn Fn(f32) -> Message + 'a>;
 
 /// A child's plate fills the animated length it is given, and what must keep its natural size sits
-/// in `uncover_x` or `uncover_y`. Keep this widget mounted when it is empty.
+/// in `uncover_x` or `uncover_y`. Keep this widget mounted when it is empty. A change of the motion
+/// settings ends every reveal that runs, as it ends the exits an owner holds.
 pub struct Presence<'a, K, Message> {
     axis: Axis,
     spacing: f32,
@@ -130,6 +131,7 @@ impl<'a, K, Message> Presence<'a, K, Message> {
 #[derive(Debug)]
 struct State<K> {
     slots: Vec<Slot<K>>,
+    motion: motion::State,
     drawn: bool,
     max_cross: f32,
     most: f32,
@@ -276,6 +278,7 @@ where
                 .iter()
                 .map(|child| Slot::new(child, !child.leaving))
                 .collect(),
+            motion: motion::current(),
             drawn: false,
             max_cross: 0.0,
             most: 0.0,
@@ -295,8 +298,14 @@ where
     // by position when the count stays the same.
     fn diff(&self, tree: &mut Tree) {
         let Tree { state, children: trees, .. } = tree;
-        let State { slots, drawn, .. } = state.downcast_mut::<State<K>>();
+        let State { slots, motion, drawn, .. } = state.downcast_mut::<State<K>>();
         let jump = self.still || !*drawn;
+        let before = std::mem::replace(motion, motion::current());
+        if before != *motion {
+            for slot in slots.iter_mut() {
+                slot.reveal.run.jump(1.0);
+            }
+        }
         let now = clock::now();
         for (at, child) in self.children.iter().enumerate() {
             match slots[at..]
