@@ -80,6 +80,21 @@ impl Operation for Probe {
     }
 }
 
+/// Where the first piece with this text is.
+struct Find<'a>(&'a str, Option<Rectangle>);
+
+impl Operation for Find<'_> {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
+        if text == self.0 {
+            self.1.get_or_insert(bounds);
+        }
+    }
+}
+
 impl Surface {
     fn new(width: f32) -> Self {
         let mut system = font_system().write().unwrap();
@@ -582,18 +597,24 @@ struct Clip {
 
 impl Clip {
     fn new(name: &str) -> Self {
+        let texts = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(|number| format!("copied text {number}"));
+        Self::of(name, &texts.each_ref().map(String::as_str))
+    }
+
+    /// The last text is the newest entry.
+    fn of(name: &str, texts: &[&str]) -> Self {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
             "card-height-{name}-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
         let mut store = Store::open(&dir);
-        for number in 1..=9 {
+        for text in texts {
             store.add(
                 0,
                 vec![(
                     String::from("text/plain;charset=utf-8"),
-                    format!("copied text {number}").into_bytes(),
+                    text.as_bytes().to_vec(),
                 )],
             );
         }
@@ -658,6 +679,17 @@ impl Clip {
             .find(|frame| frame.redraw == RedrawRequest::Wait)
             .expect("the card never rests")
             .height
+    }
+}
+
+impl Clip {
+    fn center(&mut self, text: &str) -> Point {
+        let view = self
+            .panel
+            .view(&self.sources.env(&self.theme));
+        let mut find = Find(text, None);
+        self.surface.operate(view, &mut find);
+        find.1.expect(text).center()
     }
 }
 
@@ -773,5 +805,39 @@ async fn a_growing_clipboard_shows_nothing_outside_its_plate() {
         for y in edge - 8..SIZE.height as usize {
             assert!(is_plain(&pixels, y, 160, 1120), "{name} {y}");
         }
+    }
+}
+
+#[tokio::test]
+async fn a_press_on_open_or_copy_stays_with_its_button() {
+    let mut clip = Clip::of(
+        "press",
+        &["copied text", "https://example.org/docs"],
+    );
+    clip.open();
+    clip.listed(1).await;
+    clip.frame(Instant::now());
+    let (open, copy) = (clip.center("Open"), clip.center("Copy"));
+    let mut through = |from: usize, target: Point, to: Point| {
+        clip.update(clipboard::Message::Select(from));
+        clip.send(moved(target), target);
+        clip.send(press(), target);
+        clip.update(clipboard::Message::Select(1 - from));
+        clip.send(moved(to), to);
+        clip.send(release(), to).messages
+    };
+    let sent = through(0, open, copy);
+    assert!(sent.is_empty(), "from Open to Copy: {sent:?}");
+    let sent = through(1, copy, open);
+    assert!(sent.is_empty(), "from Copy to Open: {sent:?}");
+    for from in [0, 1] {
+        let sent = through(from, copy, copy);
+        assert!(
+            matches!(
+                sent[..],
+                [Message::Clipboard(clipboard::Message::Copy)]
+            ),
+            "{from}: {sent:?}"
+        );
     }
 }
