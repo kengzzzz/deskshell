@@ -26,6 +26,8 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct Art {
     pub large: Image,
     pub small: Image,
+    /// No pixel but the round corners lets the plate through.
+    pub opaque: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +164,9 @@ fn crop(decoded: &Image) -> Result<Art, Error> {
     )
     .to_image();
     Ok(Art {
+        opaque: square
+            .pixels()
+            .all(|pixel| pixel[3] == u8::MAX),
         large: rounded(scaled(&square, LARGE_PX), LARGE_ROUND),
         small: rounded(scaled(&square, SMALL_PX), SMALL_ROUND),
     })
@@ -229,6 +234,11 @@ impl Store {
             Slot::Ready(art) => Some(art),
             Slot::Loading | Slot::Failed => None,
         }
+    }
+
+    /// No art yet, but some may come. A player may send the URL after the title.
+    pub fn may_come(&self, url: &str) -> bool {
+        matches!(self.get(url), None | Some(Slot::Loading))
     }
 
     pub fn want<'a>(&mut self, urls: impl IntoIterator<Item = &'a str>) -> Vec<Arc<str>> {

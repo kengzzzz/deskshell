@@ -1,8 +1,11 @@
 //! The media popover: the active player's art, progress and controls, and the player list.
 
 pub mod art;
+mod cover;
+mod fade;
 #[cfg(test)]
 mod tests;
+mod texts;
 mod view;
 
 use std::sync::Arc;
