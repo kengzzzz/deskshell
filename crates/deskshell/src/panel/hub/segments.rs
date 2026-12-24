@@ -40,12 +40,7 @@ pub fn segments<'a, M>(fill: Color, hover: Color) -> Segments<'a, M> {
 
 impl<'a, M> Segments<'a, M> {
     /// The width of the plain look is the segment's.
-    pub fn push(
-        mut self,
-        selected: bool,
-        [plain, lit]: [Element<'a, M>; 2],
-        on_press: M,
-    ) -> Self {
+    pub fn push(mut self, selected: bool, [plain, lit]: [Element<'a, M>; 2], on_press: M) -> Self {
         if selected {
             self.selected = Some(self.plain.len());
         }
@@ -231,10 +226,11 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Segments<'_, M> {
         let mut nodes = row.children().to_vec();
         let State { spans, .. } = tree.state.downcast_mut::<State>();
         spans.clear();
-        spans.extend(nodes.iter().map(|node| Span {
-            x: node.bounds().x,
-            width: node.bounds().width,
-        }));
+        spans.extend(
+            nodes
+                .iter()
+                .map(|node| Span { x: node.bounds().x, width: node.bounds().width }),
+        );
         for (at, (look, tree)) in self.lit.iter_mut().zip(lit).enumerate() {
             let bounds = nodes[at].bounds();
             let limits = layout::Limits::new(bounds.size(), bounds.size());
@@ -419,11 +415,9 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Segments<'_, M> {
         let right = left + plate.width;
         for at in 0..count {
             let segment = layout.child(at).bounds();
-            for (lit, from, to) in [
-                (false, f32::MIN, left),
-                (true, left, right),
-                (false, right, f32::MAX),
-            ] {
+            for (lit, from, to) in
+                [(false, f32::MIN, left), (true, left, right), (false, right, f32::MAX)]
+            {
                 if segment.x < to
                     && segment.x + segment.width > from
                     && let Some(clip) = between(*viewport, from, to)

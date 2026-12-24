@@ -12,13 +12,14 @@ mod tile;
 mod widgets;
 
 use std::sync::LazyLock;
+use std::time::Instant;
 
 use deskshell_apps::Snapshot;
 use deskshell_media::Audio;
 use deskshell_net::State as NetState;
 use deskshell_notify::State as NotifyState;
 use deskshell_system::State as SystemState;
-use deskshell_ui::{Theme, panel_frame};
+use deskshell_ui::{Theme, anim, panel_frame};
 use iced::widget::{column, row};
 use iced::{Element, Length, Size, Subscription, Task};
 use jiff::ZonedDateTime;
@@ -98,6 +99,7 @@ pub enum Message {
     Controls(controls::Message),
     Connections(connections::Message),
     Loaded(Box<Loaded>),
+    ExitDue(Instant),
     Minute,
     Redraw,
 }
@@ -126,6 +128,7 @@ pub struct Hub {
     notifications: Notifications,
     connections: connections::Connections,
     derived: Derived,
+    exit_timer: Option<Instant>,
 }
 
 impl Hub {
@@ -185,7 +188,11 @@ impl Hub {
             .push(Effect::System(deskshell_system::Command::Poll(
                 true,
             )));
-        self.sync(env, inputs, now)
+        let sync = self.sync(env, inputs, now);
+        // What went while the Hub was closed is not on screen to leave.
+        self.end_exits();
+        self.exit_timer = None;
+        sync
     }
 
     pub fn close(&mut self) {
@@ -258,7 +265,46 @@ impl Hub {
         self.connections
             .keep_tab(model::has_devices(system));
         let focus = self.connections.sync(network);
-        Task::batch([loads, focus.unwrap_or_else(Task::none)])
+        Task::batch([loads, focus.unwrap_or_else(Task::none), self.time_exits()])
+    }
+
+    /// Ends what leaves, for a change of the motion settings.
+    pub fn end_exits(&mut self) {
+        self.notifications.end_exits();
+        self.connections.end_exits();
+    }
+
+    // A covered surface gets no frames, so only this timer drops what leaves.
+    fn time_exits(&mut self) -> Task<Message> {
+        let next = self
+            .notifications
+            .next_deadline()
+            .into_iter()
+            .chain(self.connections.next_deadline())
+            .min();
+        let Some(next) = next else {
+            return Task::none();
+        };
+        if self
+            .exit_timer
+            .is_some_and(|timer| timer <= next)
+        {
+            return Task::none();
+        }
+        self.exit_timer = Some(next);
+        Task::perform(
+            async move { tokio::time::sleep_until(next.into()).await },
+            move |()| Message::ExitDue(next),
+        )
+    }
+
+    fn exit_due(&mut self, due: Instant) {
+        if self.exit_timer == Some(due) {
+            self.exit_timer = None;
+        }
+        let now = anim::clock::now().max(due);
+        self.notifications.expire(now);
+        self.connections.expire(now);
     }
 
     pub fn tick(&mut self, theme: &Theme, now: &ZonedDateTime) {
@@ -281,7 +327,7 @@ impl Hub {
         inputs: Inputs<'_>,
         effects: &mut Vec<PanelEffect>,
     ) -> Task<Message> {
-        match message {
+        let task = match message {
             Message::Notifications(message) => {
                 self.notifications
                     .update(message, env.theme, &mut self.effects, effects);
@@ -306,12 +352,17 @@ impl Hub {
                     .loaded(*loaded, env.theme);
                 Task::none()
             }
+            Message::ExitDue(due) => {
+                self.exit_due(due);
+                Task::none()
+            }
             Message::Redraw => Task::none(),
             Message::Minute => {
                 self.tick(env.theme, &ZonedDateTime::now());
                 Task::none()
             }
-        }
+        };
+        Task::batch([task, self.time_exits()])
     }
 
     pub fn view<'a>(&'a self, env: &Env<'a>, inputs: Inputs<'a>) -> Element<'a, Message> {

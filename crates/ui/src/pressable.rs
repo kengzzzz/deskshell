@@ -319,11 +319,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pressable<'_, Message>
 
     fn diff(&self, tree: &mut Tree) {
         tree.diff_children(std::slice::from_ref(&self.content));
-        if let Some(tints) = &mut tree
-            .state
-            .downcast_mut::<State>()
-            .tints
-        {
+        if let Some(tints) = &mut tree.state.downcast_mut::<State>().tints {
             tints.aim(self.tints());
         }
     }

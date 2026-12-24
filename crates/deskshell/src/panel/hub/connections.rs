@@ -1,6 +1,8 @@
 //! The Hub connections column: network, Bluetooth, audio and battery device tabs.
 
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::time::Instant;
 
 use deskshell_core::terminal::{self, Exit, Window};
 use deskshell_media::DeviceKind;
@@ -8,8 +10,12 @@ use deskshell_media::audio::Command as AudioCommand;
 use deskshell_net::view::{self as net_view, BtAction, Selection};
 use deskshell_net::{Command as NetCommand, NetError, Network, Psk};
 use deskshell_system::{Peripheral, Ups};
+use deskshell_ui::anim::clock;
 use deskshell_ui::text::{Tone, mixed};
-use deskshell_ui::{Theme, icon, pill_button, pressable, scroll, switch, text_input};
+use deskshell_ui::{
+    Leaving, Theme, icon, pill_button, presence_column, pressable, scroll, switch, text_input,
+    uncover_y,
+};
 use iced::font::Weight;
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{Column, Id, Row, Space, button, column, container, operation, row};
@@ -19,6 +25,7 @@ use super::model::{self, UNSUPPORTED_TEXT, percent};
 use super::segments::segments;
 use super::widgets::{LINE, card, elided, label, module_radius, nested_radius};
 use super::{Derived, Effect, Inputs};
+use crate::bar::hold;
 use crate::panel::Effect as PanelEffect;
 
 pub const WIDTH: f32 = 400.0;
@@ -107,6 +114,35 @@ pub struct Connections {
     password: Secret,
     /// Counts the networks that got the password field.
     asked: u64,
+    prompt: Option<Prompt>,
+    leaving_prompts: Leaving<u64, Prompt>,
+    leaving_error: Leaving<(), String>,
+}
+
+/// The network whose row has the password field.
+#[derive(Debug)]
+struct Prompt {
+    asked: u64,
+    interface: String,
+    ssid: String,
+}
+
+/// A row of the network list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Line {
+    Message,
+    Wired(u64),
+    Header,
+    Network(u64),
+}
+
+/// The leaving password field. The numbers of the networks start at 1.
+const LEFT: u64 = 0;
+
+fn hashed(value: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl Connections {
@@ -141,6 +177,8 @@ impl Connections {
     pub fn open(&mut self, network: &Network, effects: &mut Vec<Effect>) {
         self.set_pending(None);
         self.error = None;
+        self.prompt = None;
+        self.end_exits();
         self.seen.clone_from(&network.error);
         effects.push(Effect::Net(NetCommand::Scan(true)));
         effects.push(Effect::Net(NetCommand::Discover(true)));
@@ -151,6 +189,69 @@ impl Connections {
         effects.push(Effect::Net(NetCommand::Discover(false)));
         self.set_pending(None);
         self.error = None;
+        self.prompt = None;
+        self.end_exits();
+    }
+
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.leaving_prompts
+            .next_deadline()
+            .into_iter()
+            .chain(self.leaving_error.next_deadline())
+            .min()
+    }
+
+    pub fn expire(&mut self, now: Instant) {
+        self.leaving_prompts.expire(now);
+        self.leaving_error.expire(now);
+    }
+
+    pub fn end_exits(&mut self) {
+        self.leaving_prompts.clear();
+        self.leaving_error.clear();
+    }
+
+    fn set_error(&mut self, error: Option<String>) {
+        let shown = std::mem::replace(&mut self.error, error);
+        if self.error.is_some() {
+            self.leaving_error.take(&());
+        } else if let Some(shown) = shown {
+            self.leaving_error
+                .push((), shown, None, clock::now(), hold());
+        }
+    }
+
+    /// Lets the password field leave the row that no longer asks.
+    fn sync_prompt(&mut self, network: &Network) {
+        let asking = self.asking(network);
+        if self
+            .prompt
+            .as_ref()
+            .map(|prompt| prompt.asked)
+            == asking.map(|_| self.asked)
+        {
+            return;
+        }
+        let prompt = asking.map(|(interface, ssid)| Prompt {
+            asked: self.asked,
+            interface: interface.to_owned(),
+            ssid: ssid.to_owned(),
+        });
+        if let Some(left) = std::mem::replace(&mut self.prompt, prompt) {
+            self.leaving_prompts
+                .push(left.asked, left, None, clock::now(), hold());
+        }
+    }
+
+    fn asking<'a>(&self, network: &'a Network) -> Option<(&'a str, &'a str)> {
+        self.pending.as_ref()?;
+        network.wifi.iter().find_map(|device| {
+            let entry = device
+                .networks
+                .iter()
+                .find(|entry| self.asks_password(&device.interface, entry))?;
+            Some((device.interface.as_str(), entry.ssid.as_str()))
+        })
     }
 
     fn set_pending(&mut self, pending: Option<(String, String)>) {
@@ -162,12 +263,18 @@ impl Connections {
     }
 
     pub fn sync(&mut self, network: &Network) -> Option<Task<super::Message>> {
+        let focus = self.sync_error(network);
+        self.sync_prompt(network);
+        focus
+    }
+
+    fn sync_error(&mut self, network: &Network) -> Option<Task<super::Message>> {
         if network.error == self.seen {
             return None;
         }
         self.seen.clone_from(&network.error);
         network.error.as_ref()?;
-        self.error = net_view::error_text(network);
+        self.set_error(net_view::error_text(network));
         let row = net_view::password_retry(network)?;
         self.set_pending(Some((
             row.device.interface.clone(),
@@ -184,6 +291,7 @@ impl Connections {
         panel: &mut Vec<PanelEffect>,
     ) -> Task<super::Message> {
         let network = &inputs.net.network;
+        let mut focus = Task::none();
         match message {
             Message::Tab(tab) => self.tab = tab,
             Message::SetWifi(on) => {
@@ -197,7 +305,7 @@ impl Connections {
                 }
             }
             Message::Network { interface, ssid } => {
-                return self.select(network, interface, ssid, effects);
+                focus = self.select(network, interface, ssid, effects);
             }
             Message::Password(text) => self.password = text,
             Message::Submit => self.submit(effects),
@@ -232,7 +340,8 @@ impl Connections {
             Message::Blueman => panel.push(launch([String::from("blueman-manager")])),
             Message::Mixer => panel.push(launch([String::from("pavucontrol")])),
         }
-        Task::none()
+        self.sync_prompt(network);
+        focus
     }
 
     fn select(
@@ -254,7 +363,7 @@ impl Connections {
         if !model::network_clickable(row) {
             return Task::none();
         }
-        self.error = None;
+        self.set_error(None);
         let selection = net_view::select_network(row);
         let asks = matches!(
             selection,
@@ -275,24 +384,24 @@ impl Connections {
             Selection::AskPassword => self.set_pending(Some((interface, ssid))),
             Selection::Unsupported => {
                 self.set_pending(None);
-                self.error = Some(UNSUPPORTED_TEXT.to_owned());
+                self.set_error(Some(UNSUPPORTED_TEXT.to_owned()));
             }
         }
         if asks { operation::focus(PASSWORD) } else { Task::none() }
     }
 
     fn submit(&mut self, effects: &mut Vec<Effect>) {
-        let Some((interface, ssid)) = &self.pending else {
-            return;
-        };
         if self.password.is_empty() {
             return;
         }
-        self.error = None;
+        let Some((interface, ssid)) = self.pending.clone() else {
+            return;
+        };
+        self.set_error(None);
         let psk = Psk::new(std::mem::take(&mut self.password.0));
         effects.push(Effect::Net(NetCommand::ConnectPsk {
-            interface: interface.clone(),
-            ssid: ssid.clone(),
+            interface,
+            ssid,
             psk,
         }));
     }
@@ -312,15 +421,7 @@ impl Connections {
         let page = self
             .tab
             .shown(model::has_devices(inputs.system));
-        let shown = self.pending.is_some()
-            && page == Tab::Network
-            && network.wifi_enabled
-            && network.wifi.iter().any(|device| {
-                device
-                    .networks
-                    .iter()
-                    .any(|entry| self.asks_password(&device.interface, entry))
-            });
+        let shown = page == Tab::Network && network.wifi_enabled && self.asking(network).is_some();
         shown.then_some(self.asked)
     }
 
@@ -401,44 +502,70 @@ impl Connections {
     ) -> Element<'a, Message> {
         let colors = &theme.colors;
         let network = &inputs.net.network;
-        let mut list = Column::new()
-            .spacing(4)
-            .width(Length::Fill);
-        if let Some(text) = model::network_message(network) {
-            list = list.push(note(theme, text, colors.text_secondary));
-        }
-        for (device, detail) in network.wired.iter().zip(&derived.wired) {
-            list = list.push(wired_row(theme, device, detail));
-        }
-        if model::wifi_header(network) {
-            list = list.push(wifi_header(theme, network));
-        }
-        if network.wifi_enabled {
-            for &(device, entry) in &derived.networks {
-                let Some(device) = network.wifi.get(device) else {
-                    continue;
-                };
-                let Some(entry) = device.networks.get(entry) else {
-                    continue;
-                };
-                list = list.push(self.network_row(theme, &device.interface, entry));
-            }
-        }
-        if let Some(error) = &self.error {
-            list = list.push(
-                container(
-                    mixed(theme, error, Tone::Primary, Weight::Normal)
-                        .size(12)
-                        .line_height(LineHeight::Relative(LINE))
-                        .color(colors.danger)
-                        .wrapping(Wrapping::WordOrGlyph),
+        let message = model::network_message(network).map(|text| {
+            (
+                Line::Message,
+                note(theme, text, colors.text_secondary),
+            )
+        });
+        let wired = network
+            .wired
+            .iter()
+            .zip(&derived.wired)
+            .map(|(device, detail)| {
+                (
+                    Line::Wired(hashed(&device.interface)),
+                    wired_row(theme, device, detail),
                 )
-                .padding(4)
-                .width(Length::Fill),
+            });
+        let header =
+            model::wifi_header(network).then(|| (Line::Header, wifi_header(theme, network)));
+        let networks = derived
+            .networks
+            .iter()
+            .filter(|_| network.wifi_enabled)
+            .filter_map(|&(device, entry)| {
+                let device = network.wifi.get(device)?;
+                let entry = device.networks.get(entry)?;
+                Some((
+                    Line::Network(hashed((&device.interface, &entry.ssid))),
+                    self.network_row(theme, &device.interface, entry),
+                ))
+            });
+        // By key, so a row keeps its state and its field when the list changes around it.
+        let list = presence_column()
+            .cross(Length::Fill)
+            .spacing(4)
+            .still(true)
+            .extend(
+                message
+                    .into_iter()
+                    .chain(wired)
+                    .chain(header)
+                    .chain(networks)
+                    .map(|(line, row)| (line, false, row)),
             );
+        let mut errors = presence_column()
+            .cross(Length::Fill)
+            .padding(Padding { top: 4.0, ..Padding::ZERO });
+        if let Some((error, leaving)) = self
+            .leaving_error
+            .merge(self.error.as_slice(), |_| &())
+            .next()
+        {
+            let error = container(
+                mixed(theme, error, Tone::Primary, Weight::Normal)
+                    .size(12)
+                    .line_height(LineHeight::Relative(LINE))
+                    .color(colors.danger)
+                    .wrapping(Wrapping::WordOrGlyph),
+            )
+            .padding(4)
+            .width(Length::Fill);
+            errors = errors.push((), leaving, uncover_y(error));
         }
         column![
-            list_view(list),
+            list_view(column![list, errors].width(Length::Fill)),
             pill_button(theme, "terminal", "nmtui")
                 .height(36.0)
                 .on_press(Message::Nmtui),
@@ -457,6 +584,11 @@ impl Connections {
         let colors = &theme.colors;
         let connected = network.connected;
         let asks = self.asks_password(interface, network);
+        let field = asks
+            || self
+                .leaving_prompts
+                .merge(&[], |prompt| &prompt.asked)
+                .any(|(prompt, _)| prompt.interface == interface && prompt.ssid == network.ssid);
         let mut top = Row::with_capacity(5)
             .spacing(12)
             .height(30)
@@ -494,7 +626,7 @@ impl Connections {
             );
         }
         let clickable = model::network_clickable(network);
-        let hover = if connected || asks { Color::TRANSPARENT } else { colors.container_high };
+        let hover = if connected || field { Color::TRANSPARENT } else { colors.container_high };
         let mut head = pressable(container(top).padding([8, 12]))
             .width(Length::Fill)
             .fill(Color::TRANSPARENT, hover)
@@ -505,20 +637,29 @@ impl Connections {
                 ssid: network.ssid.clone(),
             });
         }
-        let mut content = Column::with_capacity(2).push(head);
-        if asks {
-            content = content.push(
-                container(self.password_row(theme)).padding(Padding {
-                    left: 12.0,
-                    right: 12.0,
-                    bottom: 8.0,
-                    top: 0.0,
-                }),
-            );
+        let mut password = presence_column().cross(Length::Fill);
+        if field {
+            // Another key drops the focus and the text with the state of the field that asked.
+            let input = presence_column()
+                .cross(Length::Fill)
+                .still(true)
+                .push(
+                    if asks { self.asked } else { LEFT },
+                    false,
+                    self.password_row(theme, asks),
+                );
+            let input = container(input).padding(Padding {
+                left: 12.0,
+                right: 12.0,
+                bottom: 8.0,
+                top: 0.0,
+            });
+            password = password.push((), !asks, uncover_y(input));
         }
+        let content = column![head, password];
         let background = if connected {
             colors.accent_container
-        } else if asks {
+        } else if field {
             colors.container_high
         } else {
             Color::TRANSPARENT
@@ -528,11 +669,15 @@ impl Connections {
             .into()
     }
 
-    fn password_row<'a>(&'a self, theme: &'a Theme) -> Element<'a, Message> {
+    fn password_row<'a>(&'a self, theme: &'a Theme, asks: bool) -> Element<'a, Message> {
         let colors = theme.colors;
         let vertical = (PASSWORD_HEIGHT - 13.0 * LINE) / 2.0;
-        let input = text_input("Password", &self.password.0)
-            .id(PASSWORD)
+        let input = if asks {
+            text_input("Password", &self.password.0).id(PASSWORD)
+        } else {
+            text_input("Password", "")
+        };
+        let input = input
             .secure(true)
             .on_input(|text| Message::Password(Secret(text)))
             .on_submit(Message::Submit)
@@ -585,7 +730,7 @@ fn launch(argv: impl IntoIterator<Item = String>) -> PanelEffect {
     PanelEffect::Spawn { argv: crate::panel::app_argv(argv), cwd: None }
 }
 
-fn list_view<'a>(list: Column<'a, Message>) -> Element<'a, Message> {
+fn list_view<'a>(list: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     scroll(list)
         .width(Length::Fill)
         .height(Length::Fill)

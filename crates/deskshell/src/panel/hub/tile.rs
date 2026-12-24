@@ -64,12 +64,9 @@ pub fn tile<'a, M: Clone + 'a>(
     .width(Length::Fill)
     .height(Length::Fill)
     .align_bottom(Length::Fill);
-    let mut layers = stack![
-        ink(glyph, label_ink),
-        ink(caption, label_ink)
-    ]
-    .width(Length::Fill)
-    .height(Length::Fill);
+    let mut layers = stack![ink(glyph, label_ink), ink(caption, label_ink)]
+        .width(Length::Fill)
+        .height(Length::Fill);
     if !spec.badge.is_empty() {
         layers = layers.push(
             container(ink(

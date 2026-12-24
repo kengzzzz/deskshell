@@ -174,6 +174,12 @@ impl Shell {
             .map_or_else(Task::none, redraw)
     }
 
+    // The redraw ends what else moves in the Hub.
+    pub(super) fn hub_end_exits(&mut self) -> Task<Message> {
+        self.contents.hub.end_exits();
+        self.hub_redraw()
+    }
+
     pub(super) fn hub_effects(&mut self) {
         let links = self.bar.links();
         for effect in self.contents.hub.drain_effects() {

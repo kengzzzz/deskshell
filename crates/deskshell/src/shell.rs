@@ -939,7 +939,7 @@ impl Shell {
         if motion::current() == before {
             return Task::none();
         }
-        Task::batch([self.end_toast_exits(), self.bar_end_exits()])
+        Task::batch([self.end_toast_exits(), self.bar_end_exits(), self.hub_end_exits()])
     }
 
     fn end_toast_exits(&mut self) -> Task<Message> {

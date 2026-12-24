@@ -31,11 +31,7 @@ pub fn switch<'a, Message: Clone + 'a>(
     let tints = if checked {
         [colors.accent, colors.accent, colors.accent_text]
     } else {
-        [
-            colors.container_highest,
-            colors.border,
-            colors.text_secondary,
-        ]
+        [colors.container_highest, colors.border, colors.text_secondary]
     };
     Element::new(Switch {
         checked,
