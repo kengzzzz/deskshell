@@ -7,12 +7,16 @@ use deskshell_ui::{Theme, app_icon, card_style, clip_x, icon};
 use iced::font::Weight;
 use iced::widget::image::Handle;
 use iced::widget::text::Wrapping;
-use iced::widget::{Row, Space, column, container, image, responsive, row, stack};
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, border};
+use iced::widget::{Row, Space, column, container, image, responsive, stack};
+use iced::{
+    Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Rectangle, border,
+};
 
+use super::cards::{Cards, Place};
 use super::pointer::Pointer;
 use super::strip::{Axis, Strip};
 use super::{Drag, Overview};
+use crate::panel::launcher::focused_scale;
 use crate::panel::{self, Env};
 
 const HIGHLIGHT: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 13.0 / 255.0 };
@@ -86,7 +90,7 @@ impl Overview {
             list = list.push(
                 place.y,
                 place.height,
-                self.lane(env, layout, index, lane, drop),
+                self.lane(env, index, lane, drop),
             );
         }
         let list = container(list)
@@ -99,7 +103,7 @@ impl Overview {
             .width(layout.panel.width)
             .height(layout.panel.height)
             .style(move |_| style);
-        let mut root = stack![container(card).center(Length::Fill)];
+        let mut root = stack![container(card).center(Length::Fill), self.cards(env, layout, drop)];
         if let Some(drag) = &self.drag {
             root = root.push(self.preview(env, drag));
         }
@@ -128,23 +132,22 @@ impl Overview {
             opacity: FLOATING_OPACITY,
             live: true,
         };
-        let (width, height) = drag.size;
+        let place = drag.place();
         // Strips give the card its full size near the surface's edges, where `pin` would
         // shrink it.
         let row = Strip::new(Axis::Horizontal, 0.0, 1).push(
-            drag.pointer.0 - drag.grab.0,
-            width,
+            place.x,
+            place.width,
             self.card(env, window, look),
         );
         Strip::new(Axis::Vertical, 0.0, 1)
-            .push(drag.pointer.1 - drag.grab.1, height, row)
+            .push(place.y, place.height, row)
             .into()
     }
 
     fn lane<'a>(
         &'a self,
         env: &Env<'a>,
-        layout: &Layout,
         index: usize,
         lane: &Lane,
         drop: Option<Hit>,
@@ -173,11 +176,44 @@ impl Overview {
         let content: Element<'a, panel::Message> = if lane.is_empty() {
             self.empty_lane(theme, index, lane, drop_hovered)
         } else {
-            let mut cards = Strip::new(
-                Axis::Horizontal,
-                self.lane_shown[index],
-                lane.cards.len(),
-            );
+            container(self.rail(theme, index))
+                .padding(INSET)
+                .into()
+        };
+        container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(background)),
+                border,
+                ..container::Style::default()
+            })
+            .into()
+    }
+
+    fn cards<'a>(
+        &'a self,
+        env: &Env<'a>,
+        layout: &Layout,
+        drop: Option<Hit>,
+    ) -> Cards<'a, panel::Message> {
+        let colors = &env.theme.colors;
+        let list = layout.list;
+        let left = list.x + (INSET + RAIL + RAIL_GAP);
+        let strips =
+            Rectangle { x: left, y: list.y, width: layout.area_width(), height: list.height };
+        let mut cards = Cards::new(strips, RADIUS, self.lanes.order.len())
+            .revision(self.revision)
+            .landing(self.landing)
+            .scale_factor(focused_scale(env).unwrap_or(1.0));
+        for ((lane, place), &scroll) in self
+            .lanes
+            .lanes
+            .iter()
+            .zip(&layout.lanes)
+            .zip(&self.lane_shown)
+        {
+            let top = list.y + (place.y - self.list.position()) + INSET;
             for slot in lane.cards.clone() {
                 let window = self.lanes.order[slot];
                 let address = self.windows[window].address;
@@ -198,23 +234,21 @@ impl Overview {
                     opacity: if dragged { DRAGGED_OPACITY } else { 1.0 },
                     live: !dragged,
                 };
-                let place = layout.cards[slot];
-                cards = cards.push(place.x, place.width, self.card(env, window, look));
+                let card = layout.cards[slot];
+                let rest = Rectangle {
+                    x: left + (card.x - scroll),
+                    y: top,
+                    width: card.width,
+                    height: layout.card_height(),
+                };
+                cards.push(
+                    Place { address, lane: lane.id, rest, along: card.x, scroll },
+                    dim(colors.solid, look.opacity),
+                    self.card(env, window, look),
+                );
             }
-            row![self.rail(theme, index), cards]
-                .spacing(RAIL_GAP)
-                .padding(INSET)
-                .into()
-        };
-        container(content)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(background)),
-                border,
-                ..container::Style::default()
-            })
-            .into()
+        }
+        cards
     }
 
     fn rail<'a>(&'a self, theme: &Theme, index: usize) -> Element<'a, panel::Message> {
