@@ -338,6 +338,40 @@ fn a_window_that_opens_or_closes_after_a_focus_change_makes_no_pill_jump() {
     }
 }
 
+/// Hyprland sends the new focus at once, and the store reads the list without the window 30 ms
+/// later.
+#[test]
+fn a_focused_window_that_closes_makes_no_pill_jump() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let frame = Duration::from_micros(4_167);
+    let start = Instant::now();
+    let (mut state, mut bars, mut dp) = refocused(0xa1, 0xa2, start);
+    let mut before = (dp.pill().unwrap(), dp.pill_holds());
+    let mut listed = false;
+    let mut now = start;
+    while dp.settle(now) {
+        let (pill, parts) = (dp.pill().unwrap(), dp.pill_holds());
+        assert!(
+            (pill - before.0).abs() <= (parts - before.1).abs() + 0.01,
+            "{} to {pill} while its parts go from {} to {parts} at {:?}",
+            before.0,
+            before.1,
+            now - start
+        );
+        before = (pill, parts);
+        if !listed && now - start >= 30 * MS {
+            listed = true;
+            state
+                .windows
+                .retain(|window| window.address != Address(0xa1));
+            update(&mut dp, &mut bars, &state, now);
+        }
+        now += frame;
+    }
+    assert!(listed);
+    assert_eq!(dp.pill(), Some(dp.pill_holds()));
+}
+
 #[test]
 fn the_pill_eases_to_the_osd_while_a_chip_opens() {
     let mut state = state();
