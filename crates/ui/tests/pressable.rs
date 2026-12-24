@@ -2,8 +2,10 @@
 
 use std::time::{Duration, Instant};
 
-use deskshell_ui::anim::motion::QUICK;
-use deskshell_ui::{fonts, pill_button, pressable, primed};
+use deskshell_ui::anim::clock;
+use deskshell_ui::anim::motion::{QUICK, SHORT, State, isolate};
+use deskshell_ui::ease::ink;
+use deskshell_ui::{fonts, icon, pill_button, pressable, primed};
 use iced::advanced::renderer::{self, Headless};
 use iced::advanced::{clipboard, mouse};
 use iced::event::Status;
@@ -184,6 +186,107 @@ fn entering_shows_the_whole_tint_in_the_next_frame() {
         RedrawRequest::Wait,
         "a move inside asks for nothing"
     );
+}
+
+const LIT: Color = Color::from_rgb8(0xe0, 0xe0, 0xe8);
+
+/// Frames at a few times after the change that brought `view`, with the red of each.
+fn after<'a>(
+    surface: &mut Surface,
+    start: Instant,
+    view: impl Fn() -> Element<'a, Message>,
+    times: &[Duration],
+) -> Vec<(u8, RedrawRequest)> {
+    clock::at(start, || {
+        times
+            .iter()
+            .map(|at| {
+                let (outcome, [red, ..]) = surface.frame(view(), start + *at, OUTSIDE);
+                (red, outcome.redraw)
+            })
+            .collect()
+    })
+}
+
+#[test]
+fn an_eased_fill_comes_in_over_short_and_a_plain_one_at_once() {
+    let _motion = isolate(State::DEFAULT);
+    let view = |lit: bool, ease: bool| -> Element<'_, Message> {
+        let fill = if lit { LIT } else { BASE };
+        let button = pressable(
+            Space::new()
+                .width(Length::Fill)
+                .height(40),
+        )
+        .width(Length::Fill)
+        .fill(fill, fill)
+        .on_press(Message::Clicked);
+        column![if ease { button.ease() } else { button }].into()
+    };
+    let [dark, lit] = [BASE, LIT].map(|color| rgb(color)[0]);
+    let times = [Duration::ZERO, SHORT / 2, SHORT];
+    for on in [true, false] {
+        let mut surface = Surface::new();
+        let start = Instant::now();
+        surface.frame(view(!on, true), start, OUTSIDE);
+        let steps = after(&mut surface, start, || view(on, true), &times);
+        let [from, to] = if on { [dark, lit] } else { [lit, dark] };
+        assert_eq!(steps[0], (from, RedrawRequest::NextFrame));
+        assert!(
+            steps[1].0.abs_diff(from.midpoint(to)) <= 2,
+            "{steps:?}"
+        );
+        assert_eq!(steps[2], (to, RedrawRequest::Wait));
+
+        surface.frame(view(!on, false), start, OUTSIDE);
+        let steps = after(
+            &mut surface,
+            start,
+            || view(on, false),
+            &times[..1],
+        );
+        assert_eq!(steps, [(to, RedrawRequest::Wait)]);
+    }
+}
+
+#[test]
+fn an_ink_eases_the_icons_that_set_no_colour() {
+    let _motion = isolate(State::DEFAULT);
+    let mut system = iced::advanced::graphics::text::font_system()
+        .write()
+        .unwrap();
+    for font in fonts::all() {
+        system.load_font(std::borrow::Cow::Borrowed(font));
+    }
+    drop(system);
+    // A filled square covers the pixel that is read.
+    let view = |lit: bool| -> Element<'_, Message> {
+        let color = if lit { LIT } else { BASE };
+        container(ink(icon("stop").size(120.0).fill(true), color))
+            .center_x(Length::Fill)
+            .into()
+    };
+    let probe = |surface: &mut Surface, lit: bool, now: Instant| {
+        let event = Event::Window(window::Event::RedrawRequested(now));
+        surface.run(view(lit), event, mouse::Cursor::Unavailable, true)
+    };
+    let mut surface = Surface::new();
+    let start = Instant::now();
+    assert_eq!(probe(&mut surface, false, start).1, rgb(BASE));
+    clock::at(start, || {
+        let (outcome, color) = probe(&mut surface, true, start);
+        assert_eq!(
+            (outcome.redraw, color),
+            (RedrawRequest::NextFrame, rgb(BASE))
+        );
+        let (_, [red, ..]) = probe(&mut surface, true, start + SHORT / 2);
+        assert!(red.abs_diff(0x80) <= 2, "{red}");
+        let (outcome, color) = probe(&mut surface, true, start + SHORT);
+        assert_eq!(
+            (outcome.redraw, color),
+            (RedrawRequest::Wait, rgb(LIT))
+        );
+    });
 }
 
 #[test]

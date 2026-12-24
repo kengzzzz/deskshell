@@ -2907,7 +2907,7 @@ mod tests {
         Close,
     }
 
-    fn toast_entry(uid: &str) -> Arc<deskshell_notify::Entry> {
+    pub(super) fn toast_entry(uid: &str) -> Arc<deskshell_notify::Entry> {
         Arc::new(deskshell_notify::Entry {
             uid: uid.to_owned(),
             server_id: 1,
@@ -3089,7 +3089,7 @@ mod tests {
         }
     }
 
-    fn motion_scale(shell: &mut Shell, scale: f32) -> Task<Message> {
+    pub(super) fn motion_scale(shell: &mut Shell, scale: f32) -> Task<Message> {
         let mut theme = shell.theme.clone();
         theme.motion.scale = scale;
         shell.update(Message::Theme(theme::Update::Changed(Box::new(

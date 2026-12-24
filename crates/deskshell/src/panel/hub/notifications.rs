@@ -1187,6 +1187,7 @@ mod tests {
     use std::assert_matches;
 
     use deskshell_notify::Urgency;
+    use deskshell_ui::anim::motion;
 
     use super::*;
 
@@ -1278,5 +1279,89 @@ mod tests {
         assert!(notes.entries[0].state.hovered);
         notes.release();
         assert!(!notes.entries[0].state.hovered);
+    }
+
+    #[test]
+    fn a_row_keeps_its_slot_while_its_group_opens_and_closes() {
+        let now = Instant::now();
+        let hold = Duration::from_millis(170);
+        let mut key = 10;
+        let mut group = Group::new(1, "Chat");
+        group.entries = vec![2, 3, 4];
+        group.arrange(false, &mut key, now, hold);
+        let [face] = group.rows[..] else {
+            panic!("{:?}", group.rows);
+        };
+        assert_eq!(face.entry, Some(2));
+        group.arrange(true, &mut key, now, hold);
+        let open = group.rows.clone();
+        assert_eq!(open.len(), 4);
+        assert_eq!((open[0].slot, open[1]), (HEADER, face));
+        assert!(group.leaving.is_empty(), "the face stays");
+
+        group.arrange(false, &mut key, now, hold);
+        assert_eq!(group.rows, [face]);
+        let order: Vec<_> = group
+            .leaving
+            .merge(&group.rows, |line| &line.slot)
+            .map(|(line, _)| *line)
+            .collect();
+        assert_eq!(order, open, "each one leaves from its place");
+        group.arrange(true, &mut key, now, hold);
+        assert_eq!(group.rows, open, "and comes back to it");
+        assert!(group.leaving.is_empty());
+
+        group.arrange(false, &mut key, now, hold);
+        group.entries = vec![5, 2, 3, 4];
+        group.arrange(false, &mut key, now, hold);
+        assert_eq!(
+            group.rows,
+            [Line { slot: face.slot, entry: Some(5) }]
+        );
+    }
+
+    #[test]
+    fn removed_entries_stay_only_as_long_as_they_are_drawn() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let theme = Theme::default();
+        let apps = Snapshot::default();
+        let zoned: ZonedDateTime = "2026-11-13T09:41:00+07:00[Asia/Bangkok]"
+            .parse()
+            .unwrap();
+        let history: Vec<_> = ["1-1", "2-2", "3-3"]
+            .into_iter()
+            .map(|uid| entry(uid, "Chat", "", None))
+            .chain([entry("4-4", "Mail", "", None)])
+            .collect();
+        let start = Instant::now();
+        let mut notes = Notifications::default();
+        let sync = |notes: &mut Notifications, at: Instant, history: &[Arc<Entry>]| {
+            clock::at(at, || {
+                let _ = notes.sync(history, &theme, &apps, &zoned, |_| ());
+            });
+        };
+        sync(&mut notes, start, &history);
+        sync(
+            &mut notes,
+            start,
+            &[Arc::clone(&history[0]), Arc::clone(&history[3])],
+        );
+        assert!(notes.gone.is_empty(), "the stack hid them");
+        assert_eq!(notes.next_deadline(), None);
+        sync(&mut notes, start, &history[..1]);
+        assert_eq!(notes.gone.len(), 1);
+        let later = start + Duration::from_millis(100);
+        sync(&mut notes, later, &[]);
+        assert_eq!(notes.gone.len(), 2);
+        let due = notes.next_deadline().unwrap();
+        assert!(notes.expire(due) && notes.gone.len() == 1);
+        assert!(!notes.expire(due));
+        assert!(notes.expire(due + Duration::from_millis(100)));
+        assert!(notes.gone.is_empty() && notes.next_deadline().is_none());
+
+        sync(&mut notes, start, &history);
+        sync(&mut notes, start, &[]);
+        assert!(notes.end_exits() && notes.gone.is_empty());
+        assert!(!notes.end_exits());
     }
 }

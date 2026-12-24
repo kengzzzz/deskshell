@@ -260,8 +260,16 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use deskshell_hypr::Monitor;
+    use std::time::Instant;
 
+    use deskshell_hypr::Monitor;
+    use deskshell_ui::anim::motion;
+    use iced_test::runtime::Action;
+    use iced_test::runtime::task::into_stream;
+    use tokio::sync::mpsc;
+
+    use super::super::tests::{motion_scale, open, toast_entry};
+    use super::super::{Boot, NotifyLink};
     use super::*;
 
     fn monitor(name: &str, preset: &str) -> Monitor {
@@ -304,6 +312,113 @@ mod tests {
             )),
             Scope::Window(id)
         );
+    }
+
+    struct Rig {
+        shell: Shell,
+        state: watch::Sender<deskshell_notify::State>,
+        id: window::Id,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let (sender, state) = watch::channel(deskshell_notify::State::default());
+            let mut boot = Boot::inert();
+            boot.notify = Some(NotifyLink {
+                commands: mpsc::unbounded_channel().0,
+                state,
+                effects: mpsc::unbounded_channel().1,
+            });
+            let mut shell = Shell::new(boot);
+            let id = open(&mut shell, Panel::Hub);
+            Self { shell, state: sender, id }
+        }
+
+        fn history(&mut self, uids: &[&str]) -> Task<Message> {
+            self.state.send_modify(|state| {
+                state.history = uids
+                    .iter()
+                    .map(|uid| toast_entry(uid))
+                    .collect();
+            });
+            self.shell
+                .update(Message::HubChanged(Change::Notify))
+        }
+
+        /// Runs a task to its end, timers too, and counts what drew the Hub.
+        async fn draws(&mut self, task: Task<Message>) -> usize {
+            let mut draws = 0;
+            let mut tasks = vec![task];
+            while let Some(task) = tasks.pop() {
+                let Some(mut stream) = into_stream(task) else {
+                    continue;
+                };
+                while let Some(action) = stream.next().await {
+                    if let Action::Output(message) = action {
+                        draws += usize::from(
+                            super::super::redraw_scope(&message)
+                                == iced_exwlshell::redraw::Scope::Window(self.id),
+                        );
+                        tasks.push(self.shell.update(message));
+                    }
+                }
+            }
+            draws
+        }
+
+        fn leaves(&self) -> bool {
+            self.shell
+                .contents
+                .hub
+                .next_exit()
+                .is_some()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_exit_in_the_hub_ends_by_its_timer_with_no_frame() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut rig = Rig::new();
+        let arrival = rig.history(&["a"]);
+        rig.draws(arrival).await;
+        assert!(!rig.leaves());
+        let start = Instant::now();
+        let exit = rig.history(&[]);
+        assert!(rig.leaves());
+        assert_eq!(
+            rig.draws(exit).await,
+            2,
+            "one draw starts the exit, and the timer brings the other"
+        );
+        assert!(!rig.leaves());
+        assert!(start.elapsed() >= motion::EXIT);
+    }
+
+    #[tokio::test]
+    async fn a_change_of_the_motion_settings_ends_the_exits_in_the_hub() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut rig = Rig::new();
+        let changes: [fn(&mut Shell) -> Task<Message>; 3] = [
+            |shell| shell.update(Message::Animations(false)),
+            |shell| motion_scale(shell, 0.0),
+            |shell| motion_scale(shell, 1.0),
+        ];
+        for change in changes {
+            let _ = rig
+                .shell
+                .update(Message::Animations(true));
+            let _ = motion_scale(&mut rig.shell, 100.0);
+            let _ = rig.history(&["a"]);
+            // Its timer would take seconds.
+            let _ = rig.history(&[]);
+            assert!(rig.leaves());
+            let same = motion_scale(&mut rig.shell, 100.0);
+            assert_eq!(rig.draws(same).await, 0);
+            assert!(rig.leaves());
+            let changed = change(&mut rig.shell);
+            assert!(!rig.leaves());
+            assert_eq!(rig.draws(changed).await, 1);
+        }
     }
 
     #[test]

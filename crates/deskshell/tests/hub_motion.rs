@@ -9,8 +9,7 @@ use std::time::{Duration, Instant};
 use deskshell::notification::Message as EntryMessage;
 use deskshell::panel;
 use deskshell::panel::hub::{
-    CONTENT, ConnectionsMessage as Conn, Hub, Message, NotificationsMessage as Note,
-    Sources, Tab,
+    CONTENT, ConnectionsMessage as Conn, Hub, Message, NotificationsMessage as Note, Sources, Tab,
 };
 use deskshell_net::{ConnState, NetError, NetErrorReason};
 use deskshell_notify::Entry;
@@ -251,7 +250,10 @@ impl Rig {
                 if redraw_request == RedrawRequest::Wait || now - start + FRAME > until {
                     return now;
                 }
-                assert!(now - start < Duration::from_secs(5), "never rests");
+                assert!(
+                    now - start < Duration::from_secs(5),
+                    "never rests"
+                );
                 now += FRAME;
             }
         });
@@ -309,7 +311,9 @@ impl Rig {
             self.now = self.now.max(due);
             clock::at(due, || self.send(Message::ExitDue(due)));
             assert!(
-                self.hub.next_exit().is_none_or(|next| next > due),
+                self.hub
+                    .next_exit()
+                    .is_none_or(|next| next > due),
                 "the timer dropped nothing"
             );
         }
@@ -320,8 +324,12 @@ impl Rig {
         let fresh = self.fresh();
         if moved != fresh {
             let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
-            moved.save(dir.join("moved.png")).unwrap();
-            fresh.save(dir.join("fresh.png")).unwrap();
+            moved
+                .save(dir.join("moved.png"))
+                .unwrap();
+            fresh
+                .save(dir.join("fresh.png"))
+                .unwrap();
             panic!("{what}: not today's view, see {}", dir.display());
         }
         assert_eq!(
@@ -395,72 +403,122 @@ fn cases() -> Vec<Case> {
         case("a tile", [SHORT, SHORT], nothing, |rig, on| {
             rig.sources.hdr = on;
         }),
-        case("a warm tile", [SHORT, SHORT], nothing, |rig, on| {
-            rig.sources
-                .system
-                .display
-                .night_light
-                .enabled = on;
-            rig.refresh();
-        }),
-        case("a tile and a switch", [KNOB, SHORT], nothing, |rig, on| {
-            rig.sources.net.network.wifi_enabled = on;
-            rig.refresh();
-        }),
+        case(
+            "a warm tile",
+            [SHORT, SHORT],
+            nothing,
+            |rig, on| {
+                rig.sources
+                    .system
+                    .display
+                    .night_light
+                    .enabled = on;
+                rig.refresh();
+            },
+        ),
+        case(
+            "a tile and a switch",
+            [KNOB, SHORT],
+            nothing,
+            |rig, on| {
+                rig.sources.net.network.wifi_enabled = on;
+                rig.refresh();
+            },
+        ),
         case("a tab", [SHORT, SHORT], nothing, |rig, on| {
             let tab = if on { Tab::Audio } else { Tab::Network };
             rig.send(Message::Connections(Conn::Tab(tab)));
         }),
-        case("a CPU mode", [SHORT, SHORT], nothing, |rig, on| {
-            rig.sources.system.cpu_power.mode =
-                Some(if on { PowerMode::Performance } else { PowerMode::Balanced });
-            rig.refresh();
-        }),
+        case(
+            "a CPU mode",
+            [SHORT, SHORT],
+            nothing,
+            |rig, on| {
+                rig.sources.system.cpu_power.mode =
+                    Some(if on { PowerMode::Performance } else { PowerMode::Balanced });
+                rig.refresh();
+            },
+        ),
         case("a group", [ENTER, EXIT], nothing, |rig, on| {
             rig.history(if on { &ALL } else { &["50-5", "40-4", "30-3", "10-1"] });
         }),
-        case("a stacked group", [ENTER, EXIT], nothing, |rig, on| {
-            rig.history(if on { &ALL } else { &["40-4", "20-2"] });
-        }),
-        case("every group", [ENTER, EXIT], nothing, |rig, on| {
-            rig.history(if on { &ALL } else { &[] });
-        }),
-        case("an open group", [ENTER, EXIT], nothing, |rig, on| {
-            if rig
-                .hub
-                .notifications()
-                .group_expanded("Chat")
-                != on
-            {
-                rig.toggle("Chat");
-            }
-        }),
-        case("an entry of an open group", [ENTER, EXIT], expanded, |rig, on| {
-            rig.history(if on { &ALL } else { &["50-5", "40-4", "20-2", "10-1"] });
-        }),
-        case("the second last entry", [ENTER, EXIT], expanded, |rig, on| {
-            rig.history(if on { &["50-5", "10-1"] } else { &["10-1"] });
-        }),
-        case("the password field", [ENTER, EXIT], nothing, |rig, on| {
-            rig.connect("Library", !on);
-            if on {
-                rig.select("Library");
-            }
-        }),
-        case("the error line", [ENTER, EXIT], short_list, |rig, on| {
-            rig.sources.net.network.error = None;
-            rig.refresh();
-            if on {
-                rig.sources.net.network.error = Some(NetError {
-                    interface: "wlan0".into(),
-                    ssid: "Cafe Guest".into(),
-                    reason: NetErrorReason::Refused(String::from("The network said no")),
-                });
+        case(
+            "a stacked group",
+            [ENTER, EXIT],
+            nothing,
+            |rig, on| {
+                rig.history(if on { &ALL } else { &["40-4", "20-2"] });
+            },
+        ),
+        case(
+            "every group",
+            [ENTER, EXIT],
+            nothing,
+            |rig, on| {
+                rig.history(if on { &ALL } else { &[] });
+            },
+        ),
+        case(
+            "an open group",
+            [ENTER, EXIT],
+            nothing,
+            |rig, on| {
+                if rig
+                    .hub
+                    .notifications()
+                    .group_expanded("Chat")
+                    != on
+                {
+                    rig.toggle("Chat");
+                }
+            },
+        ),
+        case(
+            "an entry of an open group",
+            [ENTER, EXIT],
+            expanded,
+            |rig, on| {
+                rig.history(if on { &ALL } else { &["50-5", "40-4", "20-2", "10-1"] });
+            },
+        ),
+        case(
+            "the second last entry",
+            [ENTER, EXIT],
+            expanded,
+            |rig, on| {
+                rig.history(if on { &["50-5", "10-1"] } else { &["10-1"] });
+            },
+        ),
+        case(
+            "the password field",
+            [ENTER, EXIT],
+            nothing,
+            |rig, on| {
+                rig.connect("Library", !on);
+                if on {
+                    rig.select("Library");
+                }
+            },
+        ),
+        case(
+            "the error line",
+            [ENTER, EXIT],
+            short_list,
+            |rig, on| {
+                rig.sources.net.network.error = None;
                 rig.refresh();
-            } else {
-                rig.select("Cafe Guest");
-            }
-        }),
+                if on {
+                    rig.sources.net.network.error = Some(NetError {
+                        interface: "wlan0".into(),
+                        ssid: "Cafe Guest".into(),
+                        reason: NetErrorReason::Refused(String::from("The network said no")),
+                    });
+                    rig.refresh();
+                } else {
+                    rig.select("Cafe Guest");
+                }
+            },
+        ),
     ]
 }
 
@@ -539,8 +597,16 @@ fn with_motion_off_every_change_is_one_frame() {
             motion::set_scale(off.scale);
             rig.rebuild();
             let start = rig.change(500 * MS, |rig| (case.set)(rig, on));
-            assert_eq!(rig.hub.next_exit(), None, "{what}: left something");
-            assert_eq!(rig.play(start), Duration::ZERO, "{what}: more than a frame");
+            assert_eq!(
+                rig.hub.next_exit(),
+                None,
+                "{what}: left something"
+            );
+            assert_eq!(
+                rig.play(start),
+                Duration::ZERO,
+                "{what}: more than a frame"
+            );
             rig.at_rest(what);
         });
     }
@@ -548,11 +614,8 @@ fn with_motion_off_every_change_is_one_frame() {
 
 #[test]
 fn a_change_of_the_motion_settings_ends_every_motion() {
-    let changes: [fn(); 3] = [
-        || motion::set_on(false),
-        || motion::set_scale(0.0),
-        || motion::set_scale(3.0),
-    ];
+    let changes: [fn(); 3] =
+        [|| motion::set_on(false), || motion::set_scale(0.0), || motion::set_scale(3.0)];
     for change in changes {
         each(|rig, case, on, what| {
             let start = rig.change(500 * MS, |rig| (case.set)(rig, on));
@@ -561,7 +624,11 @@ fn a_change_of_the_motion_settings_ends_every_motion() {
             // As the shell does, which then draws the Hub again.
             rig.hub.end_exits();
             assert_eq!(rig.hub.next_exit(), None, "{what}");
-            assert_eq!(rig.play(rig.now + FRAME), Duration::ZERO, "{what}: it went on");
+            assert_eq!(
+                rig.play(rig.now + FRAME),
+                Duration::ZERO,
+                "{what}: it went on"
+            );
             rig.at_rest(what);
         });
     }
@@ -643,16 +710,30 @@ fn clear_all_runs_every_exit_together() {
             );
             cards[0]
         });
-        assert!(height[0].abs_diff(height[1]) <= 1, "{at} ms: {height:?}");
+        assert!(
+            height[0].abs_diff(height[1]) <= 1,
+            "{at} ms: {height:?}"
+        );
         assert!(height[0] <= last, "{at} ms");
         last = height[0];
     }
     assert!(last < whole / 2);
     for mut rig in [one, many] {
-        assert!(rig.play(start + EXIT) <= FRAME, "all are out in time");
-        assert!(rig.found().text("All caught up").is_none());
+        assert!(
+            rig.play(start + EXIT) <= FRAME,
+            "all are out in time"
+        );
+        assert!(
+            rig.found()
+                .text("All caught up")
+                .is_none()
+        );
         rig.expire();
-        assert!(rig.found().text("All caught up").is_some());
+        assert!(
+            rig.found()
+                .text("All caught up")
+                .is_some()
+        );
         rig.at_rest("all cleared");
     }
 }
@@ -697,7 +778,10 @@ fn a_press_held_on_a_row_goes_to_no_neighbour() {
         let mut rig = Rig::new(full());
         rig.change(MS, |rig| rig.toggle("Chat"));
         rig.play(rig.now);
-        let above = rig.found().text("arrow_upward").unwrap();
+        let above = rig
+            .found()
+            .text("arrow_upward")
+            .unwrap();
         let row = Point::new(200.0, above.y + 70.0);
         over(&mut rig, row);
         deliver(&mut rig);
@@ -749,11 +833,14 @@ fn a_press_on_a_face_does_not_reach_the_next_one() {
     let like = rig.found().text("Like").unwrap();
     over(&mut rig, like.center());
     rig.events(&[press()]);
-    let mut next = entry("60-6", "Chat", "Dora sent a photo", "Another one", 0);
-    next.actions = vec![
-        hub_common::action("default", "Open"),
-        hub_common::action("other", "Like"),
-    ];
+    let mut next = entry(
+        "60-6",
+        "Chat",
+        "Dora sent a photo",
+        "Another one",
+        0,
+    );
+    next.actions = vec![hub_common::action("default", "Open"), hub_common::action("other", "Like")];
     let start = rig.change(MS, |rig| {
         rig.sources
             .notify
@@ -768,10 +855,9 @@ fn a_press_on_a_face_does_not_reach_the_next_one() {
     rig.events(&[release()]);
     let sent = clicks(&mut rig);
     assert!(
-        !sent.iter().any(|message| matches!(
-            message,
-            Message::Notifications(Note::Entry(..))
-        )),
+        !sent
+            .iter()
+            .any(|message| matches!(message, Message::Notifications(Note::Entry(..)))),
         "{sent:?}"
     );
 }
@@ -794,7 +880,10 @@ fn what_leaves_takes_no_input() {
     let mut rig = Rig::new(full());
     rig.change(MS, |rig| rig.select("Library"));
     rig.play(rig.now);
-    let send = rig.found().text("arrow_forward").unwrap();
+    let send = rig
+        .found()
+        .text("arrow_forward")
+        .unwrap();
     let start = rig.change(MS, |rig| rig.connect("Library", true));
     rig.play_until(start, 20 * MS);
     rig.cursor = mouse::Cursor::Available(send.center());
@@ -804,10 +893,9 @@ fn what_leaves_takes_no_input() {
         release(),
     ]);
     assert!(
-        !rig.messages.iter().any(|message| matches!(
-            message,
-            Message::Connections(Conn::Submit)
-        )),
+        !rig.messages
+            .iter()
+            .any(|message| matches!(message, Message::Connections(Conn::Submit))),
         "{:?}",
         rig.messages
     );
@@ -835,7 +923,9 @@ fn a_dismissed_group_leaves_in_one_piece() {
         }
         parts.now = whole.now;
         whole.change(MS, |rig| rig.history(&["40-4", "20-2"]));
-        parts.change(MS, |rig| rig.history(&["40-4", "30-3", "20-2", "10-1"]));
+        parts.change(MS, |rig| {
+            rig.history(&["40-4", "30-3", "20-2", "10-1"])
+        });
         parts.change(Duration::ZERO, |rig| {
             rig.history(&["40-4", "20-2", "10-1"]);
         });
@@ -843,7 +933,9 @@ fn a_dismissed_group_leaves_in_one_piece() {
             let start = rig.now;
             rig.play_until(start, 40 * MS);
             if left {
-                rig.change(Duration::ZERO, |rig| rig.history(&["40-4", "20-2"]));
+                rig.change(Duration::ZERO, |rig| {
+                    rig.history(&["40-4", "20-2"])
+                });
                 rig.rebuild();
             }
         }
@@ -877,7 +969,12 @@ fn an_entry_that_was_not_dismissed_after_all_shows_again() {
         .unwrap();
     rig.send(Message::Notifications(Note::DismissGroup(key)));
     rig.history(&["40-4", "30-3", "20-2", "10-1"]);
-    assert_eq!(rig.hub.notifications().group_key("Chat"), None);
+    assert_eq!(
+        rig.hub
+            .notifications()
+            .group_key("Chat"),
+        None
+    );
     rig.hub.close();
     let env = rig.panel.env(&rig.theme);
     let _ = rig
@@ -904,7 +1001,11 @@ fn an_opened_hub_shows_no_exit_of_what_went_while_it_was_closed() {
     assert_eq!(rig.hub.next_exit(), None);
     rig.cache = user_interface::Cache::new();
     assert_eq!(rig.play(rig.now), Duration::ZERO);
-    assert!(rig.found().text("All caught up").is_some());
+    assert!(
+        rig.found()
+            .text("All caught up")
+            .is_some()
+    );
 }
 
 #[test]
@@ -913,7 +1014,10 @@ fn a_leaving_field_forgets_its_text_and_its_focus() {
     let mut rig = Rig::new(full());
     rig.change(MS, |rig| rig.select("Library"));
     rig.play(rig.now);
-    let field = rig.found().text("arrow_forward").unwrap();
+    let field = rig
+        .found()
+        .text("arrow_forward")
+        .unwrap();
     over(&mut rig, field.center() - Vector::new(80.0, 0.0));
     rig.events(&[press(), release()]);
     let typed = |text: &str| {
@@ -941,7 +1045,16 @@ fn a_leaving_field_forgets_its_text_and_its_focus() {
     rig.change(MS, |rig| {
         rig.sources.net.network.wifi[0]
             .networks
-            .insert(0, wifi("Bakery", 99, deskshell_net::Security::Open, false, false));
+            .insert(
+                0,
+                wifi(
+                    "Bakery",
+                    99,
+                    deskshell_net::Security::Open,
+                    false,
+                    false,
+                ),
+            );
         rig.refresh();
     });
     rig.events(&[typed("z")]);
@@ -978,5 +1091,8 @@ fn the_field_moves_from_row_to_row() {
         .fold(f32::MAX, f32::min);
     assert_eq!(heights.first(), Some(&whole));
     assert_eq!(heights.last(), Some(&whole));
-    assert!(whole - least < 44.0, "one field at most is out: {heights:?}");
+    assert!(
+        whole - least < 44.0,
+        "one field at most is out: {heights:?}"
+    );
 }

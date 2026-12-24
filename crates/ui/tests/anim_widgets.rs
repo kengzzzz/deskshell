@@ -227,6 +227,68 @@ fn with_motion_off_a_switch_draws_once_and_a_loop_goes_on() {
 }
 
 #[test]
+fn a_switch_starts_at_its_change_and_not_at_the_next_frame() {
+    let _motion = isolate(State::DEFAULT);
+    let theme = Theme::default();
+    for checked in [true, false] {
+        let mut surface = Surface::new(Size::new(100.0, 46.0));
+        let start = Instant::now();
+        surface.redraw(switch_view(&theme, !checked), start);
+        surface.update(
+            switch_view(&theme, checked),
+            &[],
+            mouse::Cursor::Unavailable,
+            None,
+        );
+        assert_eq!(
+            surface.redraw(
+                switch_view(&theme, checked),
+                start + Duration::from_secs(5)
+            ),
+            RedrawRequest::Wait,
+            "to {checked}: the first frame after five seconds without one"
+        );
+        surface.update(
+            switch_view(&theme, !checked),
+            &[],
+            mouse::Cursor::Unavailable,
+            None,
+        );
+        let late = Duration::from_secs(5) + motion::SHORT / 2;
+        let (_, last) = run_to_rest(&mut surface, &theme, !checked, start + late);
+        let took = last - start - Duration::from_secs(5);
+        let whole = Duration::from_millis(if checked { 140 } else { 280 });
+        assert!(
+            took >= whole - FRAME && took <= whole + 2 * FRAME,
+            "to {}: {took:?}",
+            !checked
+        );
+    }
+}
+
+#[test]
+fn a_change_of_the_motion_settings_ends_a_switch() {
+    let theme = Theme::default();
+    let changes: [fn(); 3] =
+        [|| motion::set_on(false), || motion::set_scale(0.0), || motion::set_scale(1.0)];
+    for change in changes {
+        let _motion = isolate(State { scale: 50.0, on: true });
+        let mut surface = Surface::new(Size::new(100.0, 46.0));
+        let start = Instant::now();
+        surface.redraw(switch_view(&theme, false), start);
+        assert_eq!(
+            surface.redraw(switch_view(&theme, true), start + FRAME),
+            RedrawRequest::NextFrame
+        );
+        change();
+        assert_eq!(
+            surface.redraw(switch_view(&theme, true), start + 2 * FRAME),
+            RedrawRequest::Wait
+        );
+    }
+}
+
+#[test]
 fn a_disabled_switch_still_slides_and_takes_no_press() {
     let theme = Theme::default();
     let mut surface = Surface::new(Size::new(100.0, 46.0));
@@ -318,6 +380,20 @@ fn switch_renders() {
         at("switch-on.png", 41.0),
         at("switch-on.png", 35.0),
         "only the track is left of the knob"
+    );
+    // The top edge of the track is its border when it is off, and gets the track's colour.
+    let edge = |name: &str| pixel(&dir.join(name), 52.0, 10.5);
+    let [off, mid, on] = ["switch-off.png", "switch-on-50ms.png", "switch-on.png"].map(edge);
+    assert_eq!(on, at("switch-on.png", 35.0));
+    assert!(
+        off[0] < mid[0] && mid[0] < on[0],
+        "{off:?} {mid:?} {on:?}"
+    );
+    let [off, mid, on] =
+        ["switch-off.png", "switch-on-50ms.png", "switch-on.png"].map(|name| at(name, 71.5));
+    assert!(
+        off[0] < mid[0] && mid[0] < on[0],
+        "{off:?} {mid:?} {on:?}"
     );
     let pixels = |name: &str| {
         image::open(dir.join(name))

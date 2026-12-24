@@ -434,3 +434,246 @@ impl<'a, M: Clone + 'a> From<Segments<'a, M>> for Element<'a, M> {
         Element::new(segments)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use iced::Point;
+    use iced::advanced::clipboard;
+    use iced::advanced::renderer::Headless;
+    use iced::futures::executor::block_on;
+    use iced::widget::Space;
+    use iced::window::RedrawRequest;
+    use iced_test::runtime::user_interface::{self, UserInterface};
+
+    use super::*;
+
+    const ONE: Color = Color::from_rgb8(0x40, 0x80, 0xc0);
+    const TWO: Color = Color::from_rgb8(0xc0, 0x80, 0x40);
+    const LIT: Color = Color::from_rgb8(0x20, 0x20, 0x20);
+    const SIZE: Size = Size::new(308.0, 30.0);
+    const FAR: Point = Point::new(-10.0, -10.0);
+
+    /// Three segments of 100 with gaps of 4.
+    struct Row {
+        renderer: Renderer,
+        cache: user_interface::Cache,
+        selected: Option<usize>,
+        fill: Color,
+        cursor: Point,
+        messages: Vec<usize>,
+    }
+
+    impl Row {
+        fn new(selected: Option<usize>) -> Self {
+            let renderer = block_on(Renderer::new(
+                deskshell_ui::fonts::PLEX,
+                iced::Pixels(16.0),
+                Some("tiny-skia"),
+            ))
+            .expect("a tiny-skia renderer");
+            Self {
+                renderer,
+                cache: user_interface::Cache::new(),
+                selected,
+                fill: ONE,
+                cursor: FAR,
+                messages: Vec::new(),
+            }
+        }
+
+        fn view<'a>(&self) -> Element<'a, usize> {
+            let mut row = segments(self.fill, LIT).spacing(4.0);
+            for at in 0..3 {
+                let look = || {
+                    Space::new()
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .into()
+                };
+                row = row.push(self.selected == Some(at), [look(), look()], at);
+            }
+            row.into()
+        }
+
+        fn send(&mut self, now: Instant, events: &[Event]) -> RedrawRequest {
+            let view = self.view();
+            let cache = std::mem::take(&mut self.cache);
+            let cursor = mouse::Cursor::Available(self.cursor);
+            let mut ui = clock::at(now, || {
+                UserInterface::build(view, SIZE, cache, &mut self.renderer)
+            });
+            let (state, _) = ui.update(
+                events,
+                cursor,
+                &mut self.renderer,
+                &mut clipboard::Null,
+                &mut self.messages,
+            );
+            ui.draw(
+                &mut self.renderer,
+                &Theme::Dark,
+                &renderer::Style { text_color: Color::WHITE },
+                cursor,
+            );
+            self.cache = ui.into_cache();
+            match state {
+                user_interface::State::Updated { redraw_request, .. } => redraw_request,
+                user_interface::State::Outdated => panic!("outdated"),
+            }
+        }
+
+        fn frame(&mut self, now: Instant) -> RedrawRequest {
+            self.send(
+                now,
+                &[Event::Window(window::Event::RedrawRequested(now))],
+            )
+        }
+
+        /// The first and the last column the fill covers more than half, and its colour.
+        fn plate(&mut self) -> Option<(u32, u32, [u8; 3])> {
+            let (width, height) = (SIZE.width as u32, SIZE.height as u32);
+            let rgba = self
+                .renderer
+                .screenshot(Size::new(width, height), 1.0, Color::BLACK);
+            let row = &rgba[(15 * width * 4) as usize..][..(width * 4) as usize];
+            let mut lit = row
+                .chunks(4)
+                .zip(0..width)
+                .filter(|(pixel, _)| pixel[1] > 0x40);
+            let (_, left) = lit.next()?;
+            let (_, right) = lit.next_back()?;
+            assert_eq!(
+                right - left,
+                lit.count() as u32 + 1,
+                "in one piece"
+            );
+            let middle = &row[((left + right) / 2 * 4) as usize..][..3];
+            Some((left, right, [middle[0], middle[1], middle[2]]))
+        }
+    }
+
+    fn rgb(color: Color) -> [u8; 3] {
+        let [r, g, b, _] = color.into_rgba8();
+        [r, g, b]
+    }
+
+    fn press() -> Event {
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+    }
+
+    fn release() -> Event {
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+    }
+
+    #[test]
+    fn the_fill_slides_and_takes_its_new_colour_on_the_way() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut row = Row::new(Some(0));
+        let start = Instant::now();
+        assert_eq!(row.frame(start), RedrawRequest::Wait);
+        assert_eq!(row.plate(), Some((0, 99, rgb(ONE))));
+        row.selected = Some(2);
+        row.fill = TWO;
+        assert_eq!(row.frame(start), RedrawRequest::NextFrame);
+        assert_eq!(
+            row.plate(),
+            Some((0, 99, rgb(ONE))),
+            "from where it was"
+        );
+        assert_eq!(
+            row.frame(start + SHORT / 2),
+            RedrawRequest::NextFrame
+        );
+        let (left, right, color) = row.plate().unwrap();
+        assert_eq!(
+            (left, right),
+            (182, 281),
+            "seven eighths of the way"
+        );
+        assert!(color[0].abs_diff(0x80) <= 1, "{color:?}");
+        assert_eq!(row.frame(start + SHORT), RedrawRequest::Wait);
+        assert_eq!(row.plate(), Some((208, 307, rgb(TWO))));
+    }
+
+    #[test]
+    fn a_second_choice_sets_out_from_where_the_fill_is() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut row = Row::new(Some(0));
+        let start = Instant::now();
+        row.frame(start);
+        row.selected = Some(2);
+        row.frame(start);
+        let turn = start + SHORT / 4;
+        row.frame(turn);
+        let there = row.plate();
+        row.selected = Some(1);
+        assert_eq!(row.frame(turn), RedrawRequest::NextFrame);
+        assert_eq!(row.plate(), there);
+        assert_eq!(row.frame(turn + SHORT), RedrawRequest::Wait);
+        assert_eq!(row.plate(), Some((104, 203, rgb(ONE))));
+    }
+
+    #[test]
+    fn a_first_choice_and_a_lost_one_do_not_slide() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut row = Row::new(None);
+        let start = Instant::now();
+        row.frame(start);
+        assert_eq!(row.plate(), None);
+        row.selected = Some(1);
+        row.fill = TWO;
+        assert_eq!(row.frame(start), RedrawRequest::Wait);
+        assert_eq!(row.plate(), Some((104, 203, rgb(TWO))));
+        row.selected = None;
+        assert_eq!(row.frame(start), RedrawRequest::Wait);
+        assert_eq!(row.plate(), None);
+    }
+
+    #[test]
+    fn a_segment_acts_while_the_fill_is_on_its_way() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut row = Row::new(Some(0));
+        let start = Instant::now();
+        row.frame(start);
+        row.selected = Some(2);
+        row.frame(start);
+        row.cursor = Point::new(150.0, 15.0);
+        row.send(start, &[press(), release()]);
+        assert_eq!(row.messages, [1]);
+        // A press belongs to the segment it began on.
+        row.send(start, &[press()]);
+        row.cursor = Point::new(50.0, 15.0);
+        row.send(start, &[release()]);
+        assert_eq!(row.messages, [1]);
+        row.send(
+            start,
+            &[press(), Event::Mouse(mouse::Event::CursorLeft), release()],
+        );
+        assert_eq!(row.messages, [1]);
+    }
+
+    #[test]
+    fn the_hover_ends_with_the_slide_to_it() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut row = Row::new(Some(0));
+        let start = Instant::now();
+        row.frame(start);
+        row.cursor = Point::new(150.0, 15.0);
+        row.send(start, &[press(), release()]);
+        row.selected = Some(1);
+        row.frame(start);
+        assert_eq!(
+            row.frame(start + SHORT),
+            RedrawRequest::Wait,
+            "no fade under the fill"
+        );
+        assert_eq!(row.plate(), Some((104, 203, rgb(ONE))));
+        row.selected = Some(0);
+        row.frame(start + SHORT);
+        row.cursor = FAR;
+        row.frame(start + 3 * SHORT);
+        assert_eq!(row.frame(start + 5 * SHORT), RedrawRequest::Wait);
+    }
+}
