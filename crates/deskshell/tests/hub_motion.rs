@@ -739,6 +739,46 @@ fn a_tile_eases_its_fill() {
     }
 }
 
+#[test]
+fn a_tile_that_changes_under_a_press_does_not_flash() {
+    let _motion = motion::isolate(State::DEFAULT);
+    for on in [false, true] {
+        let mut rig = Rig::new(full());
+        rig.sources.hdr = !on;
+        rig.rebuild();
+        rig.play(rig.now + SHORT);
+        let icon = if on { "hdr_off" } else { "hdr_on" };
+        let icon = rig.found().text(icon).unwrap();
+        let red = |rig: &mut Rig| {
+            rig.look()
+                .get_pixel(icon.x as u32 + 60, icon.center_y() as u32)
+                .0[0]
+        };
+        over(&mut rig, icon.center());
+        rig.events(&[press()]);
+        // A release fades from the real time.
+        rig.now = Instant::now();
+        rig.events(&[release()]);
+        assert!(matches!(
+            clicks(&mut rig).as_slice(),
+            [Message::Controls(_)]
+        ));
+        rig.play_until(rig.now, 3 * FRAME);
+        let mut seen = vec![red(&mut rig)];
+        let start = rig.change(MS, |rig| rig.sources.hdr = on);
+        for at in 1..60 {
+            rig.frame(start + at * FRAME);
+            seen.push(red(&mut rig));
+        }
+        assert!(seen[0].abs_diff(seen[59]) > 100, "{seen:?}");
+        // The end of a press alone lightens a bright tile by about 1 a frame.
+        assert!(
+            seen.is_sorted_by(|a, b| if on { *a <= b + 2 } else { *b <= a + 2 }),
+            "to {on}: {seen:?}"
+        );
+    }
+}
+
 /// The red of a switch's track, and the first and last column of its knob if that stands out.
 /// The switch ends at `right`, in the row of the last text that is `name`.
 fn switch(rig: &mut Rig, name: &str, right: u32) -> (u8, Option<[u32; 2]>) {
