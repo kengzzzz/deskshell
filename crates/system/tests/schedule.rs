@@ -175,6 +175,39 @@ async fn update_checks_queue_one_more_run() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_answer_tells_when_its_check_started() {
+    let root = TempDir::new("answered");
+    let (service, state, mut calls) = start(&root);
+    let answered = || state.borrow().updates.answered;
+    let first = calls.recv().await.unwrap();
+    settle().await;
+    assert_eq!(answered(), None);
+
+    let asked = std::time::Instant::now();
+    service.send(Command::RefreshUpdates);
+    settle().await;
+    first.reply(one());
+    let second = calls.recv().await.unwrap();
+    settle().await;
+    assert!(
+        answered().is_some_and(|started| started < asked),
+        "the check that ran already is no answer to the ask"
+    );
+
+    drop(second);
+    settle().await;
+    let updates = state.borrow().updates.clone();
+    assert!(updates.error.is_some() && !updates.checking);
+    assert!(
+        updates
+            .answered
+            .is_some_and(|started| started >= asked),
+        "a failed check answers too"
+    );
+    service.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn update_checks_run_every_thirty_minutes() {
     let root = TempDir::new("schedule");
     let (service, _state, mut calls) = start(&root);

@@ -1,6 +1,6 @@
 //! The service's state, commands and effects.
 
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
@@ -173,6 +173,8 @@ pub struct Updates {
     pub aur: u32,
     pub packages: Vec<Package>,
     pub checked_at: Option<SystemTime>,
+    /// When the last check that ended was started, also one that failed.
+    pub answered: Option<Instant>,
     pub error: Option<String>,
 }
 

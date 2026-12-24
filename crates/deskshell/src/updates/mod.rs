@@ -7,10 +7,12 @@ use std::env;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use deskshell_auth::touch::{TouchState, fido_waiting};
 use deskshell_core::terminal::{self, Exit, Window};
 use deskshell_notify::{Post, Urgency};
+use deskshell_system::Updates;
 use deskshell_system::install::{self, AuthStage, Notice, StepState};
 use deskshell_system::systemd::Systemd;
 use tokio::sync::{mpsc, watch};
@@ -63,6 +65,7 @@ pub struct View {
     pub auth_failed: bool,
     pub queued: bool,
     pub run_id: String,
+    pub ended: Option<Instant>,
 }
 
 impl Default for View {
@@ -85,6 +88,7 @@ impl Default for View {
             auth_stage: AuthStage::Idle,
             auth_failed: false,
             queued: false,
+            ended: None,
         };
         view.write(&install::State::default(), true);
         view
@@ -128,6 +132,17 @@ impl View {
         self.auth_stage = job.auth_stage(fido_waiting);
         self.auth_failed = job.auth_failed();
         self.queued = job.queued;
+        self.ended = job.ended;
+    }
+
+    /// No check that started after the last run has ended yet, so `updates` still lists what
+    /// the run installed.
+    pub fn count_is_old(&self, updates: &Updates) -> bool {
+        self.ended.is_some_and(|ended| {
+            updates
+                .answered
+                .is_none_or(|started| started < ended)
+        })
     }
 }
 

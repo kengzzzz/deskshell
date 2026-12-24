@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -732,14 +732,21 @@ impl Power {
     }
 }
 
+/// When the check started, and its answer.
+type Timed = (Instant, Result<Checked, String>);
+
 struct UpdateCheck {
     source: Arc<dyn UpdateSource>,
     state: watch::Sender<State>,
 }
 
 impl UpdateCheck {
-    fn refresh(&self, check: &mut Read<Result<Checked, String>>) {
-        let started = check.trigger(|| self.source.check());
+    fn refresh(&self, check: &mut Read<Timed>) {
+        let started = check.trigger(|| {
+            let started = Instant::now();
+            let run = self.source.check();
+            Box::pin(async move { (started, run.await) })
+        });
         if started {
             self.state.send_if_modified(|state| {
                 let changed = !state.updates.checking;
@@ -749,7 +756,7 @@ impl UpdateCheck {
         }
     }
 
-    fn apply(&self, output: Result<Checked, String>, again: bool) -> bool {
+    fn apply(&self, (started, output): Timed, again: bool) -> bool {
         let failed = output.is_err();
         self.state.send_modify(|state| {
             let updates = &mut state.updates;
@@ -775,6 +782,7 @@ impl UpdateCheck {
                     updates.error = Some(error);
                 }
             }
+            updates.answered = Some(started);
             updates.checking = again;
         });
         failed

@@ -459,6 +459,36 @@ fn an_ended_run_is_announced_once_when_adopted() {
 }
 
 #[test]
+fn each_end_is_marked_once() {
+    let mut out = Vec::new();
+    let mut model = Model::new();
+    let begin = Instant::now();
+    let at = |seconds| begin + std::time::Duration::from_secs(seconds);
+    assert!(!model.mark_end(at(0)));
+
+    model.start(RUN, 3, &mut out);
+    assert!(!model.mark_end(at(1)));
+    model.launched(false, &mut out);
+    assert!(model.mark_end(at(2)) && !model.mark_end(at(3)));
+    assert_eq!(model.state().ended, Some(at(2)));
+
+    model.start(RUN, 3, &mut out);
+    model.launched(true, &mut out);
+    state(
+        &mut model,
+        &state_json(ID, "running", ""),
+        &mut out,
+    );
+    assert!(!model.mark_end(at(4)));
+    assert_eq!(model.state().ended, Some(at(2)));
+    state(&mut model, &state_json(ID, "done", ""), &mut out);
+    assert!(model.mark_end(at(5)));
+    model.unit_checked(Unit::Inactive, &mut out);
+    assert!(!model.mark_end(at(6)));
+    assert_eq!(model.state().ended, Some(at(5)));
+}
+
+#[test]
 fn a_run_ends_once() {
     let mut model = at_touch();
     let mut out = Vec::new();

@@ -235,14 +235,12 @@ pub fn mode_note(power: &CpuPower) -> Option<&'static str> {
     power.boosted.then_some("Game boost")
 }
 
+pub const CHECKING: &str = "Checking for updates…";
+
 pub fn update_text(updates: &Updates, out: &mut String) {
     out.clear();
     if !updates.ready {
-        out.push_str(if updates.error.is_some() {
-            "Update check failed"
-        } else {
-            "Checking for updates…"
-        });
+        out.push_str(if updates.error.is_some() { "Update check failed" } else { CHECKING });
         return;
     }
     if updates.total > 0 {

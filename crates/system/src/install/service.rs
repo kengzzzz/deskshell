@@ -666,7 +666,14 @@ impl Task {
         let mut queue: VecDeque<Action> = actions.drain(..).collect();
         self.actions = actions;
         let mut states = Vec::new();
-        while let Some(action) = queue.pop_front() {
+        let mut unchecked = false;
+        loop {
+            unchecked |= self
+                .model
+                .mark_end(Instant::now().into_std());
+            let Some(action) = queue.pop_front() else {
+                break;
+            };
             let mut more = Vec::new();
             match action {
                 Action::Launch { run_id, total } => {
@@ -760,6 +767,7 @@ impl Task {
                     }
                 }
                 Action::RefreshUpdates => {
+                    unchecked = false;
                     let _ = self
                         .effects
                         .send(Effect::RefreshUpdates);
@@ -775,6 +783,12 @@ impl Task {
                     .apply_report(report, &mut more);
             }
             queue.extend(more);
+        }
+        // The shell shows no count until a check that started after the end has answered.
+        if unchecked {
+            let _ = self
+                .effects
+                .send(Effect::RefreshUpdates);
         }
     }
 
