@@ -517,6 +517,22 @@ fn every_toast_at_once_resizes_nothing() {
 }
 
 #[test]
+fn clearing_more_than_fits_still_shows_them_gone() {
+    let _motion = isolate(Motion { scale: 0.05, on: true });
+    let mut stage = Stage::new(&["a", "b", "c", "d"]);
+    assert_eq!(stage.toasts.hidden(), 1);
+    stage.sync(&[]);
+    // One frame of a 60 Hz output later.
+    stage.now += 20 - STEP;
+    let (seen, _) = stage.frame();
+    assert_eq!(seen.len(), 3, "the surface is still there");
+    assert!(
+        seen.iter()
+            .all(|card| card.bounds.x == WIDTH)
+    );
+}
+
+#[test]
 fn a_covered_surface_grows_and_then_plays_nothing() {
     let _motion = isolate(Motion::DEFAULT);
     let mut stage = Stage::new(&["a", "b"]);
