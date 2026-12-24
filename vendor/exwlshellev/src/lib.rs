@@ -688,7 +688,7 @@ pub struct ExWlShellState<T> {
 struct Shrink {
     /// The size the compositor still has.
     from: PhysicalSize<u32>,
-    /// The last frame at the old size is presented once the present slot is free.
+    /// The empty commit that waits for the last frame at the old size is sent.
     settled: bool,
     /// The smaller buffer is committed.
     drawn: bool,
@@ -1324,9 +1324,8 @@ impl<T: 'static> ExWlShellState<T> {
         Some(state)
     }
 
-    /// Mesa makes a new fifo object with each swapchain size. If the old one goes before the last
-    /// frame is presented, Hyprland holds the smaller buffer until something else draws. The
-    /// callback of an empty commit comes after that presentation.
+    /// Hyprland holds the smaller buffer if the last frame is presented while Mesa swaps the fifo
+    /// object for the new size. The callback of an empty commit normally comes after that frame.
     fn shrink_settles(&mut self) -> bool {
         let Some(shrink) = &mut self.shrink else {
             return false;

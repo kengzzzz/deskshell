@@ -54,7 +54,7 @@ The change: a size that is smaller on an axis and larger on none is not sent at 
 
 A larger size, a new anchor and a size before the first configure go out at once, as upstream. A later size replaces one that waits. Other layer state that is sent between the smaller buffer and its size takes the size along, because Hyprland arranges the layer again on any layer state.
 
-Before the smaller buffer goes one empty commit with a frame callback. Mesa makes a new fifo object for each swapchain size. If the last frame at the old size is presented between the old object and the new one, Hyprland misses it and holds the smaller buffer until something else draws on that monitor. Everything the surface sends after that waits too, so no timer in the client can free it. The callback of the empty commit comes after that presentation. In the guest 2 of 133 shrinks hung for 1.5 to 2.4 s without it. With a draw made 20 ms slower on purpose 2 of 12 hung without it and 0 of 42 with it. The code before this change hung too. A larger size has no such commit and can still hang. One grow of the media popover did in the guest.
+Before the smaller buffer goes one empty commit with a frame callback. Mesa makes a new fifo object for each swapchain size. Hyprland keeps the wait for a presentation on the surface, but `CFifoProtocol::onMonitorPresent` clears it only through the fifo objects that exist at that moment (seen in 0.57.2). If the last frame at the old size is presented after the old object is gone and before the new one is there, the surface keeps waiting, and the smaller buffer is held until that monitor presents again. This is a Hyprland bug. Everything the surface sends after that waits too, so no timer in the client can free it. The callback of the empty commit normally comes after that presentation. It only makes the hold less likely. With `render:new_render_scheduling` Hyprland can draw ahead and send the callback before the last frame is presented. In the guest 2 of 133 shrinks hung for 1.5 to 2.4 s without it. With a draw made 20 ms slower on purpose 2 of 12 hung without it and 0 of 42 with it. The code before this change hung too. A larger size has no such commit and can still hang. One grow of the media popover did in the guest.
 
 A present that fails draws nothing, and iced only logs a timeout. While a smaller size waits, the surface is drawn again 16 ms after each missed present, so the smaller buffer does not wait for the next change on that surface. It tries 8 times for each new size and then waits for the next ordinary redraw, because a held, hidden or broken surface can miss every present. When the present fails at once that is about 130 ms. A present that times out blocks the loop for a second each time, so there it can be 8 s.
 
@@ -67,6 +67,8 @@ The limit: between the smaller buffer and its size Hyprland still knows the old 
 ```sh
 dir=$(mktemp -d) && cp -r vendor/exwlshellev/. "$dir" && (cd "$dir" && cargo test --lib)
 ```
+
+Drop the empty commit when Hyprland clears that wait on the surface itself, with or without a fifo object.
 
 Drop this change when exwlshellev sends a smaller size after its buffer, or Hyprland keeps the old box until a layer commits a buffer of the new size.
 

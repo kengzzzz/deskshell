@@ -500,7 +500,7 @@
 +struct Shrink {
 +    /// The size the compositor still has.
 +    from: PhysicalSize<u32>,
-+    /// The last frame at the old size is presented once the present slot is free.
++    /// The empty commit that waits for the last frame at the old size is sent.
 +    settled: bool,
 +    /// The smaller buffer is committed.
 +    drawn: bool,
@@ -701,7 +701,7 @@
          let state = RefreshState {
              resized: self.request_flag.resized,
              scale_factor_changed: self.request_flag.scale_factor_changed,
-@@ -1197,27 +1324,34 @@
+@@ -1197,27 +1324,33 @@
          Some(state)
      }
  
@@ -711,9 +711,8 @@
 -            true
 -        } else {
 -            false
-+    /// Mesa makes a new fifo object with each swapchain size. If the old one goes before the last
-+    /// frame is presented, Hyprland holds the smaller buffer until something else draws. The
-+    /// callback of an empty commit comes after that presentation.
++    /// Hyprland holds the smaller buffer if the last frame is presented while Mesa swaps the fifo
++    /// object for the new size. The callback of an empty commit normally comes after that frame.
 +    fn shrink_settles(&mut self) -> bool {
 +        let Some(shrink) = &mut self.shrink else {
 +            return false;
@@ -752,7 +751,7 @@
              PresentAvailableState::Requested | PresentAvailableState::Available => {}
          }
      }
-@@ -1636,6 +1770,30 @@
+@@ -1636,6 +1769,30 @@
          }
      }
  
@@ -783,7 +782,7 @@
      /// remove a shell, destroy the surface
      fn remove_shell(&mut self, id: id::Id) -> Option<()> {
          let index = self.shells.iter().position(|unit| unit.id == id)?;
-@@ -2788,8 +2946,7 @@
+@@ -2788,8 +2945,7 @@
          if let WlCallbackEvent::Done { callback_data: _ } = event
              && let Some(unit) = state.shell_state_mut(data.0)
          {
@@ -793,7 +792,7 @@
          }
      }
  }
-@@ -3502,6 +3659,9 @@
+@@ -3502,6 +3658,9 @@
                      .collect_descendants_then_self(root, &mut to_be_closed_ids);
              }
              for id in to_be_closed_ids {
