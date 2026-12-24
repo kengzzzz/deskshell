@@ -11,9 +11,9 @@ use deskshell::panel;
 use deskshell::panel::hub::{
     CONTENT, ConnectionsMessage as Conn, Hub, Message, NotificationsMessage as Note, Sources, Tab,
 };
-use deskshell_net::{Adapter, ConnState, NetError, NetErrorReason};
+use deskshell_net::{Adapter, ConnState, FailReason, NetError, NetErrorReason};
 use deskshell_notify::Entry;
-use deskshell_system::PowerMode;
+use deskshell_system::{Isolation, PowerMode};
 use deskshell_ui::anim::clock;
 use deskshell_ui::anim::motion::{self, ENTER, EXIT, QUICK, SHORT, State};
 use deskshell_ui::presence::HOLD;
@@ -21,14 +21,14 @@ use deskshell_ui::{Theme, fonts};
 use hub_common::{entry, full, now, wifi};
 use iced::advanced::graphics::text::font_system;
 use iced::advanced::renderer::{self, Headless};
-use iced::advanced::widget::operation::Scrollable;
+use iced::advanced::widget::operation::{Outcome, Scrollable};
 use iced::advanced::widget::{Id, Operation};
 use iced::advanced::{InputMethod, clipboard, mouse};
-use iced::futures::StreamExt as _;
 use iced::futures::executor::block_on;
+use iced::futures::{FutureExt as _, StreamExt as _};
 use iced::keyboard::{self, Key};
 use iced::window::{self, RedrawRequest};
-use iced::{Color, Event, Pixels, Point, Rectangle, Size, Vector};
+use iced::{Color, Event, Pixels, Point, Rectangle, Size, Task, Vector};
 use iced_test::runtime::Action;
 use iced_test::runtime::task::into_stream;
 use iced_test::runtime::user_interface::{self, UserInterface};
@@ -134,32 +134,67 @@ impl Rig {
             now: Instant::now(),
             messages: Vec::new(),
         };
-        let env = rig.panel.env(&rig.theme);
-        let _ = rig
-            .hub
-            .open(&env, rig.sources.inputs(), &now());
+        rig.open();
         rig.play(rig.now);
         rig
     }
 
+    fn open(&mut self) {
+        let env = self.panel.env(&self.theme);
+        let _ = self
+            .hub
+            .open(&env, self.sources.inputs(), &now());
+    }
+
     fn refresh(&mut self) {
-        let _ = self.hub.refresh(
+        let _ = self.refresh_task();
+    }
+
+    fn refresh_task(&mut self) -> Task<Message> {
+        self.hub.refresh(
             &self.theme,
             &self.panel.apps,
             self.sources.inputs(),
             &now(),
-        );
+        )
     }
 
     fn send(&mut self, message: Message) {
+        let _ = self.send_task(message);
+    }
+
+    fn send_task(&mut self, message: Message) -> Task<Message> {
         let env = self.panel.env(&self.theme);
-        let _ = self.hub.update(
+        let task = self.hub.update(
             message,
             &env,
             self.sources.inputs(),
             &mut Vec::new(),
         );
         self.hub.drain_effects();
+        task
+    }
+
+    /// Runs the operations of a task on a new view, before any frame, as the shell does. The
+    /// timers in it need a tokio runtime.
+    fn operate(&mut self, task: Task<Message>) {
+        let Some(mut stream) = into_stream(task) else {
+            return;
+        };
+        while let Some(Some(action)) = stream.next().now_or_never() {
+            let Action::Widget(mut operation) = action else {
+                continue;
+            };
+            self.with_ui(|ui, renderer| {
+                loop {
+                    ui.operate(renderer, operation.as_mut());
+                    match operation.finish() {
+                        Outcome::Chain(next) => operation = next,
+                        Outcome::None | Outcome::Some(()) => break,
+                    }
+                }
+            });
+        }
     }
 
     /// Changes something `after` the last frame.
@@ -219,9 +254,14 @@ impl Rig {
 
     /// Whether something in the view takes text on the next frame.
     fn takes_text(&mut self) -> bool {
+        self.caret(self.now + FRAME).is_some()
+    }
+
+    /// The caret of what takes text in a frame.
+    fn caret(&mut self, now: Instant) -> Option<Rectangle> {
         let cursor = self.cursor;
-        self.now += FRAME;
-        let frame = Event::Window(window::Event::RedrawRequested(self.now));
+        self.now = now;
+        let frame = Event::Window(window::Event::RedrawRequested(now));
         self.with_ui(|ui, renderer| {
             let (state, _) = ui.update(
                 &[frame],
@@ -233,7 +273,10 @@ impl Rig {
             let user_interface::State::Updated { input_method, .. } = state else {
                 panic!("outdated");
             };
-            input_method != InputMethod::Disabled
+            match input_method {
+                InputMethod::Disabled => None,
+                InputMethod::Enabled { cursor, .. } => Some(cursor),
+            }
         })
     }
 
@@ -383,10 +426,7 @@ impl Rig {
     }
 
     fn select(&mut self, ssid: &str) {
-        self.send(Message::Connections(Conn::Network {
-            interface: String::from("wlan0"),
-            ssid: ssid.to_owned(),
-        }));
+        self.send(network(ssid));
     }
 
     /// As the service does, which scans while Wi-Fi is on and the Hub is open.
@@ -422,6 +462,10 @@ impl Rig {
         }
         self.refresh();
     }
+}
+
+fn network(ssid: &str) -> Message {
+    Message::Connections(Conn::Network { interface: String::from("wlan0"), ssid: ssid.to_owned() })
 }
 
 const ALL: [&str; 5] = ["50-5", "40-4", "30-3", "20-2", "10-1"];
@@ -501,6 +545,18 @@ fn cases() -> Vec<Case> {
                 let power = &mut rig.sources.system.cpu_power;
                 power.mode = Some(if on { PowerMode::Performance } else { PowerMode::Balanced });
                 power.boosted = on;
+                rig.refresh();
+            },
+        ),
+        case(
+            "a CPU mode and an isolation",
+            [SHORT, SHORT],
+            nothing,
+            |rig, on| {
+                let system = &mut rig.sources.system;
+                system.cpu_power.mode =
+                    Some(if on { PowerMode::Performance } else { PowerMode::Balanced });
+                system.isolation = on.then_some(Isolation::Off);
                 rig.refresh();
             },
         ),
@@ -617,14 +673,6 @@ fn every_motion_starts_moves_and_ends_as_a_new_view() {
         rig.play_until(start, length * if on { 1 } else { 2 } / 3);
         let mid = rig.look();
         assert!(mid != before, "{what}: nothing moved");
-        // Hyprland cuts the blur off below a fifth, and the card is glass under all of it.
-        let alpha = rig
-            .look_on(Color::TRANSPARENT)
-            .enumerate_pixels()
-            .filter(|(x, y, _)| (30..1500).contains(x) && (30..590).contains(y))
-            .map(|(.., pixel)| pixel.0[3])
-            .min();
-        assert!(alpha >= Some(0x7f), "{what}: {alpha:?}");
         let took = (rig.now - start) + rig.play(rig.now);
         assert!(
             took >= length && took <= length + 4 * FRAME,
@@ -637,6 +685,51 @@ fn every_motion_starts_moves_and_ends_as_a_new_view() {
         rig.rebuild();
         assert!(mid != rig.look(), "{what}: it jumped");
         rig.at_rest(what);
+    });
+}
+
+/// Hyprland blurs nothing behind a pixel of a fifth or less.
+const FROST: u8 = 0x33;
+
+#[test]
+fn no_motion_makes_a_hole_in_the_frost() {
+    each(|rig, case, on, what| {
+        // The frame has round corners and a light edge.
+        let corner = rig.theme.sizes.panel_radius.ceil() as u32;
+        let start = rig.change(500 * MS, |rig| (case.set)(rig, on));
+        for part in 0..=3 {
+            rig.play_until(start + SHORT * part / 4, Duration::ZERO);
+            let look = rig.look_on(Color::TRANSPARENT);
+            let (width, height) = look.dimensions();
+            let edge = |x: u32, y: u32| {
+                let (x, y) = (x.min(width - 1 - x), y.min(height - 1 - y));
+                x < 1 || y < 1 || (x < corner && y < corner)
+            };
+            let least = look
+                .enumerate_pixels()
+                .filter(|(x, y, _)| !edge(*x, *y))
+                .map(|(.., pixel)| pixel.0[3])
+                .min();
+            assert!(least > Some(FROST), "{what}, {part}: {least:?}");
+        }
+    });
+}
+
+/// What leaves needs a frame that shows it gone, however short its exit is.
+#[test]
+fn a_low_motion_scale_keeps_the_wait_for_frames() {
+    each(|rig, case, on, what| {
+        motion::set_scale(0.01);
+        rig.rebuild();
+        let start = rig.change(500 * MS, |rig| (case.set)(rig, on));
+        let leaves = case.lengths[usize::from(!on)] == EXIT;
+        assert_eq!(
+            rig.hub
+                .next_exit()
+                .map(|due| due - start),
+            leaves.then(|| motion::length(EXIT) + 50 * MS),
+            "{what}"
+        );
     });
 }
 
@@ -852,8 +945,47 @@ fn a_switch_moves_while_its_status_comes_and_goes() {
     }
 }
 
+#[test]
+fn a_tab_that_comes_and_goes_draws_at_any_moment() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    let devices = |rig: &mut Rig, some: bool| {
+        rig.sources.system.peripherals = if some { hub_common::peripherals() } else { Vec::new() };
+        rig.refresh();
+    };
+    for slides in [false, true] {
+        let settle = |rig: &mut Rig, start: Instant, tabs: bool, what: &str| {
+            rig.frame(start);
+            rig.look();
+            if !slides {
+                rig.play(start + FRAME);
+                rig.at_rest(what);
+            } else {
+                rig.play_until(start + FRAME, SHORT / 3);
+                rig.look();
+            }
+            assert_eq!(
+                rig.found().text("Devices").is_some(),
+                tabs,
+                "{what}"
+            );
+        };
+        let start = rig.change(MS, |rig| rig.show(Tab::Audio));
+        settle(&mut rig, start, false, "the last of three tabs");
+        let start = rig.change(MS, |rig| devices(rig, true));
+        settle(&mut rig, start, true, "a fourth tab");
+        let start = rig.change(MS, |rig| rig.show(Tab::Devices));
+        settle(&mut rig, start, true, "the fourth of them");
+        let start = rig.change(MS, |rig| devices(rig, false));
+        assert_eq!(rig.hub.tab(), Tab::Network);
+        settle(&mut rig, start, false, "the first of three again");
+    }
+    rig.play(rig.now + FRAME);
+    rig.at_rest("after them all");
+}
+
 /// The timers a task holds, run to their end.
-async fn timers(task: iced::Task<Message>) -> Vec<Instant> {
+async fn timers(task: Task<Message>) -> Vec<Instant> {
     let Some(stream) = into_stream(task) else {
         return Vec::new();
     };
@@ -871,12 +1003,7 @@ async fn one_timer_waits_for_the_first_exit() {
     let _motion = motion::isolate(State::DEFAULT);
     let mut rig = Rig::new(full());
     rig.sources.notify.history.pop();
-    let task = rig.hub.refresh(
-        &rig.theme,
-        &rig.panel.apps,
-        rig.sources.inputs(),
-        &now(),
-    );
+    let task = rig.refresh_task();
     assert!(
         timers(task).await.is_empty(),
         "nothing on screen left"
@@ -890,23 +1017,12 @@ async fn one_timer_waits_for_the_first_exit() {
             .notifications()
             .group_key("Chat")
             .unwrap();
-        let env = rig.panel.env(&rig.theme);
-        rig.hub.update(
-            Message::Notifications(Note::ToggleGroup(key)),
-            &env,
-            rig.sources.inputs(),
-            &mut Vec::new(),
-        )
+        rig.send_task(Message::Notifications(Note::ToggleGroup(key)))
     };
     let closed = toggle(&mut rig);
     let due = rig.hub.next_exit().unwrap();
     rig.sources.notify.history.pop();
-    let mail = rig.hub.refresh(
-        &rig.theme,
-        &rig.panel.apps,
-        rig.sources.inputs(),
-        &now(),
-    );
+    let mail = rig.refresh_task();
     assert!(
         timers(mail).await.is_empty(),
         "the first timer goes on"
@@ -916,14 +1032,27 @@ async fn one_timer_waits_for_the_first_exit() {
 
     rig.sources.notify.history.pop();
     rig.sources.notify.history.pop();
-    let power = rig.hub.refresh(
-        &rig.theme,
-        &rig.panel.apps,
-        rig.sources.inputs(),
-        &now(),
-    );
+    let power = rig.refresh_task();
     let due = rig.hub.next_exit().unwrap();
     assert_eq!(timers(power).await, [due]);
+}
+
+/// The timer that was on its way when the Hub closed never reports to the next one.
+#[tokio::test]
+async fn a_hub_that_opens_again_times_its_first_exit() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    rig.history(&[]);
+    assert!(rig.hub.next_exit().is_some());
+    rig.hub.close();
+    rig.open();
+    assert_eq!(rig.hub.next_exit(), None);
+
+    rig.history(&ALL);
+    rig.sources.notify.history.clear();
+    let exit = rig.refresh_task();
+    let due = rig.hub.next_exit().unwrap();
+    assert_eq!(timers(exit).await, [due]);
 }
 
 fn notes(count: usize) -> Vec<Arc<Entry>> {
@@ -1479,10 +1608,7 @@ fn an_entry_that_was_not_dismissed_after_all_shows_again() {
         None
     );
     rig.hub.close();
-    let env = rig.panel.env(&rig.theme);
-    let _ = rig
-        .hub
-        .open(&env, rig.sources.inputs(), &now());
+    rig.open();
     let chat = rig
         .hub
         .notifications()
@@ -1497,10 +1623,7 @@ fn an_opened_hub_shows_no_exit_of_what_went_while_it_was_closed() {
     let mut rig = Rig::new(full());
     rig.hub.close();
     rig.sources.notify.history.clear();
-    let env = rig.panel.env(&rig.theme);
-    let _ = rig
-        .hub
-        .open(&env, rig.sources.inputs(), &now());
+    rig.open();
     assert_eq!(rig.hub.next_exit(), None);
     rig.cache = user_interface::Cache::new();
     assert_eq!(rig.play(rig.now), Duration::ZERO);
@@ -1509,6 +1632,63 @@ fn an_opened_hub_shows_no_exit_of_what_went_while_it_was_closed() {
             .text("All caught up")
             .is_some()
     );
+}
+
+fn typed(text: &str) -> Event {
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        key: Key::Character(text.into()),
+        modified_key: Key::Character(text.into()),
+        physical_key: keyboard::key::Physical::Code(keyboard::key::Code::KeyA),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::empty(),
+        text: Some(text.into()),
+        repeat: false,
+    })
+}
+
+#[tokio::test]
+async fn a_new_field_has_the_focus_before_its_first_frame() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let asks: [fn(&mut Rig) -> Task<Message>; 3] = [
+        |rig| rig.send_task(network("Library")),
+        |rig| rig.send_task(network("Neighbor")),
+        |rig| {
+            rig.sources.net.network.error = Some(NetError {
+                interface: "wlan0".into(),
+                ssid: "Studio".into(),
+                reason: NetErrorReason::Activation(FailReason::NoSecrets),
+            });
+            rig.refresh_task()
+        },
+    ];
+    let mut rig = Rig::new(full());
+    for ask in asks {
+        rig.now += MS;
+        let start = rig.now;
+        let task = clock::at(start, || ask(&mut rig));
+        rig.operate(task);
+        assert_eq!(rig.hub.password_len(), 0);
+        rig.events(&[typed("q")]);
+        deliver(&mut rig);
+        assert_eq!(rig.hub.password_len(), 1, "it took the first key");
+        // The field of the row before is still on its way out in the first of these frames.
+        for at in [FRAME, EXIT / 2, 2 * ENTER] {
+            // A frame reports the caret where the one before it left the field.
+            rig.frame(start + at);
+            let caret = rig
+                .caret(start + at + MS)
+                .expect("a caret");
+            let send = rig
+                .found()
+                .text("arrow_forward")
+                .unwrap();
+            assert!(
+                (caret.center_y() - send.center_y()).abs() < 2.0,
+                "{at:?}: {caret:?} {send:?}"
+            );
+        }
+        rig.expire();
+    }
 }
 
 #[test]
@@ -1523,17 +1703,6 @@ fn a_leaving_field_forgets_its_text_and_its_focus() {
         .unwrap();
     over(&mut rig, field.center() - Vector::new(80.0, 0.0));
     rig.events(&[press(), release()]);
-    let typed = |text: &str| {
-        Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Character(text.into()),
-            modified_key: Key::Character(text.into()),
-            physical_key: keyboard::key::Physical::Code(keyboard::key::Code::KeyA),
-            location: keyboard::Location::Standard,
-            modifiers: keyboard::Modifiers::empty(),
-            text: Some(text.into()),
-            repeat: false,
-        })
-    };
     rig.messages.clear();
     rig.events(&[typed("q")]);
     assert!(
