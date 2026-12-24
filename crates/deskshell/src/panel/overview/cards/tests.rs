@@ -1294,6 +1294,15 @@ fn an_open_hears_what_the_store_learns_after_it() {
 }
 
 #[test]
+fn a_slow_answer_to_the_refresh_of_the_open_still_jumps() {
+    let mut rig = Rig::opened(desk());
+    rig.open();
+    rig.after(300 * MS);
+    rig.change(swap);
+    assert!(rig.rests());
+}
+
+#[test]
 fn every_change_jumps_until_the_refresh_of_the_open_could_answer() {
     let title = |desk: &mut Desk| find(desk, B1).title.push('!');
     for scale in [0.3, 1.0, 3.0] {

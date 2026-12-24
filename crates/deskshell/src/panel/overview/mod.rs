@@ -42,8 +42,8 @@ const SCROLL_VELOCITY: f32 = 1100.0;
 const SCROLL_EASING: Duration = Duration::from_millis(180);
 const ANGLE: f32 = 120.0;
 /// A change this soon after the open can be the answer to its refresh. The store waits 30 ms and
-/// fetches, after a fetch that already runs. In a slow guest a drop had its answer within 146 ms.
-const OPENING: Duration = Duration::from_millis(150);
+/// fetches, after a fetch that already runs. A slow guest answered up to about 300 ms after it.
+const OPENING: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone)]
 pub enum Message {
