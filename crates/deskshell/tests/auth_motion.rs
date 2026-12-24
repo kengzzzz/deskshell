@@ -807,6 +807,30 @@ fn a_new_request_shows_whole_at_once() {
 }
 
 #[test]
+fn a_press_held_over_a_new_request_does_not_cancel_it() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::polkit();
+    rig.cursor = mouse::Cursor::Available(FORM_CANCEL);
+    let left = mouse::Button::Left;
+    rig.send(
+        LATER,
+        &[IcedEvent::Mouse(mouse::Event::ButtonPressed(left))],
+    );
+    rig.event(
+        LATER + 100,
+        Event::Flow(Some(flow("b", 1, prompt()))),
+    );
+    rig.shoot(LATER + 100);
+    rig.send(
+        LATER + 1000,
+        &[IcedEvent::Mouse(mouse::Event::ButtonReleased(left))],
+    );
+    assert!(!rig.cancelled(), "the press was for the last one");
+    rig.click(LATER + 1001, FORM_CANCEL);
+    assert!(rig.cancelled(), "a press of its own cancels it");
+}
+
+#[test]
 fn a_new_request_drops_the_shake_of_the_last_one() {
     let _motion = isolate(State::DEFAULT);
     let mut rig = Rig::refused(LATER);

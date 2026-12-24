@@ -1,8 +1,9 @@
-//! Keys on the keyring prompt, driven through the real widget tree.
+//! Keys and presses on the keyring prompt, driven through the real widget tree.
 
 use std::assert_matches;
 use std::time::{Duration, Instant};
 
+use deskshell_ui::anim::clock;
 use iced::advanced::renderer::Headless as _;
 use iced::advanced::widget::operation::focusable;
 use iced::advanced::{clipboard, mouse};
@@ -100,7 +101,9 @@ impl KeyringSurface {
             let view = self
                 .auth
                 .view(Surface::Keyring, &self.theme, 1.0);
-            let mut ui = UserInterface::build(view, size, cache, &mut self.renderer);
+            let mut ui = clock::at(now, || {
+                UserInterface::build(view, size, cache, &mut self.renderer)
+            });
             if let Some(id) = self.focus.take() {
                 ui.operate(
                     &self.renderer,
@@ -114,13 +117,15 @@ impl KeyringSurface {
                     let _ = operation.finish();
                 }
             }
-            let (_, statuses) = ui.update(
-                &events,
-                self.cursor,
-                &mut self.renderer,
-                &mut clipboard::Null,
-                &mut messages,
-            );
+            let (_, statuses) = clock::at(now, || {
+                ui.update(
+                    &events,
+                    self.cursor,
+                    &mut self.renderer,
+                    &mut clipboard::Null,
+                    &mut messages,
+                )
+            });
             self.cache = ui.into_cache();
             statuses
         };
@@ -369,6 +374,79 @@ fn tab_stays_on_the_fields() {
         ["ac", "bd"],
         "and two take turns"
     );
+}
+
+/// The footer's row of the prompt that shows, from its first button to the card's edge.
+fn footer(surface: &KeyringSurface) -> impl Iterator<Item = Point> + use<> {
+    let y = surface.auth.height(Surface::Keyring) as f32 - 41.0;
+    (390..672)
+        .step_by(6)
+        .map(move |x| Point::new(x as f32, y))
+}
+
+/// Prompts that can follow each other with their footers in one row.
+fn neighbours() -> [Prompt; 4] {
+    let password = Prompt { yubikey_available: true, ..test_prompt(Kind::Password, 0) };
+    let pin = Prompt {
+        password_fallback: true,
+        continue_label: String::from("OK"),
+        ..test_prompt(Kind::Password, 0)
+    };
+    let described = Prompt {
+        description: String::from("An application wants access to the keyring"),
+        choice_label: String::from("Unlock it at the next login"),
+        ..test_prompt(Kind::Yubikey, 0)
+    };
+    [password.clone(), pin, described, password]
+}
+
+#[test]
+fn a_press_held_over_a_new_prompt_answers_nothing() {
+    let prompts = neighbours();
+    for (index, pair) in prompts.windows(2).enumerate() {
+        let [first, second] = pair else { unreachable!() };
+        let mut surface = KeyringSurface::new();
+        surface.prompt(first.clone(), 1);
+        surface.batch(&[], 0);
+        for at in footer(&surface) {
+            let mut surface = KeyringSurface::new();
+            surface.prompt(first.clone(), 1);
+            surface.batch(&[], 0);
+            surface.button(true, at, 1000);
+            surface.prompt(second.clone(), 2);
+            surface.batch(&[], 1100);
+            surface.button(false, at, 2000);
+            assert!(
+                surface.sent.is_empty(),
+                "pair {index} at {at}: {:?}",
+                surface.sent
+            );
+        }
+    }
+}
+
+#[test]
+fn a_press_on_a_prompt_that_is_too_new_answers_nothing() {
+    let [first, second, ..] = neighbours();
+    let mut surface = KeyringSurface::new();
+    surface.prompt(first, 1);
+    surface.batch(&[], 0);
+    surface.prompt(second, 2);
+    surface.batch(&[], 1000);
+    let mut sent = 0;
+    for at in footer(&surface) {
+        surface.button(true, at, 1399);
+        surface.button(false, at, 1500);
+        assert!(
+            surface.sent.is_empty(),
+            "at {at}: {:?}",
+            surface.sent
+        );
+        surface.button(true, at, 1400);
+        surface.button(false, at, 1500);
+        sent += surface.sent.drain(..).count();
+    }
+    assert!(sent > 0, "and it answers after the grace");
 }
 
 fn kstate(prompt: Prompt, serial: u64) -> KeyringState {

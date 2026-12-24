@@ -232,14 +232,17 @@ impl Drawn {
         self.took_over = took_over;
     }
 
+    /// From when a press may begin. None while the request is not drawn.
+    fn ready_from(&self, token: u64) -> Option<Instant> {
+        let at = self
+            .at
+            .filter(|_| self.token == Some(token))?;
+        Some(if self.took_over { at + TAKEOVER_GRACE } else { at })
+    }
+
     fn ready(&self, token: u64, now: Instant) -> bool {
-        if self.token != Some(token) {
-            return false;
-        }
-        !self.took_over
-            || self
-                .at
-                .is_some_and(|at| now.saturating_duration_since(at) >= TAKEOVER_GRACE)
+        self.ready_from(token)
+            .is_some_and(|from| !self.took_over || now >= from)
     }
 }
 
@@ -735,7 +738,13 @@ impl Auth {
                         scale_factor,
                     )
                     .map(Message::Sheet);
-                shown::shown(view, token, Message::Shown(token)).into()
+                shown::shown(
+                    view,
+                    token,
+                    self.polkit_drawn.ready_from(token),
+                    Message::Shown(token),
+                )
+                .into()
             }
             Surface::Sheet(SheetKind::Updates) => {
                 let kind = SheetKind::Updates;
@@ -752,7 +761,13 @@ impl Auth {
                         scale_factor,
                     )
                     .map(Message::Sheet);
-                shown::shown(view, token, Message::Shown(token)).into()
+                shown::shown(
+                    view,
+                    token,
+                    self.updates_drawn.ready_from(token),
+                    Message::Shown(token),
+                )
+                .into()
             }
             Surface::Keyring => {
                 let serial = self.keyring_state.serial();
@@ -765,7 +780,13 @@ impl Auth {
                         scale_factor,
                     )
                     .map(Message::Keyring);
-                shown::shown(view, serial, Message::Shown(serial)).into()
+                shown::shown(
+                    view,
+                    serial,
+                    self.keyring_drawn.ready_from(serial),
+                    Message::Shown(serial),
+                )
+                .into()
             }
             Surface::Touch => self.touch_prompt.view(theme),
         }
