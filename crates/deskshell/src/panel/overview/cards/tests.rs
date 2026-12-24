@@ -10,11 +10,14 @@ use iced::advanced::renderer::Headless;
 use iced::widget::container;
 use iced::{Background, Pixels, Vector};
 use iced_test::futures::futures::executor::block_on;
+use iced_test::futures::futures::stream::{self, BoxStream};
+use iced_test::futures::futures::{FutureExt as _, StreamExt as _};
+use iced_test::futures::subscription::into_recipes;
 use iced_test::runtime::user_interface::{self, UserInterface};
 use tokio::sync::watch;
 
 use super::*;
-use crate::panel::overview::{Message, Overview};
+use crate::panel::overview::{Message, OPENING, Overview};
 use crate::panel::{Effect, Message as PanelMessage, Sources};
 
 const MS: Duration = Duration::from_millis(1);
@@ -104,6 +107,11 @@ fn swap(desk: &mut Desk) {
     find(desk, B2).at[0] = 0;
 }
 
+fn back(desk: &mut Desk) {
+    find(desk, B1).at[0] = 0;
+    find(desk, B2).at[0] = 1500;
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Seen {
     place: Place,
@@ -141,6 +149,7 @@ struct Surface {
     renderer: iced::Renderer,
     cache: user_interface::Cache,
     pointer: mouse::Cursor,
+    shape: mouse::Interaction,
     redraw: RedrawRequest,
     seen: Vec<Seen>,
     boxes: Vec<Rectangle>,
@@ -158,6 +167,7 @@ impl Surface {
             renderer,
             cache: user_interface::Cache::new(),
             pointer: mouse::Cursor::Unavailable,
+            shape: mouse::Interaction::default(),
             redraw: RedrawRequest::Wait,
             seen: Vec::new(),
             boxes: Vec::new(),
@@ -185,10 +195,11 @@ impl Surface {
             &mut clipboard::Null,
             &mut messages,
         );
-        let user_interface::State::Updated { redraw_request, .. } = state else {
+        let user_interface::State::Updated { redraw_request, mouse_interaction, .. } = state else {
             panic!("the widgets are outdated");
         };
         self.redraw = redraw_request;
+        self.shape = mouse_interaction;
         let mut look = Look::default();
         ui.operate(&self.renderer, &mut look);
         self.seen = look.cards;
@@ -241,15 +252,21 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        let mut rig = Self::opened(desk());
-        rig.change(|_| {});
+        Self::rested(desk())
+    }
+
+    fn rested(desk: Desk) -> Self {
+        let mut rig = Self::opened(desk);
         rig.rest();
+        rig.after(OPENING);
         rig.effects.clear();
         rig
     }
 
+    /// The store filled its state after the shell got the receiver.
     fn opened(desk: Desk) -> Self {
-        let (sender, receiver) = watch::channel(desk);
+        let (sender, receiver) = watch::channel(Desk::default());
+        sender.send_replace(desk);
         let mut rig = Self {
             theme: ShellTheme::default(),
             sources: Sources::default(),
@@ -261,12 +278,26 @@ impl Rig {
             now: Instant::now() + Duration::from_secs(1),
             _motion: motion::isolate(motion::State::DEFAULT),
         };
-        let mut env = rig.sources.env(&rig.theme);
-        env.hypr_state = Some(&rig.receiver);
-        let _ = rig.panel.open(&env);
-        rig.send(Message::Opened);
-        rig.rest();
+        rig.open();
         rig
+    }
+
+    /// Each open gets a new surface.
+    fn open(&mut self) {
+        self.surface = Surface::new();
+        let mut env = self.sources.env(&self.theme);
+        env.hypr_state = Some(&self.receiver);
+        let _ = clock::at(self.now, || self.panel.open(&env));
+        self.send(Message::Opened);
+        self.frame();
+    }
+
+    /// The messages of the panel's own subscriptions.
+    fn listen(&self) -> BoxStream<'static, Message> {
+        let streams = into_recipes(self.panel.subscription())
+            .into_iter()
+            .map(|recipe| recipe.stream(stream::pending().boxed()));
+        stream::select_all(streams).boxed()
     }
 
     fn send(&mut self, message: Message) {
@@ -380,6 +411,11 @@ impl Rig {
             rect.y + rect.height / 2.0,
         )
     }
+}
+
+/// What came already.
+fn heard(messages: &mut BoxStream<'static, Message>) -> Vec<Message> {
+    std::iter::from_fn(|| messages.next().now_or_never()?).collect()
 }
 
 fn center(rect: Rectangle) -> Point {
@@ -951,16 +987,107 @@ fn the_gap_between_cards_stays_while_a_card_gets_wider() {
 }
 
 #[test]
-fn the_refresh_of_the_open_and_a_new_size_jump() {
-    let mut rig = Rig::opened(desk());
-    rig.change(swap);
-    assert!(rig.rests(), "the store was behind");
-    rig.change(|desk| {
-        find(desk, B1).at[0] = 0;
-        find(desk, B2).at[0] = 1500;
-    });
-    assert!(!rig.rests());
+fn an_open_hears_what_the_store_learns_after_it() {
+    let rig = Rig::opened(desk());
+    rig.sender
+        .send_modify(|desk| desk.active_window = Some(Address(A1)));
+    let mut messages = rig.listen();
+    assert!(
+        matches!(heard(&mut messages)[..], [Message::Changed]),
+        "between the open and the first look"
+    );
+    rig.sender.send_modify(swap);
+    assert!(matches!(
+        heard(&mut messages)[..],
+        [Message::Changed]
+    ));
+    assert!(heard(&mut messages).is_empty());
 
+    let mut rig = Rig::opened(desk());
+    let mut messages = rig.listen();
+    let mut hear = |rig: &mut Rig| {
+        let heard = heard(&mut messages);
+        for message in &heard {
+            rig.send(message.clone());
+        }
+        rig.frame();
+        heard.len()
+    };
+    assert_eq!(
+        hear(&mut rig),
+        0,
+        "the open itself has read what came before it"
+    );
+    rig.after(40 * MS);
+    let before = rig.shown(B1);
+    rig.sender.send_modify(swap);
+    assert_eq!(hear(&mut rig), 1);
+    assert!(
+        rig.shown(B1).x > before.x && rig.rests(),
+        "the store was behind"
+    );
+}
+
+#[test]
+fn every_change_jumps_until_the_refresh_of_the_open_could_answer() {
+    let title = |desk: &mut Desk| find(desk, B1).title.push('!');
+    for scale in [0.3, 1.0, 3.0] {
+        let mut rig = Rig::opened(desk());
+        motion::set_scale(scale);
+        rig.after(10 * MS);
+        rig.change(title);
+        assert!(rig.rests());
+        rig.after(OPENING - 11 * MS);
+        rig.change(swap);
+        assert!(rig.rests(), "the answer comes second");
+        rig.after(MS);
+        rig.change(back);
+        assert!(!rig.rests(), "scale {scale}");
+        rig.rest();
+        assert!(rig.rests());
+    }
+
+    // The toolkit rebuilds once for all the messages it has.
+    let mut rig = Rig::opened(desk());
+    rig.sender.send_modify(swap);
+    rig.send(Message::Changed);
+    rig.now += OPENING;
+    rig.sender.send_modify(title);
+    rig.send(Message::Changed);
+    rig.frame();
+    assert!(rig.rests(), "the older one has to jump");
+    rig.change(back);
+    assert!(!rig.rests());
+}
+
+#[test]
+fn a_drop_ends_the_jumps_and_the_next_open_brings_them_back() {
+    let mut rig = Rig::opened(desk());
+    let to = rig.lane_center(0);
+    let hand = rig.drag(B3, to);
+    rig.input(&[released()]);
+    rig.after(FRAME);
+    assert_eq!(rig.shown(B3), hand);
+    rig.change(send_to(B3, 1, 700));
+    assert_eq!(
+        rig.shown(B3),
+        hand,
+        "its answer moves it from the hand"
+    );
+    rig.after(20 * MS);
+    let (shown, rest) = (rig.shown(B3), rig.seen(B3).place.rest);
+    assert!(shown != hand && shown != rest);
+    rig.rest();
+
+    rig.open();
+    rig.after(40 * MS);
+    rig.change(swap);
+    assert!(rig.rests());
+}
+
+#[test]
+fn a_new_size_of_the_surface_jumps() {
+    let rig = Rig::new();
     let place = |size: f32| Place {
         address: 1,
         lane: 1,
@@ -971,7 +1098,7 @@ fn the_refresh_of_the_open_and_a_new_size_jump() {
     let strips = Rectangle::with_size(SURFACE);
     let mut tree = Tree::empty();
     let mut lay_out = |size: f32, count| {
-        let mut cards = Cards::<()>::new(strips, 0.0, 1).revision(Revision { count, still: false });
+        let mut cards = Cards::<()>::new(strips, 0.0, 1).revision(Revision { count, jump: 0 });
         cards.push(
             place(size),
             Color::BLACK,
@@ -1048,7 +1175,7 @@ fn plain<'a>(
 ) -> Element<'a, ()> {
     let strips = Rectangle::new(Point::new(60.0, 40.0), Size::new(300.0, 260.0));
     let mut cards = Cards::new(strips, 0.0, 8)
-        .revision(Revision { count: revision, still: false })
+        .revision(Revision { count: revision, jump: 0 })
         .landing(landing);
     for (lane, addresses) in (0_u8..).zip(lanes) {
         for (index, &address) in (0_u8..).zip(addresses) {

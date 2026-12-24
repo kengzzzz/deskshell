@@ -32,7 +32,8 @@ pub struct Landing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Revision {
     pub count: u64,
-    pub still: bool,
+    /// The newest change that must not glide. One rebuild can bring several changes.
+    pub jump: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -468,7 +469,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Cards<'_, Message> {
         let state = state.downcast_mut::<State>();
         let now = clock::now();
         let changed = state.changes != self.revision.count;
-        let jumps = changed && self.revision.still;
+        let jumps = state.changes < self.revision.jump;
         state.changes = self.revision.count;
         state.strips = self.strips;
         let slots = &mut state.slots;

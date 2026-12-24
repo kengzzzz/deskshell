@@ -17,7 +17,7 @@ use deskshell_core::overview::{
     self as logic, Direction, DropTarget, Hit, Lanes, Layout, Move, Rect, Window, lua,
 };
 use deskshell_hypr::{State, WorkspaceRef};
-use deskshell_ui::anim::{Easing, Smoothed, Tweens};
+use deskshell_ui::anim::{Easing, Smoothed, Tweens, clock};
 use deskshell_ui::image::{self, Cache, Image};
 use deskshell_ui::keys;
 use deskshell_ui::scroll::{Bounds, Wheel};
@@ -40,6 +40,9 @@ const BORDER: Duration = Duration::from_millis(120);
 const SCROLL_VELOCITY: f32 = 1100.0;
 const SCROLL_EASING: Duration = Duration::from_millis(180);
 const ANGLE: f32 = 120.0;
+/// A change this soon after the open can be the answer to its refresh. The store waits 30 ms and
+/// fetches, after a fetch that already runs. In a slow guest a drop had its answer within 146 ms.
+const OPENING: Duration = Duration::from_millis(150);
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -160,8 +163,8 @@ pub struct Overview {
     drag: Option<Drag>,
     landing: Option<Landing>,
     revision: Revision,
-    /// The window list is up to date since the open.
-    fresh: bool,
+    /// Until then a change can be the answer to the refresh of the open.
+    opening: Option<Instant>,
     auto_scroll: bool,
     scratch: Vec<usize>,
     source: Option<Source>,
@@ -199,7 +202,7 @@ impl Default for Overview {
             drag: None,
             landing: None,
             revision: Revision::default(),
-            fresh: false,
+            opening: None,
             auto_scroll: false,
             scratch: Vec::new(),
             source: None,
@@ -222,15 +225,19 @@ impl Overview {
         self.opens += 1;
         self.drag = None;
         self.landing = None;
-        self.fresh = false;
+        self.opening = Some(clock::now() + OPENING);
         self.hovered = None;
         self.auto_scroll = false;
         self.captured.clear();
         self.icon_paths
             .retain(|_, path| !matches!(path, IconPath::Pending));
-        self.source = env
-            .hypr_state
-            .map(|receiver| Source { receiver: receiver.clone(), open: self.opens });
+        self.source = env.hypr_state.map(|receiver| {
+            // The shell's own receiver never marks a state as seen, so the first `changed` would
+            // return at once. This open reads the state below.
+            let mut receiver = receiver.clone();
+            receiver.mark_unchanged();
+            Source { receiver, open: self.opens }
+        });
         let icons = if let Some(receiver) = env.hypr_state {
             let state = receiver.borrow();
             self.output
@@ -376,7 +383,7 @@ impl Overview {
         env: &Env<'_>,
         effects: &mut Vec<Effect>,
     ) -> Task<Message> {
-        self.update_at(message, env, effects, Instant::now())
+        self.update_at(message, env, effects, clock::now())
     }
 
     pub fn update_at(
@@ -423,12 +430,15 @@ impl Overview {
                 let icons = self.sync(&receiver.borrow(), env);
                 self.relayout();
                 self.shorten_strips();
-                // The first change answers the refresh at the open. It puts right what the store
-                // had not heard of, so nothing glides.
-                self.revision = Revision {
-                    count: self.revision.count + 1,
-                    still: !std::mem::replace(&mut self.fresh, true),
-                };
+                self.revision.count += 1;
+                // The answer to the refresh puts right what the store had not heard of, so nothing
+                // glides.
+                if self
+                    .opening
+                    .is_some_and(|end| now < end)
+                {
+                    self.revision.jump = self.revision.count;
+                }
                 self.ask_captures(effects, false);
                 icons
             }
@@ -537,7 +547,7 @@ impl Overview {
             Message::Drop(x, y) => {
                 if let Some(drag) = self.drag.take() {
                     self.auto_scroll = false;
-                    self.fresh = true;
+                    self.opening = None;
                     self.landing = Some(Landing {
                         at: now,
                         address: drag.address,
