@@ -12,7 +12,7 @@ use deskshell_system::Effect as SystemEffect;
 use deskshell_tray::{ClickAction, State as TrayState};
 use iced::futures::{Stream, StreamExt, stream};
 use iced::widget::image::Handle;
-use iced::{Element, Rectangle, Subscription, Task, window};
+use iced::{Element, Rectangle, Subscription, Task, event, window};
 use iced_exwlshell::reexport::{
     Anchor, BlurOption, KeyboardInteractivity, Layer, LayerSize, Margin, NewLayerShellSettings,
     OutputOption,
@@ -269,6 +269,18 @@ fn framed<'a>(
         )
 }
 
+/// `window::frames` does not say which surface drew.
+fn frames(id: window::Id) -> Subscription<Message> {
+    event::listen_raw(|event, _, drawn| match event {
+        iced::Event::Window(window::Event::RedrawRequested(at)) => Some((drawn, at)),
+        _ => None,
+    })
+    .with(id)
+    .filter_map(|(id, (drawn, at))| {
+        (drawn == id).then_some(Message::Bar(id, bar::Message::Frame(at)))
+    })
+}
+
 fn after(delay: std::time::Duration, event: Event) -> Task<Message> {
     Task::future(async move {
         tokio::time::sleep(delay).await;
@@ -332,13 +344,7 @@ impl Shell {
             Subscription::run_with(feeds.system_effects.clone(), system_effects)
                 .map(|effects| Message::Bars(Event::SystemEffects(effects))),
         ];
-        subscriptions.extend(
-            framed(&self.bars, &self.bar.osd_popups).map(|id| {
-                window::frames()
-                    .with(id)
-                    .map(|(id, at)| Message::Bar(id, bar::Message::Frame(at)))
-            }),
-        );
+        subscriptions.extend(framed(&self.bars, &self.bar.osd_popups).map(frames));
         subscriptions
     }
 
@@ -1895,6 +1901,7 @@ mod tests {
     use deskshell_ui::anim::motion::{self, SHORT};
     use deskshell_ui::theme;
     use iced::advanced::renderer::Headless as _;
+    use iced::advanced::subscription;
     use iced::futures::executor::block_on;
     use iced_test::runtime::user_interface::{self, UserInterface};
     use iced_test::runtime::{Action, task::into_stream};
@@ -2318,6 +2325,34 @@ mod tests {
             [dp],
             "the OSD crossfades in the focused bar only"
         );
+    }
+
+    #[test]
+    fn a_surface_takes_only_its_own_frames() {
+        let ids = [(); 3].map(|()| window::Id::unique());
+        let at = Instant::now();
+        let drawn = ids.map(|window| subscription::Event::Interaction {
+            window,
+            event: iced::Event::Window(window::Event::RedrawRequested(at)),
+            status: event::Status::Ignored,
+        });
+        let moving = Subscription::batch([frames(ids[0]), frames(ids[1])]);
+        let taken: Vec<_> = subscription::into_recipes(moving)
+            .into_iter()
+            .flat_map(|recipe| {
+                let events = stream::iter(drawn.clone()).boxed();
+                block_on(
+                    recipe
+                        .stream(events)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .map(|message| match message {
+                Message::Bar(id, bar::Message::Frame(when)) => (id, when),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(taken, [(ids[0], at), (ids[1], at)]);
     }
 
     #[test]
