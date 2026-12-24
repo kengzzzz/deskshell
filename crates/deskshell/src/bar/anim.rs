@@ -796,6 +796,16 @@ impl Anim {
         self.covered
     }
 
+    /// Whether the tabs move under a pointer that rests.
+    pub fn tabs_move(&self) -> bool {
+        self.chips.moving()
+            || self.parts_move()
+            || self
+                .pill
+                .as_ref()
+                .is_some_and(|pill| pill.rest.moving())
+    }
+
     fn parts_move(&self) -> bool {
         self.cells
             .iter()
@@ -844,14 +854,9 @@ impl Anim {
 
     pub fn moving(&self) -> bool {
         self.dots.moving()
-            || self.chips.moving()
+            || self.tabs_move()
             || self.opacity.moving()
             || self.focus.moving()
-            || self.parts_move()
-            || self
-                .pill
-                .as_ref()
-                .is_some_and(|pill| pill.rest.moving())
             || self.tabs.moving()
             || self.osd.moving()
             || self.level.moving()

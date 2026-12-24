@@ -50,7 +50,6 @@ pub struct Spot<'a, Message> {
     on_press: Option<OnPress<'a, Message>>,
     on_scroll: Option<Box<dyn Fn(f32) -> Message + 'a>>,
     on_hover: Option<Box<dyn Fn(bool, Rectangle) -> Message + 'a>>,
-    on_move: Option<Box<dyn Fn(Rectangle) -> Message + 'a>>,
     id: Option<Id>,
     base: Option<Color>,
     hover: Option<Color>,
@@ -71,8 +70,6 @@ struct Ease {
 #[derive(Debug)]
 struct SpotState {
     hovered: bool,
-    seen: Rectangle,
-    told: Rectangle,
     held: Option<mouse::Button>,
     layer: StateLayer,
     tints: Tween<Tints>,
@@ -107,7 +104,6 @@ pub fn spot<'a, Message>(content: impl Into<Element<'a, Message>>) -> Spot<'a, M
         on_press: None,
         on_scroll: None,
         on_hover: None,
-        on_move: None,
         id: None,
         base: None,
         hover: None,
@@ -140,15 +136,9 @@ impl<'a, Message> Spot<'a, Message> {
         self
     }
 
-    /// Published when the spot has moved under the pointer and then kept still for a frame.
-    pub fn on_move(mut self, on_move: impl Fn(Rectangle) -> Message + 'a) -> Self {
-        self.on_move = Some(Box::new(on_move));
-        self
-    }
-
-    /// The name `Groups::on_inset` finds it by.
-    pub fn id(mut self, id: Id) -> Self {
-        self.id = Some(id);
+    /// The name `Groups` finds it by.
+    pub fn id(mut self, id: impl Into<Option<Id>>) -> Self {
+        self.id = id.into();
         self
     }
 
@@ -256,8 +246,6 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
     fn state(&self) -> tree::State {
         tree::State::new(SpotState {
             hovered: false,
-            seen: Rectangle::default(),
-            told: Rectangle::default(),
             held: None,
             layer: StateLayer::default(),
             tints: Tween::new(self.tints(), SHORT, Easing::Linear),
@@ -344,22 +332,8 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
         }
         if state.hovered != hovered {
             state.hovered = hovered;
-            (state.seen, state.told) = (bounds, bounds);
             if let Some(on_hover) = &self.on_hover {
                 shell.publish(on_hover(hovered, bounds));
-            }
-        }
-        if let (Event::Window(window::Event::RedrawRequested(_)), Some(on_move)) =
-            (event, &self.on_move)
-            && hovered
-            && state.told != bounds
-        {
-            if state.seen == bounds {
-                state.told = bounds;
-                shell.publish(on_move(bounds));
-            } else {
-                state.seen = bounds;
-                shell.request_redraw();
             }
         }
         let reaches = hovered && !shell.is_event_captured();
@@ -613,22 +587,33 @@ pub struct Groups<'a, Message> {
     built_for: Option<f32>,
     gap: f32,
     on_max_width: Option<Box<dyn Fn(f32) -> Message + 'a>>,
-    watched: Vec<Watch<Message>>,
+    watched: Vec<Watch<'a, Message>>,
     report_again: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Left,
+    Center,
+    Right,
+}
+
 /// A spot whose place is reported once it rests.
-struct Watch<Message> {
+struct Watch<'a, Message> {
     id: Id,
+    group: Group,
     edge: Edge,
     /// The place the owner has. Without one it has the last that was reported.
     known: Option<f32>,
-    report: fn(f32) -> Message,
+    /// The owner moves it. What a `presence` moves shows by itself.
+    moves: bool,
+    report: Box<dyn Fn(f32) -> Message + Sync + 'a>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Edge {
     Left,
+    Middle,
     Right,
 }
 
@@ -636,6 +621,7 @@ impl Edge {
     fn place(self, bar: Rectangle, spot: Rectangle) -> f32 {
         match self {
             Self::Left => spot.x - bar.x,
+            Self::Middle => spot.center_x() - bar.x,
             Self::Right => bar.x + bar.width - (spot.x + spot.width),
         }
     }
@@ -681,13 +667,13 @@ impl Report {
 
 /// Finds the watched spots, and whether an item still opens or closes. A spot that leaves is
 /// not found.
-struct Spots<'a, Message> {
-    watched: &'a [Watch<Message>],
+struct Spots<'a, 'b, Message> {
+    watched: &'a [Watch<'b, Message>],
     found: &'a mut [Option<Rectangle>],
     moving: bool,
 }
 
-impl<Message> Operation for Spots<'_, Message> {
+impl<Message> Operation for Spots<'_, '_, Message> {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
         operate(self);
     }
@@ -738,16 +724,54 @@ impl<'a, Message: 'a> Groups<'a, Message> {
     }
 
     /// Reports how far the spot named `id` in the right group ends from the right edge.
-    pub fn on_inset(mut self, id: Id, report: fn(f32) -> Message) -> Self {
-        self.watched
-            .push(Watch { id, edge: Edge::Right, known: None, report });
+    pub fn on_inset(mut self, id: Id, report: impl Fn(f32) -> Message + Sync + 'a) -> Self {
+        self.watched.push(Watch {
+            id,
+            group: Group::Right,
+            edge: Edge::Right,
+            known: None,
+            moves: false,
+            report: Box::new(report),
+        });
         self
     }
 
     /// Reports where the spot named `id` in the left group starts, if that is not `known`.
-    pub fn on_place(mut self, id: Id, known: Option<f32>, report: fn(f32) -> Message) -> Self {
-        self.watched
-            .push(Watch { id, edge: Edge::Left, known, report });
+    pub fn on_place(
+        mut self,
+        id: Id,
+        known: Option<f32>,
+        report: impl Fn(f32) -> Message + Sync + 'a,
+    ) -> Self {
+        self.watched.push(Watch {
+            id,
+            group: Group::Left,
+            edge: Edge::Left,
+            known,
+            moves: false,
+            report: Box::new(report),
+        });
+        self
+    }
+
+    /// Reports where the middle of the spot named `id` is, if that is not `known`. While the
+    /// owner says that it `moves`, nothing is reported.
+    pub fn on_middle(
+        mut self,
+        id: Id,
+        group: Group,
+        known: f32,
+        moves: bool,
+        report: impl Fn(f32) -> Message + Sync + 'a,
+    ) -> Self {
+        self.watched.push(Watch {
+            id,
+            group,
+            edge: Edge::Middle,
+            known: Some(known),
+            moves,
+            report: Box::new(report),
+        });
         self
     }
 
@@ -793,6 +817,11 @@ impl<'a, Message: 'a> Groups<'a, Message> {
             };
             let place = watch.edge.place(layout.bounds(), *spot);
             report.sent = watch.known.or(report.sent);
+            if watch.moves {
+                look |= report.sent != Some(place);
+                report.seen = None;
+                continue;
+            }
             match report.check(place, first) {
                 Next::Nothing => {}
                 Next::Look => look = true,
@@ -849,14 +878,20 @@ impl<'a, Message: 'a> Groups<'a, Message> {
             .places
             .resize(self.watched.len(), Report::default());
         let mut spots = Spots { watched: &self.watched, found: &mut state.spots, moving: false };
-        for (at, group) in [(0, &mut self.left), (2, &mut self.right)] {
-            if let Some(layout) = layout.children().nth(at) {
-                group.as_widget_mut().operate(
-                    &mut tree.children[at],
-                    layout,
-                    renderer,
-                    &mut spots,
-                );
+        let center = self
+            .watched
+            .iter()
+            .any(|watch| watch.group == Group::Center);
+        for (((group, walk), tree), layout) in
+            [(&mut self.left, true), (&mut self.built, center), (&mut self.right, true)]
+                .into_iter()
+                .zip(&mut tree.children)
+                .zip(layout.children())
+        {
+            if walk {
+                group
+                    .as_widget_mut()
+                    .operate(tree, layout, renderer, &mut spots);
             }
         }
         spots.moving

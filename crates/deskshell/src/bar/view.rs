@@ -12,12 +12,13 @@ use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Pa
 
 use super::hypr::Dot;
 use super::update::Update;
-use super::widgets::{Button, groups, spot};
+use super::widgets::{Button, Group, groups, spot};
 use super::{Bars, Highlight, Hover, Message, Pill, Surface, in_use, media, tabs, tray};
 
 const MEDIA_PILL: Id = Id::new("bar-media-pill");
 const UPDATE_PILL: Id = Id::new("bar-update-pill");
 const MENU_ICON: Id = Id::new("bar-menu-icon");
+const TIP_SPOT: Id = Id::new("bar-tip-spot");
 
 const DOT_MARGIN: f32 = 5.0;
 
@@ -57,7 +58,7 @@ pub fn view<'a>(
     theme: &'a Theme,
     highlight: Highlight,
 ) -> Element<'a, Message> {
-    groups(
+    let groups = groups(
         left(bars, surface, theme),
         move |max_width| tabs::view(bars, surface, theme, max_width),
         right(bars, surface, theme, highlight),
@@ -74,8 +75,27 @@ pub fn view<'a>(
         surface.menu.as_ref().map(|menu| menu.x),
         Message::MenuPlace,
     )
-    .report_again(bars.widths.stale(theme) || surface.anim.wants_width())
-    .into()
+    .report_again(bars.widths.stale(theme) || surface.anim.wants_width());
+    let Some(tip) = bars.tip_on(surface.id) else {
+        return groups.into();
+    };
+    let target = tip.target;
+    let (group, moves) = match target {
+        Hover::Chip(_) | Hover::Stack => (Group::Center, surface.anim.tabs_move()),
+        Hover::InUse => (Group::Right, false),
+    };
+    groups
+        .on_middle(TIP_SPOT, group, tip.x, moves, move |x| {
+            Message::TipPlace(target, x)
+        })
+        .into()
+}
+
+/// The name of the spot the tooltip hangs from, if it is that of `target`.
+pub fn tip_spot(bars: &Bars, surface: &Surface, target: Hover) -> Option<Id> {
+    bars.tip_on(surface.id)
+        .is_some_and(|tip| tip.target == target)
+        .then_some(TIP_SPOT)
 }
 
 pub fn capsule<'a>(
@@ -255,7 +275,7 @@ fn tray_item<'a>(
     };
     let key = &*item.key;
     let side = tray::ICON_PX as f32;
-    let icon = spot(
+    spot(
         container(icon)
             .width(side)
             .height(32)
@@ -265,8 +285,9 @@ fn tray_item<'a>(
     .inset((side - PLATE) / 2.0, PLATE)
     .radius(PLATE / 2.0)
     .on_press(move |button, bounds| Some(Message::Tray(key.to_owned(), button, bounds)))
-    .on_scroll(move |angle| Message::TrayWheel(key.to_owned(), angle));
-    if menu == Some(key) { icon.id(MENU_ICON) } else { icon }.into()
+    .on_scroll(move |angle| Message::TrayWheel(key.to_owned(), angle))
+    .id((menu == Some(key)).then_some(MENU_ICON))
+    .into()
 }
 
 fn right<'a>(
@@ -341,7 +362,7 @@ fn right<'a>(
                     .hover(colors.container_high)
                     .radius(16.0)
                     .on_hover(|entered, bounds| Message::Hover(Hover::InUse, entered, bounds))
-                    .on_move(|bounds| Message::HoverMoved(Hover::InUse, bounds))
+                    .id(tip_spot(bars, surface, Hover::InUse))
                     .into(),
             )
         }))
