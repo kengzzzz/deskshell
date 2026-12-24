@@ -1141,8 +1141,9 @@ impl Notifications {
             .height(Length::Fill)
             .align_bottom(Length::Fill);
         let below = if stacked { 8.0 } else { 0.0 };
+        let group_card = container(group_card).padding(Padding { bottom: below, ..Padding::ZERO });
         let item = mouse_area(
-            stack![column![group_card, Space::new().height(below)]]
+            stack![group_card]
                 .push_under(shadow)
                 .width(Length::Fill),
         );

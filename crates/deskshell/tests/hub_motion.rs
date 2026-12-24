@@ -276,6 +276,10 @@ impl Rig {
     }
 
     fn look(&mut self) -> RgbaImage {
+        self.look_on(BACK)
+    }
+
+    fn look_on(&mut self, back: Color) -> RgbaImage {
         let size = self.theme.frame_size(CONTENT);
         let cursor = self.cursor;
         self.with_ui(|ui, renderer| {
@@ -286,7 +290,7 @@ impl Rig {
                 cursor,
             );
             let (width, height) = (size.width as u32, size.height as u32);
-            let rgba = renderer.screenshot(Size::new(width, height), 1.0, BACK);
+            let rgba = renderer.screenshot(Size::new(width, height), 1.0, back);
             RgbaImage::from_raw(width, height, rgba).expect("a full image")
         })
     }
@@ -490,6 +494,14 @@ fn every_motion_starts_moves_and_ends_as_a_new_view() {
         rig.play_until(start, length * if on { 1 } else { 2 } / 3);
         let mid = rig.look();
         assert!(mid != before, "{what}: nothing moved");
+        // Hyprland cuts the blur off below a fifth, and the card is glass under all of it.
+        let alpha = rig
+            .look_on(Color::TRANSPARENT)
+            .enumerate_pixels()
+            .filter(|(x, y, _)| (30..1500).contains(x) && (30..590).contains(y))
+            .map(|(.., pixel)| pixel.0[3])
+            .min();
+        assert!(alpha >= Some(0x7f), "{what}: {alpha:?}");
         let took = (rig.now - start) + rig.play(rig.now);
         assert!(
             took >= length && took <= length + 4 * FRAME,
