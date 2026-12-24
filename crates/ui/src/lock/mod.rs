@@ -83,7 +83,7 @@ impl<'a, Message: 'a> From<LockChip<'a>> for Element<'a, Message> {
             text(chip.label)
                 .font(chip.theme.font(Weight::Normal))
                 .size(16)
-                .style(inked(chip.color))
+                .color(chip.color)
                 .wrapping(Wrapping::None)
                 .into()
         });
@@ -112,7 +112,7 @@ pub fn spaced_text<'a, Message: 'a>(
             text(&content[start..start + c.len_utf8()])
                 .font(font)
                 .size(size)
-                .style(inked(color))
+                .color(color)
                 .wrapping(Wrapping::None)
                 .into()
         });

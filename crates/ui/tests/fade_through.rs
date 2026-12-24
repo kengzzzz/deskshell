@@ -2,16 +2,20 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use deskshell_ui::anim::clock;
 use deskshell_ui::anim::motion::{self, State, isolate};
 use deskshell_ui::fade_through::{FadeThrough, IN, OUT, ink, inked};
-use deskshell_ui::{Theme, fade_through, fonts, icon, pill_button, touch_indicator};
+use deskshell_ui::{
+    Theme, avatar, fade_through, fonts, icon, lock, pill_button, pin_field, pressable,
+    touch_indicator,
+};
 use iced::advanced::renderer::{self, Headless};
 use iced::advanced::{clipboard, mouse};
-use iced::font::Weight;
-use iced::widget::{Space, column, container, mouse_area, stack, text};
+use iced::widget::image::Handle;
+use iced::widget::{Space, container, mouse_area, stack, text};
 use iced::window::{self, RedrawRequest};
 use iced::{Background, Color, Element, Event, Length, Pixels, Point, Size};
 use iced_test::futures::futures::executor::block_on;
@@ -486,22 +490,107 @@ fn the_old_step_keeps_its_place_when_the_surface_resizes() {
     );
 }
 
-fn pieces(theme: &'static Theme) -> Element<'static, Message> {
-    column![
-        icon("key").color(theme.colors.text_primary),
-        text("Plain").style(inked(theme.colors.text_primary)),
-        text("Inherits"),
-        deskshell_ui::text::mixed(
+type Piece = fn(&'static Theme) -> Element<'static, Message>;
+
+/// One at a time, so none stands outside the picture.
+const PIECES: [(&str, Piece); 15] = [
+    ("icon", |theme| {
+        icon("key")
+            .color(theme.colors.text_primary)
+            .into()
+    }),
+    ("text", |theme| {
+        text("Plain")
+            .style(inked(theme.colors.text_primary))
+            .into()
+    }),
+    ("a text with the surface's colour", |_| {
+        text("Inherits").into()
+    }),
+    ("a pill", |theme| {
+        pill_button(theme, "usb", "Pill")
+            .on_press(Message::Pressed(Step::Pin))
+            .into()
+    }),
+    ("a pill that is off", |theme| {
+        pill_button(theme, "", "Pill").into()
+    }),
+    ("a Thai pill", |theme| {
+        pill_button(theme, "", "ผสม")
+            .on_press(Message::Pressed(Step::Pin))
+            .into()
+    }),
+    ("a pressable", |theme| {
+        pressable(text("Press").size(20))
+            .ink(theme.colors.text_primary, theme.colors.tint)
+            .outline(2.0, theme.colors.tint)
+            .into()
+    }),
+    ("a filled pressable", |theme| {
+        pressable(text("Press").size(20))
+            .ink(theme.colors.text_primary, theme.colors.tint)
+            .fill(
+                theme.colors.container,
+                theme.colors.container_high,
+            )
+            .into()
+    }),
+    ("the touch rings", |theme| {
+        touch_indicator(theme)
+            .core_size(30.0)
+            .into()
+    }),
+    ("the lock's touch rings", |theme| {
+        lock::touch_ring(theme).into()
+    }),
+    ("an avatar", |theme| {
+        avatar(theme, None)
+            .size(60.0)
+            .ring(true)
+            .initial(Some('a'))
+            .into()
+    }),
+    ("a picture", |theme| {
+        avatar(theme, Some(&PICTURE))
+            .size(60.0)
+            .ring(true)
+            .into()
+    }),
+    ("an empty field", |theme| {
+        pin_field(theme, look(theme), 0)
+            .width(SIZE.width)
+            .into()
+    }),
+    ("a field", |theme| {
+        pin_field(theme, look(theme), 3)
+            .on_submit(Some(Message::Pressed(Step::Pin)))
+            .caret(true)
+            .width(SIZE.width)
+            .into()
+    }),
+    ("a status line", |theme| {
+        lock::status_line(
             theme,
-            "Mixed ผสม",
-            deskshell_ui::text::Tone::Primary,
-            Weight::Normal
+            "warning",
+            theme.colors.danger,
+            "Wrong",
+            theme.colors.danger,
         )
-        .style(inked(theme.colors.text_primary)),
-        pill_button(theme, "usb", "Pill").on_press(Message::Pressed(Step::Pin)),
-        touch_indicator(theme).core_size(12.0),
-    ]
-    .into()
+        .into()
+    }),
+];
+
+static PICTURE: LazyLock<Handle> =
+    LazyLock::new(|| Handle::from_rgba(8, 8, [200, 120, 40, 255].repeat(64)));
+
+fn look(theme: &Theme) -> lock::FieldLook<'static> {
+    lock::FieldLook {
+        icon: "error",
+        icon_color: theme.colors.danger,
+        border: theme.colors.danger,
+        placeholder: "PIN",
+        placeholder_color: theme.colors.text_primary,
+    }
 }
 
 #[test]
@@ -512,20 +601,6 @@ fn the_shared_pieces_fade_and_rest_as_they_are() {
     let empty = Surface::new()
         .frame(Element::new(Report(Step::Pin)), start)
         .pixels;
-    let bare = Surface::new()
-        .frame(pieces(theme), start)
-        .pixels;
-    assert!(bare != empty);
-    let swap = |step| fade_through(step, move |_| pieces(theme));
-    let mut surface = Surface::new();
-    assert!(
-        surface
-            .frame(swap(Step::Pin), start)
-            .pixels
-            == bare,
-        "at rest"
-    );
-    surface.frame(swap(Step::Touch), start);
     let strength = |pixels: &[u8]| -> u64 {
         pixels
             .iter()
@@ -533,21 +608,40 @@ fn the_shared_pieces_fade_and_rest_as_they_are() {
             .map(|(a, b)| u64::from(a.abs_diff(*b)))
             .sum()
     };
-    let half = surface
-        .frame(swap(Step::Touch), start + 45 * MS)
-        .pixels;
-    let share = strength(&half) as f64 / strength(&bare) as f64;
-    assert!((0.4..0.6).contains(&share), "{share}");
-    let gone = surface
-        .frame(
-            swap(Step::Touch),
-            start + 90 * MS - Duration::from_micros(1),
-        )
-        .pixels;
-    assert!(
-        gone.iter()
-            .zip(&empty)
-            .all(|(a, b)| a.abs_diff(*b) <= 1),
-        "a piece does not fade"
-    );
+    for (name, piece) in PIECES {
+        // Pictures and rings start with their first frames.
+        let shown = start + 50 * MS;
+        let mut bare = Surface::new();
+        bare.frame(piece(theme), start);
+        let bare = bare.frame(piece(theme), shown).pixels;
+        assert!(strength(&bare) > 500, "{name} shows nothing");
+        let swap = |step| fade_through(step, move |_| piece(theme));
+        let mut surface = Surface::new();
+        surface.frame(swap(Step::Pin), start);
+        assert!(
+            surface
+                .frame(swap(Step::Pin), shown)
+                .pixels
+                == bare,
+            "{name} at rest"
+        );
+        surface.frame(swap(Step::Touch), shown);
+        let half = surface
+            .frame(swap(Step::Touch), shown + 45 * MS)
+            .pixels;
+        let share = strength(&half) as f64 / strength(&bare) as f64;
+        assert!((0.35..0.65).contains(&share), "{name}: {share}");
+        let gone = surface
+            .frame(
+                swap(Step::Touch),
+                shown + 90 * MS - Duration::from_micros(1),
+            )
+            .pixels;
+        assert!(
+            gone.iter()
+                .zip(&empty)
+                .all(|(a, b)| a.abs_diff(*b) <= 1),
+            "{name} does not fade"
+        );
+    }
 }

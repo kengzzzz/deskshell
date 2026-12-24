@@ -263,6 +263,18 @@ impl Rig {
         self.send(ms, &[])
     }
 
+    /// The last trace of the old step and the first one of the new, a moment before and after
+    /// `ms`. At `ms` itself nothing is drawn, so a piece that does not fade would not show.
+    fn around(&mut self, ms: u32) -> [Shot; 2] {
+        let moment = Duration::from_micros(1);
+        self.start -= moment;
+        let before = self.shoot(ms);
+        self.start += moment * 2;
+        let after = self.shoot(ms);
+        self.start -= moment;
+        [before, after]
+    }
+
     /// The same state on a surface that mounted at `since`, so only the rings move.
     fn mounted(&mut self, since: u32, ms: u32) -> Vec<u8> {
         let kept = std::mem::take(&mut self.cache);
@@ -327,6 +339,24 @@ fn difference(a: &[u8], b: &[u8]) -> f64 {
         .zip(b)
         .map(|(a, b)| f64::from(a.abs_diff(*b)))
         .sum()
+}
+
+fn near(a: &[u8], b: &[u8]) -> bool {
+    a.iter()
+        .zip(b)
+        .all(|(a, b)| a.abs_diff(*b) <= 1)
+}
+
+/// The inside of the card between its rows 30 and `bottom`, where nothing but the glass is left.
+fn is_bare(shot: &Shot, bottom: usize) -> bool {
+    let width = shot.pixels.len() / 4 / shot.height as usize;
+    let glass = &shot.pixels[(100 * width + 10) * 4..][..4];
+    (30..bottom).all(|y| {
+        let row = (y * width + 28) * 4..(y * width + width - 28) * 4;
+        shot.pixels[row]
+            .chunks_exact(4)
+            .all(|pixel| near(pixel, glass))
+    })
 }
 
 /// The furthest left and right in a stretch of a shake.
@@ -442,6 +472,9 @@ fn the_steps_fade_through_and_the_card_does_not() {
     rig.submit(LATER);
     rig.wait_for_touch(LATER, 1);
     let first = rig.shoot(LATER).pixels;
+    for shot in rig.around(LATER + 90) {
+        assert!(is_bare(&shot, 190), "a piece does not fade");
+    }
     let empty = rig.shoot(LATER + 90).pixels;
     assert!(
         difference(&first, &empty) > 0.8 * difference(&form, &empty),
@@ -462,17 +495,6 @@ fn the_steps_fade_through_and_the_card_does_not() {
     for (x, y) in [(0, 0), (350, 0), (350, 1), (10, 100), (690, 100)] {
         let at = (y * width + x) * 4;
         assert_eq!(empty[at..at + 4], form[at..at + 4], "{x} {y}");
-    }
-    let glass = &empty[(100 * width + 10) * 4..][..4];
-    for y in 30..190 {
-        for x in 28..672 {
-            let at = (y * width + x) * 4;
-            assert_eq!(
-                &empty[at..at + 4],
-                glass,
-                "a piece does not fade at {x} {y}"
-            );
-        }
     }
 
     let half = rig.shoot(LATER + 160).pixels;
@@ -500,6 +522,9 @@ fn the_steps_fade_through_and_the_card_does_not() {
         first[rows.clone()] == checking[rows.clone()],
         "the old step is there, and in its place"
     );
+    for shot in rig.around(back + 90) {
+        assert!(is_bare(&shot, 190), "a piece does not fade");
+    }
     assert!(
         rig.shoot(back + 90).pixels[rows.clone()] == empty[rows],
         "the same empty card both ways"
@@ -675,7 +700,6 @@ fn install(stage: PamStage, attempt: i64) -> install::State {
 }
 
 fn updates_sheet() -> Rig {
-    let mut rig = Rig::new(UPDATES, UPDATES_PIN);
     let package = |name: &str, aur, reboot| Package {
         name: name.to_owned(),
         old: String::from("1.0-1"),
@@ -683,16 +707,24 @@ fn updates_sheet() -> Rig {
         aur,
         reboot,
     };
-    let packages = vec![
-        package("linux", false, true),
-        package("example", false, false),
-        package("example-git", true, false),
-    ];
+    listing(
+        vec![
+            package("linux", false, true),
+            package("example", false, false),
+            package("example-git", true, false),
+        ],
+        None,
+    )
+}
+
+fn listing(packages: Vec<Package>, error: Option<String>) -> Rig {
+    let mut rig = Rig::new(UPDATES, UPDATES_PIN);
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
     let updates = Updates {
         total: packages.len() as u32,
         packages,
         checked_at: Some(now),
+        error,
         ..Updates::default()
     };
     rig.auth
@@ -734,18 +766,11 @@ fn the_updates_sheet_resizes_once_and_its_list_fades() {
     rig.shoot(LATER);
     rig.stage(LATER, PamStage::Touch, 1);
     rig.shoot(LATER);
-    let empty = rig.shoot(LATER + 90).pixels;
-    let width = UPDATES.width() as usize;
-    let glass = &empty[(100 * width + 10) * 4..][..4];
-    for y in 30..(low as usize - 30) {
-        for x in 28..672 {
-            let at = (y * width + x) * 4;
-            assert_eq!(
-                &empty[at..at + 4],
-                glass,
-                "a piece of the list does not fade at {x} {y}"
-            );
-        }
+    for shot in rig.around(LATER + 90) {
+        assert!(
+            is_bare(&shot, low as usize - 30),
+            "a piece of the list does not fade"
+        );
     }
 
     let back = LATER + 1000;
@@ -759,6 +784,39 @@ fn the_updates_sheet_resizes_once_and_its_list_fades() {
             .all(|height| *height == heights[0] && *height > low),
         "and once back, {heights:?}"
     );
+    rig.stage(back + 1000, PamStage::Touch, 2);
+    rig.shoot(back + 1000);
+    rig.shoot(back + 2000);
+    rig.stage(back + 2000, PamStage::Pin, 3);
+    rig.shoot(back + 2000);
+    for shot in rig.around(back + 2090) {
+        assert!(
+            is_bare(&shot, tall as usize - 30),
+            "a piece of the list does not fade"
+        );
+    }
+}
+
+#[test]
+fn every_list_fades_whole() {
+    let _motion = isolate(State::DEFAULT);
+    let many = (0..12)
+        .map(|index| Package {
+            name: format!("example-{index}"),
+            old: String::from("1.0-1"),
+            new: String::from("1.1-1"),
+            ..Package::default()
+        })
+        .collect();
+    let error = Some(String::from("The last check failed"));
+    for mut rig in [listing(Vec::new(), None), listing(many, error)] {
+        rig.shoot(LATER);
+        rig.stage(LATER, PamStage::Touch, 1);
+        rig.shoot(LATER);
+        for shot in rig.around(LATER + 90) {
+            assert!(is_bare(&shot, shot.height as usize - 30));
+        }
+    }
 }
 
 #[test]

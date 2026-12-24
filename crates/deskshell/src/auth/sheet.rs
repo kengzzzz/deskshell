@@ -438,9 +438,10 @@ impl Sheet {
             .style(move |_, _| deskshell_ui::text_input::Style {
                 background: Background::Color(Color::TRANSPARENT),
                 border: Border::default(),
-                placeholder: fade_through::ink(colors.text_muted),
-                value: fade_through::ink(colors.text_primary),
-                selection: fade_through::ink(colors.accent),
+                placeholder: colors.text_muted,
+                value: colors.text_primary,
+                selection: colors.accent,
+                // The rest shows only with a PIN, which ends the fade.
                 caret: fade_through::ink(colors.tint),
             });
         let field: Element<'a, Message> = if self.pin.is_empty() {

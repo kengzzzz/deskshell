@@ -196,6 +196,24 @@ impl Rig {
         let redraw = Event::Window(window::Event::RedrawRequested(self.at(ms)));
         self.run(ms, &[redraw], mouse::Cursor::Unavailable)
     }
+
+    /// The last trace of the old step and the first one of the new, a moment before and after
+    /// `ms`. At `ms` itself nothing is drawn, so a piece that does not fade would not show.
+    fn around(&mut self, ms: u32) -> [Shot; 2] {
+        let moment = Duration::from_micros(1);
+        self.start -= moment;
+        let before = self.shoot(ms);
+        self.start += moment * 2;
+        let after = self.shoot(ms);
+        self.start -= moment;
+        [before, after]
+    }
+}
+
+fn near(a: &[u8], b: &[u8]) -> bool {
+    a.iter()
+        .zip(b)
+        .all(|(a, b)| a.abs_diff(*b) <= 1)
 }
 
 impl Shot {
@@ -379,15 +397,21 @@ fn the_touch_view_fades_through_over_the_opaque_backdrop() {
         "it starts from the picture before"
     );
     let half = rig.shoot(LATER + 45);
+    let faint = rig.around(LATER + 90);
     let empty = rig.shoot(LATER + 90);
     let back = empty.pixel(0, CONTENT_TOP);
     assert!(
         empty
             .step()
             .chunks_exact(4)
-            .all(|pixel| pixel == back),
-        "a piece does not fade"
+            .all(|pixel| pixel == back)
     );
+    for shot in faint {
+        assert!(
+            near(shot.step(), empty.step()),
+            "a piece does not fade"
+        );
+    }
     let share = difference(half.step(), empty.step()) / difference(form.step(), empty.step());
     assert!((0.45..0.55).contains(&share), "{share}");
     let rising = rig.shoot(LATER + 160);
@@ -400,6 +424,13 @@ fn the_touch_view_fades_through_over_the_opaque_backdrop() {
     rig.refuse(end, attempt);
     let first_back = rig.shoot(end);
     assert!(first_back.step() == before.step());
+    let faint = rig.around(end + 90);
+    for shot in faint {
+        assert!(
+            near(shot.step(), empty.step()),
+            "a piece does not fade"
+        );
+    }
     let empty_back = rig.shoot(end + 90);
     assert!(empty_back.step() == empty.step());
     let wrong = rig.shoot(end + 700);
