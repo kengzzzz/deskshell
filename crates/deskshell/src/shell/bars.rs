@@ -2861,10 +2861,12 @@ mod tests {
         let task = shell.bar_message(bar, bar::Message::TipPlace(chip, 931.0));
         let first = left(&deliver(&mut shell, task));
         assert_eq!(
-            left(&hover(&mut shell, 920.0)),
-            first + 4,
+            hover(&mut shell, 920.0),
+            [],
             "a chip that says again that it is under the pointer keeps its tooltip"
         );
+        let task = shell.bar_message(bar, bar::Message::TipPlace(chip, 935.0));
+        assert_eq!(left(&deliver(&mut shell, task)), first + 4);
         for message in [
             bar::Message::TipPlace(chip, 935.0),
             bar::Message::TipPlace(other, 115.0),
@@ -2936,6 +2938,22 @@ mod tests {
             assert!((margin.left - opened).abs() > 3, "{target:?}");
             assert_eq!(rig.shell.bars[0].hovered, Some(target));
         }
+    }
+
+    #[test]
+    fn an_open_tooltip_follows_a_chip_that_says_its_hover_again() {
+        let _motion = motion::isolate(motion::State { on: false, ..motion::State::DEFAULT });
+        let mut rig = BarRig::new(Boot::inert());
+        windows(&mut rig, true);
+        rig.play(Instant::now());
+        let id = rig.open_tip(Hover::Chip(0xa2), true);
+        rig.play(Instant::now());
+        windows(&mut rig, false);
+        let (changes, ..) = rig.play(Instant::now());
+        assert!(
+            matches!(changes[..], [(_, Change::Margin(moved, _))] if moved == id),
+            "{changes:?}"
+        );
     }
 
     #[test]

@@ -474,7 +474,11 @@ impl Bars {
             .tip_on(bar)
             .is_some_and(|tip| tip.target == target);
         if entered {
-            self.tip = Some(Tip { bar, target, x: bounds.center_x() });
+            // A chip can say its hover again from a new place. The bar reports that place when it
+            // rests, if it is not the one the tip has.
+            if !same {
+                self.tip = Some(Tip { bar, target, x: bounds.center_x() });
+            }
             self.tip_generation += 1;
             return Some(self.tip_generation);
         }
