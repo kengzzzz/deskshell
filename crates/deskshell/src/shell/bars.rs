@@ -1283,13 +1283,9 @@ impl Shell {
             bar::Message::MaxWidth(width) => return self.bar_max_width(id, width),
             bar::Message::PillInset(pill, edge) => return self.bar_pill_inset(id, pill, edge),
             bar::Message::MenuPlace(x) => return self.bar_menu_place(id, x),
-            bar::Message::HoverMoved(target, bounds) => {
-                return if self
-                    .bar
-                    .bars
-                    .move_tip(id, target, bounds)
-                {
-                    self.bar_place_tooltip(id, target, bounds)
+            bar::Message::TipPlace(target, x) => {
+                return if self.bar.bars.move_tip(id, target, x) {
+                    self.bar_place_tooltip(id, target, x)
                 } else {
                     Task::none()
                 };
@@ -1545,7 +1541,7 @@ impl Shell {
                 TipContent::Tab { title: title.to_owned(), title_thai, detail: detail.to_owned() };
             (width, 0, content)
         };
-        let bar::Tip { bar, target, bounds } = tip;
+        let bar::Tip { bar, target, x } = tip;
         if self
             .bar
             .tooltip
@@ -1555,9 +1551,9 @@ impl Shell {
                     && open.content == content
             })
         {
-            return self.bar_place_tooltip(bar, target, bounds);
+            return self.bar_place_tooltip(bar, target, x);
         }
-        let margin = self.tip_margin(output, bounds, width, edge);
+        let margin = self.tip_margin(output, x, width, edge);
         let close = self.bar_close_tooltip();
         let id = window::Id::unique();
         debug!(?target, "tooltip opens");
@@ -1584,9 +1580,9 @@ impl Shell {
         ])
     }
 
-    fn tip_margin(&self, output: u32, bounds: Rectangle, width: f32, edge: i32) -> Margin {
+    fn tip_margin(&self, output: u32, x: f32, width: f32, edge: i32) -> Margin {
         let side = self.theme.sizes.bar_margin_side;
-        let mut left = (side + bounds.center_x() - width / 2.0).round() as i32;
+        let mut left = (side + x - width / 2.0).round() as i32;
         if let Some(output_width) = self.output_width(output) {
             left = left
                 .min(output_width - width as i32 - edge)
@@ -1599,18 +1595,13 @@ impl Shell {
         Margin { top, right: 0, bottom: 0, left }
     }
 
-    fn bar_place_tooltip(
-        &mut self,
-        bar: window::Id,
-        target: bar::Hover,
-        bounds: Rectangle,
-    ) -> Task<Message> {
+    fn bar_place_tooltip(&mut self, bar: window::Id, target: bar::Hover, x: f32) -> Task<Message> {
         let Some(margin) = self
             .bar
             .tooltip
             .as_ref()
             .filter(|tip| tip.bar == bar && tip.target == target)
-            .map(|tip| self.tip_margin(tip.output, bounds, tip.width, tip.edge))
+            .map(|tip| self.tip_margin(tip.output, x, tip.width, tip.edge))
         else {
             return Task::none();
         };
@@ -2436,6 +2427,7 @@ mod tests {
         renderer: iced::Renderer,
         cache: user_interface::Cache,
         now: Instant,
+        cursor: iced::mouse::Cursor,
     }
 
     impl BarRig {
@@ -2466,7 +2458,14 @@ mod tests {
                 Some("tiny-skia"),
             ))
             .expect("a tiny-skia renderer");
-            Self { shell, bar, renderer, cache: user_interface::Cache::new(), now: Instant::now() }
+            Self {
+                shell,
+                bar,
+                renderer,
+                cache: user_interface::Cache::new(),
+                now: Instant::now(),
+                cursor: iced::mouse::Cursor::Unavailable,
+            }
         }
 
         /// Draws one frame and handles its messages. Returns what they changed on screen, how
@@ -2481,8 +2480,58 @@ mod tests {
             }
             self.event(
                 &iced::Event::Window(window::Event::RedrawRequested(now)),
-                iced::mouse::Cursor::Unavailable,
+                self.cursor,
             )
+        }
+
+        fn point(&mut self, x: f32) {
+            let position = iced::Point::new(x, 24.0);
+            self.cursor = iced::mouse::Cursor::Available(position);
+            self.event(
+                &iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }),
+                self.cursor,
+            );
+        }
+
+        /// Opens the tooltip of `target` with the pointer at one of its ends, so that it stays
+        /// on a target that goes the other way.
+        fn open_tip(&mut self, target: Hover, right: bool) -> window::Id {
+            let under: Vec<_> = (60..3400)
+                .map(|x| x as f32 + 0.5)
+                .filter(|&x| {
+                    self.point(x);
+                    self.shell.bars[0].hovered == Some(target)
+                })
+                .collect();
+            self.point(if right { under[under.len() - 1] } else { under[0] });
+            let tip = self
+                .shell
+                .bar
+                .bars
+                .tip
+                .clone()
+                .expect("a spot is under the pointer");
+            assert_eq!(tip.target, target);
+            let bounds = Rectangle::new(iced::Point::new(tip.x, 24.0), iced::Size::ZERO);
+            let due = self
+                .shell
+                .bar
+                .bars
+                .hover(tip.bar, target, true, bounds)
+                .unwrap();
+            let _ = self.shell.bar_event(Event::TipDue(due));
+            let id = self
+                .shell
+                .bar
+                .tooltip
+                .as_ref()
+                .expect("the tooltip opens")
+                .id;
+            let landed = self
+                .shell
+                .update(Message::MarginSent(id));
+            assert_eq!(deliver(&mut self.shell, landed), []);
+            id
         }
 
         fn event(
@@ -2527,8 +2576,11 @@ mod tests {
                         bar::Message::PillInset(..) | bar::Message::MaxWidth(_)
                     )
                 ));
+                let waits = matches!(message, Message::Bar(_, bar::Message::Hover(..)));
                 let task = self.shell.update(message);
-                changes.extend(deliver(&mut self.shell, task));
+                if !waits {
+                    changes.extend(deliver(&mut self.shell, task));
+                }
             }
             let more =
                 redraw_request != window::RedrawRequest::Wait || self.shell.bars[0].anim.moving();
@@ -2806,16 +2858,18 @@ mod tests {
             [Change::Margin(id, margin)] if *id == tip => margin.left,
             other => panic!("{other:?}"),
         };
-        let task = shell.bar_message(bar, bar::Message::HoverMoved(chip, at(916.0)));
+        let task = shell.bar_message(bar, bar::Message::TipPlace(chip, 931.0));
         let first = left(&deliver(&mut shell, task));
         assert_eq!(
-            left(&hover(&mut shell, 920.0)),
-            first + 4,
+            hover(&mut shell, 920.0),
+            [],
             "a chip that says again that it is under the pointer keeps its tooltip"
         );
+        let task = shell.bar_message(bar, bar::Message::TipPlace(chip, 935.0));
+        assert_eq!(left(&deliver(&mut shell, task)), first + 4);
         for message in [
-            bar::Message::HoverMoved(chip, at(920.0)),
-            bar::Message::HoverMoved(other, at(100.0)),
+            bar::Message::TipPlace(chip, 935.0),
+            bar::Message::TipPlace(other, 115.0),
             bar::Message::Hover(other, false, at(100.0)),
         ] {
             let task = shell.bar_message(bar, message);
@@ -2823,6 +2877,83 @@ mod tests {
         }
         let task = shell.bar_message(bar, bar::Message::Hover(chip, false, at(920.0)));
         assert_eq!(deliver(&mut shell, task), [Change::Remove(tip)]);
+    }
+
+    /// Two windows on screen, and one more beside it. With that one the two are in a bracket.
+    fn windows(rig: &mut BarRig, more: bool) {
+        let mut state = hypr(2, 0xa1);
+        state.monitors[0].name = String::from("TEST-1");
+        let first = state.windows[0].clone();
+        if more {
+            state
+                .windows
+                .push(deskshell_hypr::Window { address: Address(0xa9), at: [3000, 40], ..first });
+        }
+        let bars = &mut rig.shell.bar.bars;
+        bars.hypr
+            .sync(&state, &deskshell_apps::Index::default());
+        bars.measure(&rig.shell.theme);
+        let _ = rig.shell.bar_sync_anims();
+    }
+
+    #[test]
+    fn an_open_tooltip_moves_once_when_what_it_hangs_from_rests() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let awake: fn(&mut BarRig, bool) = |rig, on| rig.shell.bar.bars.keep_awake = on;
+        for (target, change, opens) in [
+            (Hover::InUse, awake, false),
+            (Hover::InUse, awake, true),
+            (Hover::Chip(0xa2), windows, false),
+            (Hover::Chip(0xa2), windows, true),
+        ] {
+            let length = if opens { motion::ENTER } else { motion::EXIT };
+            let mut rig = BarRig::new(Boot::inert());
+            let start = Instant::now();
+            let users = vec![String::from("Recorder")];
+            rig.shell
+                .bar
+                .bars
+                .in_use
+                .set(users.clone(), users, start);
+            change(&mut rig, !opens);
+            rig.play(start);
+            let id = rig.open_tip(target, !opens);
+            let opened = rig
+                .shell
+                .bar
+                .tooltip
+                .as_ref()
+                .unwrap()
+                .margin
+                .left;
+            rig.play(Instant::now());
+            let start = Instant::now();
+            change(&mut rig, opens);
+            let (changes, ..) = rig.play(start);
+            let [(at, Change::Margin(moved, margin))] = &changes[..] else {
+                panic!("{target:?} {opens}: {changes:?}");
+            };
+            assert_eq!(*moved, id);
+            assert!(*at >= length, "{target:?}: {at:?}");
+            assert!((margin.left - opened).abs() > 3, "{target:?}");
+            assert_eq!(rig.shell.bars[0].hovered, Some(target));
+        }
+    }
+
+    #[test]
+    fn an_open_tooltip_follows_a_chip_that_says_its_hover_again() {
+        let _motion = motion::isolate(motion::State { on: false, ..motion::State::DEFAULT });
+        let mut rig = BarRig::new(Boot::inert());
+        windows(&mut rig, true);
+        rig.play(Instant::now());
+        let id = rig.open_tip(Hover::Chip(0xa2), true);
+        rig.play(Instant::now());
+        windows(&mut rig, false);
+        let (changes, ..) = rig.play(Instant::now());
+        assert!(
+            matches!(changes[..], [(_, Change::Margin(moved, _))] if moved == id),
+            "{changes:?}"
+        );
     }
 
     #[test]
@@ -2913,6 +3044,30 @@ mod tests {
             .await;
         assert_eq!(leaves(&rig.shell), [false, false]);
         assert_eq!(rig.shell.bar.exit_timer, None);
+    }
+
+    #[test]
+    fn a_change_of_motion_ends_the_exit_of_an_icon_that_stays_in_its_row() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut rig = BarRig::new(Boot::inert());
+        let start = Instant::now();
+        rig.shell.bar.bars.keep_awake = true;
+        rig.play(start);
+        let _ = rig
+            .shell
+            .update(Message::Theme(scaled(&rig.shell, 100.0)));
+        rig.shell.bar.bars.keep_awake = false;
+        let start = start + Duration::from_secs(1);
+        assert!(rig.frame(start).2);
+        assert!(
+            rig.frame(start + 2 * motion::EXIT).2,
+            "it leaves slowly"
+        );
+        let _ = rig
+            .shell
+            .update(Message::Theme(scaled(&rig.shell, 1.0)));
+        let (_, _, frames) = rig.play(start + 2 * motion::EXIT + Duration::from_millis(4));
+        assert!(frames <= 3, "{frames} frames");
     }
 
     #[test]

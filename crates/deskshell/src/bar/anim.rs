@@ -345,12 +345,13 @@ impl Pill {
         true
     }
 
-    /// From here on the pill is never narrower than its parts, or it would cut the one that
-    /// opens.
-    fn hug(&mut self) {
-        self.hugs = true;
-        if self.rest.value() < 0.0 {
-            self.rest.jump(0.0);
+    /// Keeps to parts that move. A pill that lagged behind parts that grow would cut them, so it
+    /// trails only those that shrink.
+    fn follow(&mut self, holds: f32, now: Instant) {
+        if self.hugs || holds > self.holds {
+            self.holds = holds;
+        } else {
+            self.ease_to(holds, now);
         }
     }
 
@@ -485,10 +486,7 @@ impl Anim {
         redraw |= match &mut self.pill {
             Some(pill) if animate && !(late && pill.rests()) => {
                 let moved = pill.ease_to(holds, now);
-                pill.hugs &= !osd_here;
-                if opens {
-                    pill.hug();
-                }
+                pill.hugs = opens || pill.hugs && !osd_here;
                 moved
             }
             Some(pill) => pill.jump(holds),
@@ -798,6 +796,16 @@ impl Anim {
         self.covered
     }
 
+    /// Whether the tabs move under a pointer that rests.
+    pub fn tabs_move(&self) -> bool {
+        self.chips.moving()
+            || self.parts_move()
+            || self
+                .pill
+                .as_ref()
+                .is_some_and(|pill| pill.rest.moving())
+    }
+
     fn parts_move(&self) -> bool {
         self.cells
             .iter()
@@ -831,12 +839,8 @@ impl Anim {
         let holds = self.pill_holds();
         if let Some(pill) = &mut self.pill {
             pill.rest.settle(now);
-            if pill.hugs {
-                pill.holds = holds;
-                pill.hugs = parts;
-            } else {
-                pill.ease_to(holds, now);
-            }
+            pill.follow(holds, now);
+            pill.hugs &= parts;
             moving |= pill.rest.moving();
         }
         moving
@@ -850,14 +854,9 @@ impl Anim {
 
     pub fn moving(&self) -> bool {
         self.dots.moving()
-            || self.chips.moving()
+            || self.tabs_move()
             || self.opacity.moving()
             || self.focus.moving()
-            || self.parts_move()
-            || self
-                .pill
-                .as_ref()
-                .is_some_and(|pill| pill.rest.moving())
             || self.tabs.moving()
             || self.osd.moving()
             || self.level.moving()

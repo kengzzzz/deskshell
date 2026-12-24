@@ -194,7 +194,7 @@ struct Rig {
     size: Size,
     now: Instant,
     hovers: Vec<(Hover, bool, Rectangle)>,
-    moves: Vec<(Instant, Hover, Rectangle)>,
+    moves: Vec<(Instant, Hover, f32)>,
     presses: Vec<Message>,
 }
 
@@ -324,8 +324,17 @@ impl Rig {
                     self.hovers
                         .push((target, entered, bounds));
                     self.surface.hovered = entered.then_some(target);
+                    let _ = self
+                        .bars
+                        .hover(self.surface.id, target, entered, bounds);
                 }
-                Message::HoverMoved(target, bounds) => self.moves.push((now, target, bounds)),
+                Message::TipPlace(target, x) => {
+                    self.moves.push((now, target, x));
+                    assert!(
+                        self.bars
+                            .move_tip(self.surface.id, target, x)
+                    );
+                }
                 other => self.presses.push(other),
             }
         }
@@ -1270,40 +1279,87 @@ fn a_part_that_opens_resets_the_chips_behind_it_once() {
 
 #[test]
 fn a_chip_under_the_pointer_says_once_where_it_came_to_rest() {
+    // At a slow scale the last steps are too small for an `f32`, so the place repeats.
+    for scale in [1.0, 8.0] {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let start = Instant::now();
+        let mut rig = pointed(start);
+        let mouse::Cursor::Available(at) = rig.cursor else {
+            panic!("no pointer");
+        };
+        rig.cursor = mouse::Cursor::Available(at + Vector::new(20.0, 0.0));
+        let start = start + Duration::from_secs(1);
+        rig.play(start);
+        assert_eq!(rig.moves, []);
+        motion::set_scale(scale);
+        rig.state
+            .windows
+            .insert(1, window(0xa4, 300));
+        rig.sync(start);
+        let (end, _) = rig.play(start).pop().unwrap();
+        let [(when, target, rest)] = rig.moves[..] else {
+            panic!("{scale}: {:?}", rig.moves);
+        };
+        assert_eq!(target, Hover::Chip(0xa3));
+        assert!(
+            when - start >= motion::length(ENTER) && when - start <= end,
+            "{scale}: {:?}",
+            when - start
+        );
+        let (_, _, before) = *rig
+            .hovers
+            .iter()
+            .find(|(hovered, entered, _)| *hovered == target && *entered)
+            .unwrap();
+        let moved = rest - before.center_x();
+        assert!(
+            (moved - (CHIP + SPACING) / 2.0).abs() < 0.01,
+            "the row is centred, so half of the new chip: {moved}"
+        );
+    }
+}
+
+/// A reveal moves in whole pixels, so at 240 Hz what is beside it stands still for frames.
+#[test]
+fn a_spot_beside_a_reveal_says_once_where_it_came_to_rest() {
     let _motion = motion::isolate(motion::State::DEFAULT);
-    let start = Instant::now();
-    let mut rig = pointed(start);
-    let mouse::Cursor::Available(at) = rig.cursor else {
-        panic!("no pointer");
-    };
-    rig.cursor = mouse::Cursor::Available(at + Vector::new(20.0, 0.0));
-    let start = start + Duration::from_secs(1);
-    rig.play(start);
-    assert_eq!(rig.moves, []);
-    rig.state
-        .windows
-        .insert(1, window(0xa4, 300));
-    rig.sync(start);
-    let (end, _) = rig.play(start).pop().unwrap();
-    let [(when, target, rest)] = rig.moves[..] else {
-        panic!("{:?}", rig.moves);
-    };
-    assert_eq!(target, Hover::Chip(0xa3));
-    assert!(
-        when - start >= ENTER && when - start <= end,
-        "{:?}",
-        when - start
-    );
-    let (_, _, before) = *rig
-        .hovers
+    for case in cases()
         .iter()
-        .find(|(hovered, entered, _)| *hovered == target && *entered)
-        .unwrap();
-    let moved = rest.x - before.x;
-    assert!(
-        (moved - (CHIP + SPACING) / 2.0).abs() < 0.01,
-        "the row is centred, so half of the new chip: {moved}"
-    );
+        .filter(|case| ["the keep awake icon", "the paused bell"].contains(&case.name))
+    {
+        let name = case.name;
+        let start = Instant::now();
+        let mut rig = case.ready(false, start);
+        rig.bars
+            .in_use
+            .set(users(&["Recorder"]), users(&["Recorder"]), start);
+        rig.play(start);
+        let mut now = start + Duration::from_secs(1);
+        for x in 1200..2400 {
+            rig.cursor = mouse::Cursor::Available(Point::new(x as f32 + 0.5, 24.0));
+            rig.frame(now);
+            if rig.surface.hovered == Some(Hover::InUse) {
+                break;
+            }
+        }
+        rig.play(now);
+        assert_eq!(rig.moves, [], "{name}");
+        for (on, length) in [(true, ENTER), (false, EXIT)] {
+            now += Duration::from_secs(1);
+            (case.set)(&mut rig, on, now);
+            rig.play(now);
+            let [(when, Hover::InUse, _)] = rig.moves[..] else {
+                panic!("{name} {on}: {:?}", rig.moves);
+            };
+            assert!(
+                when - now >= length,
+                "{name} {on}: {:?}",
+                when - now
+            );
+            assert_eq!(rig.surface.hovered, Some(Hover::InUse));
+            rig.moves.clear();
+        }
+    }
 }
 
 #[test]

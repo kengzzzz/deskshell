@@ -4,6 +4,7 @@ use deskshell_core::bar::title_max_width;
 use deskshell_ui::anim::Lerp as _;
 use deskshell_ui::text::{self, Tone};
 use deskshell_ui::{Picture, Theme, clip_x, icon, rounded_card};
+use iced::advanced::widget::Id;
 use iced::alignment::Horizontal;
 use iced::font::Weight;
 use iced::widget::text::Wrapping;
@@ -13,7 +14,7 @@ use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Pa
 use super::anim::{self, ChipKey, Part, Piece};
 use super::hypr::Monitor;
 use super::osd::Osd;
-use super::view::{capsule, filled};
+use super::view::{capsule, filled, tip_spot};
 use super::widgets::{Button, Place, bracket, clip, spot};
 use super::{Bars, Hover, Message, Surface};
 
@@ -167,7 +168,8 @@ fn part<'a>(
                 (_, Some(monitor)) => &monitor.stack_count,
                 _ => "",
             };
-            stack(count, theme, alpha, piece.leaving)
+            let id = tip_spot(bars, surface, Hover::Stack);
+            stack(count, theme, alpha, piece.leaving, id)
         }
     };
     if piece.shown < 1.0 {
@@ -339,11 +341,17 @@ fn chip<'a>(
     }
     area.on_press(move |button, _| (button == Button::Left).then_some(Message::Tab(address)))
         .on_hover(move |entered, bounds| Message::Hover(Hover::Chip(address), entered, bounds))
-        .on_move(move |bounds| Message::HoverMoved(Hover::Chip(address), bounds))
+        .id(tip_spot(bars, surface, Hover::Chip(address)))
         .into()
 }
 
-fn stack<'a>(count: &'a str, theme: &'a Theme, alpha: f32, leaving: bool) -> Element<'a, Message> {
+fn stack<'a>(
+    count: &'a str,
+    theme: &'a Theme,
+    alpha: f32,
+    leaving: bool,
+    id: Option<Id>,
+) -> Element<'a, Message> {
     let area = spot(
         container(
             row![
@@ -369,7 +377,7 @@ fn stack<'a>(count: &'a str, theme: &'a Theme, alpha: f32, leaving: bool) -> Ele
     area.hover(fade(theme.colors.surface_active, alpha))
         .on_press(|button, _| (button == Button::Left).then_some(Message::Stack))
         .on_hover(|entered, bounds| Message::Hover(Hover::Stack, entered, bounds))
-        .on_move(|bounds| Message::HoverMoved(Hover::Stack, bounds))
+        .id(id)
         .into()
 }
 

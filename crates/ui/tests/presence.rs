@@ -1351,6 +1351,34 @@ fn motion_that_goes_off_lands_on_the_next_frame() {
 }
 
 #[test]
+fn a_new_motion_setting_lands_what_moves() {
+    let _motion = motion::isolate(motion::State { scale: 100.0, on: true });
+    let mut surface = Surface::new();
+    let start = Instant::now();
+    surface.redraw(|log| marked(&[A, C], log), start);
+    let changed = start + 1000 * MS;
+    let list = [A, B, leaving(C)];
+    surface.redraw(|log| marked(&list, log), changed);
+    motion::set_scale(100.0);
+    let runs = surface.redraw(|log| marked(&list, log), changed + 50 * MS);
+    assert!(runs.width("b") < 60.0 && runs.width("c") > 0.0);
+    motion::set_scale(1.0);
+    let list = [leaving(A), B, leaving(C)];
+    let landed = surface.redraw(|log| marked(&list, log), changed + 54 * MS);
+    assert_eq!(
+        (landed.width("b"), landed.width("c")),
+        (60.0, 0.0)
+    );
+    assert_eq!(landed.width("a"), 40.0, "it leaves only now");
+    let (_, end) = surface.rest(|log| marked(&list, log), changed + 58 * MS);
+    let took = end - (changed + 54 * MS);
+    assert!(
+        took >= motion::EXIT && took <= motion::EXIT + 3 * FRAME,
+        "{took:?}"
+    );
+}
+
+#[test]
 fn the_scale_stretches_an_exit_and_its_hold() {
     let _motion = motion::isolate(motion::State { scale: 2.0, on: true });
     let mut surface = Surface::new();

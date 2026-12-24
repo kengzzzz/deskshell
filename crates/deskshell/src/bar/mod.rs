@@ -103,8 +103,8 @@ pub enum Message {
     Tabs(f32),
     Stack,
     Hover(Hover, bool, Rectangle),
-    /// The spot under the pointer moved and rests again.
-    HoverMoved(Hover, Rectangle),
+    /// The middle of the spot under the pointer, which moved and rests again.
+    TipPlace(Hover, f32),
     Updates,
     Media(Button),
     Cluster,
@@ -224,7 +224,8 @@ impl Highlight {
 pub struct Tip {
     pub bar: window::Id,
     pub target: Hover,
-    pub bounds: Rectangle,
+    /// The middle of the spot, on the bar.
+    pub x: f32,
 }
 
 #[derive(Debug, Default)]
@@ -376,7 +377,7 @@ impl Bars {
         match message {
             Message::Redraw
             | Message::Hover(..)
-            | Message::HoverMoved(..)
+            | Message::TipPlace(..)
             | Message::Frame(_)
             | Message::MaxWidth(_)
             | Message::PillInset(..)
@@ -469,31 +470,41 @@ impl Bars {
         entered: bool,
         bounds: Rectangle,
     ) -> Option<u64> {
+        let same = self
+            .tip_on(bar)
+            .is_some_and(|tip| tip.target == target);
         if entered {
-            self.tip = Some(Tip { bar, target, bounds });
+            // A chip can say its hover again from a new place. The bar reports that place when it
+            // rests, if it is not the one the tip has.
+            if !same {
+                self.tip = Some(Tip { bar, target, x: bounds.center_x() });
+            }
             self.tip_generation += 1;
             return Some(self.tip_generation);
         }
-        if self
-            .tip
-            .as_ref()
-            .is_some_and(|tip| tip.bar == bar && tip.target == target)
-        {
+        if same {
             self.tip = None;
             self.tip_generation += 1;
         }
         None
     }
 
+    /// The tip of the spot under the pointer, if that is on this bar.
+    pub fn tip_on(&self, bar: window::Id) -> Option<&Tip> {
+        self.tip
+            .as_ref()
+            .filter(|tip| tip.bar == bar)
+    }
+
     /// Says whether the tip hangs from this spot.
-    pub fn move_tip(&mut self, bar: window::Id, target: Hover, bounds: Rectangle) -> bool {
+    pub fn move_tip(&mut self, bar: window::Id, target: Hover, x: f32) -> bool {
         let tip = self
             .tip
             .as_mut()
             .filter(|tip| tip.bar == bar && tip.target == target);
         let found = tip.is_some();
         if let Some(tip) = tip {
-            tip.bounds = bounds;
+            tip.x = x;
         }
         found
     }
