@@ -19,7 +19,7 @@ use jiff::tz::TimeZone;
 use tracing::debug;
 
 use super::Effect;
-use super::widgets::{self, Round, card, label, module_radius, nested_radius, round_button};
+use super::widgets::{self, Round, card, label, module_radius, nested_radius, round_button, slot};
 use crate::bar::hold;
 use crate::notification::{self, Body, Content, Outcome, Settings, pixels};
 use crate::panel::Effect as PanelEffect;
@@ -852,25 +852,25 @@ impl Notifications {
                 Weight::Semibold,
                 colors.text_primary,
             ));
-        if !self.is_empty() {
-            header = header.push(
-                card(
-                    label(
-                        theme,
-                        &self.count,
-                        12.0,
-                        Weight::Semibold,
-                        colors.text_primary,
-                    ),
-                    colors.container_highest,
-                    11.0,
-                )
-                .padding([0, 8])
-                .height(22)
-                .center_y(22),
-            );
-        }
-        header = header.push(Space::new().width(Length::Fill));
+        let count = (!self.is_empty()).then(|| {
+            card(
+                label(
+                    theme,
+                    &self.count,
+                    12.0,
+                    Weight::Semibold,
+                    colors.text_primary,
+                ),
+                colors.container_highest,
+                11.0,
+            )
+            .padding([0, 8])
+            .height(22)
+            .center_y(22)
+        });
+        header = header
+            .push(slot(count))
+            .push(Space::new().width(Length::Fill));
         let dnd_look = if dnd {
             Round {
                 ink: colors.danger,

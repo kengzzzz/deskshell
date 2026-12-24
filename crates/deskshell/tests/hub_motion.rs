@@ -11,11 +11,11 @@ use deskshell::panel;
 use deskshell::panel::hub::{
     CONTENT, ConnectionsMessage as Conn, Hub, Message, NotificationsMessage as Note, Sources, Tab,
 };
-use deskshell_net::{ConnState, NetError, NetErrorReason};
+use deskshell_net::{Adapter, ConnState, NetError, NetErrorReason};
 use deskshell_notify::Entry;
 use deskshell_system::PowerMode;
 use deskshell_ui::anim::clock;
-use deskshell_ui::anim::motion::{self, ENTER, EXIT, SHORT, State};
+use deskshell_ui::anim::motion::{self, ENTER, EXIT, QUICK, SHORT, State};
 use deskshell_ui::presence::HOLD;
 use deskshell_ui::{Theme, fonts};
 use hub_common::{entry, full, now, wifi};
@@ -389,6 +389,29 @@ impl Rig {
         }));
     }
 
+    /// As the service does, which scans while Wi-Fi is on and the Hub is open.
+    fn set_wifi(&mut self, on: bool) {
+        let network = &mut self.sources.net.network;
+        network.wifi_enabled = on;
+        network.wifi[0].scanning = on;
+        self.refresh();
+    }
+
+    fn set_adapter(&mut self, set: impl FnOnce(&mut Adapter)) {
+        set(self
+            .sources
+            .net
+            .bluetooth
+            .adapter
+            .as_mut()
+            .unwrap());
+        self.refresh();
+    }
+
+    fn show(&mut self, tab: Tab) {
+        self.send(Message::Connections(Conn::Tab(tab)));
+    }
+
     fn connect(&mut self, ssid: &str, connected: bool) {
         for network in &mut self.sources.net.network.wifi[0].networks {
             if network.ssid == ssid {
@@ -443,14 +466,22 @@ fn cases() -> Vec<Case> {
             "a tile and a switch",
             [KNOB, SHORT],
             nothing,
+            Rig::set_wifi,
+        ),
+        case(
+            "a Bluetooth switch",
+            [KNOB, SHORT],
+            |rig| rig.show(Tab::Bluetooth),
             |rig, on| {
-                rig.sources.net.network.wifi_enabled = on;
-                rig.refresh();
+                rig.set_adapter(|adapter| adapter.powered = on);
+                // BlueZ reports the scan in an update of its own.
+                rig.rebuild();
+                rig.set_adapter(|adapter| adapter.discovering = on);
             },
         ),
         case("a tab", [SHORT, SHORT], nothing, |rig, on| {
             let tab = if on { Tab::Audio } else { Tab::Network };
-            rig.send(Message::Connections(Conn::Tab(tab)));
+            rig.show(tab);
         }),
         case(
             "a CPU mode",
@@ -459,6 +490,17 @@ fn cases() -> Vec<Case> {
             |rig, on| {
                 rig.sources.system.cpu_power.mode =
                     Some(if on { PowerMode::Performance } else { PowerMode::Balanced });
+                rig.refresh();
+            },
+        ),
+        case(
+            "a game boost",
+            [SHORT, SHORT],
+            nothing,
+            |rig, on| {
+                let power = &mut rig.sources.system.cpu_power;
+                power.mode = Some(if on { PowerMode::Performance } else { PowerMode::Balanced });
+                power.boosted = on;
                 rig.refresh();
             },
         ),
@@ -694,6 +736,79 @@ fn a_tile_eases_its_fill() {
             mid.abs_diff(from.midpoint(to)) <= 2,
             "{from} {mid} {to}"
         );
+    }
+}
+
+/// The red of a switch's track, and the first and last column of its knob if that stands out.
+/// The switch ends at `right`, in the row of the last text that is `name`.
+fn switch(rig: &mut Rig, name: &str, right: u32) -> (u8, Option<[u32; 2]>) {
+    let (_, row) = rig
+        .found()
+        .texts
+        .into_iter()
+        .rfind(|(text, _)| text == name)
+        .unwrap();
+    let look = rig.look();
+    let left = right - 44;
+    let middle = row.center_y().round() as u32;
+    // Above the knob, which is 20 high at most, and inside the border of 2.
+    let track = look.get_pixel(left + 22, middle - 11).0;
+    let mut knob = (2..42).filter(|x| {
+        look.get_pixel(left + x, middle)
+            .0
+            .iter()
+            .zip(track)
+            .any(|(knob, track)| knob.abs_diff(track) > 24)
+    });
+    let first = knob.next();
+    let last = knob.next_back();
+    (track[0], first.zip(last).map(<[u32; 2]>::from))
+}
+
+#[test]
+fn a_switch_moves_while_its_status_comes_and_goes() {
+    type Set = fn(&mut Rig, bool);
+    let _motion = motion::isolate(State::DEFAULT);
+    let theme = Theme::default();
+    let edge = (theme.frame_size(CONTENT).width - theme.sizes.panel_padding) as u32 - 12;
+    let wifi: [Set; 2] = [Rig::set_wifi, |_, _| ()];
+    let bluetooth: [Set; 2] = [
+        |rig, on| rig.set_adapter(|adapter| adapter.powered = on),
+        |rig, on| rig.set_adapter(|adapter| adapter.discovering = on),
+    ];
+    for (name, tab, right, [set, later]) in
+        [("Wi-Fi", Tab::Network, edge - 12, wifi), ("Bluetooth", Tab::Bluetooth, edge, bluetooth)]
+    {
+        let mut rig = Rig::new(full());
+        rig.change(MS, |rig| rig.show(tab));
+        rig.play(rig.now);
+        for on in [false, true] {
+            let (from, Some(knob_from)) = switch(&mut rig, name, right) else {
+                panic!("no knob");
+            };
+            let start = rig.change(MS, |rig| set(rig, on));
+            rig.play_until(start, 2 * FRAME);
+            rig.change(MS, |rig| later(rig, on));
+            rig.frame(start + SHORT / 4);
+            let (_, knob_early) = switch(&mut rig, name, right);
+            // Half way the knob is about as bright as its track.
+            rig.frame(start + SHORT / 2);
+            let (half, _) = switch(&mut rig, name, right);
+            rig.play(rig.now + FRAME);
+            let (to, Some(knob_to)) = switch(&mut rig, name, right) else {
+                panic!("no knob");
+            };
+            assert!(
+                from.abs_diff(to) > 100 && half.abs_diff(from.midpoint(to)) <= 2,
+                "{name}, {on}: the track went {from} {half} {to}"
+            );
+            assert!(
+                knob_early.is_some_and(|early| (0..2).all(|end| {
+                    early[end].abs_diff(knob_from[end]) > 2 && early[end].abs_diff(knob_to[end]) > 2
+                })),
+                "{name}, {on}: the knob went {knob_from:?} {knob_early:?} {knob_to:?}"
+            );
+        }
     }
 }
 
@@ -976,6 +1091,202 @@ fn a_press_held_on_a_row_goes_to_no_neighbour() {
             assert!(sent.is_empty(), "{sent:?}");
         }
     }
+}
+
+/// Presses `target`, lets `change` happen under the press, and tells what the release sends.
+fn press_through(rig: &mut Rig, target: Point, change: impl FnOnce(&mut Rig)) -> Vec<Message> {
+    over(rig, target);
+    rig.events(&[press()]);
+    rig.change(MS, change);
+    rig.frame(rig.now);
+    rig.messages.clear();
+    rig.events(&[release()]);
+    clicks(rig)
+}
+
+#[test]
+fn a_battery_that_reports_keeps_the_press_beside_it() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    rig.sources
+        .net
+        .bluetooth
+        .devices
+        .truncate(3);
+    rig.change(MS, |rig| {
+        rig.refresh();
+        rig.show(Tab::Bluetooth);
+    });
+    rig.play(rig.now);
+    let (_, mouse) = rig
+        .found()
+        .texts
+        .into_iter()
+        .rfind(|(text, _)| text == "close")
+        .unwrap();
+    let sent = press_through(&mut rig, mouse.center(), |rig| {
+        rig.sources.net.bluetooth.devices[2].battery = Some(70);
+        rig.refresh();
+    });
+    assert!(rig.found().text("70%").is_some());
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Message::Connections(Conn::Forget(path))] if path.ends_with("dev_3")
+        ),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn a_press_on_a_device_goes_to_no_other_device() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    rig.change(MS, |rig| rig.show(Tab::Bluetooth));
+    rig.play(rig.now);
+    let keyboard = rig.found().text("keyboard").unwrap();
+    let sent = press_through(&mut rig, keyboard.center(), |rig| {
+        let pad = hub_common::device("/org/bluez/hci0/dev_9", "A pad", "", true, true);
+        rig.sources
+            .net
+            .bluetooth
+            .devices
+            .insert(0, pad);
+        rig.refresh();
+    });
+    assert!(rig.found().text("keyboard").unwrap().y > keyboard.y + 50.0);
+    assert!(sent.is_empty(), "{sent:?}");
+
+    let mut rig = Rig::new(full());
+    rig.change(MS, |rig| rig.show(Tab::Audio));
+    rig.play(rig.now);
+    let speakers = rig.found().text("check").unwrap();
+    let sent = press_through(&mut rig, speakers.center(), |rig| {
+        rig.sources
+            .audio
+            .sinks
+            .insert(0, hub_common::info("sink.dock", "Dock"));
+        rig.refresh();
+    });
+    assert!(rig.found().text("check").unwrap().y > speakers.y + 40.0);
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+#[test]
+fn the_first_notification_leaves_the_hover_beside_it_to_fade() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    rig.change(MS, |rig| rig.history(&[]));
+    rig.expire();
+    rig.play(rig.now);
+    let red = |rig: &mut Rig| {
+        let button = rig
+            .found()
+            .text("notifications_paused")
+            .unwrap();
+        rig.look()
+            .get_pixel(button.center_x() as u32, button.y as u32 - 4)
+            .0[0]
+    };
+    let rest = red(&mut rig);
+    let button = rig
+        .found()
+        .text("notifications_paused")
+        .unwrap();
+    over(&mut rig, button.center());
+    rig.play(rig.now + MS);
+    let lit = red(&mut rig);
+    assert!(lit > rest + 4, "{rest} {lit}");
+    // The button moves away from under the pointer.
+    let start = rig.change(MS, |rig| rig.history(&["20-2"]));
+    rig.frame(start);
+    assert_eq!(red(&mut rig), lit);
+    rig.frame(start + QUICK / 2);
+    let half = red(&mut rig);
+    assert!(
+        half.abs_diff(rest.midpoint(lit)) <= 1,
+        "{rest} {half} {lit}"
+    );
+}
+
+/// Replaces an entry in place, as an app does with a notification it updates.
+fn replace(rig: &mut Rig, uid: &str, change: impl FnOnce(&mut Entry)) {
+    let entry = rig
+        .sources
+        .notify
+        .history
+        .iter_mut()
+        .find(|entry| entry.uid == uid)
+        .unwrap();
+    let mut new = (**entry).clone();
+    change(&mut new);
+    *entry = Arc::new(new);
+    rig.refresh();
+}
+
+#[test]
+fn an_entry_that_changes_keeps_the_focus_and_the_press_in_it() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let changes: [fn(&mut Entry); 2] = [|entry| entry.actions.clear(), |entry| entry.body.clear()];
+    for change in changes {
+        let mut rig = Rig::new(full());
+        rig.play(rig.now);
+        let reply = rig
+            .found()
+            .text("arrow_upward")
+            .unwrap();
+        over(&mut rig, reply.center() - Vector::new(120.0, 0.0));
+        rig.events(&[press(), release()]);
+        assert!(rig.takes_text());
+        rig.change(MS, |rig| replace(rig, "50-5", change));
+        assert!(rig.takes_text(), "the reply lost its focus");
+    }
+
+    let mut rig = Rig::new(full());
+    rig.change(MS, |rig| {
+        replace(rig, "50-5", |entry| entry.body.clear())
+    });
+    rig.play(rig.now);
+    let like = rig.found().text("Like").unwrap();
+    over(&mut rig, like.center());
+    rig.events(&[press()]);
+    rig.change(MS, |rig| {
+        replace(rig, "50-5", |entry| {
+            entry.body = String::from("Look")
+        });
+    });
+    let like = rig.found().text("Like").unwrap();
+    over(&mut rig, like.center());
+    rig.messages.clear();
+    rig.events(&[release()]);
+    let sent = clicks(&mut rig);
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Message::Notifications(Note::Entry(_, EntryMessage::Action(1)))]
+        ),
+        "{sent:?}"
+    );
+
+    let mut rig = Rig::new(full());
+    rig.change(MS, |rig| {
+        replace(rig, "20-2", |entry| {
+            entry.body = "A long text. ".repeat(40)
+        });
+    });
+    rig.play(rig.now);
+    let more = rig.found().text("expand_more").unwrap();
+    let sent = press_through(&mut rig, more.center(), |rig| {
+        let picture = rig.all[0].image.clone();
+        replace(rig, "20-2", |entry| entry.image = picture);
+    });
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Message::Notifications(Note::Entry(_, EntryMessage::ToggleExpand))]
+        ),
+        "{sent:?}"
+    );
 }
 
 #[test]

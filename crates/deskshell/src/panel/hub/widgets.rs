@@ -5,7 +5,7 @@ use deskshell_ui::theme::dim;
 use deskshell_ui::{Theme, clip_x, icon, inner_radius, pressable};
 use iced::font::Weight;
 use iced::widget::text::{LineHeight, Wrapping};
-use iced::widget::{Container, Text, container, text};
+use iced::widget::{Container, Space, Text, container, text};
 use iced::{Background, Border, Color, Element, Length};
 
 /// Plex's line box is 1.3 em.
@@ -30,6 +30,12 @@ pub fn card<'a, M: 'a>(
         border: Border { radius: radius.into(), ..Border::default() },
         ..container::Style::default()
     })
+}
+
+/// Holds the place of a child that is not always there. A row or a column drops a bare `None`,
+/// and then what comes after it loses its state. In a row it still takes the spacing.
+pub fn slot<'a, M: 'a>(child: Option<impl Into<Element<'a, M>>>) -> Element<'a, M> {
+    child.map_or_else(|| Space::new().into(), Into::into)
 }
 
 pub fn label<'a>(
