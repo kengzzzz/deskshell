@@ -651,6 +651,28 @@ fn the_store_keeps_shown_art_and_a_few_others() {
     assert!(store.get("b").is_none());
 }
 
+#[test]
+fn the_store_keeps_art_when_a_second_load_ends() {
+    let mut store = Store::default();
+    let _ = store.want(["a"]);
+    store.finish("a", Err(image::Error::Unsupported));
+    store.finish("a", Ok(sample_art()));
+    let shown = |store: &Store| {
+        store
+            .ready("a")
+            .map(|art| art.large.handle.id())
+    };
+    let first = shown(&store);
+    assert!(
+        first.is_some(),
+        "a second load can still bring it"
+    );
+    store.finish("a", Ok(sample_art()));
+    assert_eq!(shown(&store), first);
+    store.finish("a", Err(image::Error::Unsupported));
+    assert_eq!(shown(&store), first);
+}
+
 fn sample_art() -> Art {
     art::load_bytes(&png(4, 4), Path::new("a.png")).unwrap()
 }

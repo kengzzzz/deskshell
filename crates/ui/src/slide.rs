@@ -163,8 +163,13 @@ impl<K: Copy + Ord, D: Clone> State<K, D> {
             page.place -= place;
         }
         self.shift += f32::from(place);
-        // Easing in again would hold the pages still under quick input.
-        let easing = if self.run.is_some() { Easing::OutCubic } else { Easing::InOut };
+        // Easing in again would hold the pages still under quick input. A run that no frame has
+        // moved yet hands on its own curve.
+        let easing = match self.run {
+            None => Easing::InOut,
+            Some(run) if run.from == shift => run.easing,
+            Some(_) => Easing::OutCubic,
+        };
         self.run = Some(Run {
             from: self.shift,
             start: now,

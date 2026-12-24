@@ -118,6 +118,8 @@ struct Rig {
     media: Media,
     players: Players,
     size: Size,
+    /// The surface takes this size before the next frame, which diffs the same build again.
+    resize: Option<Size>,
     built: Option<Instant>,
 }
 
@@ -146,6 +148,7 @@ impl Rig {
             media: Media::default(),
             players: Players { list, active: Some(0), playing_count: 0 },
             size: SURFACE,
+            resize: None,
             built: None,
         }
     }
@@ -228,6 +231,13 @@ impl Rig {
                 &mut self.renderer,
             )
         });
+        if event.is_some()
+            && let Some(size) = self.resize.take()
+        {
+            self.size = size;
+            self.built = Some(now);
+            ui = clock::at(now, || ui.relayout(size, &mut self.renderer));
+        }
         let mut messages = Vec::new();
         let mut redraw = RedrawRequest::Wait;
         if let Some(event) = event {
@@ -537,6 +547,60 @@ fn late_art_fades_in_once() {
 }
 
 #[test]
+fn art_that_loads_twice_fades_in_once() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let test = "twice";
+    let start = Instant::now();
+    // The track starts while the popover is closed, and the popover opens before its art is
+    // there. The open starts the load again and the first one still delivers.
+    let open = || {
+        let mut rig = Rig::closed(vec![player("one", first(test), start)]);
+        for load in [Media::prewarm, Media::open] {
+            let _ = load(&mut rig.media, &rig.players);
+            assert!(matches!(
+                rig.media.art(&first(test).art_url),
+                Some(media::art::Slot::Loading)
+            ));
+        }
+        rig.frame(start);
+        rig
+    };
+    let arrive = |rig: &mut Rig, now| {
+        let url = first(test).art_url;
+        let result = media::art::load(&url);
+        rig.send(MediaMessage::ArtLoaded { url: Arc::from(url), result });
+        rig.build(now);
+    };
+    let come = start + ENTER;
+    for later in [TRAVEL / 2, 2 * TRAVEL] {
+        let (mut once, mut twice) = (open(), open());
+        arrive(&mut once, come);
+        arrive(&mut twice, come);
+        for ms in (0..700).step_by(10) {
+            let now = come + ms * MS;
+            if now == come + later {
+                once.build(now);
+                arrive(&mut twice, now);
+            }
+            assert_eq!(
+                twice.frame(now).redraw,
+                once.frame(now).redraw,
+                "{ms} ms"
+            );
+            assert!(
+                same(&twice.pixels(), &once.pixels(), [0, 0, 480, 686]),
+                "{ms} ms, the second after {later:?}"
+            );
+        }
+        assert!(same(
+            &twice.pixels(),
+            &at_rest(first(test)),
+            [0, 0, 480, 686]
+        ));
+    }
+}
+
+#[test]
 fn a_cover_waits_only_so_long_for_the_next() {
     let _motion = motion::isolate(motion::State::DEFAULT);
     let test = "hold";
@@ -555,7 +619,7 @@ fn a_cover_waits_only_so_long_for_the_next() {
     rig.frame(start + 252 * MS);
     let quiet = start + 490 * MS;
     let step = rig.frame(start + 390 * MS);
-    assert_eq!(step.redraw, RedrawRequest::NextFrame);
+    assert_eq!(step.redraw, RedrawRequest::At(start + HOLD));
     near(mix(&rig.pixels(), RED, GREEN), 0.0);
 
     let half = start + HOLD + TRAVEL / 2;
@@ -632,14 +696,100 @@ fn art_that_fails_does_not_wait() {
 }
 
 #[test]
+fn a_title_that_keeps_changing_stays_readable() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let test = "ticker";
+    let titled = |n| Track { title: format!("Evening Drive {n:02}"), ..first(test) };
+    let rests: Vec<RgbaImage> = (0..=20)
+        .map(|n| at_rest(titled(n)))
+        .collect();
+    let start = Instant::now();
+    let mut rig = Rig::resting(titled(0), start);
+    rig.frame(start);
+    for ms in (0..1_000).step_by(10) {
+        let now = start + ms * MS;
+        let title = ms / 50 + 1;
+        if ms % 50 == 0 {
+            rig.play(now, titled(title));
+        }
+        let image = rig.picture(now);
+        let (title, alone) = if ms < 90 {
+            (0, 1.0 - ms as f32 / 90.0)
+        } else {
+            (title, ((ms - 90) as f32 / 130.0).min(1.0))
+        };
+        let (shown, other) = opacity(&image, &rests[title as usize], TITLE);
+        assert!(
+            shown > alone - 0.02,
+            "{shown} at {ms} ms, the first change alone shows {alone}"
+        );
+        assert!(
+            other <= ROUNDING,
+            "{ms} ms: only title {title}, {other}"
+        );
+        assert!(same(&image, &rests[0], ARTIST) && same(&image, &rests[0], CHIP));
+    }
+    let end = start + Duration::from_secs(1);
+    assert_eq!(rig.frame(end).redraw, RedrawRequest::Wait);
+    assert!(same(&rig.pixels(), &rests[20], [0, 0, 480, 686]));
+
+    // The next one after a pause fades through as the first did.
+    let start = start + 950 * MS + TRAVEL;
+    rig.play(start, titled(1));
+    let (shown, _) = opacity(&rig.picture(start + QUICK / 2), &rests[20], TITLE);
+    near(shown, 0.5);
+    let half = rig.picture(start + QUICK + (TRAVEL - QUICK) / 2);
+    near(opacity(&half, &rests[1], TITLE).0, 0.5);
+}
+
+#[test]
+fn texts_that_come_back_do_not_blink() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let test = "blink";
+    let old = at_rest(first(test));
+    // Without the player, as half a text on half a plate is no half of both.
+    const LINES: Part = [128, 58, 464, 116];
+    // The last two move the lines too.
+    for (title, artist) in
+        [("Morning Coffee", "Another Band"), (LONG, "Another Band"), ("Morning Coffee", "")]
+    {
+        let other = track(title, artist, &first(test).art_url);
+        for back in [0, 1, 60, 80] {
+            let start = Instant::now();
+            let mut rig = Rig::resting(first(test), start);
+            rig.frame(start);
+            rig.play(start, other.clone());
+            let mut last = 1.0;
+            for ms in (0..back).step_by(10) {
+                let image = rig.picture(start + ms * MS);
+                last = 1.0 - ms as f32 / 90.0;
+                near(opacity(&image, &old, LINES).0, last);
+            }
+            // It takes the part of the way in that is left.
+            let turn = start + back * MS;
+            let left = 130.0 * (1.0 - last);
+            rig.play(turn, first(test));
+            for ms in (0..200).step_by(10) {
+                let step = rig.frame(turn + ms * MS);
+                let (shown, other) = opacity(&rig.pixels(), &old, LINES);
+                near(shown, (last + ms as f32 / 130.0).min(1.0));
+                assert!(other <= ROUNDING, "only the first texts, {other}");
+                assert_eq!(
+                    step.redraw == RedrawRequest::Wait,
+                    ms as f32 >= left,
+                    "{title:?} by {artist:?}, back at {back} ms, {ms} ms later"
+                );
+            }
+            assert!(same(&rig.pixels(), &old, [0, 0, 480, 686]));
+        }
+    }
+}
+
+#[test]
 fn a_second_track_starts_from_the_picture_on_screen() {
     let _motion = motion::isolate(motion::State::DEFAULT);
     let test = "again";
-    let (old, new, last) = (
-        at_rest(first(test)),
-        at_rest(second(test)),
-        at_rest(third(test)),
-    );
+    let (old, last) = (at_rest(first(test)), at_rest(third(test)));
     // While the first title fades out, while the second fades in, and at the turn.
     for ms in [45_u32, 90, 155] {
         let start = Instant::now();
@@ -649,33 +799,23 @@ fn a_second_track_starts_from_the_picture_on_screen() {
         let turn = start + ms * MS;
         let before = rig.picture(turn);
         rig.next(turn, third(test));
+        let at_once = rig.picture(turn);
         assert!(
-            same(&rig.picture(turn), &before, [0, 0, 480, 686]),
+            same(&at_once, &before, ART) && same(&at_once, &before, BELOW),
             "{ms} ms: nothing jumps"
         );
-        // The third title comes in as soon as what showed is gone.
-        let gone = match ms {
-            45 => 45 * MS,
-            90 => Duration::ZERO,
-            _ => 45 * MS,
-        };
-        if gone > Duration::ZERO {
-            let half = rig.picture(turn + gone / 2);
-            let shown = if ms == 45 { &old } else { &new };
-            let (strength, other) = opacity(&half, shown, TITLE);
-            near(strength, 0.25);
-            assert!(
-                other <= ROUNDING,
-                "{ms} ms: only that title, {other}"
-            );
+        // The third title comes in where the second would have, and takes the opacity it had.
+        for at in [ms, 60, 80, 90, 110, 155, 185, 215]
+            .into_iter()
+            .filter(|at| *at >= ms)
+        {
+            let image = rig.picture(start + at * MS);
+            for part in [TITLE, ARTIST] {
+                let (gone, come) = through(&image, &old, &last, part);
+                near(gone, (1.0 - at as f32 / 90.0).max(0.0));
+                near(come, (at as f32 - 90.0).max(0.0) / 130.0);
+            }
         }
-        let half = rig.picture(turn + gone + (TRAVEL - QUICK) / 2);
-        let (strength, other) = opacity(&half, &last, TITLE);
-        near(strength, 0.5);
-        assert!(
-            other <= ROUNDING,
-            "{ms} ms: only the third title, {other}"
-        );
         let step = rig.frame(turn + TRAVEL);
         assert_eq!(step.redraw, RedrawRequest::Wait, "{ms} ms");
         assert!(same(&rig.pixels(), &last, [0, 0, 480, 686]));
@@ -750,18 +890,48 @@ fn motion_off_jumps_in_one_frame() {
             [0, 0, 480, 686]
         ));
         let bare = Track { art_url: String::new(), ..third(test) };
-        rig.play(start + MS, bare.clone());
-        let step = rig.frame(start + MS);
+        let none = at_rest(bare.clone());
+        let change = start + MS;
+        rig.play(change, bare);
+        let step = rig.frame(change);
         assert_eq!(
             step.redraw,
-            RedrawRequest::Wait,
-            "no wait for art"
+            RedrawRequest::At(change + HOLD),
+            "only the cover waits, for art that may come"
         );
-        assert!(same(
-            &rig.pixels(),
-            &at_rest(bare),
-            [0, 0, 480, 686]
-        ));
+        assert!(same(&rig.pixels(), &none, TEXTS));
+        near(mix(&rig.pixels(), BLUE, GREEN), 0.0);
+        let step = rig.frame(change + HOLD);
+        assert_eq!(step.redraw, RedrawRequest::Wait);
+        assert!(same(&rig.pixels(), &none, [0, 0, 480, 686]));
+    }
+}
+
+#[test]
+fn late_art_takes_the_place_of_the_cover_with_motion_off() {
+    let test = "off-late";
+    for off in [motion::State { scale: 0.0, on: true }, motion::State { scale: 1.0, on: false }] {
+        let _motion = motion::isolate(off);
+        let (old, new) = (at_rest(first(test)), at_rest(second(test)));
+        let start = Instant::now();
+        let mut rig = Rig::resting(first(test), start);
+        rig.frame(start);
+        rig.play(start, second(test));
+        for ms in [0, 60, 120] {
+            let step = rig.frame(start + ms * MS);
+            assert_eq!(step.redraw, RedrawRequest::At(start + HOLD));
+            assert!(
+                same(&rig.pixels(), &old, ART),
+                "no note between the covers, {ms} ms"
+            );
+            assert!(same(&rig.pixels(), &new, TEXTS));
+        }
+        rig.arrive(start + 130 * MS);
+        for ms in [130, 390, 410, 700] {
+            let step = rig.frame(start + ms * MS);
+            assert_eq!(step.redraw, RedrawRequest::Wait, "{ms} ms");
+            assert!(same(&rig.pixels(), &new, [0, 0, 480, 686]));
+        }
     }
 }
 
@@ -895,6 +1065,57 @@ fn a_change_of_the_height_lays_out_once_and_moves_nothing() {
         let end = rig.size.height as u32;
         assert!(same(&rig.pixels(), &new, [0, 0, 480, end - 30]));
     }
+}
+
+/// Two popovers change to `next`, and the surface of one of them is resized on the way.
+#[track_caller]
+fn a_resize_changes_nothing(test: &str, next: &Track, part: Part) {
+    let start = Instant::now();
+    let changed = || {
+        let mut rig = Rig::resting(first(test), start);
+        rig.frame(start);
+        rig.next(start, next.clone());
+        rig
+    };
+    let (mut still, mut resized) = (changed(), changed());
+    for ms in (0..700).step_by(10) {
+        if [0, 40, 50, 130, 200, 390, 500].contains(&ms) {
+            let height = SURFACE.height - ms as f32 / 10.0;
+            resized.resize = Some(Size { height, ..SURFACE });
+        }
+        let now = start + ms * MS;
+        assert_eq!(
+            resized.frame(now).redraw,
+            still.frame(now).redraw,
+            "{ms} ms"
+        );
+        assert!(
+            same(&resized.pixels(), &still.pixels(), part),
+            "{ms} ms"
+        );
+    }
+    assert!(same(
+        &still.pixels(),
+        &at_rest(next.clone()),
+        part
+    ));
+}
+
+#[test]
+fn the_crossfade_goes_on_through_a_resize() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let test = "resize-art";
+    let next = second(test);
+    a_resize_changes_nothing(test, &next, ART);
+    let bare = Track { art_url: String::new(), ..next };
+    a_resize_changes_nothing(test, &bare, ART);
+}
+
+#[test]
+fn the_texts_go_on_through_a_resize() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let test = "resize-texts";
+    a_resize_changes_nothing(test, &second(test), TEXTS);
 }
 
 #[test]

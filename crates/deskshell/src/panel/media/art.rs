@@ -274,6 +274,11 @@ impl Store {
         else {
             return;
         };
+        // An open starts a load again whose first result may still come. The same picture in a
+        // new handle would crossfade to itself.
+        if matches!(entry.slot, Slot::Ready(_)) {
+            return;
+        }
         entry.slot = match result {
             Ok(art) => Slot::Ready(art),
             Err(err) => {

@@ -151,6 +151,14 @@ impl Placed {
         self.bounds.y + self.bounds.height
     }
 
+    fn lines(&self) -> impl Iterator<Item = &str> {
+        self.paragraph
+            .buffer()
+            .lines
+            .iter()
+            .map(|line| line.text())
+    }
+
     fn shift(&mut self, down: f32) {
         self.at.y += down;
         self.bounds.y += down;
@@ -200,6 +208,8 @@ struct Slot {
     enter: Option<Instant>,
     /// The line it takes the place of, and when that one started to fade out.
     old: Option<(Placed, Instant)>,
+    /// The last change, for as long as a whole fade takes.
+    turned: Option<Instant>,
 }
 
 impl Slot {
@@ -212,6 +222,7 @@ impl Slot {
     fn rest(&mut self) {
         self.enter = None;
         self.old = None;
+        self.turned = None;
     }
 
     fn release(&mut self, now: Instant) {
@@ -225,6 +236,39 @@ impl Slot {
         {
             self.old = None;
         }
+        if self
+            .turned
+            .is_some_and(|start| progress(now, start, motion::length(motion::TRAVEL)) >= 1.0)
+        {
+            self.turned = None;
+        }
+    }
+
+    /// Before `line` takes the place of `placed`. `frame` is when it was last drawn.
+    fn turn(&mut self, line: Option<&Placed>, frame: Instant, now: Instant) {
+        let quick = self.enter.is_some() || self.turned.is_some();
+        self.turned = Some(now);
+        if let Some(line) = line {
+            if let Some((_, start)) = self
+                .old
+                .take_if(|(old, _)| old.at == line.at && old.lines().eq(line.lines()))
+            {
+                self.enter = Some(back(now, IN, left(start, frame)));
+                return;
+            }
+            // Quick changes that each faded out would never let a text be read, so the line
+            // goes on with the opacity of the one it replaces.
+            if quick && self.placed.is_some() {
+                return;
+            }
+        }
+        let shown = self.shown(frame);
+        if shown > 0.0
+            && let Some(before) = self.placed.take()
+        {
+            self.old = Some((before, back(now, OUT, 1.0 - shown)));
+        }
+        self.enter = line.is_some().then_some(now);
     }
 
     /// The shaped text of `line`, and whether it had to be shaped again.
@@ -248,6 +292,12 @@ impl Slot {
 
 fn left(start: Instant, at: Instant) -> f32 {
     1.0 - progress(at, start, motion::length(OUT))
+}
+
+/// When a fade of this length that has come this far now would have started.
+fn back(now: Instant, length: Duration, part: f32) -> Instant {
+    now.checked_sub(motion::length(length).mul_f32(part))
+        .unwrap_or(now)
 }
 
 #[derive(Debug)]
@@ -302,7 +352,8 @@ impl<const N: usize> State<N> {
     }
 
     /// A line that keeps its text and its place stays as it is. Every other line fades out where
-    /// it was, and only when all of those are gone do the new ones fade in.
+    /// it was, and only when all of those are gone do the new ones fade in. A line that comes
+    /// back or changes again before its fade ended goes on from its opacity.
     fn turn(&mut self, lines: [Option<Placed>; N], now: Instant) {
         for (slot, line) in self.slots.iter_mut().zip(lines) {
             let stays = !slot.changed
@@ -312,15 +363,7 @@ impl<const N: usize> State<N> {
                     _ => false,
                 };
             if !stays {
-                let shown = slot.shown(self.frame);
-                if shown > 0.0
-                    && let Some(before) = slot.placed.take()
-                {
-                    // It goes on from the opacity it has.
-                    let ago = motion::length(OUT).mul_f32(1.0 - shown);
-                    slot.old = Some((before, now.checked_sub(ago).unwrap_or(now)));
-                }
-                slot.enter = line.is_some().then_some(now);
+                slot.turn(line.as_ref(), self.frame, now);
             }
             slot.placed = line;
         }
@@ -329,10 +372,12 @@ impl<const N: usize> State<N> {
             .iter()
             .filter_map(|slot| slot.old.as_ref())
             .map(|(_, start)| *start + motion::length(OUT))
-            .fold(now, Instant::max);
+            .max();
         for slot in &mut self.slots {
-            if slot.enter.is_some() && slot.shown(self.frame) == 0.0 {
-                slot.enter = Some(gone);
+            if let Some(enter) = slot.enter
+                && slot.shown(self.frame) == 0.0
+            {
+                slot.enter = Some(gone.unwrap_or(enter.min(now)));
             }
         }
     }
