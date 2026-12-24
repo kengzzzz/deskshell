@@ -1214,16 +1214,22 @@ async fn a_new_service_adopts_a_run_at_touch_with_no_stop() {
     service.send(install::Command::CancelCurrent { answer });
     assert_eq!(reply.await.unwrap(), CancelReply::NotNow);
     fake.touch("gate-auth");
-    until_in(&mut state, "the end", ended(Phase::Done)).await;
+    let done = until_in(&mut state, "the end", ended(Phase::Done)).await;
+    assert!(adopted.ended.is_none() && done.ended.is_some());
+    let mut asked = false;
     let mut notified = false;
     while let Ok(Some(effect)) = tokio::time::timeout(Duration::from_secs(2), effects.recv()).await
     {
+        asked |= effect == Effect::RefreshUpdates;
         notified |= matches!(effect, Effect::Notify(_));
         if notified {
             break;
         }
     }
-    assert!(notified, "the adopting shell posts the end");
+    assert!(
+        asked && notified,
+        "the adopting shell asks for a check and posts the end"
+    );
     assert_eq!(fake.stops(), 0);
     service.shutdown().await;
 }
