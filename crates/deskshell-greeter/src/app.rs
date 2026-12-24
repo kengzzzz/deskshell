@@ -391,6 +391,29 @@ fn redraw_scope(message: &Message) -> Scope {
     }
 }
 
+/// What the greeter uses of an `ExWlOutputInfo`, which only a compositor can make.
+struct Output<'a> {
+    id: u32,
+    name: Option<&'a str>,
+    logical: Option<(i32, i32)>,
+    mode: Option<(i32, i32)>,
+}
+
+impl<'a> From<&'a ExWlOutputInfo> for Output<'a> {
+    fn from(output: &'a ExWlOutputInfo) -> Self {
+        Self {
+            id: output.id,
+            name: output.name.as_deref(),
+            logical: output.logical_size,
+            mode: output
+                .modes
+                .iter()
+                .find(|mode| mode.current)
+                .map(|mode| mode.dimensions),
+        }
+    }
+}
+
 struct Greeter {
     theme: Theme,
     login: Result<Flow, String>,
@@ -648,15 +671,10 @@ impl Greeter {
             .map_or(1.0, |(_, scale)| *scale)
     }
 
-    fn follow_scale(&mut self, output: &ExWlOutputInfo) {
-        let mode = output
-            .modes
-            .iter()
-            .find(|mode| mode.current)
-            .map(|mode| mode.dimensions);
+    fn follow_scale(&mut self, output: &Output<'_>) {
         let scale = output
-            .logical_size
-            .zip(mode)
+            .logical
+            .zip(output.mode)
             .and_then(|(logical, mode)| shake::output_scale(logical, mode));
         self.scales
             .retain(|(known, _)| *known != output.id);
@@ -699,42 +717,45 @@ impl Greeter {
     fn shell_event(&mut self, event: &ShellEvent) -> Task<Message> {
         match event {
             ShellEvent::OutputUpdated(output) => {
-                self.follow_scale(output);
+                self.follow_scale(&Output::from(output));
                 Task::none()
             }
-            ShellEvent::OutputAdded(output) => {
-                self.follow_scale(output);
-                if self
-                    .surfaces
-                    .iter()
-                    .any(|(_, known)| *known == output.id)
-                {
-                    return Task::none();
-                }
-                info!(name = ?output.name, id = output.id, "output added, opening a greeter surface");
-                let id = window::Id::unique();
-                self.surfaces.push((id, output.id));
-                let wallpaper = match output.logical_size {
-                    Some(size) => self.load_wallpaper(size),
-                    None => Task::none(),
-                };
-                let open = Task::done(Message::NewLayerShell {
-                    settings: surface_settings(output.id),
-                    id,
-                });
-                Task::batch([open, wallpaper])
-            }
-            // The toolkit closes the surfaces of a removed output itself.
+            ShellEvent::OutputAdded(output) => self.output_added(&Output::from(output)),
             ShellEvent::OutputRemoved(output) => {
                 info!(name = ?output.name, id = output.id, "output removed");
-                self.surfaces
-                    .retain(|(_, known)| *known != output.id);
-                self.scales
-                    .retain(|(known, _)| *known != output.id);
+                self.output_removed(output.id);
                 Task::none()
             }
             _ => Task::none(),
         }
+    }
+
+    fn output_added(&mut self, output: &Output<'_>) -> Task<Message> {
+        self.follow_scale(output);
+        if self
+            .surfaces
+            .iter()
+            .any(|(_, known)| *known == output.id)
+        {
+            return Task::none();
+        }
+        info!(name = ?output.name, id = output.id, "output added, opening a greeter surface");
+        let id = window::Id::unique();
+        self.surfaces.push((id, output.id));
+        let wallpaper = match output.logical {
+            Some(size) => self.load_wallpaper(size),
+            None => Task::none(),
+        };
+        let open = Task::done(Message::NewLayerShell { settings: surface_settings(output.id), id });
+        Task::batch([open, wallpaper])
+    }
+
+    // The toolkit closes the surfaces of a removed output itself.
+    fn output_removed(&mut self, id: u32) {
+        self.surfaces
+            .retain(|(_, known)| *known != id);
+        self.scales
+            .retain(|(known, _)| *known != id);
     }
 
     fn opened(&mut self, id: window::Id) -> Task<Message> {

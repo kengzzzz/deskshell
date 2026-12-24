@@ -16,11 +16,11 @@ use iced::advanced::renderer::{self, Headless, Renderer as _};
 use iced::advanced::widget::Tree;
 use iced::advanced::{Layout, Shell, clipboard, layout, mouse};
 use iced::window::{self, RedrawRequest};
-use iced::{Event, Pixels, Point, Rectangle, Size};
+use iced::{Event, Pixels, Rectangle, Size};
 use tokio::sync::{mpsc, watch};
 
 use super::*;
-use crate::app::Boot;
+use crate::app::{Boot, Output};
 use crate::attempt::Attempts;
 use crate::driver::{Effect, Input};
 use crate::polls::Feed;
@@ -141,7 +141,7 @@ impl Rig {
     }
 
     /// The rebuild a message brings, and the frame if one comes.
-    fn run(&mut self, ms: u32, events: &[Event], cursor: mouse::Cursor) -> Shot {
+    fn run(&mut self, ms: u32, events: &[Event]) -> Shot {
         let now = self.at(ms);
         let viewport = Rectangle::with_size(WINDOW);
         let mut root = view(&self.lock);
@@ -161,7 +161,7 @@ impl Rig {
                 &mut self.tree,
                 event,
                 Layout::new(&node),
-                cursor,
+                mouse::Cursor::Unavailable,
                 &self.renderer,
                 &mut clipboard::Null,
                 &mut shell,
@@ -182,7 +182,7 @@ impl Rig {
             &iced::Theme::Dark,
             &renderer::Style { text_color: Color::WHITE },
             Layout::new(&node),
-            cursor,
+            mouse::Cursor::Unavailable,
             &viewport,
         );
         let size = Size::new(WINDOW.width as u32, WINDOW.height as u32);
@@ -194,7 +194,7 @@ impl Rig {
 
     fn shoot(&mut self, ms: u32) -> Shot {
         let redraw = Event::Window(window::Event::RedrawRequested(self.at(ms)));
-        self.run(ms, &[redraw], mouse::Cursor::Unavailable)
+        self.run(ms, &[redraw])
     }
 
     /// The last trace of the old step and the first one of the new, a moment before and after
@@ -470,7 +470,7 @@ fn an_output_that_was_off_shows_the_end_in_its_first_frame() {
     let rest = rest.shoot(LATER + 700);
 
     let mut rig = refused(LATER);
-    rig.run(LATER, &[], mouse::Cursor::Unavailable);
+    rig.run(LATER, &[]);
     let first = rig.shoot(LATER + 60_000);
     assert_eq!(first.shift(), 0);
     assert_eq!(first.redraw, RedrawRequest::Wait);
@@ -504,32 +504,48 @@ fn motion_off_changes_the_view_in_one_frame() {
 }
 
 #[test]
-fn the_view_that_leaves_takes_no_click() {
+fn the_shake_follows_the_outputs_scales() {
     let _motion = isolate(State::DEFAULT);
     let mut rig = Rig::new();
-    let arrow = mouse::Cursor::Available(Point::new(
-        LEFT as f32 + CONTENT_WIDTH - 32.0,
-        field_row() as f32,
-    ));
-    let click = [
-        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-    ];
-    rig.flow(LATER, FlowEvent::Type('1'));
-    rig.shoot(LATER);
-    assert_matches!(
-        rig.run(LATER, &click, arrow).messages[..],
-        [Message::Submit(_)]
+    let output = |id, logical| Output::new(id, 2, Some(logical), Some((2560, 1440)));
+    rig.lock
+        .output_changed(output(1, (2048, 1152)));
+    assert_eq!(rig.lock.scale_factor, 1.25);
+    rig.lock
+        .output_changed(output(2, (2560, 1440)));
+    assert_eq!(
+        rig.lock.scale_factor, 0.25,
+        "whole on 1.25 and on 1"
     );
-    let attempt = rig.send_pin(LATER, "2");
-    rig.ask_for_touch(LATER, attempt);
-    for ms in [0, 1, 45, 100, 300] {
-        assert!(
-            rig.run(LATER + ms, &click, arrow)
-                .messages
-                .is_empty()
-        );
-    }
+    rig.lock
+        .output_changed(output(1, (1280, 720)));
+    assert_eq!(
+        rig.lock.scale_factor, 1.0,
+        "output 1 changed to 2"
+    );
+    rig.lock
+        .output_changed(output(1, (1600, 900)));
+    assert_eq!(rig.lock.scale_factor, 0.2, "and to 1.6");
+
+    let shake = |rig: &mut Rig, ms: u32| -> Vec<i32> {
+        let attempt = rig.send_pin(ms, "123456");
+        rig.shoot(ms);
+        rig.refuse(ms + 10, attempt);
+        (0..=100)
+            .map(|frame| rig.shoot(ms + 10 + frame * 4).shift())
+            .collect()
+    };
+    let steps = shake(&mut rig, LATER);
+    assert!(
+        steps
+            .iter()
+            .all(|shift| [-5, 0, 5].contains(shift)),
+        "{steps:?}"
+    );
+    assert!(steps.contains(&5));
+    rig.lock.output_removed(1);
+    assert_eq!(rig.lock.scale_factor, 1.0);
+    assert!(shake(&mut rig, 2 * LATER).contains(&8));
 }
 
 #[test]
