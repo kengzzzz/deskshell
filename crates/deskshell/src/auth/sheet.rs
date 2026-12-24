@@ -1,5 +1,8 @@
 //! The auth sheet that polkit and the update install share.
 
+use std::time::{Duration, Instant};
+
+use deskshell_ui::anim::clock;
 use deskshell_ui::fade_through::{self, fade_through};
 use deskshell_ui::shake::Failure;
 use deskshell_ui::{Theme, clip_x, pill_button, shake, touch_indicator};
@@ -17,6 +20,9 @@ pub const MIN_HEIGHT: f32 = 208.0;
 const SPACING: f32 = 14.0;
 const INPUT_HEIGHT: f32 = 56.0;
 const FORM_GUESS: f32 = 172.0;
+/// How long the surface waits for the height of a form that came back. The faillock poll looks
+/// again every 2 s, so a surface that gets no frames still grows.
+const FORM_WAIT: Duration = Duration::from_millis(250);
 const DEFAULT_FAILED: &str = "Check the PIN and touch the key when it blinks.";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -152,6 +158,14 @@ struct Left {
     touched: bool,
 }
 
+/// The PIN step came back and its form is not measured yet, so the surface keeps the touch step's
+/// height. It then resizes once, also when the form got another height.
+#[derive(Debug, Clone, Copy)]
+struct Returned {
+    at: Instant,
+    details_height: Option<f32>,
+}
+
 #[derive(Debug)]
 pub struct Sheet {
     kind: SheetKind,
@@ -163,6 +177,7 @@ pub struct Sheet {
     failure: Failure,
     form_height: Option<f32>,
     details_height: Option<f32>,
+    returned: Option<Returned>,
 }
 
 impl Sheet {
@@ -177,6 +192,7 @@ impl Sheet {
             failure: Failure::default(),
             form_height: None,
             details_height: None,
+            returned: None,
         }
     }
 
@@ -206,6 +222,7 @@ impl Sheet {
             Message::Sync => None,
             Message::FormHeight(height) => {
                 self.form_height = Some(height);
+                self.returned = None;
                 None
             }
             Message::DetailsHeight(height) => {
@@ -222,6 +239,7 @@ impl Sheet {
         self.seen.failed = false;
         self.request += 1;
         self.failure.clear();
+        self.returned = None;
     }
 
     fn observe(&mut self, source: Source) {
@@ -231,6 +249,14 @@ impl Sheet {
         }
         if source.touching() != seen.touching() {
             self.left = Left { source: seen, touched: self.touched };
+            self.returned = seen
+                .touching()
+                .then(|| Returned { at: clock::now(), details_height: self.details_height });
+        } else if self
+            .returned
+            .is_some_and(|returned| clock::now() >= returned.at + FORM_WAIT)
+        {
+            self.returned = None;
         }
         if source.key_waiting() && !seen.key_waiting() {
             self.touched = true;
@@ -262,8 +288,13 @@ impl Sheet {
     /// The form is not laid out during the touch step, so its last measured height stands in.
     pub fn surface_height(&self, source: &Source, has_details: bool) -> u32 {
         let form = self.form_height.unwrap_or(FORM_GUESS);
-        let details = match self.details_height {
-            Some(height) if has_details && source.touching() => height + SPACING,
+        let hidden = match self.returned {
+            Some(returned) => returned.details_height,
+            None if source.touching() => self.details_height,
+            None => None,
+        };
+        let details = match hidden {
+            Some(height) if has_details => height + SPACING,
             _ => 0.0,
         };
         (form + 2.0 * MARGIN - details)
