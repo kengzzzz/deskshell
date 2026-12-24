@@ -118,6 +118,8 @@ struct Rig {
     media: Media,
     players: Players,
     size: Size,
+    /// The surface takes this size before the next frame, which diffs the same build again.
+    resize: Option<Size>,
     built: Option<Instant>,
 }
 
@@ -146,6 +148,7 @@ impl Rig {
             media: Media::default(),
             players: Players { list, active: Some(0), playing_count: 0 },
             size: SURFACE,
+            resize: None,
             built: None,
         }
     }
@@ -228,6 +231,13 @@ impl Rig {
                 &mut self.renderer,
             )
         });
+        if event.is_some()
+            && let Some(size) = self.resize.take()
+        {
+            self.size = size;
+            self.built = Some(now);
+            ui = clock::at(now, || ui.relayout(size, &mut self.renderer));
+        }
         let mut messages = Vec::new();
         let mut redraw = RedrawRequest::Wait;
         if let Some(event) = event {
@@ -1055,6 +1065,57 @@ fn a_change_of_the_height_lays_out_once_and_moves_nothing() {
         let end = rig.size.height as u32;
         assert!(same(&rig.pixels(), &new, [0, 0, 480, end - 30]));
     }
+}
+
+/// Two popovers change to `next`, and the surface of one of them is resized on the way.
+#[track_caller]
+fn a_resize_changes_nothing(test: &str, next: &Track, part: Part) {
+    let start = Instant::now();
+    let changed = || {
+        let mut rig = Rig::resting(first(test), start);
+        rig.frame(start);
+        rig.next(start, next.clone());
+        rig
+    };
+    let (mut still, mut resized) = (changed(), changed());
+    for ms in (0..700).step_by(10) {
+        if [0, 40, 50, 130, 200, 390, 500].contains(&ms) {
+            let height = SURFACE.height - ms as f32 / 10.0;
+            resized.resize = Some(Size { height, ..SURFACE });
+        }
+        let now = start + ms * MS;
+        assert_eq!(
+            resized.frame(now).redraw,
+            still.frame(now).redraw,
+            "{ms} ms"
+        );
+        assert!(
+            same(&resized.pixels(), &still.pixels(), part),
+            "{ms} ms"
+        );
+    }
+    assert!(same(
+        &still.pixels(),
+        &at_rest(next.clone()),
+        part
+    ));
+}
+
+#[test]
+fn the_crossfade_goes_on_through_a_resize() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let test = "resize-art";
+    let next = second(test);
+    a_resize_changes_nothing(test, &next, ART);
+    let bare = Track { art_url: String::new(), ..next };
+    a_resize_changes_nothing(test, &bare, ART);
+}
+
+#[test]
+fn the_texts_go_on_through_a_resize() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let test = "resize-texts";
+    a_resize_changes_nothing(test, &second(test), TEXTS);
 }
 
 #[test]
