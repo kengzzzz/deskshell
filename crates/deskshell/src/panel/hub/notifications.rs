@@ -868,9 +868,18 @@ impl Notifications {
             .height(22)
             .center_y(22)
         });
+        let clear = (!self.is_empty()).then(|| {
+            round_button(
+                "clear_all",
+                Round::new(theme, 36.0),
+                Some(Message::Clear),
+            )
+        });
+        // In front of the button that stays, so a second click finds nothing there.
         header = header
             .push(slot(count))
-            .push(Space::new().width(Length::Fill));
+            .push(Space::new().width(Length::Fill))
+            .push(slot(clear));
         let dnd_look = if dnd {
             Round {
                 ink: colors.danger,
@@ -886,13 +895,6 @@ impl Notifications {
             dnd_look,
             Some(Message::ToggleDnd),
         ));
-        if !self.is_empty() {
-            header = header.push(round_button(
-                "clear_all",
-                Round::new(theme, 36.0),
-                Some(Message::Clear),
-            ));
-        }
 
         let groups = presence_column()
             .cross(Length::Fill)

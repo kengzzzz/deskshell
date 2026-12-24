@@ -1366,8 +1366,8 @@ fn the_first_notification_leaves_the_hover_beside_it_to_fade() {
     rig.play(rig.now + MS);
     let lit = red(&mut rig);
     assert!(lit > rest + 4, "{rest} {lit}");
-    // The button moves away from under the pointer.
     let start = rig.change(MS, |rig| rig.history(&["20-2"]));
+    rig.cursor = mouse::Cursor::Unavailable;
     rig.frame(start);
     assert_eq!(red(&mut rig), lit);
     rig.frame(start + QUICK / 2);
@@ -1376,6 +1376,39 @@ fn the_first_notification_leaves_the_hover_beside_it_to_fade() {
         half.abs_diff(rest.midpoint(lit)) <= 1,
         "{rest} {half} {lit}"
     );
+}
+
+#[test]
+fn a_double_click_on_clear_all_only_clears() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    let clear = rig.found().text("clear_all").unwrap();
+    let quiet = rig
+        .found()
+        .text("notifications_paused")
+        .unwrap();
+    over(&mut rig, clear.center());
+    rig.events(&[press()]);
+    rig.events(&[release()]);
+    let first = clicks(&mut rig);
+    assert!(
+        matches!(
+            first.as_slice(),
+            [Message::Notifications(Note::Clear)]
+        ),
+        "{first:?}"
+    );
+    let start = rig.change(MS, |rig| rig.history(&[]));
+    for after in [0, 100, 300] {
+        rig.frame(start + after * MS);
+        rig.events(&[press()]);
+        rig.events(&[release()]);
+        let second = clicks(&mut rig);
+        assert!(second.is_empty(), "after {after} ms: {second:?}");
+    }
+    let found = rig.found();
+    assert_eq!(found.text("clear_all"), None);
+    assert_eq!(found.text("notifications_paused"), Some(quiet));
 }
 
 /// Replaces an entry in place, as an app does with a notification it updates.
