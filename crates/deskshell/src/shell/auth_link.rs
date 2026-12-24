@@ -546,11 +546,11 @@ pub(super) mod tests {
     use crate::auth::SheetKind;
     use crate::auth::keyring::service::{Kind, State as KeyringState, test_prompt, test_state};
     use crate::screenshot::flow::Mode;
-    use crate::shell::tests::{Change, deliver, holds};
-    use crate::shell::{Boot, screenshot_link};
+    use crate::shell::screenshot_link;
+    use crate::shell::tests::{Change, deliver, holds, known_output};
 
     fn shell() -> Shell {
-        Shell::new(Boot::inert())
+        Shell::new(known_output())
     }
 
     fn hold_keyboard(shell: &mut Shell, held: bool) {
@@ -564,7 +564,7 @@ pub(super) mod tests {
     pub(in crate::shell) fn place(shell: &mut Shell, surface: Surface) -> window::Id {
         let id = window::Id::unique();
         shell.auth.surfaces[surface.index()] =
-            Some(Open { id, output: None, height: 220, top: 60, room: Room::default() });
+            Some(Open { id, output: None, height: 220, top: 60, room: Room::at(1.0) });
         id
     }
 
@@ -970,7 +970,7 @@ pub(super) mod tests {
 
     #[test]
     fn auth_surface_settings() {
-        let hang = Room::default().hang(shell().popover_top(Some(3)));
+        let hang = Room::at(1.0).hang(shell().popover_top(Some(3)));
         let sheet = auth_settings(
             Surface::Sheet(SheetKind::Polkit),
             Some(3),

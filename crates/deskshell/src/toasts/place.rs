@@ -38,7 +38,7 @@ impl Exit {
 
     /// Something stands below, so the owner keeps the card until that has closed up.
     pub(super) fn close_up(&mut self) {
-        self.until = self.closed;
+        self.until = self.until.max(self.closed);
     }
 
     pub(super) fn left(&self, now: Instant) -> Duration {
@@ -162,6 +162,13 @@ mod tests {
         let _motion = isolate(State { scale: 0.25, on: true });
         let start = Instant::now();
         assert_eq!(Exit::new(0.0, start).left(start), 80 * MS);
+        let mut exit = Exit::new(0.0, start);
+        exit.close_up();
+        assert_eq!(
+            exit.left(start),
+            80 * MS,
+            "the close-up is shorter still"
+        );
         motion::set_on(false);
         assert_eq!(Exit::new(0.0, start).left(start), Duration::ZERO);
     }

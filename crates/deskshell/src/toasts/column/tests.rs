@@ -517,6 +517,22 @@ fn every_toast_at_once_resizes_nothing() {
 }
 
 #[test]
+fn clearing_more_than_fits_still_shows_them_gone() {
+    let _motion = isolate(Motion { scale: 0.05, on: true });
+    let mut stage = Stage::new(&["a", "b", "c", "d"]);
+    assert_eq!(stage.toasts.hidden(), 1);
+    stage.sync(&[]);
+    // One frame of a 60 Hz output later.
+    stage.now += 20 - STEP;
+    let (seen, _) = stage.frame();
+    assert_eq!(seen.len(), 3, "the surface is still there");
+    assert!(
+        seen.iter()
+            .all(|card| card.bounds.x == WIDTH)
+    );
+}
+
+#[test]
 fn a_covered_surface_grows_and_then_plays_nothing() {
     let _motion = isolate(Motion::DEFAULT);
     let mut stage = Stage::new(&["a", "b"]);
@@ -746,6 +762,99 @@ fn a_press_under_an_arrival_stays_with_its_card() {
     let (_, cursor) = over(60.0, y(&seen, "a") + 20.0);
     stage.send(&[moved, RELEASE], cursor);
     assert_eq!(stage.requests, [Request::ShowHub, closed("a")]);
+}
+
+#[test]
+fn a_release_over_another_card_hovers_that_one() {
+    let _motion = isolate(Motion::DEFAULT);
+    let mut stage = Stage::new(&["a", "b"]);
+    let (seen, _) = stage.frame();
+    let (moved, cursor) = over(60.0, 24.0);
+    stage.send(&[moved, PRESS], cursor);
+    let (moved, cursor) = over(60.0, y(&seen, "b") + 24.0);
+    stage.send(&[moved], cursor);
+    let (_, again) = stage.send(&[RELEASE], cursor);
+    assert_eq!(stage.requests, []);
+    assert!(
+        again,
+        "a frame looks for the card under the pointer"
+    );
+    let redraw = Event::Window(window::Event::RedrawRequested(stage.at()));
+    let (_, again) = stage.send(&[redraw], cursor);
+    assert!(!again, "one is enough");
+    let running: Vec<_> = stage
+        .toasts
+        .toasts()
+        .iter()
+        .map(|toast| toast.running())
+        .collect();
+    assert_eq!(running, [true, false]);
+}
+
+fn touched(event: fn(touch::Finger, Point) -> touch::Event, id: u64, at: Point) -> [Event; 1] {
+    [Event::Touch(event(touch::Finger(id), at))]
+}
+
+fn down(id: touch::Finger, position: Point) -> touch::Event {
+    touch::Event::FingerPressed { id, position }
+}
+
+fn up(id: touch::Finger, position: Point) -> touch::Event {
+    touch::Event::FingerLifted { id, position }
+}
+
+#[test]
+fn each_finger_taps_its_own_card() {
+    let _motion = isolate(Motion::DEFAULT);
+    for order in [[1, 2], [2, 1]] {
+        let mut stage = Stage::new(&["a", "b"]);
+        let (seen, _) = stage.frame();
+        let close = |finger: u64| {
+            let uid = if finger == 1 { "a" } else { "b" };
+            (
+                uid,
+                Point::new(WIDTH - 24.0, y(&seen, uid) + 24.0),
+            )
+        };
+        for finger in [1, 2] {
+            let (_, at) = close(finger);
+            stage.send(
+                &touched(down, finger, at),
+                mouse::Cursor::Available(at),
+            );
+        }
+        for finger in order {
+            let (uid, at) = close(finger);
+            stage.send(
+                &touched(up, finger, at),
+                mouse::Cursor::Available(at),
+            );
+            assert_eq!(
+                std::mem::take(&mut stage.requests),
+                [closed(uid)],
+                "finger {finger} of {order:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_lifted_finger_hovers_nothing() {
+    let _motion = isolate(Motion::DEFAULT);
+    let mut stage = Stage::new(&["a"]);
+    let at = Point::new(60.0, 24.0);
+    let cursor = mouse::Cursor::Available(at);
+    let redraw = Event::Window(window::Event::RedrawRequested(stage.at()));
+    stage.send(&touched(down, 1, at), cursor);
+    stage.send(std::slice::from_ref(&redraw), cursor);
+    assert!(
+        !stage.toasts.toasts()[0].running(),
+        "it waits under the finger"
+    );
+    let (_, again) = stage.send(&touched(up, 1, at), cursor);
+    assert!(again);
+    stage.send(&[redraw], cursor);
+    assert!(stage.toasts.toasts()[0].running());
 }
 
 #[test]

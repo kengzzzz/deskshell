@@ -178,7 +178,7 @@ mod tests {
         let _ = shell
             .panels
             .command(Panel::Media, Op::Show, None, || id);
-        shell.media_opening(Panel::Media, id, LayerSize::px(480, 686));
+        shell.media_opening(Panel::Media, id, LayerSize::px(480, 680));
         assert_eq!(
             layouts(shell.media_resize(id)),
             [],
@@ -189,13 +189,13 @@ mod tests {
             layouts(shell.media_resize(id)),
             [(
                 Anchor::Top | Anchor::Right,
-                LayerSize::px(508, 686)
+                LayerSize::px(508, 680)
             )],
             "it stays anchored under its pill"
         );
         assert_eq!(
             shell.media.surface,
-            Some((id, LayerSize::px(508, 686)))
+            Some((id, LayerSize::px(508, 680)))
         );
         let _ = shell
             .panels
