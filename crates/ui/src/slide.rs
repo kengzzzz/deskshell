@@ -14,9 +14,8 @@ use crate::anim::{Easing, clock, motion, progress};
 
 type View<'a, D, Message> = Box<dyn Fn(&D, bool) -> Element<'a, Message> + 'a>;
 
-/// Only the drawing moves. The new page takes input at its place at rest from the start, and
-/// this box keeps that place and cuts what moves. An old page is a picture that gets no events.
-/// It is drawn from the data it had last, which this widget keeps, so its owner keeps nothing.
+/// Only the drawing moves. The new page takes input at its place at rest from the start. An old
+/// one is a picture without events, drawn from its last data, which this widget keeps.
 pub struct Slide<'a, K, D, Message> {
     key: K,
     data: &'a D,
@@ -143,17 +142,15 @@ impl<K: Copy + Ord, D: Clone> State<K, D> {
         {
             Some(back) => self.past.swap_remove(back).place,
             None => {
-                let after = self
+                let earlier = self
                     .past
                     .iter()
-                    .all(|page| page.key < key);
-                let between = !after
-                    && self
-                        .past
-                        .iter()
-                        .any(|page| page.key < key);
+                    .filter(|page| page.key < key)
+                    .count();
+                // Between two pages on screen the last step decides.
+                let right = earlier > 0 && (earlier == self.past.len() || before < key);
                 let places = self.past.iter().map(|page| page.place);
-                if after || (between && before < key) {
+                if right {
                     places.max().map_or(0, |last| last + 1)
                 } else {
                     places

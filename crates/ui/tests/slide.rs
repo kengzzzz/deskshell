@@ -631,6 +631,7 @@ fn the_new_page_takes_input_at_its_place_from_the_start() {
 
     let mut now = start;
     loop {
+        assert!(now < start + 400 * MS, "it never rests");
         let drawn = surface.frame(page(2), now);
         assert_eq!(
             drawn.messages,
