@@ -7,7 +7,8 @@ use deskshell_ui::presence;
 
 use super::WIDTH;
 
-/// Frames still to come when a slide ends, so the last one shows the card gone.
+/// Frames still to come when a slide ends, so the last one shows the card gone. No motion
+/// scale makes a frame shorter.
 const LAST_FRAMES: Duration = presence::HOLD.saturating_sub(motion::EXIT);
 
 /// A card slides out under the right edge, and then the ones below close up.
@@ -31,7 +32,7 @@ impl Exit {
             start: now,
             out,
             closed: out + motion::length(motion::ENTER),
-            until: out + motion::length(LAST_FRAMES),
+            until: out + if motion::off() { Duration::ZERO } else { LAST_FRAMES },
         }
     }
 
@@ -154,6 +155,15 @@ mod tests {
         assert_eq!(exit.left(start), 170 * MS);
         exit.close_up();
         assert_eq!(exit.left(start + 10 * MS), 290 * MS);
+    }
+
+    #[test]
+    fn a_short_slide_keeps_its_last_frames() {
+        let _motion = isolate(State { scale: 0.25, on: true });
+        let start = Instant::now();
+        assert_eq!(Exit::new(0.0, start).left(start), 80 * MS);
+        motion::set_on(false);
+        assert_eq!(Exit::new(0.0, start).left(start), Duration::ZERO);
     }
 
     #[test]
