@@ -438,22 +438,116 @@ fn a_primed_root_fires_only_for_a_press_it_saw() {
 }
 
 #[test]
-fn a_hover_no_one_sees_asks_for_no_frame() {
+fn a_pill_shows_its_hover_on_every_base() {
     let theme = deskshell_ui::Theme::default();
-    let pill = || -> Element<'_, Message> {
+    let colors = &theme.colors;
+    let pill = |base: Option<Color>| -> Element<'_, Message> {
+        let pill = pill_button(&theme, "", "")
+            .width(200.0)
+            .height(40.0)
+            .on_press(Message::Clicked);
+        container(match base {
+            Some(base) => pill.base(base),
+            None => pill,
+        })
+        .into()
+    };
+    let on_black = |color: Color| {
+        [color.r, color.g, color.b].map(|channel| (channel * color.a * 255.0).round() as u8)
+    };
+    for (name, base, wanted) in [
+        (
+            "the default",
+            None,
+            Some(colors.container_highest),
+        ),
+        (
+            "none",
+            Some(Color::TRANSPARENT),
+            Some(colors.container_highest),
+        ),
+        (
+            "the highest container",
+            Some(colors.container_highest),
+            None,
+        ),
+        ("danger", Some(colors.danger_container), None),
+    ] {
+        let mut surface = Surface::new();
+        let start = Instant::now();
+        let (_, rest) = surface.frame(pill(base), start, OUTSIDE);
+        assert_eq!(
+            rest,
+            on_black(base.unwrap_or(colors.container_high)),
+            "{name}"
+        );
+        let entered = surface.send(pill(base), moved(INSIDE), INSIDE);
+        assert_eq!(entered.redraw, RedrawRequest::NextFrame, "{name}");
+        let (_, hovered) = surface.frame(pill(base), start, INSIDE);
+        assert!(
+            hovered
+                .iter()
+                .zip(rest)
+                .all(|(hovered, rest)| *hovered >= rest + 7),
+            "{name}: {rest:?} {hovered:?}"
+        );
+        if let Some(wanted) = wanted {
+            assert_eq!(hovered, on_black(wanted), "{name}");
+        }
+        surface.send(pill(base), pressed(), INSIDE);
+        let (_, held) = surface.frame(pill(base), start, INSIDE);
+        assert!(
+            held[0] > hovered[0],
+            "{name}: {hovered:?} {held:?}"
+        );
+    }
+}
+
+/// The buttons of a toast fade with it while the pointer may rest on one.
+#[test]
+fn a_hovered_pill_fades_with_its_card() {
+    let theme = deskshell_ui::Theme::default();
+    for base in [theme.colors.container_high, theme.colors.container_highest, theme.colors.accent] {
+        let seen = [1.0, 0.5, 0.1, 0.0].map(|alpha| {
+            let pill = || -> Element<'_, Message> {
+                container(
+                    pill_button(&theme, "", "")
+                        .width(200.0)
+                        .height(40.0)
+                        .base(base)
+                        .opacity(alpha)
+                        .on_press(Message::Clicked),
+                )
+                .into()
+            };
+            let mut surface = Surface::new();
+            let (_, [rest, ..]) = surface.frame(pill(), Instant::now(), OUTSIDE);
+            surface.send(pill(), moved(INSIDE), INSIDE);
+            let (_, [hovered, ..]) = surface.frame(pill(), Instant::now(), INSIDE);
+            hovered - rest
+        });
+        assert!(seen.is_sorted_by(|a, b| a >= b), "{seen:?}");
+        assert!(seen[2] <= 2 && seen[3] == 0, "{seen:?}");
+    }
+}
+
+#[test]
+fn a_hover_no_one_sees_asks_for_no_frame() {
+    let plate = || -> Element<'_, Message> {
         container(
-            pill_button(&theme, "check", "")
-                .width(200.0)
-                .height(40.0)
+            pressable(Space::new())
+                .width(200)
+                .height(40)
+                .fill(BASE, BASE)
                 .on_press(Message::Clicked),
         )
         .into()
     };
     let mut surface = Surface::new();
-    surface.frame(pill(), Instant::now(), OUTSIDE);
-    let entered = surface.send(pill(), moved(INSIDE), INSIDE);
+    surface.frame(plate(), Instant::now(), OUTSIDE);
+    let entered = surface.send(plate(), moved(INSIDE), INSIDE);
     assert_eq!(entered.redraw, RedrawRequest::Wait);
-    let press = surface.send(pill(), pressed(), INSIDE);
+    let press = surface.send(plate(), pressed(), INSIDE);
     assert_eq!(
         press.redraw,
         RedrawRequest::NextFrame,

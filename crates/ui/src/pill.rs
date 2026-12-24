@@ -13,6 +13,8 @@ use crate::{Theme, clip_x, icon, pressable};
 const HEIGHT: f32 = 32.0;
 const LABEL: f32 = 12.0;
 const HOVER: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0x1f as f32 / 255.0 };
+/// The step from `container_high` to `container_highest`.
+const LIFT: f32 = 0x08 as f32 / 255.0;
 pub(crate) const DISABLED: f32 = 0.45;
 
 pub struct PillButton<'a, Message> {
@@ -21,11 +23,20 @@ pub struct PillButton<'a, Message> {
     label: &'a str,
     base: Color,
     ink: Color,
+    opacity: f32,
     max_label_width: Option<f32>,
     height: f32,
     width: Option<f32>,
     fade_out: bool,
     on_press: Option<Message>,
+}
+
+/// `tint` keeps the alpha, which shows nothing on white glass.
+fn hovered(theme: &Theme, base: Color) -> Color {
+    if base.a == 0.0 {
+        return theme.colors.container_highest;
+    }
+    Color { a: (base.a + LIFT).min(1.0), ..tint(base, HOVER) }
 }
 
 /// Without [`PillButton::on_press`] the pill is disabled.
@@ -43,6 +54,7 @@ pub fn pill_button<'a, Message>(
         max_label_width: None,
         height: HEIGHT,
         width: None,
+        opacity: 1.0,
         fade_out: true,
         on_press: None,
     }
@@ -56,6 +68,11 @@ impl<'a, Message: Clone + 'a> PillButton<'a, Message> {
 
     pub fn ink(mut self, color: Color) -> Self {
         self.ink = color;
+        self
+    }
+
+    pub fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
         self
     }
 
@@ -98,6 +115,7 @@ impl<'a, Message: Clone + 'a> From<PillButton<'a, Message>> for Element<'a, Mess
             label,
             base,
             ink,
+            opacity,
             max_label_width,
             height,
             width,
@@ -105,7 +123,9 @@ impl<'a, Message: Clone + 'a> From<PillButton<'a, Message>> for Element<'a, Mess
             on_press,
         } = pill;
         let enabled = on_press.is_some();
-        let ink = if enabled { ink } else { dim(ink, DISABLED) };
+        let hover = dim(hovered(theme, base), opacity);
+        let opacity = if enabled { opacity } else { opacity * DISABLED };
+        let (base, ink) = (dim(base, opacity), dim(ink, opacity));
         let mut content = Row::with_capacity(2)
             .spacing(6)
             .align_y(Alignment::Center);
@@ -153,12 +173,11 @@ impl<'a, Message: Clone + 'a> From<PillButton<'a, Message>> for Element<'a, Mess
                 Length::Shrink,
             ),
         };
-        let base = if enabled { base } else { dim(base, DISABLED) };
         pressable(content)
             .padding([0.0, side])
             .height(height)
             .width(width)
-            .fill(base, tint(base, HOVER))
+            .fill(base, hover)
             .radius(height / 2.0)
             .fade_out(fade_out)
             .on_press_maybe(on_press)
