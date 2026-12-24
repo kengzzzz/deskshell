@@ -554,5 +554,5 @@ fn each_surface_shakes_in_its_own_output_s_pixels() {
 
     rig.greeter.output_removed(OUTPUT);
     assert_eq!(rig.greeter.scale_factor(first), 1.0);
-    assert_eq!(rig.greeter.scale_factor(second), 2.0);
+    assert_eq!(rig.greeter.scales, [(OUTPUT + 1, 2.0)]);
 }
