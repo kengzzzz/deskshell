@@ -7,8 +7,8 @@ use deskshell_ipc::{self as ipc, Request as IpcRequest};
 use deskshell_notify::Command as NotifyCommand;
 use iced::futures::{Stream, StreamExt, stream};
 use iced::keyboard::{self, key};
-use iced::widget::{Id, operation};
-use iced::{Element, Event as IcedEvent, Subscription, Task, event, window};
+use iced::widget::{Id, container, operation};
+use iced::{Element, Event as IcedEvent, Subscription, Task, event, padding, window};
 use iced_exwlshell::reexport::{
     Anchor, BlurOption, KeyboardInteractivity, Layer, LayerSize, Margin, NewLayerShellSettings,
     OutputOption,
@@ -16,7 +16,7 @@ use iced_exwlshell::reexport::{
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
-use super::popover::{Hang, Room};
+use super::popover::{EDGE, Hang, Room};
 use super::{LOCK_UNIT, Message, Shell, changes, session_locked};
 use crate::auth::keyring::service::{self as keyring, Command as KeyringCommand};
 use crate::auth::{self, Auth, Event, Request, Surface, faillock};
@@ -276,12 +276,12 @@ impl Shell {
             .state
             .view(surface, &self.theme, room.scale_factor)
             .map(move |message| Message::Auth(id, message));
-        Some(panel::hanging(
-            sheet,
-            room.height,
-            room.scale_factor,
-            false,
-        ))
+        let card = panel::hanging(sheet, room.height, room.scale_factor, false);
+        Some(
+            container(card)
+                .padding(padding::bottom(EDGE as f32))
+                .into(),
+        )
     }
 
     /// Panel key subscriptions pause while this holds, since they ignore the window and Enter
@@ -489,8 +489,8 @@ fn below_bar(hang: Hang) -> Margin {
     Margin { top: hang.top, right: 0, bottom: 0, left: 0 }
 }
 
-fn sheet_size(surface: Surface, height: u32, hang: Hang) -> LayerSize {
-    LayerSize::px(surface.width(), height.max(1) + hang.room)
+pub(super) fn sheet_size(surface: Surface, height: u32, hang: Hang) -> LayerSize {
+    LayerSize::px(surface.width(), height.max(1) + hang.room + EDGE)
 }
 
 fn auth_settings(
@@ -562,9 +562,17 @@ pub(super) mod tests {
     }
 
     pub(in crate::shell) fn place(shell: &mut Shell, surface: Surface) -> window::Id {
+        place_at(shell, surface, Room::at(1.0))
+    }
+
+    pub(in crate::shell) fn place_at(
+        shell: &mut Shell,
+        surface: Surface,
+        room: Room,
+    ) -> window::Id {
         let id = window::Id::unique();
         shell.auth.surfaces[surface.index()] =
-            Some(Open { id, output: None, height: 220, top: 60, room: Room::at(1.0) });
+            Some(Open { id, output: None, height: 220, top: 60, room });
         id
     }
 
@@ -993,17 +1001,21 @@ pub(super) mod tests {
             sheet.keyboard_interactivity,
             KeyboardInteractivity::Exclusive
         );
-        assert_eq!(sheet.size, LayerSize::px(700, 226));
+        assert_eq!(
+            sheet.size,
+            LayerSize::px(700, 227),
+            "the card, the room above it and a clear row below"
+        );
         assert_eq!(sheet.output_option, OutputOption::GlobalName(3));
         let touch = auth_settings(Surface::Touch, None, 108, hang);
         assert_eq!(
             touch.keyboard_interactivity,
             KeyboardInteractivity::None
         );
-        assert_eq!(touch.size, LayerSize::px(480, 114));
+        assert_eq!(touch.size, LayerSize::px(480, 115));
         assert_eq!(touch.output_option, OutputOption::Active);
         let keyring = auth_settings(Surface::Keyring, None, 0, hang);
-        assert_eq!(keyring.size, LayerSize::px(700, 7), "never 0");
+        assert_eq!(keyring.size, LayerSize::px(700, 8), "never 0");
         assert_eq!(
             keyring.keyboard_interactivity,
             KeyboardInteractivity::Exclusive
