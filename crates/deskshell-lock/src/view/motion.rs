@@ -244,7 +244,9 @@ impl Shot {
 
     fn is_opaque(&self) -> bool {
         self.pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|pixel| pixel[3] == u8::MAX)
     }
 }
@@ -403,7 +405,9 @@ fn the_touch_view_fades_through_over_the_opaque_backdrop() {
     assert!(
         empty
             .step()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|pixel| pixel == back)
     );
     for shot in faint {

@@ -383,7 +383,9 @@ fn the_touch_view_fades_through_over_the_opaque_backdrop() {
     assert!(
         empty
             .step()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|pixel| pixel == back)
     );
     for shot in faint {
@@ -417,7 +419,9 @@ fn the_touch_view_fades_through_over_the_opaque_backdrop() {
     for shot in [&form, &first, &half, &empty, &touch, &before, &first_back, &empty_back, &wrong] {
         assert!(
             shot.pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|pixel| pixel[3] == u8::MAX)
         );
         assert!(clock(shot) == clock(&form), "only the step fades");

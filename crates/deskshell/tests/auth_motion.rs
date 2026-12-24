@@ -354,7 +354,9 @@ fn is_bare(shot: &Shot, bottom: usize) -> bool {
     (30..bottom).all(|y| {
         let row = (y * width + 28) * 4..(y * width + width - 28) * 4;
         shot.pixels[row]
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|pixel| near(pixel, glass))
     })
 }
