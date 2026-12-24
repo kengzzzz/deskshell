@@ -1016,21 +1016,19 @@ impl Shell {
         if self.auth_refuses_menu() {
             return Task::none();
         }
+        let x = anchor.bounds.x;
         let Some(bar) = self
             .bars
-            .iter()
+            .iter_mut()
             .find(|surface| surface.id == anchor.bar)
         else {
             return Task::none();
         };
         let output = bar.output;
+        bar.menu = Some(bar::OpenMenu { item: anchor.item.clone(), x });
         let mut view = menu::MenuView::new(menu);
         let size = self.menu_size(&view);
-        let side = self.theme.sizes.bar_margin_side.round() as i32;
-        let mut left = side + anchor.bounds.x.round() as i32;
-        if let Some(width) = self.output_width(output) {
-            left = left.min(width - size.0 as i32).max(0);
-        }
+        let left = self.menu_left(output, x, size.0);
         let top = self.bar_bottom(Some(output));
         let loads = view.icon_loads();
         let id = window::Id::unique();
@@ -1066,7 +1064,49 @@ impl Shell {
                 Task::done(Message::NewLayerShell { settings, id }),
             ),
             self.bar_menu_icons(loads),
+            // The icon can have moved since the click. Then the next frame reports it.
+            Self::redraw(anchor.bar),
         ])
+    }
+
+    fn menu_left(&self, output: u32, x: f32, width: u32) -> i32 {
+        let left = bar_side(&self.theme) + x.round() as i32;
+        match self.output_width(output) {
+            Some(output) => left.min(output - width as i32).max(0),
+            None => left,
+        }
+    }
+
+    fn bar_menu_place(&mut self, id: window::Id, x: f32) -> Task<Message> {
+        let Some(open) = self
+            .bars
+            .iter_mut()
+            .find(|surface| surface.id == id)
+            .and_then(|surface| surface.menu.as_mut())
+        else {
+            return Task::none();
+        };
+        open.x = x;
+        let Some((output, width)) = self
+            .bar
+            .menu
+            .as_ref()
+            .map(|menu| (menu.output, menu.size.0))
+        else {
+            return Task::none();
+        };
+        let left = self.menu_left(output, x, width);
+        let Some(menu) = self
+            .bar
+            .menu
+            .as_mut()
+            .filter(|menu| menu.left != left)
+        else {
+            return Task::none();
+        };
+        menu.left = left;
+        let margin = Margin { top: menu.top, right: 0, bottom: 0, left };
+        self.margins.margin(menu.id, margin)
     }
 
     pub(super) fn bar_sync_menu_margin(&mut self) -> Task<Message> {
@@ -1147,8 +1187,15 @@ impl Shell {
         Task::batch(tasks)
     }
 
+    fn take_menu(&mut self) -> Option<MenuSurface> {
+        for surface in &mut self.bars {
+            surface.menu = None;
+        }
+        self.bar.menu.take()
+    }
+
     fn bar_close_menu_surface(&mut self) -> Task<Message> {
-        let Some(surface) = self.bar.menu.take() else {
+        let Some(surface) = self.take_menu() else {
             return Task::none();
         };
         info!("tray menu closes");
@@ -1224,6 +1271,7 @@ impl Shell {
             bar::Message::Frame(at) => return self.bar_frame(id, at),
             bar::Message::MaxWidth(width) => return self.bar_max_width(id, width),
             bar::Message::PillInset(pill, edge) => return self.bar_pill_inset(id, pill, edge),
+            bar::Message::MenuPlace(x) => return self.bar_menu_place(id, x),
             _ => {}
         }
         let Some(surface) = self
@@ -1724,7 +1772,7 @@ impl Shell {
             .osd_popups
             .retain(|popup| popup.id != id);
         if self.bar_is_menu(id) {
-            self.bar.menu = None;
+            self.take_menu();
             self.send_tray(deskshell_tray::Command::CloseMenu);
         }
     }
@@ -1863,6 +1911,26 @@ mod tests {
             icon_theme_path: Vec::new(),
             root: MenuEntry::default(),
         }))
+    }
+
+    fn tray_item(key: &str) -> Arc<deskshell_tray::Item> {
+        Arc::new(deskshell_tray::Item {
+            key: key.to_owned(),
+            id: key.to_owned(),
+            title: String::new(),
+            status: deskshell_tray::Status::Active,
+            category: deskshell_tray::Category::ApplicationStatus,
+            icon: deskshell_tray::Icon::None,
+            attention: deskshell_tray::Icon::None,
+            overlay: deskshell_tray::Icon::None,
+            tooltip: deskshell_tray::Tooltip::default(),
+            item_is_menu: false,
+            menu: Some(String::from("/Menu")),
+        })
+    }
+
+    fn press(button: iced::mouse::Button) -> iced::Event {
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(button))
     }
 
     #[test]
@@ -2546,9 +2614,7 @@ mod tests {
         }
         assert_eq!(inset(&rig), None, "the pill still grows");
         rig.event(
-            &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
-                iced::mouse::Button::Left,
-            )),
+            &press(iced::mouse::Button::Left),
             iced::mouse::Cursor::Available(iced::Point::new(3420.0 - rest - 4.0, 24.0)),
         );
         let open = rig
@@ -2594,6 +2660,66 @@ mod tests {
         assert!(!held(&rig.shell), "its timer drops it");
         assert!(start.elapsed() >= deskshell_ui::presence::HOLD - Duration::from_millis(1));
         assert_eq!(rig.shell.bar.exit_timer, None);
+    }
+
+    #[test]
+    fn an_open_tray_menu_follows_its_icon_past_one_that_leaves() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut rig = BarRig::new(Boot::inert());
+        let items = ["a", "b", "c"].map(tray_item);
+        let start = Instant::now();
+        let sync = |rig: &mut BarRig, items: &[Arc<deskshell_tray::Item>], now| {
+            let _ = rig.shell.bar.bars.tray.sync(items, now);
+        };
+        sync(&mut rig, &items, start);
+        rig.play(start);
+        let place = |rig: &mut BarRig, key: &str| {
+            let mut found = None;
+            for x in 60..600 {
+                let cursor = iced::mouse::Cursor::Available(iced::Point::new(x as f32, 24.0));
+                let _ = rig.shell.bar.anchor.take();
+                rig.event(&press(iced::mouse::Button::Right), cursor);
+                if let Some(anchor) = &rig.shell.bar.anchor
+                    && anchor.item == key
+                {
+                    found = Some(anchor.clone());
+                    break;
+                }
+            }
+            found.expect("the icon is on the bar")
+        };
+
+        let start = start + Duration::from_secs(1);
+        sync(&mut rig, &items[1..], start);
+        rig.frame(start);
+        rig.frame(start + Duration::from_millis(30));
+        let anchor = place(&mut rig, "c");
+        let menu = Arc::new(Menu { item: String::from("c"), ..(*tray_menu().menu).clone() });
+        let _ = rig.shell.bar_menu_state(Some(menu));
+        let (id, left) = {
+            let menu = rig.shell.bar.menu.as_ref().unwrap();
+            (menu.id, menu.left)
+        };
+        let side = bar_side(&rig.shell.theme);
+        assert_eq!(left, side + anchor.bounds.x.round() as i32);
+        let landed = rig
+            .shell
+            .update(Message::MarginSent(id));
+        assert_eq!(deliver(&mut rig.shell, landed), []);
+        let (changes, ..) = rig.play(start + Duration::from_millis(40));
+        let rest = place(&mut rig, "c");
+        assert!(rest.bounds.x < anchor.bounds.x - 10.0, "{rest:?}");
+        let top = rig.shell.bar_bottom(Some(1));
+        let left = side + rest.bounds.x.round() as i32;
+        let changes: Vec<_> = changes
+            .into_iter()
+            .map(|(_, change)| change)
+            .collect();
+        assert_eq!(
+            changes,
+            [Change::Margin(id, Margin { top, right: 0, bottom: 0, left })],
+            "once, when the icon rests"
+        );
     }
 
     #[tokio::test]

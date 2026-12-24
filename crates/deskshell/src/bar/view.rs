@@ -17,6 +17,7 @@ use super::{Bars, Highlight, Hover, Message, Pill, Surface, in_use, media, tabs,
 
 const MEDIA_PILL: Id = Id::new("bar-media-pill");
 const UPDATE_PILL: Id = Id::new("bar-update-pill");
+const MENU_ICON: Id = Id::new("bar-menu-icon");
 
 const DOT_MARGIN: f32 = 5.0;
 
@@ -68,6 +69,11 @@ pub fn view<'a>(
     .on_inset(UPDATE_PILL, |inset| {
         Message::PillInset(Pill::Updates, inset)
     })
+    .on_place(
+        MENU_ICON,
+        surface.menu.as_ref().map(|menu| menu.x),
+        Message::MenuPlace,
+    )
     .report_again(bars.widths.stale(theme) || surface.anim.wants_width())
     .into()
 }
@@ -143,6 +149,10 @@ fn left<'a>(bars: &'a Bars, surface: &'a Surface, theme: &'a Theme) -> Element<'
         );
     let dots = spot(dots).on_scroll(Message::Workspaces);
 
+    let menu = surface
+        .menu
+        .as_ref()
+        .map(|menu| menu.item.as_str());
     // A rule is 1 px wide, so by itself it would come only with the last pixel.
     let items = presence_row()
         .spacing(8)
@@ -163,7 +173,7 @@ fn left<'a>(bars: &'a Bars, surface: &'a Surface, theme: &'a Theme) -> Element<'
                     (
                         Some(Arc::clone(&item.key)),
                         leaving,
-                        uncover_x(tray_item(bars, item, theme)).into(),
+                        uncover_x(tray_item(bars, item, theme, menu)).into(),
                     )
                 }),
         );
@@ -214,7 +224,12 @@ fn workspace_dot<'a>(
     .into()
 }
 
-fn tray_item<'a>(bars: &'a Bars, item: &'a tray::TrayItem, theme: &Theme) -> Element<'a, Message> {
+fn tray_item<'a>(
+    bars: &'a Bars,
+    item: &'a tray::TrayItem,
+    theme: &Theme,
+    menu: Option<&str>,
+) -> Element<'a, Message> {
     let opacity: f32 = if item.passive { 0.55 } else { 1.0 };
     let picture = |handle: &'a image::Handle| -> Element<'a, Message> {
         Picture::new(
@@ -240,7 +255,7 @@ fn tray_item<'a>(bars: &'a Bars, item: &'a tray::TrayItem, theme: &Theme) -> Ele
     };
     let key = &*item.key;
     let side = tray::ICON_PX as f32;
-    spot(
+    let icon = spot(
         container(icon)
             .width(side)
             .height(32)
@@ -250,8 +265,8 @@ fn tray_item<'a>(bars: &'a Bars, item: &'a tray::TrayItem, theme: &Theme) -> Ele
     .inset((side - PLATE) / 2.0, PLATE)
     .radius(PLATE / 2.0)
     .on_press(move |button, bounds| Some(Message::Tray(key.to_owned(), button, bounds)))
-    .on_scroll(move |angle| Message::TrayWheel(key.to_owned(), angle))
-    .into()
+    .on_scroll(move |angle| Message::TrayWheel(key.to_owned(), angle));
+    if menu == Some(key) { icon.id(MENU_ICON) } else { icon }.into()
 }
 
 fn right<'a>(

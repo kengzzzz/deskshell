@@ -61,6 +61,13 @@ pub enum Pill {
     Media,
 }
 
+/// The tray item whose menu hangs from the bar, and the place of the icon the menu took.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenMenu {
+    pub item: String,
+    pub x: f32,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PillInsets {
     updates: Option<f32>,
@@ -106,6 +113,8 @@ pub enum Message {
     Frame(Instant),
     MaxWidth(f32),
     PillInset(Pill, f32),
+    /// Where the icon stands whose menu is open.
+    MenuPlace(f32),
 }
 
 impl Message {
@@ -143,6 +152,7 @@ pub struct Surface {
     pub hovered: Option<Hover>,
     pub max_width: Option<f32>,
     pub pill_insets: PillInsets,
+    pub menu: Option<OpenMenu>,
     pub anim: anim::Anim,
 }
 
@@ -156,6 +166,7 @@ impl Surface {
             hovered: None,
             max_width: None,
             pill_insets: PillInsets::default(),
+            menu: None,
             anim: anim::Anim::default(),
         }
     }
@@ -365,7 +376,8 @@ impl Bars {
             | Message::Hover(..)
             | Message::Frame(_)
             | Message::MaxWidth(_)
-            | Message::PillInset(..) => None,
+            | Message::PillInset(..)
+            | Message::MenuPlace(_) => None,
             Message::Launcher(Button::Left) => Some(Request::Panel(Panel::Launcher)),
             Message::Launcher(Button::Right) => Some(Request::Panel(Panel::Keybindings)),
             Message::Launcher(Button::Middle) => None,

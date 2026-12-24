@@ -40,7 +40,6 @@ pub fn angle(delta: mouse::ScrollDelta) -> f32 {
 
 pub const GROUP_MARGIN: f32 = 8.0;
 
-type OnInset<Message> = fn(f32) -> Message;
 type OnPress<'a, Message> = Box<dyn Fn(Button, Rectangle) -> Option<Message> + 'a>;
 
 pub struct Spot<'a, Message> {
@@ -581,8 +580,32 @@ pub struct Groups<'a, Message> {
     built_for: Option<f32>,
     gap: f32,
     on_max_width: Option<Box<dyn Fn(f32) -> Message + 'a>>,
-    insets: Vec<(Id, OnInset<Message>)>,
+    watched: Vec<Watch<Message>>,
     report_again: bool,
+}
+
+/// A spot whose place is reported once it rests.
+struct Watch<Message> {
+    id: Id,
+    edge: Edge,
+    /// The place the owner has. Without one it has the last that was reported.
+    known: Option<f32>,
+    report: fn(f32) -> Message,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    Left,
+    Right,
+}
+
+impl Edge {
+    fn place(self, bar: Rectangle, spot: Rectangle) -> f32 {
+        match self {
+            Self::Left => spot.x - bar.x,
+            Self::Right => bar.x + bar.width - (spot.x + spot.width),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -591,7 +614,7 @@ struct GroupsState {
     max_width: f32,
     width: Report,
     spots: Vec<Option<Rectangle>>,
-    insets: Vec<Report>,
+    places: Vec<Report>,
 }
 
 /// A measure of the layout, published on the first frame and then once it has kept still for
@@ -625,7 +648,7 @@ impl Report {
 
 /// Finds the watched spots. A spot that leaves is not found.
 struct Spots<'a, Message> {
-    watched: &'a [(Id, OnInset<Message>)],
+    watched: &'a [Watch<Message>],
     found: &'a mut [Option<Rectangle>],
 }
 
@@ -638,7 +661,7 @@ impl<Message> Operation for Spots<'_, Message> {
         if let Some(at) = self
             .watched
             .iter()
-            .position(|(watched, _)| Some(watched) == id)
+            .position(|watch| Some(&watch.id) == id)
         {
             self.found[at] = Some(bounds);
         }
@@ -658,13 +681,9 @@ pub fn groups<'a, Message: 'a>(
         built_for: None,
         gap: 48.0,
         on_max_width: None,
-        insets: Vec::new(),
+        watched: Vec::new(),
         report_again: false,
     }
-}
-
-fn inset(bar: Rectangle, spot: Rectangle) -> f32 {
-    bar.x + bar.width - (spot.x + spot.width)
 }
 
 pub fn center_width(width: f32, left: f32, right: f32, gap: f32) -> f32 {
@@ -678,8 +697,16 @@ impl<'a, Message: 'a> Groups<'a, Message> {
     }
 
     /// Reports how far the spot named `id` in the right group ends from the right edge.
-    pub fn on_inset(mut self, id: Id, on_inset: OnInset<Message>) -> Self {
-        self.insets.push((id, on_inset));
+    pub fn on_inset(mut self, id: Id, report: fn(f32) -> Message) -> Self {
+        self.watched
+            .push(Watch { id, edge: Edge::Right, known: None, report });
+        self
+    }
+
+    /// Reports where the spot named `id` in the left group starts, if that is not `known`.
+    pub fn on_place(mut self, id: Id, known: Option<f32>, report: fn(f32) -> Message) -> Self {
+        self.watched
+            .push(Watch { id, edge: Edge::Left, known, report });
         self
     }
 
@@ -715,20 +742,21 @@ impl<'a, Message: 'a> Groups<'a, Message> {
         }
         self.find_spots(tree, layout, renderer);
         let state = tree.state.downcast_mut::<GroupsState>();
-        for ((spot, report), (_, on_inset)) in state
+        for ((spot, report), watch) in state
             .spots
             .iter()
-            .zip(&mut state.insets)
-            .zip(&self.insets)
+            .zip(&mut state.places)
+            .zip(&self.watched)
         {
             let Some(spot) = spot else {
                 continue;
             };
-            let inset = inset(layout.bounds(), *spot);
-            match report.check(inset, first) {
+            let place = watch.edge.place(layout.bounds(), *spot);
+            report.sent = watch.known.or(report.sent);
+            match report.check(place, first) {
                 Next::Nothing => {}
                 Next::Look => look = true,
-                Next::Send => shell.publish(on_inset(inset)),
+                Next::Send => shell.publish((watch.report)(place)),
             }
         }
         if look {
@@ -747,19 +775,20 @@ impl<'a, Message: 'a> Groups<'a, Message> {
     ) {
         self.find_spots(tree, layout, renderer);
         let state = tree.state.downcast_mut::<GroupsState>();
-        for ((spot, report), (_, on_inset)) in state
+        for ((spot, report), watch) in state
             .spots
             .iter()
-            .zip(&mut state.insets)
-            .zip(&self.insets)
+            .zip(&mut state.places)
+            .zip(&self.watched)
         {
-            if let Some(spot) = spot
+            if watch.edge == Edge::Right
+                && let Some(spot) = spot
                 && (spot.x..spot.x + spot.width).contains(&cursor.x)
             {
-                let inset = inset(layout.bounds(), *spot);
-                if report.sent != Some(inset) {
-                    report.sent = Some(inset);
-                    shell.publish(on_inset(inset));
+                let place = watch.edge.place(layout.bounds(), *spot);
+                if report.sent != Some(place) {
+                    report.sent = Some(place);
+                    shell.publish((watch.report)(place));
                 }
             }
         }
@@ -770,15 +799,20 @@ impl<'a, Message: 'a> Groups<'a, Message> {
         state.spots.clear();
         state
             .spots
-            .resize(self.insets.len(), None);
+            .resize(self.watched.len(), None);
         state
-            .insets
-            .resize(self.insets.len(), Report::default());
-        if let Some(right) = layout.children().nth(2) {
-            let mut spots = Spots { watched: &self.insets, found: &mut state.spots };
-            self.right
-                .as_widget_mut()
-                .operate(&mut tree.children[2], right, renderer, &mut spots);
+            .places
+            .resize(self.watched.len(), Report::default());
+        let mut spots = Spots { watched: &self.watched, found: &mut state.spots };
+        for (at, group) in [(0, &mut self.left), (2, &mut self.right)] {
+            if let Some(layout) = layout.children().nth(at) {
+                group.as_widget_mut().operate(
+                    &mut tree.children[at],
+                    layout,
+                    renderer,
+                    &mut spots,
+                );
+            }
         }
     }
 
