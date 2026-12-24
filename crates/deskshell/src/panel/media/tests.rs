@@ -1138,23 +1138,42 @@ fn the_old_art_goes_with_the_fade() {
 fn a_run_of_skips_keeps_few_covers() {
     let _motion = motion::isolate(motion::State::DEFAULT);
     let theme = Theme::default();
-    let mut renderer = headless();
-    let mut cache = Cache::new();
-    let start = Instant::now();
-    let covers: Vec<Handle> = (0..40).map(color).collect();
-    for (cover, step) in covers.iter().zip(0..) {
-        drawn(
-            &mut renderer,
-            &mut cache,
-            rest_cover(&theme, Some(cover), 96.0, 20.0).into(),
-            start + Duration::from_secs(1) + step * Duration::from_millis(40),
-        );
+    let start = Instant::now() + Duration::from_secs(1);
+    let ms = Duration::from_millis;
+    // Without a frame between them no cover but the first was ever on screen.
+    for (frames, most) in [(true, 5), (false, 2)] {
+        let mut renderer = headless();
+        let mut cache = Cache::new();
+        let covers: Vec<Handle> = (0..40).map(color).collect();
+        let mut show = |handle, now, frame| {
+            let element: Element<'_, ()> = rest_cover(&theme, Some(handle), 96.0, 20.0).into();
+            if frame {
+                drawn(&mut renderer, &mut cache, element, now);
+            } else {
+                clock::at(now, || {
+                    let ui = UserInterface::build(
+                        element,
+                        FULL,
+                        std::mem::take(&mut cache),
+                        &mut renderer,
+                    );
+                    cache = ui.into_cache();
+                });
+            }
+        };
+        show(&covers[0], start - Duration::from_secs(1), true);
+        for (cover, step) in covers[1..].iter().zip(0..) {
+            show(cover, start + step * ms(5), false);
+            if frames {
+                show(cover, start + step * ms(5) + ms(4), true);
+            }
+        }
+        let kept = covers
+            .iter()
+            .filter(|cover| !released(cover))
+            .count();
+        assert!((2..=most).contains(&kept), "{kept} with {frames}");
     }
-    let kept = covers
-        .iter()
-        .filter(|cover| !released(cover))
-        .count();
-    assert!((2..=5).contains(&kept), "{kept}");
 }
 
 #[test]

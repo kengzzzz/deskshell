@@ -443,12 +443,47 @@ fn no_frame_sends_a_message() {
         let step = rig.frame(now);
         assert_eq!((step.heights.len(), step.others), (0, 0));
         frames += 1;
+        assert!(frames < 100, "never rests");
         if step.redraw == RedrawRequest::Wait {
             break;
         }
         now += FRAME;
     }
     assert!((53..=55).contains(&frames), "{frames} frames");
+}
+
+#[test]
+fn the_motion_scale_stretches_the_fades_and_not_the_wait() {
+    let test = "scale";
+    let new = at_rest(second(test));
+    let _motion = motion::isolate(motion::State { scale: 2.0, on: true });
+    let start = Instant::now();
+    let mut rig = Rig::resting(first(test), start);
+    rig.frame(start);
+    rig.next(start, second(test));
+    let image = rig.picture(start + TRAVEL);
+    near(mix(&image, RED, BLUE), 0.5);
+    let (shown, _) = opacity(&image, &new, TITLE);
+    near(shown, 40.0 / 260.0);
+    rig.frame(start + 2 * TRAVEL);
+    assert!(same(&rig.pixels(), &new, [0, 0, 480, 686]));
+    let start = start + Duration::from_secs(1);
+    rig.play(
+        start,
+        Track { art_url: String::new(), ..third(test) },
+    );
+    assert_eq!(
+        rig.frame(start + 300 * MS).redraw,
+        RedrawRequest::NextFrame
+    );
+    assert_eq!(
+        rig.frame(start + 399 * MS).redraw,
+        RedrawRequest::NextFrame,
+        "the texts still fade"
+    );
+    near(mix(&rig.pixels(), BLUE, GREEN), 0.0);
+    rig.frame(start + HOLD + TRAVEL);
+    assert!(!same(&rig.pixels(), &new, ART));
 }
 
 #[test]
@@ -679,6 +714,7 @@ fn tracks_skipped_between_two_frames_never_show() {
         if step.redraw == RedrawRequest::Wait {
             break;
         }
+        assert!(now < start + 10 * TRAVEL, "never rests");
         now += 5 * FRAME;
     }
     assert!(

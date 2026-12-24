@@ -179,7 +179,7 @@ impl State {
             self.stale = None;
             return;
         }
-        if cover.art.is_none() && cover.late && !seen.other && !motion::off() {
+        if cover.art.is_none() && cover.late && !seen.other {
             self.stale.get_or_insert(now);
             return;
         }
