@@ -659,7 +659,13 @@ impl Auth {
         self.updates_run = run.map(str::to_owned);
     }
 
-    pub fn view<'a>(&'a self, surface: Surface, theme: &'a Theme) -> Element<'a, Message> {
+    /// `scale_factor` is the surface's.
+    pub fn view<'a>(
+        &'a self,
+        surface: Surface,
+        theme: &'a Theme,
+        scale_factor: f32,
+    ) -> Element<'a, Message> {
         match surface {
             Surface::Sheet(SheetKind::Polkit) => {
                 let kind = SheetKind::Polkit;
@@ -672,6 +678,7 @@ impl Auth {
                         self.polkit.text(),
                         Some(self.faillock.lockout()),
                         None,
+                        scale_factor,
                     )
                     .map(Message::Sheet);
                 shown::shown(view, token, Message::Shown(token)).into()
@@ -688,6 +695,7 @@ impl Auth {
                         updates.text,
                         Some(self.faillock.lockout()),
                         updates.details,
+                        scale_factor,
                     )
                     .map(Message::Sheet);
                 shown::shown(view, token, Message::Shown(token)).into()
@@ -696,7 +704,12 @@ impl Auth {
                 let serial = self.keyring_state.serial();
                 let view = self
                     .keyring
-                    .view(theme, &self.keyring_state, &self.touch)
+                    .view(
+                        theme,
+                        &self.keyring_state,
+                        &self.touch,
+                        scale_factor,
+                    )
                     .map(Message::Keyring);
                 shown::shown(view, serial, Message::Shown(serial)).into()
             }

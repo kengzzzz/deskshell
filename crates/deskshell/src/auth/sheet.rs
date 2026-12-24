@@ -1,6 +1,8 @@
 //! The auth sheet that polkit and the update install share.
 
-use deskshell_ui::{Theme, clip_x, pill_button, touch_indicator};
+use deskshell_ui::fade_through::{self, fade_through};
+use deskshell_ui::shake::Failure;
+use deskshell_ui::{Theme, clip_x, pill_button, shake, touch_indicator};
 use iced::font::Weight;
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{Column, Row, Space, button, container, row, stack};
@@ -143,11 +145,11 @@ impl Message {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Seen {
-    visible: bool,
-    touching: bool,
-    key_waiting: bool,
+/// What the step before showed last, for as long as it fades out.
+#[derive(Debug, Clone, Copy, Default)]
+struct Left {
+    source: Source,
+    touched: bool,
 }
 
 #[derive(Debug)]
@@ -155,7 +157,10 @@ pub struct Sheet {
     kind: SheetKind,
     pin: Secret,
     touched: bool,
-    seen: Seen,
+    seen: Source,
+    left: Left,
+    request: u64,
+    failure: Failure,
     form_height: Option<f32>,
     details_height: Option<f32>,
 }
@@ -166,7 +171,10 @@ impl Sheet {
             kind,
             pin: Secret::default(),
             touched: false,
-            seen: Seen::default(),
+            seen: Source::HIDDEN,
+            left: Left::default(),
+            request: 0,
+            failure: Failure::default(),
             form_height: None,
             details_height: None,
         }
@@ -210,26 +218,30 @@ impl Sheet {
     pub fn reset(&mut self) {
         self.pin.clear();
         self.touched = false;
-        self.seen.touching = false;
-        self.seen.key_waiting = false;
+        self.seen.stage = Stage::Idle;
+        self.seen.failed = false;
+        self.request += 1;
+        self.failure.clear();
     }
 
     fn observe(&mut self, source: Source) {
-        let seen = Seen {
-            visible: source.visible,
-            touching: source.touching(),
-            key_waiting: source.key_waiting(),
-        };
-        if seen.visible != self.seen.visible {
+        let seen = std::mem::replace(&mut self.seen, source);
+        if source.visible != seen.visible {
             self.pin.clear();
         }
-        if seen.key_waiting && !self.seen.key_waiting {
+        if source.touching() != seen.touching() {
+            self.left = Left { source: seen, touched: self.touched };
+        }
+        if source.key_waiting() && !seen.key_waiting() {
             self.touched = true;
         }
-        if !seen.touching && self.seen.touching {
+        if !source.touching() && seen.touching() {
             self.touched = false;
         }
-        self.seen = seen;
+        self.failure.cover(source.touching());
+        if source.failed && !seen.failed {
+            self.failure.strike();
+        }
     }
 
     fn submit(&mut self, source: Source, locked: bool) -> Option<Outcome> {
@@ -265,22 +277,41 @@ impl Sheet {
         source: &Source,
         text: &'a Text,
         faillock: Option<&'a Lockout>,
-        details: Option<Element<'a, Message>>,
+        mut details: Option<Element<'a, Message>>,
+        scale_factor: f32,
     ) -> Element<'a, Message> {
-        let content = if source.touching() {
-            container(self.touch_step(theme, *source, text))
+        let locked = faillock.filter(|lockout| lockout.locked());
+        let shown = *source;
+        let steps = fade_through(shown.touching(), move |touching| {
+            let leaves = touching != shown.touching();
+            let Left { source, touched } =
+                if leaves { self.left } else { Left { source: shown, touched: self.touched } };
+            let content = if touching {
+                container(self.touch_step(theme, source, touched, text)).center_y(Length::Fill)
+            } else {
+                let field = shake(
+                    self.pin_field(theme, source, locked, leaves),
+                    self.failure.at(),
+                )
+                .scale_factor(scale_factor);
+                let form = self.pin_form(
+                    theme,
+                    source,
+                    text,
+                    locked,
+                    details.take(),
+                    field.into(),
+                );
+                container(Measure::new(form, Message::FormHeight)).height(Length::Fill)
+            };
+            content
                 .padding(Padding { top: MARGIN, bottom: MARGIN, left: SIDE, right: SIDE })
-                .center_y(Length::Fill)
                 .width(Length::Fill)
-        } else {
-            let locked = faillock.filter(|lockout| lockout.locked());
-            let form = self.pin_form(theme, *source, text, locked, details);
-            container(Measure::new(form, Message::FormHeight))
-                .padding(Padding { top: MARGIN, bottom: MARGIN, left: SIDE, right: SIDE })
-                .width(Length::Fill)
-                .height(Length::Fill)
-        };
-        frame(theme, content)
+                .into()
+        })
+        .subject(self.request)
+        .still(!self.pin.is_empty());
+        frame(theme, steps)
     }
 
     fn pin_form<'a>(
@@ -290,6 +321,7 @@ impl Sheet {
         text: &'a Text,
         locked: Option<&'a Lockout>,
         details: Option<Element<'a, Message>>,
+        field: Element<'a, Message>,
     ) -> Element<'a, Message> {
         let colors = &theme.colors;
         let alert = locked.is_some() || source.failed;
@@ -360,14 +392,7 @@ impl Sheet {
         if let Some(details) = details {
             form = form.push(Measure::new(details, Message::DetailsHeight));
         }
-        let focus = self.focus(&source, locked.is_some());
-        form = form.push(self.pin_field(
-            theme,
-            source,
-            locked,
-            alert,
-            focus == Focus::Input,
-        ));
+        form = form.push(field);
         if source.can_cancel {
             form = form.push(
                 container(
@@ -387,11 +412,13 @@ impl Sheet {
         theme: &'a Theme,
         source: Source,
         locked: Option<&'a Lockout>,
-        alert: bool,
-        enabled: bool,
+        leaves: bool,
     ) -> Element<'a, Message> {
         let colors = theme.colors;
+        let alert = locked.is_some() || source.failed;
+        let enabled = !leaves && self.focus(&source, locked.is_some()) == Focus::Input;
         let placeholder = match locked {
+            _ if leaves => "",
             Some(lockout) => lockout.placeholder.as_str(),
             None if source.waiting() => "Starting…",
             None => "YubiKey PIN",
@@ -411,10 +438,10 @@ impl Sheet {
             .style(move |_, _| deskshell_ui::text_input::Style {
                 background: Background::Color(Color::TRANSPARENT),
                 border: Border::default(),
-                placeholder: colors.text_muted,
-                value: colors.text_primary,
-                selection: colors.accent,
-                caret: colors.tint,
+                placeholder: fade_through::ink(colors.text_muted),
+                value: fade_through::ink(colors.text_primary),
+                selection: fade_through::ink(colors.accent),
+                caret: fade_through::ink(colors.tint),
             });
         let field: Element<'a, Message> = if self.pin.is_empty() {
             stack![
@@ -455,9 +482,8 @@ impl Sheet {
         .height(40.0)
         .on_press_maybe(can_submit.then_some(Message::Submit))
         .style(move |_, _| button::Style {
-            background: Some(Background::Color(deskshell_ui::theme::dim(
-                colors.accent,
-                opacity,
+            background: Some(Background::Color(fade_through::ink(
+                deskshell_ui::theme::dim(colors.accent, opacity),
             ))),
             border: Border { radius: 20.0.into(), ..Border::default() },
             ..button::Style::default()
@@ -477,9 +503,15 @@ impl Sheet {
             .width(Length::Fill)
             .center_y(INPUT_HEIGHT)
             .style(move |_| container::Style {
-                background: Some(Background::Color(colors.container_high)),
+                background: Some(Background::Color(fade_through::ink(
+                    colors.container_high,
+                ))),
                 border: Border {
-                    color: if alert { colors.danger } else { Color::TRANSPARENT },
+                    color: if alert {
+                        fade_through::ink(colors.danger)
+                    } else {
+                        Color::TRANSPARENT
+                    },
                     width: 1.0,
                     radius: (INPUT_HEIGHT / 2.0).into(),
                 },
@@ -492,11 +524,11 @@ impl Sheet {
         &'a self,
         theme: &'a Theme,
         source: Source,
+        touched: bool,
         text: &'a Text,
     ) -> Element<'a, Message> {
         let colors = &theme.colors;
         let waiting = source.key_waiting();
-        let touched = self.touched;
         let indicator = touch_indicator(theme)
             .active(waiting)
             .icon(if waiting {
@@ -564,7 +596,9 @@ fn stage_chips<'a, Message: 'a>(theme: &Theme) -> Element<'a, Message> {
         .width(12)
         .height(2)
         .style(move |_| container::Style {
-            background: Some(Background::Color(colors.border)),
+            background: Some(Background::Color(fade_through::ink(
+                colors.border,
+            ))),
             border: Border { radius: 1.0.into(), ..Border::default() },
             ..container::Style::default()
         });
@@ -664,7 +698,7 @@ fn pill<'a, Message: 'a>(
         .padding(Padding { left: side, right: side, ..Padding::ZERO })
         .center_y(height)
         .style(move |_| container::Style {
-            background: Some(Background::Color(fill)),
+            background: Some(Background::Color(fade_through::ink(fill))),
             border: Border { radius: (height / 2.0).into(), ..Border::default() },
             ..container::Style::default()
         })
@@ -755,7 +789,7 @@ mod tests {
                 };
                 let mut messages = Vec::new();
                 let mut ui = UserInterface::build(
-                    sheet.view(&theme, &pin, &text, None, None),
+                    sheet.view(&theme, &pin, &text, None, None, 1.0),
                     Size::new(style::WIDTH as f32, MIN_HEIGHT),
                     cache,
                     &mut renderer,

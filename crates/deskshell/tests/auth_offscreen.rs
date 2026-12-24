@@ -511,7 +511,7 @@ fn render_focused(
         assert!(passes < 6, "{name}: the height never settles");
         let height = auth.height(surface) as f32;
         let size = Size::new(width + 2.0 * MARGIN, height + 2.0 * MARGIN);
-        let view = placed(auth.view(surface, theme), width, height);
+        let view = placed(auth.view(surface, theme, 1.0), width, height);
         let mut ui = UserInterface::build(view, size, cache, renderer);
         if let Some(id) = focus.filter(|_| passes == 1) {
             ui.operate(

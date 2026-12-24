@@ -1,6 +1,7 @@
 //! Pieces the sheets, the keyring prompt and the touch prompt share.
 
 use deskshell_ui::Theme;
+use deskshell_ui::fade_through::{self, inked};
 use deskshell_ui::text::{Tone, mixed};
 use iced::font::Weight;
 use iced::widget::text::{LineHeight, Wrapping};
@@ -26,7 +27,7 @@ pub fn label<'a>(
         .font(theme.font(weight))
         .size(size)
         .line_height(LineHeight::Relative(LINE))
-        .color(color)
+        .style(inked(color))
 }
 
 pub fn mixed_label<'a, Message: 'a>(
@@ -39,7 +40,7 @@ pub fn mixed_label<'a, Message: 'a>(
     mixed(theme, content, Tone::Primary, weight)
         .size(size)
         .line_height(LineHeight::Relative(LINE))
-        .color(color)
+        .style(inked(color))
         .wrapping(Wrapping::Word)
         .width(Length::Fill)
         .into()
@@ -92,7 +93,7 @@ pub fn badge<'a, Message: 'a>(
     )
     .center(size)
     .style(move |_| container::Style {
-        background: Some(Background::Color(fill)),
+        background: Some(Background::Color(fade_through::ink(fill))),
         border: Border { radius: (size / 2.0).into(), ..Border::default() },
         ..container::Style::default()
     })

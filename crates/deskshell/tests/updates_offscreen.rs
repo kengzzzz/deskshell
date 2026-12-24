@@ -457,7 +457,7 @@ fn render_sheet(
         let height = auth.height(surface) as f32;
         let size = Size::new(width + 2.0 * MARGIN, height + 2.0 * MARGIN);
         let view = container(
-            container(auth.view(surface, theme))
+            container(auth.view(surface, theme, 1.0))
                 .width(width)
                 .height(height),
         )

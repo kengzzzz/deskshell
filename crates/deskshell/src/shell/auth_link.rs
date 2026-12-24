@@ -274,7 +274,7 @@ impl Shell {
         let sheet = self
             .auth
             .state
-            .view(surface, &self.theme)
+            .view(surface, &self.theme, room.scale_factor)
             .map(move |message| Message::Auth(id, message));
         Some(panel::hanging(
             sheet,

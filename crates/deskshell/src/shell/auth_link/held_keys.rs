@@ -91,7 +91,7 @@ impl KeyringSurface {
         let statuses = {
             let view = self
                 .auth
-                .view(Surface::Keyring, &self.theme);
+                .view(Surface::Keyring, &self.theme, 1.0);
             let mut ui = UserInterface::build(view, size, cache, &mut self.renderer);
             if let Some(id) = self.focus.take() {
                 ui.operate(

@@ -1,15 +1,16 @@
 //! The keyring prompt's form.
 
 use deskshell_auth::touch::TouchState;
+use deskshell_ui::shake::Failure;
 use deskshell_ui::text_input::{self, Status};
-use deskshell_ui::{Theme, pill_button, switch, touch_indicator};
+use deskshell_ui::{Theme, pill_button, shake, switch, touch_indicator};
 use iced::font::Weight;
 use iced::widget::text::LineHeight;
 use iced::widget::{Column, Row, container, row, stack};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 use tracing::debug;
 
-use super::service::{Command, Kind, Prompt, State};
+use super::service::{Command, Kind, Prompt, State, Token};
 use crate::auth::secret::Secret;
 use crate::auth::style::{
     INDICATOR, INDICATOR_CORE, LINE, MARGIN, SIDE, frame, label, mixed_label,
@@ -74,6 +75,8 @@ pub struct KeyringPrompt {
     shown: Option<u64>,
     form_height: Option<f32>,
     texts_height: Option<f32>,
+    submitted: Option<Token>,
+    failure: Failure,
 }
 
 impl KeyringPrompt {
@@ -86,6 +89,15 @@ impl KeyringPrompt {
             return None;
         }
         self.shown = shown;
+        self.failure.clear();
+        if let Some(submitted) = self.submitted.take()
+            && state
+                .prompt
+                .as_deref()
+                .is_some_and(|prompt| asks_again(prompt, &submitted))
+        {
+            self.failure.strike();
+        }
         self.password.clear();
         self.confirm.clear();
         self.choice = state
@@ -196,6 +208,9 @@ impl KeyringPrompt {
             return None;
         }
         let token = prompt.token.clone();
+        if prompt.kind == Kind::Password {
+            self.submitted = Some(token.clone());
+        }
         self.confirm.clear();
         Some(Command::Submit { token, password: self.password.take(), choice: self.choice })
     }
@@ -209,6 +224,7 @@ impl KeyringPrompt {
         theme: &'a Theme,
         state: &'a State,
         touch: &TouchState,
+        scale_factor: f32,
     ) -> Element<'a, Message> {
         let Some(prompt) = state.prompt.as_deref() else {
             return frame(theme, iced::widget::Space::new());
@@ -289,7 +305,7 @@ impl KeyringPrompt {
             .width(Length::Fill)
             .push(header);
         if password {
-            form = form.push(field(
+            let field = field(
                 theme,
                 Field::Password,
                 prompt.token.serial,
@@ -303,7 +319,8 @@ impl KeyringPrompt {
                 },
                 !warning.is_empty(),
                 !state.pending,
-            ));
+            );
+            form = form.push(shake(field, self.failure.at()).scale_factor(scale_factor));
         }
         if new_password(prompt) {
             form = form.push(field(
@@ -420,6 +437,15 @@ impl KeyringPrompt {
         }
         footer.into()
     }
+}
+
+/// The client that got a password asks for one again and says why. A wrong password has no other
+/// sign.
+fn asks_again(prompt: &Prompt, submitted: &Token) -> bool {
+    prompt.kind == Kind::Password
+        && !prompt.warning.is_empty()
+        && prompt.token.sender == submitted.sender
+        && prompt.token.callback == submitted.callback
 }
 
 fn new_password(prompt: &Prompt) -> bool {
