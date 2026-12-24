@@ -17,6 +17,7 @@ use deskshell::updates::View;
 use deskshell::updates::list::List;
 use deskshell_system::install::{self, Job, PamStage, Phase};
 use deskshell_system::{Package, Updates as Pending, is_reboot_package};
+use deskshell_ui::anim::clock;
 use deskshell_ui::{Theme, fonts};
 use iced::advanced::clipboard;
 use iced::advanced::graphics::text::font_system;
@@ -321,12 +322,10 @@ fn rings(dir: &Path, theme: &Theme) {
             ..container::Style::default()
         })
         .into();
-        let mut ui = UserInterface::build(
-            view,
-            size,
-            std::mem::replace(&mut cache, user_interface::Cache::new()),
-            &mut renderer,
-        );
+        let old = std::mem::replace(&mut cache, user_interface::Cache::new());
+        let mut ui = clock::at(start + at, || {
+            UserInterface::build(view, size, old, &mut renderer)
+        });
         let (state, _) = ui.update(
             &[Event::Window(window::Event::RedrawRequested(start + at))],
             mouse::Cursor::Unavailable,

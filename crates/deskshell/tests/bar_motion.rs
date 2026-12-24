@@ -13,6 +13,7 @@ use deskshell_hypr::{Address, State, Window, Workspace, WorkspaceRef};
 use deskshell_media::{PlaybackStatus, Player, Players, mpris};
 use deskshell_system::install::{self, Job, Phase};
 use deskshell_tray::{Category, Icon, Item, Pixmap, Status, Tooltip};
+use deskshell_ui::anim::clock;
 use deskshell_ui::anim::motion::{self, ENTER, EXIT, SHORT};
 use deskshell_ui::presence::HOLD;
 use deskshell_ui::{Theme, fonts};
@@ -191,6 +192,7 @@ struct Rig {
     reports: Reports,
     cursor: mouse::Cursor,
     size: Size,
+    now: Instant,
     hovers: Vec<(Hover, bool, Rectangle)>,
     moves: Vec<(Instant, Hover, Rectangle)>,
     presses: Vec<Message>,
@@ -230,6 +232,7 @@ impl Rig {
             reports: Reports::default(),
             cursor: mouse::Cursor::Unavailable,
             size: BAR,
+            now: Instant::now(),
             hovers: Vec::new(),
             moves: Vec::new(),
             presses: Vec::new(),
@@ -247,6 +250,7 @@ impl Rig {
     }
 
     fn sync(&mut self, now: Instant) {
+        self.now = now;
         self.bars
             .hypr
             .sync(&self.state, &Index::default());
@@ -258,18 +262,24 @@ impl Rig {
 
     /// One frame, with its messages handled as the shell handles them.
     fn event(&mut self, event: &Event) -> Step {
+        if let Event::Window(window::Event::RedrawRequested(now)) = event {
+            self.now = *now;
+        }
+        let now = self.now;
         let cache = std::mem::replace(&mut self.cache, user_interface::Cache::new());
-        let mut ui = UserInterface::build(
-            bar::view(
-                &self.bars,
-                &self.surface,
-                &self.theme,
-                Highlight::default(),
-            ),
-            self.size,
-            cache,
-            &mut self.renderer,
-        );
+        let mut ui = clock::at(now, || {
+            UserInterface::build(
+                bar::view(
+                    &self.bars,
+                    &self.surface,
+                    &self.theme,
+                    Highlight::default(),
+                ),
+                self.size,
+                cache,
+                &mut self.renderer,
+            )
+        });
         let mut messages = Vec::new();
         let (state, _) = ui.update(
             std::slice::from_ref(event),
@@ -290,10 +300,6 @@ impl Rig {
             self.cursor,
         );
         self.cache = ui.into_cache();
-        let now = match event {
-            Event::Window(window::Event::RedrawRequested(now)) => *now,
-            _ => Instant::now(),
-        };
         let mut reports = 0;
         for message in messages {
             match message {
@@ -896,6 +902,41 @@ fn a_title_cut_shorter_under_a_cover_does_not_ease_beside_moving_dots() {
     );
 }
 
+/// The bar is rebuilt, but the compositor asks for no frame, as under the lock.
+fn rebuild(rig: &mut Rig, now: Instant) {
+    rig.now = now;
+    rig.event(&Event::Mouse(mouse::Event::CursorLeft));
+}
+
+#[test]
+fn what_changed_while_no_frame_came_is_there_in_the_first_one() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    for case in cases() {
+        let name = case.name;
+        let start = Instant::now();
+        let mut rig = case.ready(false, start);
+        let mut now = start + Duration::from_secs(10);
+        for on in [true, false] {
+            (case.set)(&mut rig, on, now);
+            rebuild(&mut rig, now);
+            assert!(!rig.surface.anim.still());
+            now += Duration::from_secs(10);
+            if let Some(due) = rig.deadline() {
+                rig.expire(due);
+            }
+            rig.surface.settle_anim(now);
+            let step = rig.frame(now);
+            assert_eq!(case.width(&step), case.rest(on), "{name}: {on}");
+            let first = rig.pixels();
+            rig.play(now);
+            assert!(
+                first == rig.pixels(),
+                "{name}: {on}: a colour or the ring still moves"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_width_that_changes_after_a_cover_eases() {
     let _motion = motion::isolate(motion::State::DEFAULT);
@@ -1076,7 +1117,7 @@ fn with_motion_off_an_item_is_there_or_gone_in_one_frame() {
             assert_eq!(rig.deadline(), None, "{name}: nothing is held");
             assert_eq!(case.width(&rig.frame(start)), rest, "{name}");
             let more = rig.play(start + FRAME).len();
-            assert!(more <= 4, "{name}: {more} frames for the reports");
+            assert_eq!(more, 1, "{name}: one frame for the reports");
         }
     }
 }

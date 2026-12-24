@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use deskshell_ui::anim::motion;
+use deskshell_ui::anim::{clock, motion};
 use deskshell_ui::{
     Leaving, Presence, fonts, presence, presence_column, presence_row, pressable, uncover_x,
     uncover_y,
@@ -292,6 +292,7 @@ struct Surface {
     renderer: iced::Renderer,
     cache: user_interface::Cache,
     log: RefCell<Log>,
+    now: Instant,
 }
 
 fn frame(now: Instant) -> Event {
@@ -320,22 +321,33 @@ impl Surface {
             Some("tiny-skia"),
         ))
         .expect("a tiny-skia renderer");
-        Self { renderer, cache: user_interface::Cache::new(), log: RefCell::new(Log::default()) }
+        Self {
+            renderer,
+            cache: user_interface::Cache::new(),
+            log: RefCell::new(Log::default()),
+            now: Instant::now(),
+        }
     }
 
-    /// Builds the view once and runs the events on it one by one, with a draw after each.
+    /// Builds the view once and runs the events on it one by one, with a draw after each. The
+    /// view changes at the instant of its first frame.
     fn run<F>(&mut self, view: F, events: &[(Event, mouse::Cursor)]) -> Vec<Step>
     where
         F: for<'a> FnOnce(&'a RefCell<Log>) -> Element<'a, Message>,
     {
         self.log.replace(Log::default());
+        if let Some((Event::Window(window::Event::RedrawRequested(now)), _)) = events.first() {
+            self.now = *now;
+        }
         let cache = std::mem::replace(&mut self.cache, user_interface::Cache::new());
-        let mut ui = UserInterface::build(
-            view(&self.log),
-            SURFACE,
-            cache,
-            &mut self.renderer,
-        );
+        let mut ui = clock::at(self.now, || {
+            UserInterface::build(
+                view(&self.log),
+                SURFACE,
+                cache,
+                &mut self.renderer,
+            )
+        });
         let mut steps = Vec::new();
         for (event, cursor) in events {
             let mut messages = Vec::new();
@@ -643,6 +655,23 @@ fn still_jumps_without_a_frame() {
         "nothing plays when it ends"
     );
     assert_eq!(after.x("end"), 100.0);
+}
+
+#[test]
+fn a_change_without_a_frame_is_done_when_one_comes() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let mut surface = Surface::new();
+    let start = Instant::now();
+    surface.redraw(|log| reporting(&[A, C], log), start);
+    let list = [A, B, leaving(C)];
+    let moved = Event::Mouse(mouse::Event::CursorLeft);
+    let waits = surface.step(|log| reporting(&list, log), moved, AWAY);
+    assert_eq!(waits.width("b"), 0.0);
+    let (steps, end) = surface.rest(|log| reporting(&list, log), start + 1000 * MS);
+    assert_eq!(steps[0].width("b"), 60.0);
+    assert_eq!(steps[0].width("c"), 0.0);
+    assert_eq!(steps[0].x("end"), steps.last().unwrap().x("end"));
+    assert!(end <= start + 1000 * MS + 2 * FRAME);
 }
 
 fn extents(steps: &[Step]) -> Vec<(usize, f32)> {
@@ -1275,7 +1304,7 @@ fn with_motion_off_everything_jumps() {
     let start = Instant::now();
     surface.redraw(|log| reporting(&[A], log), start);
     let added = surface.redraw(|log| reporting(&[A, B], log), start + 1000 * MS);
-    assert_eq!(added.redraw, RedrawRequest::NextFrame);
+    assert_eq!(added.redraw, RedrawRequest::Wait);
     assert_eq!(added.x("end"), 110.0);
     assert_eq!(added.messages, [Message::Extent(110.0)]);
     let after = surface.redraw(
@@ -1288,7 +1317,7 @@ fn with_motion_off_everything_jumps() {
         |log| reporting(&[A, leaving(B)], log),
         start + 2000 * MS,
     );
-    assert_eq!(removed.redraw, RedrawRequest::NextFrame);
+    assert_eq!(removed.redraw, RedrawRequest::Wait);
     assert_eq!(removed.x("end"), 40.0);
     assert_eq!(removed.messages, [Message::Extent(40.0)]);
 
@@ -1378,7 +1407,9 @@ fn pills<'a>(both: bool) -> Element<'a, Message> {
 
 fn save(surface: &mut Surface, both: bool, now: Instant, path: &Path) -> image::RgbaImage {
     let cache = std::mem::replace(&mut surface.cache, user_interface::Cache::new());
-    let mut ui = UserInterface::build(pills(both), SURFACE, cache, &mut surface.renderer);
+    let mut ui = clock::at(now, || {
+        UserInterface::build(pills(both), SURFACE, cache, &mut surface.renderer)
+    });
     ui.update(
         &[frame(now)],
         AWAY,

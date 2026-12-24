@@ -16,11 +16,11 @@ use iced::{
     mouse, window,
 };
 
-use crate::anim::{Easing, Lerp as _, Tween, motion};
+use crate::anim::{Easing, Lerp as _, Tween, clock, motion};
 use axis::{Axis, inside};
 
-/// How long an owner keeps an item that leaves, to pass through `motion::length`. An exit starts
-/// on the first frame after the removal, so it ends later than `EXIT` after it.
+/// How long an owner keeps an item that leaves, to pass through `motion::length`. An exit ends
+/// on the first frame that comes `EXIT` after the removal.
 pub const HOLD: Duration = motion::EXIT.saturating_add(Duration::from_millis(50));
 
 type OnExtent<'a, Message> = Box<dyn Fn(f32) -> Message + 'a>;
@@ -297,6 +297,7 @@ where
         let Tree { state, children: trees, .. } = tree;
         let State { slots, drawn, .. } = state.downcast_mut::<State<K>>();
         let jump = self.still || !*drawn;
+        let now = clock::now();
         for (at, child) in self.children.iter().enumerate() {
             match slots[at..]
                 .iter()
@@ -317,6 +318,8 @@ where
             slot.natural = None;
             if jump {
                 slot.reveal = Reveal::at(!child.leaving);
+            } else {
+                slot.reveal.aim(!child.leaving, now);
             }
         }
         slots.truncate(self.children.len());
@@ -526,7 +529,6 @@ where
         let mut before: f32 = 0.0;
         for slot in &mut state.slots {
             let last = slot.reveal.value();
-            slot.reveal.aim(!slot.leaving, *now);
             moving |= slot.reveal.settle(*now);
             let shown = slot.reveal.value();
             // A child at rest is laid out without a given length, so it can differ inside.

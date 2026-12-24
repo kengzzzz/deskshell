@@ -1957,6 +1957,7 @@ mod tests {
     use std::time::Duration;
 
     use deskshell_tray::{Menu, MenuEntry};
+    use deskshell_ui::anim::clock;
     use deskshell_ui::anim::motion::{self, SHORT};
     use deskshell_ui::theme;
     use iced::advanced::renderer::Headless as _;
@@ -2434,6 +2435,7 @@ mod tests {
         bar: window::Id,
         renderer: iced::Renderer,
         cache: user_interface::Cache,
+        now: Instant,
     }
 
     impl BarRig {
@@ -2464,12 +2466,13 @@ mod tests {
                 Some("tiny-skia"),
             ))
             .expect("a tiny-skia renderer");
-            Self { shell, bar, renderer, cache: user_interface::Cache::new() }
+            Self { shell, bar, renderer, cache: user_interface::Cache::new(), now: Instant::now() }
         }
 
         /// Draws one frame and handles its messages. Returns what they changed on screen, how
         /// many places the bar reported, and whether it wants another frame.
         fn frame(&mut self, now: Instant) -> (Vec<Change>, usize, bool) {
+            self.now = now;
             let id = self.bar;
             if self.shell.bars[0].anim.moving() {
                 let _ = self
@@ -2488,12 +2491,14 @@ mod tests {
             cursor: iced::mouse::Cursor,
         ) -> (Vec<Change>, usize, bool) {
             let cache = std::mem::replace(&mut self.cache, user_interface::Cache::new());
-            let mut ui = UserInterface::build(
-                self.shell.view(self.bar),
-                iced::Size::new(3420.0, 48.0),
-                cache,
-                &mut self.renderer,
-            );
+            let mut ui = clock::at(self.now, || {
+                UserInterface::build(
+                    self.shell.view(self.bar),
+                    iced::Size::new(3420.0, 48.0),
+                    cache,
+                    &mut self.renderer,
+                )
+            });
             let mut messages = Vec::new();
             let (state, _) = ui.update(
                 std::slice::from_ref(event),

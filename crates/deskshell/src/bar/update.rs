@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use deskshell_ui::Leaving;
-use deskshell_ui::anim::{Easing, Tween};
+use deskshell_ui::anim::{Easing, Tween, clock};
 use iced::advanced::image::{self as advanced_image, Allocation, Renderer as _};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Tree, Widget, tree};
@@ -232,7 +232,13 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Ring {
     }
 
     fn diff(&self, tree: &mut Tree) {
-        self.sync(tree.state.downcast_mut::<RingState>());
+        let state = tree.state.downcast_mut::<RingState>();
+        self.sync(state);
+        if !self.covered {
+            state
+                .sweep
+                .set(self.target, clock::now());
+        }
     }
 
     fn size(&self) -> Size<Length> {
@@ -267,10 +273,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Ring {
         };
         let state = tree.state.downcast_mut::<RingState>();
         self.sync(state);
-        if !self.covered {
-            state.sweep.set(self.target, *now);
-            state.sweep.settle(*now);
-        }
+        state.sweep.settle(*now);
         if self.spin {
             let start = *state.spin.get_or_insert(*now);
             state.angle = spin_angle(now.saturating_duration_since(start));

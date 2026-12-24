@@ -4,7 +4,7 @@ use std::any::Any;
 
 use deskshell_ui::StateLayer;
 use deskshell_ui::anim::motion::SHORT;
-use deskshell_ui::anim::{Easing, Lerp, Tween};
+use deskshell_ui::anim::{Easing, Lerp, Tween, clock};
 use deskshell_ui::presence::Moving;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
@@ -270,11 +270,16 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
 
     fn diff(&self, tree: &mut Tree) {
         tree.diff_children(std::slice::from_ref(&self.content));
-        if self.ease.is_some_and(|ease| ease.still) {
-            tree.state
+        if let Some(ease) = &self.ease {
+            let tints = &mut tree
+                .state
                 .downcast_mut::<SpotState>()
-                .tints
-                .jump(self.tints());
+                .tints;
+            if ease.still {
+                tints.jump(self.tints());
+            } else {
+                tints.set(self.tints(), clock::now());
+            }
         }
     }
 
@@ -332,11 +337,10 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
         let bounds = layout.bounds();
         let hovered = cursor.is_over(bounds.expand(self.hit_margin));
         let state = tree.state.downcast_mut::<SpotState>();
-        if let (Event::Window(window::Event::RedrawRequested(now)), Some(_)) = (event, self.ease) {
-            state.tints.set(self.tints(), *now);
-            if state.tints.settle(*now) {
-                shell.request_redraw();
-            }
+        if let Event::Window(window::Event::RedrawRequested(now)) = event
+            && state.tints.settle(*now)
+        {
+            shell.request_redraw();
         }
         if state.hovered != hovered {
             state.hovered = hovered;
