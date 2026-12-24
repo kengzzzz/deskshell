@@ -619,10 +619,25 @@ fn one_scale_serves_every_output() {
     assert_eq!(common_scale(&[1.25]), 1.25);
     assert_eq!(common_scale(&[1.25, 1.25]), 1.25);
     assert_eq!(common_scale(&[1.0, 2.0]), 1.0);
-    for scales in [&[1.0, 1.25][..], &[1.5, 1.0], &[1.25, 1.5, 1.0], &[4.0 / 3.0, 1.0]] {
-        let common = common_scale(scales);
-        for pixel in 1..=8 {
-            let shift = (pixel as f32 * common).round() / common;
+
+    let _motion = isolate(State::DEFAULT);
+    let cases: [(&[f32], f32); 7] = [
+        (&[1.0, 1.25], 8.0),
+        (&[1.5, 1.0], 8.0),
+        (&[1.25, 1.5, 1.0], 8.0),
+        (&[1.0, 1.125], 8.0),
+        (&[4.0 / 3.0, 1.0], 6.0),
+        (&[1.0, 1.6], 5.0),
+        (&[4.0 / 3.0], 7.5),
+    ];
+    for (scales, furthest) in cases {
+        let shifts = shifts(common_scale(scales));
+        let (left, right) = reach(&shifts);
+        assert!(
+            (left + furthest).abs() < 1e-3 && (right - furthest).abs() < 1e-3,
+            "{left} to {right} on {scales:?}"
+        );
+        for shift in shifts {
             for scale in scales {
                 let pixels = shift * scale;
                 assert!(
@@ -632,4 +647,7 @@ fn one_scale_serves_every_output() {
             }
         }
     }
+    let apart = common_scale(&[1.0, 1.1]);
+    assert_eq!(apart, 1.0, "no step up to 8 px is whole on both");
+    assert_eq!(reach(&shifts(apart)), (-8.0, 8.0));
 }

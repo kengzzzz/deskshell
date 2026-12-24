@@ -86,7 +86,13 @@ impl<Message> Shake<'_, Message> {
     }
 
     fn shift(&self, state: &State) -> Vector {
-        let pixels = (self.scale_factor * state.offset).round();
+        // A whole pixel can be up to 8 px wide here (see `common_scale`), so rounding up goes too far.
+        let most = (self.scale_factor * REACH)
+            .floor()
+            .max(1.0);
+        let pixels = (self.scale_factor * state.offset)
+            .round()
+            .clamp(-most, most);
         Vector::new(pixels / self.scale_factor, 0.0)
     }
 }
