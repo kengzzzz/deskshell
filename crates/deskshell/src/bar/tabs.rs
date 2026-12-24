@@ -339,6 +339,7 @@ fn chip<'a>(
     }
     area.on_press(move |button, _| (button == Button::Left).then_some(Message::Tab(address)))
         .on_hover(move |entered, bounds| Message::Hover(Hover::Chip(address), entered, bounds))
+        .on_move(move |bounds| Message::HoverMoved(Hover::Chip(address), bounds))
         .into()
 }
 
@@ -368,6 +369,7 @@ fn stack<'a>(count: &'a str, theme: &'a Theme, alpha: f32, leaving: bool) -> Ele
     area.hover(fade(theme.colors.surface_active, alpha))
         .on_press(|button, _| (button == Button::Left).then_some(Message::Stack))
         .on_hover(|entered, bounds| Message::Hover(Hover::Stack, entered, bounds))
+        .on_move(|bounds| Message::HoverMoved(Hover::Stack, bounds))
         .into()
 }
 

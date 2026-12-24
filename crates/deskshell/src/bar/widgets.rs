@@ -47,6 +47,7 @@ pub struct Spot<'a, Message> {
     on_press: Option<OnPress<'a, Message>>,
     on_scroll: Option<Box<dyn Fn(f32) -> Message + 'a>>,
     on_hover: Option<Box<dyn Fn(bool, Rectangle) -> Message + 'a>>,
+    on_move: Option<Box<dyn Fn(Rectangle) -> Message + 'a>>,
     id: Option<Id>,
     base: Option<Color>,
     hover: Option<Color>,
@@ -67,6 +68,8 @@ struct Ease {
 #[derive(Debug)]
 struct SpotState {
     hovered: bool,
+    seen: Rectangle,
+    told: Rectangle,
     held: Option<mouse::Button>,
     layer: StateLayer,
     tints: Tween<Tints>,
@@ -101,6 +104,7 @@ pub fn spot<'a, Message>(content: impl Into<Element<'a, Message>>) -> Spot<'a, M
         on_press: None,
         on_scroll: None,
         on_hover: None,
+        on_move: None,
         id: None,
         base: None,
         hover: None,
@@ -130,6 +134,12 @@ impl<'a, Message> Spot<'a, Message> {
 
     pub fn on_hover(mut self, on_hover: impl Fn(bool, Rectangle) -> Message + 'a) -> Self {
         self.on_hover = Some(Box::new(on_hover));
+        self
+    }
+
+    /// Published when the spot has moved under the pointer and then kept still for a frame.
+    pub fn on_move(mut self, on_move: impl Fn(Rectangle) -> Message + 'a) -> Self {
+        self.on_move = Some(Box::new(on_move));
         self
     }
 
@@ -243,6 +253,8 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
     fn state(&self) -> tree::State {
         tree::State::new(SpotState {
             hovered: false,
+            seen: Rectangle::default(),
+            told: Rectangle::default(),
             held: None,
             layer: StateLayer::default(),
             tints: Tween::new(self.tints(), SHORT, Easing::Linear),
@@ -325,8 +337,22 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Spot<'_, Message> {
         }
         if state.hovered != hovered {
             state.hovered = hovered;
+            (state.seen, state.told) = (bounds, bounds);
             if let Some(on_hover) = &self.on_hover {
                 shell.publish(on_hover(hovered, bounds));
+            }
+        }
+        if let (Event::Window(window::Event::RedrawRequested(_)), Some(on_move)) =
+            (event, &self.on_move)
+            && hovered
+            && state.told != bounds
+        {
+            if state.seen == bounds {
+                state.told = bounds;
+                shell.publish(on_move(bounds));
+            } else {
+                state.seen = bounds;
+                shell.request_redraw();
             }
         }
         let reaches = hovered && !shell.is_event_captured();

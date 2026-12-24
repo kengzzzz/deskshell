@@ -192,6 +192,7 @@ struct Rig {
     cursor: mouse::Cursor,
     size: Size,
     hovers: Vec<(Hover, bool, Rectangle)>,
+    moves: Vec<(Instant, Hover, Rectangle)>,
 }
 
 impl Rig {
@@ -229,6 +230,7 @@ impl Rig {
             cursor: mouse::Cursor::Unavailable,
             size: BAR,
             hovers: Vec::new(),
+            moves: Vec::new(),
         }
     }
 
@@ -315,6 +317,7 @@ impl Rig {
                         .push((target, entered, bounds));
                     self.surface.hovered = entered.then_some(target);
                 }
+                Message::HoverMoved(target, bounds) => self.moves.push((now, target, bounds)),
                 _ => {}
             }
         }
@@ -1181,6 +1184,44 @@ fn a_part_that_opens_resets_the_chips_behind_it_once() {
         .filter(|(target, entered, _)| *target == Hover::Chip(0xa3) && *entered)
         .count();
     assert_eq!(entered, 1, "{:?}", rig.hovers);
+}
+
+#[test]
+fn a_chip_under_the_pointer_says_once_where_it_came_to_rest() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let start = Instant::now();
+    let mut rig = pointed(start);
+    let mouse::Cursor::Available(at) = rig.cursor else {
+        panic!("no pointer");
+    };
+    rig.cursor = mouse::Cursor::Available(at + Vector::new(20.0, 0.0));
+    let start = start + Duration::from_secs(1);
+    rig.play(start);
+    assert_eq!(rig.moves, []);
+    rig.state
+        .windows
+        .insert(1, window(0xa4, 300));
+    rig.sync(start);
+    let (end, _) = rig.play(start).pop().unwrap();
+    let [(when, target, rest)] = rig.moves[..] else {
+        panic!("{:?}", rig.moves);
+    };
+    assert_eq!(target, Hover::Chip(0xa3));
+    assert!(
+        when - start >= ENTER && when - start <= end,
+        "{:?}",
+        when - start
+    );
+    let (_, _, before) = *rig
+        .hovers
+        .iter()
+        .find(|(hovered, entered, _)| *hovered == target && *entered)
+        .unwrap();
+    let moved = rest.x - before.x;
+    assert!(
+        (moved - (CHIP + SPACING) / 2.0).abs() < 0.01,
+        "the row is centred, so half of the new chip: {moved}"
+    );
 }
 
 #[test]

@@ -54,11 +54,16 @@ pub enum Event {
 #[derive(Debug)]
 struct TipSurface {
     id: window::Id,
+    bar: window::Id,
+    target: bar::Hover,
     output: u32,
     content: TipContent,
+    width: f32,
+    edge: i32,
+    margin: Margin,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum TipContent {
     Tab { title: String, title_thai: bool, detail: String },
     InUse,
@@ -1278,6 +1283,17 @@ impl Shell {
             bar::Message::MaxWidth(width) => return self.bar_max_width(id, width),
             bar::Message::PillInset(pill, edge) => return self.bar_pill_inset(id, pill, edge),
             bar::Message::MenuPlace(x) => return self.bar_menu_place(id, x),
+            bar::Message::HoverMoved(target, bounds) => {
+                return if self
+                    .bar
+                    .bars
+                    .move_tip(id, target, bounds)
+                {
+                    self.bar_place_tooltip(id, target, bounds)
+                } else {
+                    Task::none()
+                };
+            }
             _ => {}
         }
         let Some(surface) = self
@@ -1303,11 +1319,12 @@ impl Shell {
                     .bar
                     .bars
                     .hover(id, *target, *entered, *bounds);
-                let close = if due.is_none() && !*entered {
-                    self.bar_close_tooltip()
-                } else {
-                    Task::none()
-                };
+                let ours = self
+                    .bar
+                    .tooltip
+                    .as_ref()
+                    .is_some_and(|tip| tip.bar == id && tip.target == *target);
+                let close = if ours && !*entered { self.bar_close_tooltip() } else { Task::none() };
                 let start = due.map_or_else(Task::none, |generation| {
                     after(bar::TIP_DELAY, Event::TipDue(generation))
                 });
@@ -1528,27 +1545,30 @@ impl Shell {
                 TipContent::Tab { title: title.to_owned(), title_thai, detail: detail.to_owned() };
             (width, 0, content)
         };
-        let side = self.theme.sizes.bar_margin_side;
-        let mut left = (side + tip.bounds.center_x() - width / 2.0).round() as i32;
-        if let Some(output_width) = self.output_width(output) {
-            left = left
-                .min(output_width - width as i32 - edge)
-                .max(edge);
+        let bar::Tip { bar, target, bounds } = tip;
+        if self
+            .bar
+            .tooltip
+            .as_ref()
+            .is_some_and(|open| {
+                (open.bar, open.target, open.width) == (bar, target, width)
+                    && open.content == content
+            })
+        {
+            return self.bar_place_tooltip(bar, target, bounds);
         }
-        // The tabs pill sits in the vertical middle of the bar.
-        let pill_bottom = self.bar_top() as f32
-            + (self.theme.sizes.bar_height + self.theme.sizes.bar_pill_height) / 2.0;
-        let top = (pill_bottom + tabs::TIP_GAP).round() as i32;
+        let margin = self.tip_margin(output, bounds, width, edge);
         let close = self.bar_close_tooltip();
         let id = window::Id::unique();
-        debug!(?tip.target, "tooltip opens");
-        self.bar.tooltip = Some(TipSurface { id, output, content });
+        debug!(?target, "tooltip opens");
+        self.bar.tooltip =
+            Some(TipSurface { id, bar, target, output, content, width, edge, margin });
         let settings = NewLayerShellSettings {
             size: LayerSize::px(width as u32, tabs::TIP_HEIGHT),
             layer: Layer::Top,
             anchor: Anchor::Top | Anchor::Left,
             exclusive_zone: Some(-1),
-            margin: Some(Margin { top, right: 0, bottom: 0, left }),
+            margin: Some(margin),
             keyboard_interactivity: KeyboardInteractivity::None,
             output_option: OutputOption::GlobalName(output),
             events_transparent: true,
@@ -1562,6 +1582,45 @@ impl Shell {
                 Task::done(Message::NewLayerShell { settings, id }),
             ),
         ])
+    }
+
+    fn tip_margin(&self, output: u32, bounds: Rectangle, width: f32, edge: i32) -> Margin {
+        let side = self.theme.sizes.bar_margin_side;
+        let mut left = (side + bounds.center_x() - width / 2.0).round() as i32;
+        if let Some(output_width) = self.output_width(output) {
+            left = left
+                .min(output_width - width as i32 - edge)
+                .max(edge);
+        }
+        // The tabs pill sits in the vertical middle of the bar.
+        let pill_bottom = self.bar_top() as f32
+            + (self.theme.sizes.bar_height + self.theme.sizes.bar_pill_height) / 2.0;
+        let top = (pill_bottom + tabs::TIP_GAP).round() as i32;
+        Margin { top, right: 0, bottom: 0, left }
+    }
+
+    fn bar_place_tooltip(
+        &mut self,
+        bar: window::Id,
+        target: bar::Hover,
+        bounds: Rectangle,
+    ) -> Task<Message> {
+        let Some(margin) = self
+            .bar
+            .tooltip
+            .as_ref()
+            .filter(|tip| tip.bar == bar && tip.target == target)
+            .map(|tip| self.tip_margin(tip.output, bounds, tip.width, tip.edge))
+        else {
+            return Task::none();
+        };
+        match &mut self.bar.tooltip {
+            Some(tip) if tip.margin != margin => {
+                tip.margin = margin;
+                self.margins.margin(tip.id, margin)
+            }
+            _ => Task::none(),
+        }
     }
 
     pub(super) fn bar_cancel_tooltip(&mut self) -> Task<Message> {
@@ -2695,6 +2754,70 @@ mod tests {
         assert!(!held(&rig.shell), "its timer drops it");
         assert!(start.elapsed() >= deskshell_ui::presence::HOLD - Duration::from_millis(1));
         assert_eq!(rig.shell.bar.exit_timer, None);
+    }
+
+    #[test]
+    fn an_open_tooltip_follows_its_chip() {
+        let mut shell = Shell::new(Boot::inert());
+        let bar = window::Id::unique();
+        shell.bars.push(Surface::new(
+            bar,
+            1,
+            Some(String::from("DP-1")),
+            48,
+        ));
+        shell
+            .bar
+            .bars
+            .hypr
+            .sync(&hypr(2, 0xa1), &deskshell_apps::Index::default());
+        let at = |x| {
+            Rectangle::new(
+                iced::Point::new(x, 8.0),
+                iced::Size::new(30.0, 32.0),
+            )
+        };
+        let (chip, other) = (Hover::Chip(0xa2), Hover::Chip(0xa1));
+        let hover = |shell: &mut Shell, x| {
+            let due = shell
+                .bar
+                .bars
+                .hover(bar, chip, true, at(x))
+                .unwrap();
+            let task = shell.bar_event(Event::TipDue(due));
+            deliver(shell, task)
+        };
+        assert_eq!(hover(&mut shell, 900.0), []);
+        let tip = shell
+            .bar
+            .tooltip
+            .as_ref()
+            .expect("the tooltip opens")
+            .id;
+        let landed = shell.update(Message::MarginSent(tip));
+        assert_eq!(deliver(&mut shell, landed), []);
+
+        let left = |changes: &[Change]| match changes {
+            [Change::Margin(id, margin)] if *id == tip => margin.left,
+            other => panic!("{other:?}"),
+        };
+        let task = shell.bar_message(bar, bar::Message::HoverMoved(chip, at(916.0)));
+        let first = left(&deliver(&mut shell, task));
+        assert_eq!(
+            left(&hover(&mut shell, 920.0)),
+            first + 4,
+            "a chip that says again that it is under the pointer keeps its tooltip"
+        );
+        for message in [
+            bar::Message::HoverMoved(chip, at(920.0)),
+            bar::Message::HoverMoved(other, at(100.0)),
+            bar::Message::Hover(other, false, at(100.0)),
+        ] {
+            let task = shell.bar_message(bar, message);
+            assert_eq!(deliver(&mut shell, task), []);
+        }
+        let task = shell.bar_message(bar, bar::Message::Hover(chip, false, at(920.0)));
+        assert_eq!(deliver(&mut shell, task), [Change::Remove(tip)]);
     }
 
     #[test]

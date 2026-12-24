@@ -103,6 +103,8 @@ pub enum Message {
     Tabs(f32),
     Stack,
     Hover(Hover, bool, Rectangle),
+    /// The spot under the pointer moved and rests again.
+    HoverMoved(Hover, Rectangle),
     Updates,
     Media(Button),
     Cluster,
@@ -374,6 +376,7 @@ impl Bars {
         match message {
             Message::Redraw
             | Message::Hover(..)
+            | Message::HoverMoved(..)
             | Message::Frame(_)
             | Message::MaxWidth(_)
             | Message::PillInset(..)
@@ -480,6 +483,19 @@ impl Bars {
             self.tip_generation += 1;
         }
         None
+    }
+
+    /// Says whether the tip hangs from this spot.
+    pub fn move_tip(&mut self, bar: window::Id, target: Hover, bounds: Rectangle) -> bool {
+        let tip = self
+            .tip
+            .as_mut()
+            .filter(|tip| tip.bar == bar && tip.target == target);
+        let found = tip.is_some();
+        if let Some(tip) = tip {
+            tip.bounds = bounds;
+        }
+        found
     }
 
     pub fn tip_due(&self, generation: u64, osd_here: bool) -> Option<&Tip> {

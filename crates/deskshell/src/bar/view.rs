@@ -341,6 +341,7 @@ fn right<'a>(
                     .hover(colors.container_high)
                     .radius(16.0)
                     .on_hover(|entered, bounds| Message::Hover(Hover::InUse, entered, bounds))
+                    .on_move(|bounds| Message::HoverMoved(Hover::InUse, bounds))
                     .into(),
             )
         }))
