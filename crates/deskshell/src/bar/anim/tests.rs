@@ -223,7 +223,6 @@ fn a_focus_change_starts_the_old_and_new_chips_and_the_pill_trails_them() {
         "values move on frames"
     );
 
-    let before = dp.pill().unwrap_or_default();
     dp.settle(start + 70 * MS);
     let eased = Easing::OutCubic.apply(0.5);
     let one = focused(ONE, 320.0);
@@ -236,12 +235,6 @@ fn a_focus_change_starts_the_old_and_new_chips_and_the_pill_trails_them() {
         dp.chip(key(0xa2)).unwrap_or_default(),
         CHIP + (two - CHIP) * eased
     ));
-    assert_eq!(
-        dp.pill(),
-        Some(before),
-        "the pill's new target starts from where it is"
-    );
-
     let mut now = start + 70 * MS;
     let mut chips_end = None;
     while dp.settle(now) {
@@ -260,6 +253,86 @@ fn a_focus_change_starts_the_old_and_new_chips_and_the_pill_trails_them() {
     assert_eq!(dp.chip(key(0xa2)), Some(two));
     assert_eq!(dp.pill(), Some(CHIP + CHIP + two + 6.0 + 8.0));
     assert!(!dp.moving());
+}
+
+#[test]
+fn the_pill_moves_while_the_chips_it_trails_do() {
+    for frame in [FRAME, FRAME / 4] {
+        let mut state = state();
+        let mut bars = bars(&state);
+        let start = Instant::now();
+        let mut dp = ready(&bars, "DP-1", start);
+        let mut before = dp.pill().unwrap();
+        state.active_window = Some(Address(0xa2));
+        update(&mut dp, &mut bars, &state, start);
+        dp.settle(start);
+        dp.settle(start + frame);
+        let mut now = start + 2 * frame;
+        while now < start + SHORT {
+            dp.settle(now);
+            let (pill, parts) = (dp.pill().unwrap(), dp.pill_holds());
+            let at = now - start;
+            assert!(
+                pill > before && pill < parts,
+                "{before} to {pill} of {parts} at {at:?}"
+            );
+            before = pill;
+            now += frame;
+        }
+        let left = dp.pill_holds() - before;
+        assert!(left < 60.0, "{left} left after {frame:?} frames");
+    }
+}
+
+#[test]
+fn a_trailing_pill_does_not_cut_a_chip_that_opens() {
+    let mut state = state();
+    let mut bars = bars(&state);
+    let start = Instant::now();
+    let mut dp = ready(&bars, "DP-1", start);
+    state.active_window = Some(Address(0xa2));
+    update(&mut dp, &mut bars, &state, start);
+    dp.settle(start);
+    let opens = start + 3 * FRAME;
+    dp.settle(opens);
+    assert!(
+        dp.pill().unwrap() < dp.pill_holds() - 20.0,
+        "it trails"
+    );
+    state
+        .windows
+        .push(window(0xa4, 2, 2100, "four"));
+    update(&mut dp, &mut bars, &state, opens);
+    let mut now = opens;
+    while dp.settle(now) {
+        let (pill, parts) = (dp.pill().unwrap(), dp.pill_holds());
+        let at = now - opens;
+        assert!(pill >= parts, "{pill} of {parts} at {at:?}");
+        now += FRAME;
+    }
+}
+
+#[test]
+fn the_pill_eases_to_the_osd_while_a_chip_opens() {
+    let mut state = state();
+    let mut bars = bars(&state);
+    let start = Instant::now();
+    let mut dp = ready(&bars, "DP-1", start);
+    let before = dp.pill().unwrap();
+    state
+        .windows
+        .push(window(0xa4, 2, 2100, "four"));
+    update(&mut dp, &mut bars, &state, start);
+    bars.osd
+        .show(&OsdEvent { kind: DeviceKind::Sink, volume: 0.4, muted: false });
+    assert!(sync(&mut dp, &bars, "DP-1", None, start));
+    assert_eq!(dp.pill(), Some(before));
+    dp.settle(start + SHORT / 2);
+    let pill = dp.pill().unwrap();
+    assert!(
+        pill > before && pill < osd::POPUP_WIDTH,
+        "{before} to {pill}"
+    );
 }
 
 #[test]
@@ -570,13 +643,10 @@ fn nothing_replays_when_the_cover_ends() {
     unfullscreen(&mut state);
     bars.hypr
         .sync(&state, &Index::default());
-    assert!(!sync(
-        &mut dp,
-        &bars,
-        "DP-1",
-        None,
-        start + 500 * MS
-    ));
+    assert!(
+        sync(&mut dp, &bars, "DP-1", None, start + 500 * MS),
+        "one frame, in which the bar reports its width"
+    );
     assert!(!dp.moving());
 
     state.active_window = Some(Address(0xa1));
@@ -660,6 +730,83 @@ fn a_window_that_turns_floating_gets_a_new_chip() {
         "the tiled chip went with its row"
     );
     assert!(!anim.chips.moving());
+}
+
+fn update(anim: &mut Anim, bars: &mut Bars, state: &State, now: Instant) {
+    bars.hypr.sync(state, &Index::default());
+    sync(anim, bars, "DP-1", None, now);
+}
+
+fn row(anim: &Anim) -> Vec<(Part, bool)> {
+    anim.pieces(&anim.present)
+        .map(|piece| (piece.part, piece.leaving))
+        .collect()
+}
+
+#[test]
+fn a_window_that_tiles_while_its_chip_closes_shows_one_chip() {
+    let mut state = state();
+    state.windows[0].floating = true;
+    let mut bars = bars(&state);
+    let start = Instant::now();
+    let mut anim = ready(&bars, "DP-1", start);
+    let float = Part::Chip(ChipKey { address: 0xa1, float: true });
+    let tiled = |address| Part::Chip(key(address));
+    state.active_window = Some(Address(0xa2));
+    update(&mut anim, &mut bars, &state, start);
+    assert!(row(&anim).contains(&(float, true)));
+
+    let now = start + 60 * MS;
+    assert!(anim.settle(now));
+    let shown = anim.cell(float).unwrap().shown.value();
+    assert!(shown > 0.0 && shown < 1.0, "{shown}");
+    state.windows[0].floating = false;
+    update(&mut anim, &mut bars, &state, now);
+    let chips: Vec<_> = row(&anim)
+        .into_iter()
+        .filter(|(part, _)| matches!(part, Part::Chip(_)))
+        .collect();
+    assert_eq!(
+        chips,
+        [(tiled(0xa3), false), (tiled(0xa1), false), (tiled(0xa2), false)]
+    );
+    assert_eq!(
+        anim.cell(tiled(0xa1))
+            .unwrap()
+            .shown
+            .value(),
+        shown,
+        "the new chip opens from what the old one still showed"
+    );
+    run_out(&mut anim, now);
+    assert_eq!(anim.chip(key(0xa1)), Some(CHIP));
+}
+
+#[test]
+fn a_closing_chip_keeps_its_place_when_the_one_in_front_floats() {
+    let mut state = state();
+    let mut bars = bars(&state);
+    let start = Instant::now();
+    let mut anim = ready(&bars, "DP-1", start);
+    let closed = state.windows.remove(1);
+    assert_eq!(closed.address, Address(0xa2));
+    state
+        .windows
+        .push(window(0xa4, 2, 1400, "five"));
+    update(&mut anim, &mut bars, &state, start);
+    state.windows[0].floating = true;
+    update(&mut anim, &mut bars, &state, start + 10 * MS);
+    let chip = |address, float| Part::Chip(ChipKey { address, float });
+    assert_eq!(
+        row(&anim),
+        [
+            (chip(0xa3, false), false),
+            (chip(0xa2, false), true),
+            (chip(0xa4, false), false),
+            (Part::Separator, false),
+            (chip(0xa1, true), false),
+        ]
+    );
 }
 
 #[test]

@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use deskshell_apps::IconTheme;
 use deskshell_core::bar::{self as core, lua};
@@ -26,6 +26,8 @@ use deskshell_media::audio::Command as AudioCommand;
 use deskshell_media::mpris::Command as MprisCommand;
 use deskshell_notify::Command as NotifyCommand;
 use deskshell_tray::{Command as TrayCommand, Orientation};
+use deskshell_ui::anim::motion::{self, EXIT};
+use deskshell_ui::presence::HOLD;
 use iced::widget::image::Handle;
 use iced::{Rectangle, window};
 use jiff::ZonedDateTime;
@@ -38,7 +40,13 @@ use crate::panels::Panel;
 pub const NAMESPACE: &str = "deskshell-bar";
 pub const APP_ICON_PX: u32 = 36;
 pub const FALLBACK_ICON: &str = "application-x-executable";
-pub const TIP_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
+pub const TIP_DELAY: Duration = Duration::from_millis(400);
+
+/// How long the bar keeps what leaves. The rest of `HOLD` waits for frames, which no motion
+/// scale makes shorter.
+fn hold() -> Duration {
+    if motion::off() { Duration::ZERO } else { motion::length(EXIT) + HOLD.saturating_sub(EXIT) }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Hover {
@@ -51,6 +59,13 @@ pub enum Hover {
 pub enum Pill {
     Updates,
     Media,
+}
+
+/// The tray item whose menu hangs from the bar, and the place of the icon the menu took.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenMenu {
+    pub item: String,
+    pub x: f32,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -88,6 +103,8 @@ pub enum Message {
     Tabs(f32),
     Stack,
     Hover(Hover, bool, Rectangle),
+    /// The spot under the pointer moved and rests again.
+    HoverMoved(Hover, Rectangle),
     Updates,
     Media(Button),
     Cluster,
@@ -98,6 +115,8 @@ pub enum Message {
     Frame(Instant),
     MaxWidth(f32),
     PillInset(Pill, f32),
+    /// Where the icon stands whose menu is open.
+    MenuPlace(f32),
 }
 
 impl Message {
@@ -135,6 +154,7 @@ pub struct Surface {
     pub hovered: Option<Hover>,
     pub max_width: Option<f32>,
     pub pill_insets: PillInsets,
+    pub menu: Option<OpenMenu>,
     pub anim: anim::Anim,
 }
 
@@ -148,8 +168,19 @@ impl Surface {
             hovered: None,
             max_width: None,
             pill_insets: PillInsets::default(),
+            menu: None,
             anim: anim::Anim::default(),
         }
+    }
+
+    /// Takes the width the bar reported and says whether it is a new one.
+    pub fn set_max_width(&mut self, width: f32) -> bool {
+        let new = self.max_width != Some(width);
+        self.max_width = Some(width);
+        if !new {
+            self.anim.keep_width();
+        }
+        new
     }
 
     pub fn sync_anim(&mut self, bars: &Bars, place: &osd::Place, now: Instant) -> bool {
@@ -345,9 +376,11 @@ impl Bars {
         match message {
             Message::Redraw
             | Message::Hover(..)
+            | Message::HoverMoved(..)
             | Message::Frame(_)
             | Message::MaxWidth(_)
-            | Message::PillInset(..) => None,
+            | Message::PillInset(..)
+            | Message::MenuPlace(_) => None,
             Message::Launcher(Button::Left) => Some(Request::Panel(Panel::Launcher)),
             Message::Launcher(Button::Right) => Some(Request::Panel(Panel::Keybindings)),
             Message::Launcher(Button::Middle) => None,
@@ -450,6 +483,19 @@ impl Bars {
             self.tip_generation += 1;
         }
         None
+    }
+
+    /// Says whether the tip hangs from this spot.
+    pub fn move_tip(&mut self, bar: window::Id, target: Hover, bounds: Rectangle) -> bool {
+        let tip = self
+            .tip
+            .as_mut()
+            .filter(|tip| tip.bar == bar && tip.target == target);
+        let found = tip.is_some();
+        if let Some(tip) = tip {
+            tip.bounds = bounds;
+        }
+        found
     }
 
     pub fn tip_due(&self, generation: u64, osd_here: bool) -> Option<&Tip> {

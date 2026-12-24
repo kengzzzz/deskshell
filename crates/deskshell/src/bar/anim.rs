@@ -7,18 +7,15 @@ use std::time::{Duration, Instant};
 use deskshell_core::bar::title_max_width;
 use deskshell_ui::anim::motion::{self, ENTER, EXIT, QUICK, SHORT};
 use deskshell_ui::anim::{Easing, Tween, Tweens, progress};
-use deskshell_ui::presence::HOLD;
 use deskshell_ui::theme::Fonts;
 use deskshell_ui::{Leaving, Theme};
 use iced::font::Weight;
 
 use super::hypr::{Dot, Hypr, Monitor, Place};
-use super::{Bars, Hover, osd};
+use super::{Bars, Hover, hold, osd};
 
 pub const FLASH_IN: Duration = Duration::from_millis(120);
 pub const FLASH_OUT: Duration = Duration::from_millis(650);
-
-const AFTER_COVER: Duration = Duration::from_millis(100);
 
 pub const DOT: f32 = 8.0;
 pub const DOT_FOCUSED: f32 = 22.0;
@@ -54,11 +51,11 @@ pub enum Part {
 }
 
 impl Part {
-    // A window that floats or tiles swaps its chip at once.
-    fn swapped(self, parts: &[Self]) -> bool {
+    // The other chip of the same window. A window that floats or tiles swaps them at once.
+    fn twin(self) -> Option<Self> {
         match self {
-            Self::Chip(key) => parts.contains(&Self::Chip(ChipKey { float: !key.float, ..key })),
-            _ => false,
+            Self::Chip(key) => Some(Self::Chip(ChipKey { float: !key.float, ..key })),
+            _ => None,
         }
     }
 }
@@ -348,6 +345,19 @@ impl Pill {
         true
     }
 
+    /// From here on the pill is never narrower than its parts, or it would cut the one that
+    /// opens.
+    fn hug(&mut self) {
+        self.hugs = true;
+        if self.rest.value() < 0.0 {
+            self.rest.jump(0.0);
+        }
+    }
+
+    fn rests(&self) -> bool {
+        !self.hugs && !self.rest.moving()
+    }
+
     fn jump(&mut self, holds: f32) -> bool {
         let moved = self.value() != holds || self.rest.moving();
         self.rest.jump(0.0);
@@ -361,7 +371,9 @@ pub struct Anim {
     // Until set, targets apply at once, so a starting bar does not animate into place.
     ready: bool,
     max_width: Option<f32>,
-    uncovered: Option<Instant>,
+    // The next width the bar reports may have changed under the cover, so the titles take it at
+    // once.
+    uncovered: bool,
     // Hyprland sends no frame callbacks under a fullscreen window, so values jump.
     covered: bool,
     dots: Tweens<i64, f32>,
@@ -387,7 +399,7 @@ impl Default for Anim {
         Self {
             ready: false,
             max_width: None,
-            uncovered: None,
+            uncovered: false,
             covered: false,
             dots: Tweens::new(SHORT, Easing::OutCubic),
             present_dots: Vec::new(),
@@ -447,20 +459,13 @@ impl Anim {
         now: Instant,
     ) -> bool {
         let covered = monitor.is_some_and(|monitor| monitor.tabs.fullscreen_covered);
-        if self.covered && !covered {
-            self.uncovered = Some(now);
-        }
+        let mut redraw = self.covered && !covered;
+        self.uncovered = !covered && (self.uncovered || redraw);
         self.covered = covered;
-        // The bar can report a width that changed under a cover only in its next frames.
-        let late = self.max_width != max_width
-            && !self.moving()
-            && self
-                .uncovered
-                .is_some_and(|at| now.saturating_duration_since(at) < AFTER_COVER);
+        let late = self.max_width != max_width && std::mem::take(&mut self.uncovered);
         self.max_width = max_width;
-        let animate = self.ready && !self.covered && !late;
+        let animate = self.ready && !self.covered;
         self.ready |= monitor.is_some() && max_width.is_some();
-        let mut redraw = false;
 
         redraw |= self.sync_dots(&bars.hypr.dots, animate, now);
 
@@ -470,23 +475,21 @@ impl Anim {
         );
         redraw |= self.sync_parts(&bars.widths, monitor, animate, now);
         if let Some(monitor) = monitor {
-            redraw |= self.sync_chips(
-                &bars.widths,
-                monitor,
-                hovered,
-                max_width,
-                animate,
-                now,
-            );
+            redraw |= self.sync_chips(&bars.widths, monitor, hovered, animate, late, now);
         }
         self.drop_gone();
 
         let holds = self.pill_holds();
-        let opens = self.parts_move();
+        let osd_here = self.osd_here;
+        let opens = !osd_here && self.parts_move();
         redraw |= match &mut self.pill {
-            Some(pill) if animate => {
-                pill.hugs |= opens;
-                pill.ease_to(holds, now)
+            Some(pill) if animate && !(late && pill.rests()) => {
+                let moved = pill.ease_to(holds, now);
+                pill.hugs &= !osd_here;
+                if opens {
+                    pill.hug();
+                }
+                moved
             }
             Some(pill) => pill.jump(holds),
             None => {
@@ -534,7 +537,7 @@ impl Anim {
                         at.checked_sub(1)
                             .map(|front| &self.present_dots[front].id),
                         now,
-                        motion::length(HOLD),
+                        hold(),
                     );
                     redraw = true;
                 }
@@ -583,20 +586,27 @@ impl Anim {
         };
         if let Some(before) = &before {
             for (at, &part) in before.iter().enumerate() {
-                if animate && !self.present.contains(&part) && !part.swapped(&self.present) {
+                if animate && !self.present.contains(&part) {
+                    let swapped = part
+                        .twin()
+                        .is_some_and(|twin| self.present.contains(&twin));
                     self.leaving.push(
                         part,
                         part,
                         at.checked_sub(1)
                             .map(|front| &before[front]),
                         now,
-                        motion::length(HOLD),
+                        if swapped { Duration::ZERO } else { hold() },
                     );
                 }
             }
         }
         for &part in &self.present {
             self.leaving.take(&part);
+            let twin = part.twin();
+            if let Some(twin) = &twin {
+                self.leaving.end(twin);
+            }
             let at = match self
                 .cells
                 .iter()
@@ -604,12 +614,13 @@ impl Anim {
             {
                 Some(at) => at,
                 None => {
-                    let opens = animate
-                        && before
-                            .as_ref()
-                            .is_some_and(|before| !part.swapped(before));
-                    self.cells
-                        .push(Cell::new(part, if opens { 0.0 } else { 1.0 }));
+                    let shown = if animate && before.is_some() {
+                        twin.and_then(|twin| self.cell(twin))
+                            .map_or(0.0, |cell| cell.shown.value())
+                    } else {
+                        1.0
+                    };
+                    self.cells.push(Cell::new(part, shown));
                     self.cells.len() - 1
                 }
             };
@@ -636,13 +647,13 @@ impl Anim {
         widths: &Widths,
         monitor: &Monitor,
         hovered: Option<Hover>,
-        max_width: Option<f32>,
         animate: bool,
+        late: bool,
         now: Instant,
     ) -> bool {
         let tabs = &monitor.tabs;
         let title = title_max_width(
-            max_width.unwrap_or(f32::INFINITY),
+            self.max_width.unwrap_or(f32::INFINITY),
             tabs.tiled.len(),
             tabs.floating.len(),
         );
@@ -663,7 +674,7 @@ impl Anim {
                     OFF_SCREEN
                 };
             let focus = if focused { 1.0 } else { 0.0 };
-            redraw |= put(&mut self.chips, key, width, animate, now);
+            redraw |= put(&mut self.chips, key, width, animate && !late, now);
             redraw |= put(&mut self.opacity, key, opacity, animate, now);
             redraw |= put(&mut self.focus, key, focus, animate, now);
         }
@@ -773,6 +784,16 @@ impl Anim {
         !self.ready || self.covered
     }
 
+    /// Whether the bar must report its width even if that is the old one.
+    pub fn wants_width(&self) -> bool {
+        self.uncovered
+    }
+
+    /// The bar reported the width it had.
+    pub fn keep_width(&mut self) {
+        self.uncovered = false;
+    }
+
     pub fn covered(&self) -> bool {
         self.covered
     }
@@ -809,13 +830,14 @@ impl Anim {
         moving |= self.flash.settle(now);
         let holds = self.pill_holds();
         if let Some(pill) = &mut self.pill {
+            pill.rest.settle(now);
             if pill.hugs {
                 pill.holds = holds;
                 pill.hugs = parts;
             } else {
                 pill.ease_to(holds, now);
             }
-            moving |= pill.rest.settle(now);
+            moving |= pill.rest.moving();
         }
         moving
     }

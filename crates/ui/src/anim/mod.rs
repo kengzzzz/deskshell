@@ -10,6 +10,7 @@ mod expo;
 pub use expo::out_expo;
 mod sine;
 pub use sine::in_out_sine;
+pub mod clock;
 pub mod motion;
 mod spring;
 pub use spring::Spring;

@@ -77,7 +77,7 @@ fn tabs<'a>(
     let mut inner: Option<Row<'a, Message>> = None;
     for piece in anim.pieces(&present) {
         let opens = bracketed.is_some_and(|(first, _)| first == piece.part);
-        let gap = (piece.gap > 0.0).then(|| Space::new().width(piece.gap));
+        let gap = gap(piece.gap);
         let part = part(
             bars, monitor, surface, theme, max_width, alpha, piece,
         );
@@ -106,6 +106,11 @@ fn tabs<'a>(
         .height(32)
         .center_y(32)
         .into()
+}
+
+// A row drops a child whose width is fixed at 0, and then every chip behind it loses its state.
+fn gap(width: f32) -> Space {
+    if width > 0.0 { Space::new().width(width) } else { Space::new() }
 }
 
 /// The first and last chip in the bracket around the windows on screen.
@@ -334,6 +339,7 @@ fn chip<'a>(
     }
     area.on_press(move |button, _| (button == Button::Left).then_some(Message::Tab(address)))
         .on_hover(move |entered, bounds| Message::Hover(Hover::Chip(address), entered, bounds))
+        .on_move(move |bounds| Message::HoverMoved(Hover::Chip(address), bounds))
         .into()
 }
 
@@ -363,6 +369,7 @@ fn stack<'a>(count: &'a str, theme: &'a Theme, alpha: f32, leaving: bool) -> Ele
     area.hover(fade(theme.colors.surface_active, alpha))
         .on_press(|button, _| (button == Button::Left).then_some(Message::Stack))
         .on_hover(|entered, bounds| Message::Hover(Hover::Stack, entered, bounds))
+        .on_move(|bounds| Message::HoverMoved(Hover::Stack, bounds))
         .into()
 }
 

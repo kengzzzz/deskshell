@@ -12,7 +12,7 @@ use deskshell_system::Effect as SystemEffect;
 use deskshell_tray::{ClickAction, State as TrayState};
 use iced::futures::{Stream, StreamExt, stream};
 use iced::widget::image::Handle;
-use iced::{Element, Rectangle, Subscription, Task, window};
+use iced::{Element, Rectangle, Subscription, Task, event, window};
 use iced_exwlshell::reexport::{
     Anchor, BlurOption, KeyboardInteractivity, Layer, LayerSize, Margin, NewLayerShellSettings,
     OutputOption,
@@ -54,11 +54,16 @@ pub enum Event {
 #[derive(Debug)]
 struct TipSurface {
     id: window::Id,
+    bar: window::Id,
+    target: bar::Hover,
     output: u32,
     content: TipContent,
+    width: f32,
+    edge: i32,
+    margin: Margin,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum TipContent {
     Tab { title: String, title_thai: bool, detail: String },
     InUse,
@@ -269,6 +274,18 @@ fn framed<'a>(
         )
 }
 
+/// `window::frames` does not say which surface drew.
+fn frames(id: window::Id) -> Subscription<Message> {
+    event::listen_raw(|event, _, drawn| match event {
+        iced::Event::Window(window::Event::RedrawRequested(at)) => Some((drawn, at)),
+        _ => None,
+    })
+    .with(id)
+    .filter_map(|(id, (drawn, at))| {
+        (drawn == id).then_some(Message::Bar(id, bar::Message::Frame(at)))
+    })
+}
+
 fn after(delay: std::time::Duration, event: Event) -> Task<Message> {
     Task::future(async move {
         tokio::time::sleep(delay).await;
@@ -332,21 +349,17 @@ impl Shell {
             Subscription::run_with(feeds.system_effects.clone(), system_effects)
                 .map(|effects| Message::Bars(Event::SystemEffects(effects))),
         ];
-        subscriptions.extend(
-            framed(&self.bars, &self.bar.osd_popups).map(|id| {
-                window::frames()
-                    .with(id)
-                    .map(|(id, at)| Message::Bar(id, bar::Message::Frame(at)))
-            }),
-        );
+        subscriptions.extend(framed(&self.bars, &self.bar.osd_popups).map(frames));
         subscriptions
     }
 
-    fn redraw_bars(&self) -> Task<Message> {
+    pub(super) fn redraw_bars(&mut self) -> Task<Message> {
+        let timer = self.bar_exit_timer();
         Task::batch(
             self.bars
                 .iter()
-                .map(|surface| Task::done(Message::Bar(surface.id, bar::Message::Redraw))),
+                .map(|surface| Self::redraw(surface.id))
+                .chain([timer]),
         )
     }
 
@@ -361,11 +374,17 @@ impl Shell {
             &self.theme,
             Instant::now(),
         );
-        Task::batch(redraws.into_iter().map(Self::redraw))
+        let timer = self.bar_exit_timer();
+        Task::batch(
+            redraws
+                .into_iter()
+                .map(Self::redraw)
+                .chain([timer]),
+        )
     }
 
-    // Every item that leaves is drawn once more, so its `Redraw` sets the timer. A covered bar
-    // gets no frames, so only the timer drops the item.
+    // A covered bar gets no frames, and the last bar can go, so only this timer drops what
+    // leaves.
     fn bar_exit_timer(&mut self) -> Task<Message> {
         let next = self
             .bars
@@ -448,7 +467,7 @@ impl Shell {
                 .iter_mut()
                 .find(|surface| surface.id == id)
             {
-                surface.max_width = Some(width);
+                surface.set_max_width(width);
             }
             return self.bar_sync_anims();
         }
@@ -460,11 +479,8 @@ impl Shell {
         else {
             return Task::none();
         };
-        if surface.max_width == Some(width) {
-            return Task::none();
-        }
-        surface.max_width = Some(width);
-        if surface.sync_anim(&self.bar.bars, &place, Instant::now()) {
+        if surface.set_max_width(width) && surface.sync_anim(&self.bar.bars, &place, Instant::now())
+        {
             Self::redraw(id)
         } else {
             Task::none()
@@ -1011,21 +1027,19 @@ impl Shell {
         if self.auth_refuses_menu() {
             return Task::none();
         }
+        let x = anchor.bounds.x;
         let Some(bar) = self
             .bars
-            .iter()
+            .iter_mut()
             .find(|surface| surface.id == anchor.bar)
         else {
             return Task::none();
         };
         let output = bar.output;
+        bar.menu = Some(bar::OpenMenu { item: anchor.item.clone(), x });
         let mut view = menu::MenuView::new(menu);
         let size = self.menu_size(&view);
-        let side = self.theme.sizes.bar_margin_side.round() as i32;
-        let mut left = side + anchor.bounds.x.round() as i32;
-        if let Some(width) = self.output_width(output) {
-            left = left.min(width - size.0 as i32).max(0);
-        }
+        let left = self.menu_left(output, x, size.0);
         let top = self.bar_bottom(Some(output));
         let loads = view.icon_loads();
         let id = window::Id::unique();
@@ -1061,7 +1075,49 @@ impl Shell {
                 Task::done(Message::NewLayerShell { settings, id }),
             ),
             self.bar_menu_icons(loads),
+            // The icon can have moved since the click. Then the next frame reports it.
+            Self::redraw(anchor.bar),
         ])
+    }
+
+    fn menu_left(&self, output: u32, x: f32, width: u32) -> i32 {
+        let left = bar_side(&self.theme) + x.round() as i32;
+        match self.output_width(output) {
+            Some(output) => left.min(output - width as i32).max(0),
+            None => left,
+        }
+    }
+
+    fn bar_menu_place(&mut self, id: window::Id, x: f32) -> Task<Message> {
+        let Some(open) = self
+            .bars
+            .iter_mut()
+            .find(|surface| surface.id == id)
+            .and_then(|surface| surface.menu.as_mut())
+        else {
+            return Task::none();
+        };
+        open.x = x;
+        let Some((output, width)) = self
+            .bar
+            .menu
+            .as_ref()
+            .map(|menu| (menu.output, menu.size.0))
+        else {
+            return Task::none();
+        };
+        let left = self.menu_left(output, x, width);
+        let Some(menu) = self
+            .bar
+            .menu
+            .as_mut()
+            .filter(|menu| menu.left != left)
+        else {
+            return Task::none();
+        };
+        menu.left = left;
+        let margin = Margin { top: menu.top, right: 0, bottom: 0, left };
+        self.margins.margin(menu.id, margin)
     }
 
     pub(super) fn bar_sync_menu_margin(&mut self) -> Task<Message> {
@@ -1142,8 +1198,15 @@ impl Shell {
         Task::batch(tasks)
     }
 
+    fn take_menu(&mut self) -> Option<MenuSurface> {
+        for surface in &mut self.bars {
+            surface.menu = None;
+        }
+        self.bar.menu.take()
+    }
+
     fn bar_close_menu_surface(&mut self) -> Task<Message> {
-        let Some(surface) = self.bar.menu.take() else {
+        let Some(surface) = self.take_menu() else {
             return Task::none();
         };
         info!("tray menu closes");
@@ -1215,10 +1278,22 @@ impl Shell {
 
     pub(super) fn bar_message(&mut self, id: window::Id, message: bar::Message) -> Task<Message> {
         match message {
-            bar::Message::Redraw => return self.bar_exit_timer(),
+            bar::Message::Redraw => return Task::none(),
             bar::Message::Frame(at) => return self.bar_frame(id, at),
             bar::Message::MaxWidth(width) => return self.bar_max_width(id, width),
             bar::Message::PillInset(pill, edge) => return self.bar_pill_inset(id, pill, edge),
+            bar::Message::MenuPlace(x) => return self.bar_menu_place(id, x),
+            bar::Message::HoverMoved(target, bounds) => {
+                return if self
+                    .bar
+                    .bars
+                    .move_tip(id, target, bounds)
+                {
+                    self.bar_place_tooltip(id, target, bounds)
+                } else {
+                    Task::none()
+                };
+            }
             _ => {}
         }
         let Some(surface) = self
@@ -1244,11 +1319,12 @@ impl Shell {
                     .bar
                     .bars
                     .hover(id, *target, *entered, *bounds);
-                let close = if due.is_none() && !*entered {
-                    self.bar_close_tooltip()
-                } else {
-                    Task::none()
-                };
+                let ours = self
+                    .bar
+                    .tooltip
+                    .as_ref()
+                    .is_some_and(|tip| tip.bar == id && tip.target == *target);
+                let close = if ours && !*entered { self.bar_close_tooltip() } else { Task::none() };
                 let start = due.map_or_else(Task::none, |generation| {
                     after(bar::TIP_DELAY, Event::TipDue(generation))
                 });
@@ -1469,27 +1545,30 @@ impl Shell {
                 TipContent::Tab { title: title.to_owned(), title_thai, detail: detail.to_owned() };
             (width, 0, content)
         };
-        let side = self.theme.sizes.bar_margin_side;
-        let mut left = (side + tip.bounds.center_x() - width / 2.0).round() as i32;
-        if let Some(output_width) = self.output_width(output) {
-            left = left
-                .min(output_width - width as i32 - edge)
-                .max(edge);
+        let bar::Tip { bar, target, bounds } = tip;
+        if self
+            .bar
+            .tooltip
+            .as_ref()
+            .is_some_and(|open| {
+                (open.bar, open.target, open.width) == (bar, target, width)
+                    && open.content == content
+            })
+        {
+            return self.bar_place_tooltip(bar, target, bounds);
         }
-        // The tabs pill sits in the vertical middle of the bar.
-        let pill_bottom = self.bar_top() as f32
-            + (self.theme.sizes.bar_height + self.theme.sizes.bar_pill_height) / 2.0;
-        let top = (pill_bottom + tabs::TIP_GAP).round() as i32;
+        let margin = self.tip_margin(output, bounds, width, edge);
         let close = self.bar_close_tooltip();
         let id = window::Id::unique();
-        debug!(?tip.target, "tooltip opens");
-        self.bar.tooltip = Some(TipSurface { id, output, content });
+        debug!(?target, "tooltip opens");
+        self.bar.tooltip =
+            Some(TipSurface { id, bar, target, output, content, width, edge, margin });
         let settings = NewLayerShellSettings {
             size: LayerSize::px(width as u32, tabs::TIP_HEIGHT),
             layer: Layer::Top,
             anchor: Anchor::Top | Anchor::Left,
             exclusive_zone: Some(-1),
-            margin: Some(Margin { top, right: 0, bottom: 0, left }),
+            margin: Some(margin),
             keyboard_interactivity: KeyboardInteractivity::None,
             output_option: OutputOption::GlobalName(output),
             events_transparent: true,
@@ -1503,6 +1582,45 @@ impl Shell {
                 Task::done(Message::NewLayerShell { settings, id }),
             ),
         ])
+    }
+
+    fn tip_margin(&self, output: u32, bounds: Rectangle, width: f32, edge: i32) -> Margin {
+        let side = self.theme.sizes.bar_margin_side;
+        let mut left = (side + bounds.center_x() - width / 2.0).round() as i32;
+        if let Some(output_width) = self.output_width(output) {
+            left = left
+                .min(output_width - width as i32 - edge)
+                .max(edge);
+        }
+        // The tabs pill sits in the vertical middle of the bar.
+        let pill_bottom = self.bar_top() as f32
+            + (self.theme.sizes.bar_height + self.theme.sizes.bar_pill_height) / 2.0;
+        let top = (pill_bottom + tabs::TIP_GAP).round() as i32;
+        Margin { top, right: 0, bottom: 0, left }
+    }
+
+    fn bar_place_tooltip(
+        &mut self,
+        bar: window::Id,
+        target: bar::Hover,
+        bounds: Rectangle,
+    ) -> Task<Message> {
+        let Some(margin) = self
+            .bar
+            .tooltip
+            .as_ref()
+            .filter(|tip| tip.bar == bar && tip.target == target)
+            .map(|tip| self.tip_margin(tip.output, bounds, tip.width, tip.edge))
+        else {
+            return Task::none();
+        };
+        match &mut self.bar.tooltip {
+            Some(tip) if tip.margin != margin => {
+                tip.margin = margin;
+                self.margins.margin(tip.id, margin)
+            }
+            _ => Task::none(),
+        }
     }
 
     pub(super) fn bar_cancel_tooltip(&mut self) -> Task<Message> {
@@ -1719,7 +1837,7 @@ impl Shell {
             .osd_popups
             .retain(|popup| popup.id != id);
         if self.bar_is_menu(id) {
-            self.bar.menu = None;
+            self.take_menu();
             self.send_tray(deskshell_tray::Command::CloseMenu);
         }
     }
@@ -1839,9 +1957,11 @@ mod tests {
     use std::time::Duration;
 
     use deskshell_tray::{Menu, MenuEntry};
+    use deskshell_ui::anim::clock;
     use deskshell_ui::anim::motion::{self, SHORT};
     use deskshell_ui::theme;
     use iced::advanced::renderer::Headless as _;
+    use iced::advanced::subscription;
     use iced::futures::executor::block_on;
     use iced_test::runtime::user_interface::{self, UserInterface};
     use iced_test::runtime::{Action, task::into_stream};
@@ -1858,6 +1978,26 @@ mod tests {
             icon_theme_path: Vec::new(),
             root: MenuEntry::default(),
         }))
+    }
+
+    fn tray_item(key: &str) -> Arc<deskshell_tray::Item> {
+        Arc::new(deskshell_tray::Item {
+            key: key.to_owned(),
+            id: key.to_owned(),
+            title: String::new(),
+            status: deskshell_tray::Status::Active,
+            category: deskshell_tray::Category::ApplicationStatus,
+            icon: deskshell_tray::Icon::None,
+            attention: deskshell_tray::Icon::None,
+            overlay: deskshell_tray::Icon::None,
+            tooltip: deskshell_tray::Tooltip::default(),
+            item_is_menu: false,
+            menu: Some(String::from("/Menu")),
+        })
+    }
+
+    fn press(button: iced::mouse::Button) -> iced::Event {
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(button))
     }
 
     #[test]
@@ -2248,6 +2388,34 @@ mod tests {
     }
 
     #[test]
+    fn a_surface_takes_only_its_own_frames() {
+        let ids = [(); 3].map(|()| window::Id::unique());
+        let at = Instant::now();
+        let drawn = ids.map(|window| subscription::Event::Interaction {
+            window,
+            event: iced::Event::Window(window::Event::RedrawRequested(at)),
+            status: event::Status::Ignored,
+        });
+        let moving = Subscription::batch([frames(ids[0]), frames(ids[1])]);
+        let taken: Vec<_> = subscription::into_recipes(moving)
+            .into_iter()
+            .flat_map(|recipe| {
+                let events = stream::iter(drawn.clone()).boxed();
+                block_on(
+                    recipe
+                        .stream(events)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .map(|message| match message {
+                Message::Bar(id, bar::Message::Frame(when)) => (id, when),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(taken, [(ids[0], at), (ids[1], at)]);
+    }
+
+    #[test]
     fn popups_take_frames_while_they_fade() {
         let now = Instant::now();
         let id = window::Id::unique();
@@ -2267,6 +2435,7 @@ mod tests {
         bar: window::Id,
         renderer: iced::Renderer,
         cache: user_interface::Cache,
+        now: Instant,
     }
 
     impl BarRig {
@@ -2297,29 +2466,43 @@ mod tests {
                 Some("tiny-skia"),
             ))
             .expect("a tiny-skia renderer");
-            Self { shell, bar, renderer, cache: user_interface::Cache::new() }
+            Self { shell, bar, renderer, cache: user_interface::Cache::new(), now: Instant::now() }
         }
 
         /// Draws one frame and handles its messages. Returns what they changed on screen, how
         /// many places the bar reported, and whether it wants another frame.
         fn frame(&mut self, now: Instant) -> (Vec<Change>, usize, bool) {
+            self.now = now;
             let id = self.bar;
             if self.shell.bars[0].anim.moving() {
                 let _ = self
                     .shell
                     .bar_message(id, bar::Message::Frame(now));
             }
+            self.event(
+                &iced::Event::Window(window::Event::RedrawRequested(now)),
+                iced::mouse::Cursor::Unavailable,
+            )
+        }
+
+        fn event(
+            &mut self,
+            event: &iced::Event,
+            cursor: iced::mouse::Cursor,
+        ) -> (Vec<Change>, usize, bool) {
             let cache = std::mem::replace(&mut self.cache, user_interface::Cache::new());
-            let mut ui = UserInterface::build(
-                self.shell.view(id),
-                iced::Size::new(3420.0, 48.0),
-                cache,
-                &mut self.renderer,
-            );
+            let mut ui = clock::at(self.now, || {
+                UserInterface::build(
+                    self.shell.view(self.bar),
+                    iced::Size::new(3420.0, 48.0),
+                    cache,
+                    &mut self.renderer,
+                )
+            });
             let mut messages = Vec::new();
             let (state, _) = ui.update(
-                &[iced::Event::Window(window::Event::RedrawRequested(now))],
-                iced::mouse::Cursor::Unavailable,
+                std::slice::from_ref(event),
+                cursor,
                 &mut self.renderer,
                 &mut iced::advanced::clipboard::Null,
                 &mut messages,
@@ -2331,7 +2514,7 @@ mod tests {
                 &mut self.renderer,
                 &iced::Theme::Dark,
                 &iced::advanced::renderer::Style { text_color: iced::Color::WHITE },
-                iced::mouse::Cursor::Unavailable,
+                cursor,
             );
             self.cache = ui.into_cache();
             let mut changes = Vec::new();
@@ -2497,6 +2680,65 @@ mod tests {
         assert_eq!(right(&rig.shell), rest);
     }
 
+    #[test]
+    fn a_popover_opens_under_a_pill_that_still_grows() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let inset = |rig: &BarRig| {
+            rig.shell.bars[0]
+                .pill_insets
+                .get(bar::Pill::Media)
+        };
+        let start = Instant::now();
+        let mut rest = BarRig::new(Boot::inert());
+        rest.shell
+            .bar
+            .bars
+            .media
+            .sync_players(&playing(), start);
+        rest.play(start);
+        let rest = inset(&rest).expect("a pill at rest");
+
+        let mut boot = Boot::inert();
+        let (_players, receiver) = watch::channel(playing());
+        boot.bar.mpris = Some((mpsc::unbounded_channel().0, receiver));
+        let mut rig = BarRig::new(boot);
+        rig.play(start);
+        rig.shell
+            .bar
+            .bars
+            .media
+            .sync_players(&playing(), start);
+        for at in 0..20 {
+            rig.frame(start + at * Duration::from_micros(4_167));
+        }
+        assert_eq!(inset(&rig), None, "the pill still grows");
+        rig.event(
+            &press(iced::mouse::Button::Left),
+            iced::mouse::Cursor::Available(iced::Point::new(3420.0 - rest - 4.0, 24.0)),
+        );
+        let open = rig
+            .shell
+            .panels
+            .current()
+            .expect("the click opens a panel");
+        assert_eq!(open.panel, Panel::Media);
+        let popover = open.id;
+        let right = |rig: &BarRig| rig.shell.sent_margin.unwrap().1.right;
+        let place = bar_side(&rig.shell.theme) + rest.round() as i32;
+        let opened = right(&rig);
+        assert!(
+            (place - 8..=place).contains(&opened),
+            "{opened} of {place}: only the rule beside the pill has yet to open"
+        );
+        let landed = rig
+            .shell
+            .update(Message::MarginSent(popover));
+        assert_eq!(deliver(&mut rig.shell, landed), []);
+        let (changes, ..) = rig.play(start + Duration::from_millis(80));
+        assert!(changes.len() <= 1, "{changes:?}");
+        assert_eq!(right(&rig), place);
+    }
+
     #[tokio::test]
     async fn an_exit_ends_by_its_timer_without_a_frame() {
         let _motion = motion::isolate(motion::State::DEFAULT);
@@ -2516,6 +2758,160 @@ mod tests {
         rig.run(task).await;
         assert!(!held(&rig.shell), "its timer drops it");
         assert!(start.elapsed() >= deskshell_ui::presence::HOLD - Duration::from_millis(1));
+        assert_eq!(rig.shell.bar.exit_timer, None);
+    }
+
+    #[test]
+    fn an_open_tooltip_follows_its_chip() {
+        let mut shell = Shell::new(Boot::inert());
+        let bar = window::Id::unique();
+        shell.bars.push(Surface::new(
+            bar,
+            1,
+            Some(String::from("DP-1")),
+            48,
+        ));
+        shell
+            .bar
+            .bars
+            .hypr
+            .sync(&hypr(2, 0xa1), &deskshell_apps::Index::default());
+        let at = |x| {
+            Rectangle::new(
+                iced::Point::new(x, 8.0),
+                iced::Size::new(30.0, 32.0),
+            )
+        };
+        let (chip, other) = (Hover::Chip(0xa2), Hover::Chip(0xa1));
+        let hover = |shell: &mut Shell, x| {
+            let due = shell
+                .bar
+                .bars
+                .hover(bar, chip, true, at(x))
+                .unwrap();
+            let task = shell.bar_event(Event::TipDue(due));
+            deliver(shell, task)
+        };
+        assert_eq!(hover(&mut shell, 900.0), []);
+        let tip = shell
+            .bar
+            .tooltip
+            .as_ref()
+            .expect("the tooltip opens")
+            .id;
+        let landed = shell.update(Message::MarginSent(tip));
+        assert_eq!(deliver(&mut shell, landed), []);
+
+        let left = |changes: &[Change]| match changes {
+            [Change::Margin(id, margin)] if *id == tip => margin.left,
+            other => panic!("{other:?}"),
+        };
+        let task = shell.bar_message(bar, bar::Message::HoverMoved(chip, at(916.0)));
+        let first = left(&deliver(&mut shell, task));
+        assert_eq!(
+            left(&hover(&mut shell, 920.0)),
+            first + 4,
+            "a chip that says again that it is under the pointer keeps its tooltip"
+        );
+        for message in [
+            bar::Message::HoverMoved(chip, at(920.0)),
+            bar::Message::HoverMoved(other, at(100.0)),
+            bar::Message::Hover(other, false, at(100.0)),
+        ] {
+            let task = shell.bar_message(bar, message);
+            assert_eq!(deliver(&mut shell, task), []);
+        }
+        let task = shell.bar_message(bar, bar::Message::Hover(chip, false, at(920.0)));
+        assert_eq!(deliver(&mut shell, task), [Change::Remove(tip)]);
+    }
+
+    #[test]
+    fn an_open_tray_menu_follows_its_icon_past_one_that_leaves() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut rig = BarRig::new(Boot::inert());
+        let items = ["a", "b", "c"].map(tray_item);
+        let start = Instant::now();
+        let sync = |rig: &mut BarRig, items: &[Arc<deskshell_tray::Item>], now| {
+            let _ = rig.shell.bar.bars.tray.sync(items, now);
+        };
+        sync(&mut rig, &items, start);
+        rig.play(start);
+        let place = |rig: &mut BarRig, key: &str| {
+            let mut found = None;
+            for x in 60..600 {
+                let cursor = iced::mouse::Cursor::Available(iced::Point::new(x as f32, 24.0));
+                let _ = rig.shell.bar.anchor.take();
+                rig.event(&press(iced::mouse::Button::Right), cursor);
+                if let Some(anchor) = &rig.shell.bar.anchor
+                    && anchor.item == key
+                {
+                    found = Some(anchor.clone());
+                    break;
+                }
+            }
+            found.expect("the icon is on the bar")
+        };
+
+        let start = start + Duration::from_secs(1);
+        sync(&mut rig, &items[1..], start);
+        rig.frame(start);
+        rig.frame(start + Duration::from_millis(30));
+        let anchor = place(&mut rig, "c");
+        let menu = Arc::new(Menu { item: String::from("c"), ..(*tray_menu().menu).clone() });
+        let _ = rig.shell.bar_menu_state(Some(menu));
+        let (id, left) = {
+            let menu = rig.shell.bar.menu.as_ref().unwrap();
+            (menu.id, menu.left)
+        };
+        let side = bar_side(&rig.shell.theme);
+        assert_eq!(left, side + anchor.bounds.x.round() as i32);
+        let landed = rig
+            .shell
+            .update(Message::MarginSent(id));
+        assert_eq!(deliver(&mut rig.shell, landed), []);
+        let (changes, ..) = rig.play(start + Duration::from_millis(40));
+        let rest = place(&mut rig, "c");
+        assert!(rest.bounds.x < anchor.bounds.x - 10.0, "{rest:?}");
+        let top = rig.shell.bar_bottom(Some(1));
+        let left = side + rest.bounds.x.round() as i32;
+        let changes: Vec<_> = changes
+            .into_iter()
+            .map(|(_, change)| change)
+            .collect();
+        assert_eq!(
+            changes,
+            [Change::Margin(id, Margin { top, right: 0, bottom: 0, left })],
+            "once, when the icon rests"
+        );
+    }
+
+    #[tokio::test]
+    async fn every_exit_ends_by_a_timer_when_no_bar_is_left() {
+        let _motion = motion::isolate(motion::State::DEFAULT);
+        let mut boot = Boot::inert();
+        let (players, receiver) = watch::channel(playing());
+        boot.bar.mpris = Some((mpsc::unbounded_channel().0, receiver));
+        let mut rig = BarRig::new(boot);
+        let task = rig.shell.bar_event(Event::Players);
+        rig.run(task).await;
+        rig.shell.updates.view.active = true;
+        let _ = rig.shell.updates_changed();
+
+        players.send_replace(Players::default());
+        let media = rig.shell.bar_event(Event::Players);
+        rig.shell.bars.clear();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        rig.shell.updates.view.active = false;
+        let update = rig.shell.updates_changed();
+        let leaves = |shell: &Shell| {
+            let bars = &shell.bar.bars;
+            [&bars.media.leaving.next_deadline(), &bars.update.leaving.next_deadline()]
+                .map(Option::is_some)
+        };
+        assert_eq!(leaves(&rig.shell), [true, true]);
+        rig.run(Task::batch([media, update]))
+            .await;
+        assert_eq!(leaves(&rig.shell), [false, false]);
         assert_eq!(rig.shell.bar.exit_timer, None);
     }
 

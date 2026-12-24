@@ -52,6 +52,17 @@ impl<K: Clone + PartialEq, T> Leaving<K, T> {
         Some(self.entries.remove(at).item)
     }
 
+    /// Ends the exit of an item that will not be present again.
+    pub fn end(&mut self, key: &K) -> Option<T> {
+        let at = self
+            .entries
+            .iter()
+            .position(|entry| entry.key == *key)?;
+        let gone = self.entries.remove(at);
+        self.reattach(&gone.key, gone.after);
+        Some(gone.item)
+    }
+
     pub fn get(&self, key: &K) -> Option<&T> {
         self.entries
             .iter()
@@ -267,6 +278,17 @@ mod tests {
             }
             shown
         }
+    }
+
+    #[test]
+    fn an_exit_that_ends_early_leaves_the_others_in_place() {
+        let mut owner = Owner::new("abcd");
+        owner.remove('b');
+        owner.remove('c');
+        assert_eq!(owner.shown(), "a(b)(c)d");
+        assert_eq!(owner.leaving.end(&'b'), Some(Item('b')));
+        assert_eq!(owner.shown(), "a(c)d");
+        assert_eq!(owner.leaving.end(&'b'), None);
     }
 
     #[test]

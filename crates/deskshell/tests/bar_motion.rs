@@ -7,12 +7,13 @@ use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use deskshell::bar::anim::{CHIP, PILL_PAD, SPACING};
-use deskshell::bar::{self, Bars, Highlight, Message, Pill, Surface, tray};
+use deskshell::bar::{self, Bars, Highlight, Hover, Message, Pill, Surface, tray};
 use deskshell_apps::Index;
 use deskshell_hypr::{Address, State, Window, Workspace, WorkspaceRef};
 use deskshell_media::{PlaybackStatus, Player, Players, mpris};
 use deskshell_system::install::{self, Job, Phase};
 use deskshell_tray::{Category, Icon, Item, Pixmap, Status, Tooltip};
+use deskshell_ui::anim::clock;
 use deskshell_ui::anim::motion::{self, ENTER, EXIT, SHORT};
 use deskshell_ui::presence::HOLD;
 use deskshell_ui::{Theme, fonts};
@@ -22,7 +23,7 @@ use iced::advanced::widget::{Id, Operation};
 use iced::advanced::{clipboard, mouse};
 use iced::futures::executor::block_on;
 use iced::window::{self, RedrawRequest};
-use iced::{Color, Event, Pixels, Point, Rectangle, Size};
+use iced::{Color, Event, Pixels, Point, Rectangle, Size, Vector};
 use iced_test::runtime::user_interface::{self, UserInterface};
 
 const MS: Duration = Duration::from_millis(1);
@@ -191,6 +192,10 @@ struct Rig {
     reports: Reports,
     cursor: mouse::Cursor,
     size: Size,
+    now: Instant,
+    hovers: Vec<(Hover, bool, Rectangle)>,
+    moves: Vec<(Instant, Hover, Rectangle)>,
+    presses: Vec<Message>,
 }
 
 impl Rig {
@@ -227,6 +232,10 @@ impl Rig {
             reports: Reports::default(),
             cursor: mouse::Cursor::Unavailable,
             size: BAR,
+            now: Instant::now(),
+            hovers: Vec::new(),
+            moves: Vec::new(),
+            presses: Vec::new(),
         }
     }
 
@@ -241,6 +250,7 @@ impl Rig {
     }
 
     fn sync(&mut self, now: Instant) {
+        self.now = now;
         self.bars
             .hypr
             .sync(&self.state, &Index::default());
@@ -252,18 +262,24 @@ impl Rig {
 
     /// One frame, with its messages handled as the shell handles them.
     fn event(&mut self, event: &Event) -> Step {
+        if let Event::Window(window::Event::RedrawRequested(now)) = event {
+            self.now = *now;
+        }
+        let now = self.now;
         let cache = std::mem::replace(&mut self.cache, user_interface::Cache::new());
-        let mut ui = UserInterface::build(
-            bar::view(
-                &self.bars,
-                &self.surface,
-                &self.theme,
-                Highlight::default(),
-            ),
-            self.size,
-            cache,
-            &mut self.renderer,
-        );
+        let mut ui = clock::at(now, || {
+            UserInterface::build(
+                bar::view(
+                    &self.bars,
+                    &self.surface,
+                    &self.theme,
+                    Highlight::default(),
+                ),
+                self.size,
+                cache,
+                &mut self.renderer,
+            )
+        });
         let mut messages = Vec::new();
         let (state, _) = ui.update(
             std::slice::from_ref(event),
@@ -284,18 +300,15 @@ impl Rig {
             self.cursor,
         );
         self.cache = ui.into_cache();
-        let now = match event {
-            Event::Window(window::Event::RedrawRequested(now)) => *now,
-            _ => Instant::now(),
-        };
         let mut reports = 0;
         for message in messages {
             match message {
                 Message::MaxWidth(width) => {
                     reports += 1;
                     self.reports.max_width += 1;
-                    self.surface.max_width = Some(width);
-                    self.sync(now);
+                    if self.surface.set_max_width(width) {
+                        self.sync(now);
+                    }
                 }
                 Message::PillInset(pill, inset) => {
                     reports += 1;
@@ -307,10 +320,13 @@ impl Rig {
                         .pill_insets
                         .set(pill, inset);
                 }
-                Message::Hover(target, entered, _) => {
+                Message::Hover(target, entered, bounds) => {
+                    self.hovers
+                        .push((target, entered, bounds));
                     self.surface.hovered = entered.then_some(target);
                 }
-                _ => {}
+                Message::HoverMoved(target, bounds) => self.moves.push((now, target, bounds)),
+                other => self.presses.push(other),
             }
         }
         Step { redraw: redraw_request, left: extents.left, right: extents.right, reports }
@@ -705,6 +721,38 @@ fn a_leave_without_frames_ends_at_its_deadline() {
     }
 }
 
+#[test]
+fn an_exit_at_a_low_scale_ends_before_its_deadline() {
+    const SLOW_FRAME: Duration = Duration::from_micros(16_667);
+    for scale in [0.05, 0.18, 0.5] {
+        let _motion = motion::isolate(motion::State { scale, on: true });
+        for case in cases() {
+            let name = case.name;
+            let start = Instant::now();
+            let mut rig = case.ready(true, start);
+            let start = start + Duration::from_secs(10);
+            (case.set)(&mut rig, false, start);
+            let Some(due) = rig.deadline() else {
+                continue;
+            };
+            let closed = case.rest(false);
+            let mut now = start;
+            let end = loop {
+                now += SLOW_FRAME;
+                if case.width(&rig.frame(now)) == closed {
+                    break now;
+                }
+            };
+            assert!(
+                end <= due,
+                "{name} at {scale}: closed at {:?}, dropped at {:?}",
+                end - start,
+                due - start
+            );
+        }
+    }
+}
+
 fn cover(rig: &mut Rig, on: bool, now: Instant) {
     rig.state.windows[0].fullscreen = if on { 2 } else { 0 };
     for workspace in &mut rig.state.workspaces {
@@ -752,8 +800,145 @@ fn a_covered_bar_jumps_and_nothing_plays_when_the_cover_ends() {
     }
 }
 
+const FOCUSED: bar::anim::ChipKey = bar::anim::ChipKey { address: 0xa1, float: false };
+
+/// A narrow bar at rest with a long title, that an update made narrower under a cover.
+fn cut_under_a_cover(start: Instant) -> (Rig, f32) {
+    let mut rig = Rig::new();
+    rig.size.width = 1000.0;
+    rig.state.windows[0].title = "word ".repeat(40);
+    rig.sync(start);
+    rig.play(start);
+    let wide = rig.surface.anim.chip(FOCUSED).unwrap();
+    cover(&mut rig, true, start);
+    rig.play(start);
+    rig.bars
+        .update
+        .set_at(&updating(true), start);
+    rig.event(&Event::Mouse(mouse::Event::CursorLeft));
+    (rig, wide)
+}
+
 #[test]
 fn a_title_cut_shorter_under_a_cover_does_not_ease_when_the_cover_ends() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    for frame in [FRAME, 120 * MS] {
+        let start = Instant::now();
+        let (mut rig, wide) = cut_under_a_cover(start);
+        let start = start + Duration::from_secs(2);
+        cover(&mut rig, false, start);
+        let mut seen = Vec::new();
+        for at in 1..60 {
+            rig.frame(start + at * frame);
+            seen.push(rig.surface.anim.chip(FOCUSED).unwrap());
+        }
+        let cut = *seen.last().unwrap();
+        assert!(cut < wide - 40.0, "{wide} to {cut}");
+        assert!(
+            seen.iter()
+                .all(|&width| width == wide || width == cut),
+            "{frame:?}: {seen:?}"
+        );
+        assert_eq!(rig.reports.max_width, 2, "one for the start");
+
+        let start = start + Duration::from_secs(60);
+        rig.bars
+            .update
+            .set_at(&updating(false), start);
+        let steps = rig.play(start);
+        assert_eq!(rig.surface.anim.chip(FOCUSED), Some(wide));
+        let (end, _) = steps.last().unwrap();
+        assert!(
+            *end > EXIT + SHORT / 2,
+            "{end:?}: without a cover it eases"
+        );
+    }
+}
+
+#[test]
+fn a_title_cut_shorter_under_a_cover_does_not_ease_beside_moving_dots() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let start = Instant::now();
+    let (mut rig, _) = cut_under_a_cover(start);
+    let long = 0xb1;
+    rig.state.windows.push(Window {
+        workspace: workspace_ref(5),
+        title: "word ".repeat(40),
+        ..window(long, 0)
+    });
+    let start = start + Duration::from_secs(2);
+    rig.state.monitors[0].active_workspace = Some(workspace_ref(5));
+    rig.state.active_workspace = Some(5);
+    rig.state.active_window = Some(Address(long));
+    rig.sync(start);
+    let chip = |rig: &Rig| {
+        rig.surface
+            .anim
+            .chip(bar::anim::ChipKey { address: long, float: false })
+            .unwrap()
+    };
+    let wide = chip(&rig);
+    let steps: Vec<_> = (0..60)
+        .map(|at| {
+            rig.frame(start + at * FRAME);
+            (chip(&rig), rig.surface.anim.dot(5, true))
+        })
+        .collect();
+    let (cut, _) = steps[59];
+    assert!(cut < wide - 40.0, "{wide} to {cut}");
+    assert!(
+        steps
+            .iter()
+            .all(|&(width, _)| width == wide || width == cut),
+        "{steps:?}"
+    );
+    assert!(
+        steps
+            .iter()
+            .filter(|(_, dot)| *dot > bar::anim::DOT && *dot < bar::anim::DOT_FOCUSED)
+            .count()
+            > 20,
+        "the dot still eases: {steps:?}"
+    );
+}
+
+/// The bar is rebuilt, but the compositor asks for no frame, as under the lock.
+fn rebuild(rig: &mut Rig, now: Instant) {
+    rig.now = now;
+    rig.event(&Event::Mouse(mouse::Event::CursorLeft));
+}
+
+#[test]
+fn what_changed_while_no_frame_came_is_there_in_the_first_one() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    for case in cases() {
+        let name = case.name;
+        let start = Instant::now();
+        let mut rig = case.ready(false, start);
+        let mut now = start + Duration::from_secs(10);
+        for on in [true, false] {
+            (case.set)(&mut rig, on, now);
+            rebuild(&mut rig, now);
+            assert!(!rig.surface.anim.still());
+            now += Duration::from_secs(10);
+            if let Some(due) = rig.deadline() {
+                rig.expire(due);
+            }
+            rig.surface.settle_anim(now);
+            let step = rig.frame(now);
+            assert_eq!(case.width(&step), case.rest(on), "{name}: {on}");
+            let first = rig.pixels();
+            rig.play(now);
+            assert!(
+                first == rig.pixels(),
+                "{name}: {on}: a colour or the ring still moves"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_width_that_changes_after_a_cover_eases() {
     let _motion = motion::isolate(motion::State::DEFAULT);
     let start = Instant::now();
     let mut rig = Rig::new();
@@ -761,41 +946,68 @@ fn a_title_cut_shorter_under_a_cover_does_not_ease_when_the_cover_ends() {
     rig.state.windows[0].title = "word ".repeat(40);
     rig.sync(start);
     rig.play(start);
-    let focused = bar::anim::ChipKey { address: 0xa1, float: false };
-    let chip = |rig: &Rig| rig.surface.anim.chip(focused).unwrap();
-    let wide = chip(&rig);
+    let wide = rig.surface.anim.chip(FOCUSED).unwrap();
     cover(&mut rig, true, start);
     rig.play(start);
+    cover(&mut rig, false, start);
+    rig.play(start);
+
+    let start = start + 60 * MS;
     rig.bars
         .update
         .set_at(&updating(true), start);
-    rig.event(&Event::Mouse(mouse::Event::CursorLeft));
-
-    let start = start + Duration::from_secs(2);
-    cover(&mut rig, false, start);
-    let mut seen = Vec::new();
-    for at in 0..60 {
-        rig.frame(start + at * FRAME);
-        seen.push(chip(&rig));
-    }
-    let cut = seen[59];
+    let seen: Vec<_> = (0..120)
+        .map(|at| {
+            rig.frame(start + at * FRAME);
+            rig.surface.anim.chip(FOCUSED).unwrap()
+        })
+        .collect();
+    let cut = seen[119];
     assert!(cut < wide - 40.0, "{wide} to {cut}");
+    let between = |width: &&f32| **width > cut + 1.0 && **width < wide - 1.0;
     assert!(
-        seen.iter()
-            .all(|&width| width == wide || width == cut),
+        seen.iter().filter(between).count() > 15,
         "{seen:?}"
     );
+}
 
-    rig.bars
-        .update
-        .set_at(&updating(false), start);
-    let steps = rig.play(start + Duration::from_secs(1));
-    assert_eq!(chip(&rig), wide);
-    let (end, _) = steps.last().unwrap();
-    assert!(
-        *end > EXIT + SHORT / 2,
-        "{end:?}: without a cover it eases"
-    );
+#[test]
+fn the_bell_takes_presses_on_its_whole_plate() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let start = Instant::now();
+    for count in [0, 12] {
+        let mut rig = Rig::ready(start);
+        rig.bars
+            .status
+            .sync_notify(false, count);
+        rig.play(start);
+        let mut taken = Vec::new();
+        for x in (0..BAR.width as u32).rev().take(400) {
+            let x = x as f32 + 0.5;
+            rig.cursor = mouse::Cursor::Available(Point::new(x, 24.0));
+            rig.presses.clear();
+            rig.event(&Event::Mouse(mouse::Event::ButtonPressed(
+                mouse::Button::Left,
+            )));
+            match rig.presses[..] {
+                [Message::Bell(_)] => taken.push((x, true)),
+                [Message::Mic] => taken.push((x, false)),
+                _ => {}
+            }
+        }
+        let width = |bell| {
+            taken
+                .iter()
+                .filter(|(_, bells)| *bells == bell)
+                .count() as f32
+        };
+        assert_eq!(width(false), 32.0, "the mic keeps its area");
+        if count == 0 {
+            assert_eq!(width(true), 26.0);
+        } else {
+            assert!(width(true) > 34.0, "{taken:?}");
+        }
+    }
 }
 
 #[test]
@@ -905,7 +1117,7 @@ fn with_motion_off_an_item_is_there_or_gone_in_one_frame() {
             assert_eq!(rig.deadline(), None, "{name}: nothing is held");
             assert_eq!(case.width(&rig.frame(start)), rest, "{name}");
             let more = rig.play(start + FRAME).len();
-            assert!(more <= 4, "{name}: {more} frames for the reports");
+            assert_eq!(more, 1, "{name}: one frame for the reports");
         }
     }
 }
@@ -1010,6 +1222,88 @@ fn a_window_opens_and_closes_its_chip_by_width() {
     assert_eq!(rig.surface.anim.pill(), Some(pill));
     assert!(!rig.surface.anim.moving());
     assert_eq!(rig.reports, Reports::default());
+}
+
+/// A bar with a third window on the right, and the pointer on its chip.
+fn pointed(start: Instant) -> Rig {
+    let mut rig = Rig::ready(start);
+    rig.state
+        .windows
+        .push(window(0xa3, 1400));
+    rig.sync(start);
+    rig.play(start);
+    for x in 0..BAR.width as u32 {
+        rig.cursor = mouse::Cursor::Available(Point::new(x as f32, 24.0));
+        rig.event(&Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(x as f32, 24.0),
+        }));
+        if rig.surface.hovered == Some(Hover::Chip(0xa3)) {
+            rig.hovers.clear();
+            return rig;
+        }
+    }
+    panic!("no chip under the pointer");
+}
+
+#[test]
+fn a_part_that_opens_resets_the_chips_behind_it_once() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let start = Instant::now();
+    let mut rig = pointed(start);
+    let start = start + Duration::from_secs(1);
+    rig.cursor = match rig.cursor {
+        mouse::Cursor::Available(at) => mouse::Cursor::Available(at + Vector::new(20.0, 0.0)),
+        other => other,
+    };
+    rig.state
+        .windows
+        .insert(1, window(0xa4, 300));
+    rig.sync(start);
+    rig.play(start);
+    let entered = rig
+        .hovers
+        .iter()
+        .filter(|(target, entered, _)| *target == Hover::Chip(0xa3) && *entered)
+        .count();
+    assert_eq!(entered, 1, "{:?}", rig.hovers);
+}
+
+#[test]
+fn a_chip_under_the_pointer_says_once_where_it_came_to_rest() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let start = Instant::now();
+    let mut rig = pointed(start);
+    let mouse::Cursor::Available(at) = rig.cursor else {
+        panic!("no pointer");
+    };
+    rig.cursor = mouse::Cursor::Available(at + Vector::new(20.0, 0.0));
+    let start = start + Duration::from_secs(1);
+    rig.play(start);
+    assert_eq!(rig.moves, []);
+    rig.state
+        .windows
+        .insert(1, window(0xa4, 300));
+    rig.sync(start);
+    let (end, _) = rig.play(start).pop().unwrap();
+    let [(when, target, rest)] = rig.moves[..] else {
+        panic!("{:?}", rig.moves);
+    };
+    assert_eq!(target, Hover::Chip(0xa3));
+    assert!(
+        when - start >= ENTER && when - start <= end,
+        "{:?}",
+        when - start
+    );
+    let (_, _, before) = *rig
+        .hovers
+        .iter()
+        .find(|(hovered, entered, _)| *hovered == target && *entered)
+        .unwrap();
+    let moved = rest.x - before.x;
+    assert!(
+        (moved - (CHIP + SPACING) / 2.0).abs() < 0.01,
+        "the row is centred, so half of the new chip: {moved}"
+    );
 }
 
 #[test]

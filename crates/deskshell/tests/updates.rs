@@ -8,6 +8,7 @@ use deskshell::panel::updates::{self as popover, Updates};
 use deskshell::panel::{Effect, Sources};
 use deskshell::updates::{self, Request, View};
 use deskshell_system::install::{self, Job, PamStage, Phase};
+use deskshell_ui::anim::clock;
 use deskshell_ui::{Theme, fonts};
 use iced::advanced::clipboard;
 use iced::advanced::mouse;
@@ -37,12 +38,14 @@ impl Surface {
 
     fn frame(&mut self, view: Element<'_, ()>, now: Instant) -> RedrawRequest {
         let cache = std::mem::replace(&mut self.cache, user_interface::Cache::new());
-        let mut ui = UserInterface::build(
-            view,
-            Size::new(200.0, 60.0),
-            cache,
-            &mut self.renderer,
-        );
+        let mut ui = clock::at(now, || {
+            UserInterface::build(
+                view,
+                Size::new(200.0, 60.0),
+                cache,
+                &mut self.renderer,
+            )
+        });
         let mut messages = Vec::new();
         let (state, _) = ui.update(
             &[Event::Window(window::Event::RedrawRequested(now))],
@@ -56,6 +59,20 @@ impl Surface {
             user_interface::State::Updated { redraw_request, .. } => redraw_request,
             user_interface::State::Outdated => RedrawRequest::NextFrame,
         }
+    }
+
+    /// The view changes, but no frame comes.
+    fn rebuild(&mut self, view: Element<'_, ()>, now: Instant) {
+        let cache = std::mem::replace(&mut self.cache, user_interface::Cache::new());
+        self.cache = clock::at(now, || {
+            UserInterface::build(
+                view,
+                Size::new(200.0, 60.0),
+                cache,
+                &mut self.renderer,
+            )
+        })
+        .into_cache();
     }
 
     fn frames_until_rest(
@@ -115,6 +132,21 @@ fn a_progress_change_sweeps_for_300_ms_then_stops() {
         (17..=19).contains(&frames),
         "{frames} frames for 300 ms at 60 Hz"
     );
+    assert_eq!(
+        surface.frame(
+            ring_at(0.5, false, false),
+            start + Duration::from_secs(1)
+        ),
+        RedrawRequest::Wait
+    );
+}
+
+#[test]
+fn a_progress_change_without_a_frame_is_done_when_one_comes() {
+    let mut surface = Surface::new();
+    let start = Instant::now();
+    surface.frame(ring_at(0.25, false, false), start);
+    surface.rebuild(ring_at(0.5, false, false), start + FRAME);
     assert_eq!(
         surface.frame(
             ring_at(0.5, false, false),

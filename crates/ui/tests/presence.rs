@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use deskshell_ui::anim::motion;
+use deskshell_ui::anim::{clock, motion};
 use deskshell_ui::{
     Leaving, Presence, fonts, presence, presence_column, presence_row, pressable, uncover_x,
     uncover_y,
@@ -292,6 +292,7 @@ struct Surface {
     renderer: iced::Renderer,
     cache: user_interface::Cache,
     log: RefCell<Log>,
+    now: Instant,
 }
 
 fn frame(now: Instant) -> Event {
@@ -320,22 +321,33 @@ impl Surface {
             Some("tiny-skia"),
         ))
         .expect("a tiny-skia renderer");
-        Self { renderer, cache: user_interface::Cache::new(), log: RefCell::new(Log::default()) }
+        Self {
+            renderer,
+            cache: user_interface::Cache::new(),
+            log: RefCell::new(Log::default()),
+            now: Instant::now(),
+        }
     }
 
-    /// Builds the view once and runs the events on it one by one, with a draw after each.
+    /// Builds the view once and runs the events on it one by one, with a draw after each. The
+    /// view changes at the instant of its first frame.
     fn run<F>(&mut self, view: F, events: &[(Event, mouse::Cursor)]) -> Vec<Step>
     where
         F: for<'a> FnOnce(&'a RefCell<Log>) -> Element<'a, Message>,
     {
         self.log.replace(Log::default());
+        if let Some((Event::Window(window::Event::RedrawRequested(now)), _)) = events.first() {
+            self.now = *now;
+        }
         let cache = std::mem::replace(&mut self.cache, user_interface::Cache::new());
-        let mut ui = UserInterface::build(
-            view(&self.log),
-            SURFACE,
-            cache,
-            &mut self.renderer,
-        );
+        let mut ui = clock::at(self.now, || {
+            UserInterface::build(
+                view(&self.log),
+                SURFACE,
+                cache,
+                &mut self.renderer,
+            )
+        });
         let mut steps = Vec::new();
         for (event, cursor) in events {
             let mut messages = Vec::new();
@@ -645,6 +657,23 @@ fn still_jumps_without_a_frame() {
     assert_eq!(after.x("end"), 100.0);
 }
 
+#[test]
+fn a_change_without_a_frame_is_done_when_one_comes() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let mut surface = Surface::new();
+    let start = Instant::now();
+    surface.redraw(|log| reporting(&[A, C], log), start);
+    let list = [A, B, leaving(C)];
+    let moved = Event::Mouse(mouse::Event::CursorLeft);
+    let waits = surface.step(|log| reporting(&list, log), moved, AWAY);
+    assert_eq!(waits.width("b"), 0.0);
+    let (steps, end) = surface.rest(|log| reporting(&list, log), start + 1000 * MS);
+    assert_eq!(steps[0].width("b"), 60.0);
+    assert_eq!(steps[0].width("c"), 0.0);
+    assert_eq!(steps[0].x("end"), steps.last().unwrap().x("end"));
+    assert!(end <= start + 1000 * MS + 2 * FRAME);
+}
+
 fn extents(steps: &[Step]) -> Vec<(usize, f32)> {
     steps
         .iter()
@@ -790,6 +819,103 @@ fn a_moving_child_is_laid_out_once_a_frame() {
         .collect();
     // The rebuild measures and lays out `b`. The first frame moves nothing yet.
     assert_eq!(layouts, [4, 3, 3, 3, 3, 0]);
+}
+
+#[test]
+fn a_frame_that_moves_no_pixel_lays_nothing_out() {
+    let place = |step: &Step| [step.width("b"), step.x("c"), step.x("end")];
+    let changed = Duration::from_secs(1);
+    for (before, after, length) in [
+        ([A, leaving(B), C], [A, B, C], motion::ENTER),
+        ([A, B, C], [A, leaving(B), C], motion::EXIT),
+    ] {
+        let mut surface = Surface::new();
+        let start = Instant::now();
+        surface.redraw(|log| marked(&before, log), start);
+        let frames = length.div_duration_f32(FRAME).ceil() as u32;
+        let times: Vec<_> = (0..=frames + 1)
+            .map(|at| (frame(start + changed + at * FRAME), AWAY))
+            .collect();
+        let steps = surface.run(|log| marked(&after, log), &times);
+        let (last, run) = steps
+            .split_last()
+            .expect("a last frame");
+        assert_eq!(last.redraw, RedrawRequest::Wait);
+        assert!(
+            run.iter()
+                .all(|step| step.redraw == RedrawRequest::NextFrame),
+            "it asks for frames until it rests"
+        );
+        let idle: Vec<_> = steps
+            .windows(2)
+            .filter(|pair| place(&pair[0]) == place(&pair[1]))
+            .map(|pair| pair[1].layouts)
+            .collect();
+        assert!(idle.len() > 5, "{idle:?}");
+        // The end of a growth gets the layout of a child at rest.
+        let landing = usize::from(length == motion::ENTER);
+        let laid_out = idle
+            .iter()
+            .filter(|&&layouts| layouts > 0)
+            .count();
+        assert_eq!(laid_out, landing, "{idle:?}");
+    }
+}
+
+#[test]
+fn padding_and_a_gap_that_move_are_laid_out() {
+    fn view<'a>(
+        list: &[Item],
+        [spacing, padding]: [f32; 2],
+        log: &'a RefCell<Log>,
+    ) -> Element<'a, Message> {
+        let list = items(list, log)
+            .spacing(spacing)
+            .padding([0.0, padding]);
+        row![list, Probe::new("end", 5.0, 20.0, log)].into()
+    }
+    let thin = Item("thin", false, 1.0);
+    let start = Instant::now();
+    for (before, after, space, [from, to]) in [
+        (vec![], vec![thin], [0.0, 30.0], [0.0, 61.0]),
+        (vec![A], vec![A, thin], [60.0, 0.0], [40.0, 101.0]),
+    ] {
+        let mut surface = Surface::new();
+        surface.redraw(|log| view(&before, space, log), start);
+        let times = [1000, 1020, 1040, 1060, 1180].map(|ms| (frame(start + ms * MS), AWAY));
+        let ends: Vec<_> = surface
+            .run(|log| view(&after, space, log), &times)
+            .iter()
+            .map(|step| step.x("end"))
+            .collect();
+        assert_eq!([ends[0], ends[4]], [from, to]);
+        assert!(ends.is_sorted_by(|a, b| a < b), "{ends:?}");
+    }
+}
+
+#[test]
+fn a_child_lands_in_its_layout_at_rest() {
+    /// At rest each half keeps its own width. In a given width they share it.
+    fn halves<'a>(shown: bool, log: &'a RefCell<Log>) -> Element<'a, Message> {
+        let half = |name, width| container(Probe::new(name, width, 20.0, log)).width(Length::Fill);
+        let mut list = presence_row();
+        if shown {
+            list = list.push(
+                "both",
+                false,
+                row![half("wide", 50.0), half("thin", 10.0)],
+            );
+        }
+        list.into()
+    }
+    let start = Instant::now();
+    let fresh = Surface::new().redraw(|log| halves(true, log), start);
+    let mut surface = Surface::new();
+    surface.redraw(|log| halves(false, log), start);
+    let times = [1000, 1175, 1180].map(|ms| (frame(start + ms * MS), AWAY));
+    let steps = surface.run(|log| halves(true, log), &times);
+    assert_ne!(steps[1].x("thin"), fresh.x("thin"));
+    assert_eq!(steps[2].x("thin"), fresh.x("thin"));
 }
 
 #[test]
@@ -1178,7 +1304,7 @@ fn with_motion_off_everything_jumps() {
     let start = Instant::now();
     surface.redraw(|log| reporting(&[A], log), start);
     let added = surface.redraw(|log| reporting(&[A, B], log), start + 1000 * MS);
-    assert_eq!(added.redraw, RedrawRequest::NextFrame);
+    assert_eq!(added.redraw, RedrawRequest::Wait);
     assert_eq!(added.x("end"), 110.0);
     assert_eq!(added.messages, [Message::Extent(110.0)]);
     let after = surface.redraw(
@@ -1191,7 +1317,7 @@ fn with_motion_off_everything_jumps() {
         |log| reporting(&[A, leaving(B)], log),
         start + 2000 * MS,
     );
-    assert_eq!(removed.redraw, RedrawRequest::NextFrame);
+    assert_eq!(removed.redraw, RedrawRequest::Wait);
     assert_eq!(removed.x("end"), 40.0);
     assert_eq!(removed.messages, [Message::Extent(40.0)]);
 
@@ -1281,7 +1407,9 @@ fn pills<'a>(both: bool) -> Element<'a, Message> {
 
 fn save(surface: &mut Surface, both: bool, now: Instant, path: &Path) -> image::RgbaImage {
     let cache = std::mem::replace(&mut surface.cache, user_interface::Cache::new());
-    let mut ui = UserInterface::build(pills(both), SURFACE, cache, &mut surface.renderer);
+    let mut ui = clock::at(now, || {
+        UserInterface::build(pills(both), SURFACE, cache, &mut surface.renderer)
+    });
     ui.update(
         &[frame(now)],
         AWAY,

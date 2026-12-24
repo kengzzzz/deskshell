@@ -3660,6 +3660,7 @@ mod tests {
 
     #[test]
     fn the_media_popover_falls_back_to_the_right_pill() {
+        let _motion = motion::isolate(motion::State { on: false, ..motion::State::DEFAULT });
         let mut boot = Boot::inert();
         let (players, receiver) = watch::channel(deskshell_media::Players::default());
         boot.bar.mpris = Some((mpsc::unbounded_channel().0, receiver));

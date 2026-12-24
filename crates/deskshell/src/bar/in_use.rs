@@ -2,8 +2,6 @@
 
 use std::time::Instant;
 
-use deskshell_ui::anim::motion;
-use deskshell_ui::presence::HOLD;
 use deskshell_ui::text::{self, Tone};
 use deskshell_ui::{Leaving, Theme, icon, presence_row, rounded_card, uncover_x};
 use iced::font::Weight;
@@ -48,7 +46,7 @@ impl InUse {
         }
         if mic.is_empty() && camera.is_empty() {
             self.leaving
-                .push((), self.dots(), None, now, motion::length(HOLD));
+                .push((), self.dots(), None, now, super::hold());
         } else {
             self.leaving.take(&());
         }
