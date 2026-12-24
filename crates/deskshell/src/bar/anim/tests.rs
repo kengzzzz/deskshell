@@ -200,7 +200,7 @@ fn the_idle_part_the_separator_and_the_stack_count_in_the_pill() {
 }
 
 #[test]
-fn a_focus_change_starts_the_old_and_new_chips_and_the_pill_trails_them() {
+fn a_focus_change_starts_the_old_and_new_chips_and_their_pill() {
     let mut state = state();
     let mut bars = bars(&state);
     let start = Instant::now();
@@ -243,72 +243,98 @@ fn a_focus_change_starts_the_old_and_new_chips_and_the_pill_trails_them() {
         }
         now += FRAME;
     }
-    let chips_end = chips_end.unwrap_or(now);
-    assert!(chips_end - start >= SHORT && chips_end - start < SHORT + FRAME);
-    assert!(
-        now - chips_end >= SHORT - FRAME,
-        "the pill ends a duration after the chips"
-    );
+    assert_eq!(chips_end, None, "the pill ends with the chips");
+    assert!(now - start >= SHORT && now - start < SHORT + FRAME);
     assert_eq!(dp.chip(key(0xa1)), Some(CHIP));
     assert_eq!(dp.chip(key(0xa2)), Some(two));
     assert_eq!(dp.pill(), Some(CHIP + CHIP + two + 6.0 + 8.0));
     assert!(!dp.moving());
 }
 
+/// A bar with a focused window, whose focus then goes to another one.
+fn refocused(from: u64, to: u64, now: Instant) -> (State, Bars, Anim) {
+    let mut state = state();
+    state.active_window = Some(Address(from));
+    let mut bars = bars(&state);
+    let mut anim = ready(&bars, "DP-1", now);
+    state.active_window = Some(Address(to));
+    update(&mut anim, &mut bars, &state, now);
+    anim.settle(now);
+    (state, bars, anim)
+}
+
 #[test]
-fn the_pill_moves_while_the_chips_it_trails_do() {
+fn the_pill_grows_with_its_chips_and_trails_them_when_they_shrink() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
     for frame in [FRAME, FRAME / 4] {
-        let mut state = state();
-        let mut bars = bars(&state);
         let start = Instant::now();
-        let mut dp = ready(&bars, "DP-1", start);
-        let mut before = dp.pill().unwrap();
-        state.active_window = Some(Address(0xa2));
-        update(&mut dp, &mut bars, &state, start);
-        dp.settle(start);
+        let (.., mut dp) = refocused(0xa1, 0xa2, start);
+        let mut now = start + frame;
+        while dp.settle(now) {
+            assert_eq!(dp.pill(), Some(dp.pill_holds()));
+            now += frame;
+        }
+        assert!(
+            now - start < SHORT + frame,
+            "it ends with its chips"
+        );
+        assert_eq!(dp.pill(), Some(dp.pill_holds()));
+
+        let (.., mut dp) = refocused(0xa2, 0xa1, start);
         dp.settle(start + frame);
+        let mut before = dp.pill().unwrap();
         let mut now = start + 2 * frame;
-        while now < start + SHORT {
-            dp.settle(now);
+        while dp.settle(now) {
             let (pill, parts) = (dp.pill().unwrap(), dp.pill_holds());
             let at = now - start;
             assert!(
-                pill > before && pill < parts,
+                pill < before && pill > parts,
                 "{before} to {pill} of {parts} at {at:?}"
             );
             before = pill;
             now += frame;
         }
-        let left = dp.pill_holds() - before;
-        assert!(left < 60.0, "{left} left after {frame:?} frames");
+        assert!(now - start > 2 * SHORT - 3 * frame);
+        assert_eq!(dp.pill(), Some(dp.pill_holds()));
     }
 }
 
 #[test]
-fn a_trailing_pill_does_not_cut_a_chip_that_opens() {
-    let mut state = state();
-    let mut bars = bars(&state);
-    let start = Instant::now();
-    let mut dp = ready(&bars, "DP-1", start);
-    state.active_window = Some(Address(0xa2));
-    update(&mut dp, &mut bars, &state, start);
-    dp.settle(start);
-    let opens = start + 3 * FRAME;
-    dp.settle(opens);
-    assert!(
-        dp.pill().unwrap() < dp.pill_holds() - 20.0,
-        "it trails"
-    );
-    state
-        .windows
-        .push(window(0xa4, 2, 2100, "four"));
-    update(&mut dp, &mut bars, &state, opens);
-    let mut now = opens;
-    while dp.settle(now) {
-        let (pill, parts) = (dp.pill().unwrap(), dp.pill_holds());
-        let at = now - opens;
-        assert!(pill >= parts, "{pill} of {parts} at {at:?}");
-        now += FRAME;
+fn a_window_that_opens_or_closes_after_a_focus_change_makes_no_pill_jump() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let frame = FRAME / 4;
+    for (from, to) in [(0xa1, 0xa2), (0xa2, 0xa1)] {
+        for opens in [true, false] {
+            let start = Instant::now();
+            let (mut state, mut bars, mut dp) = refocused(from, to, start);
+            let mut now = start + frame;
+            let mut before = (dp.pill().unwrap(), dp.pill_holds());
+            let mut changed = false;
+            while dp.settle(now) {
+                let (pill, parts) = (dp.pill().unwrap(), dp.pill_holds());
+                let at = now - start;
+                assert!(pill >= parts, "{pill} cuts {parts} at {at:?}");
+                let step = (pill - before.0).abs() - (parts - before.1).abs();
+                assert!(step < 10.0, "{from:x} {opens}: a jump at {at:?}");
+                before = (pill, parts);
+                if !changed && at >= 50 * MS {
+                    changed = true;
+                    if opens {
+                        state
+                            .windows
+                            .push(window(0xa4, 2, 2100, "four"));
+                    } else {
+                        state
+                            .windows
+                            .retain(|window| window.address != Address(0xa3));
+                    }
+                    update(&mut dp, &mut bars, &state, now);
+                }
+                now += frame;
+            }
+            assert!(changed);
+            assert_eq!(dp.pill(), Some(dp.pill_holds()));
+        }
     }
 }
 
@@ -333,6 +359,36 @@ fn the_pill_eases_to_the_osd_while_a_chip_opens() {
         pill > before && pill < osd::POPUP_WIDTH,
         "{before} to {pill}"
     );
+}
+
+#[test]
+fn a_chip_that_opens_as_the_osd_ends_makes_no_pill_jump() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    let mut state = state();
+    state.active_window = Some(Address(0xa2));
+    let mut bars = bars(&state);
+    let start = Instant::now();
+    let mut dp = ready(&bars, "DP-1", start);
+    let shown = bars
+        .osd
+        .show(&OsdEvent { kind: DeviceKind::Sink, volume: 0.4, muted: false });
+    sync(&mut dp, &bars, "DP-1", None, start);
+    let mut now = run_out(&mut dp, start);
+    let mut before = dp.pill().unwrap();
+    assert_eq!(before, osd::POPUP_WIDTH);
+    assert!(bars.osd.hide(shown));
+    state
+        .windows
+        .push(window(0xa4, 2, 2100, "four"));
+    update(&mut dp, &mut bars, &state, now);
+    while dp.settle(now) {
+        let pill = dp.pill().unwrap();
+        assert!((pill - before).abs() < 40.0, "{before} to {pill}");
+        before = pill;
+        now += FRAME / 4;
+    }
+    assert_eq!(dp.pill(), Some(dp.pill_holds()));
+    assert!(before > osd::POPUP_WIDTH + 100.0);
 }
 
 #[test]
