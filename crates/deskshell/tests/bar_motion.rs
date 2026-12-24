@@ -1319,6 +1319,49 @@ fn a_chip_under_the_pointer_says_once_where_it_came_to_rest() {
     }
 }
 
+/// A reveal moves in whole pixels, so at 240 Hz what is beside it stands still for frames.
+#[test]
+fn a_spot_beside_a_reveal_says_once_where_it_came_to_rest() {
+    let _motion = motion::isolate(motion::State::DEFAULT);
+    for case in cases()
+        .iter()
+        .filter(|case| ["the keep awake icon", "the paused bell"].contains(&case.name))
+    {
+        let name = case.name;
+        let start = Instant::now();
+        let mut rig = case.ready(false, start);
+        rig.bars
+            .in_use
+            .set(users(&["Recorder"]), users(&["Recorder"]), start);
+        rig.play(start);
+        let mut now = start + Duration::from_secs(1);
+        for x in 1200..2400 {
+            rig.cursor = mouse::Cursor::Available(Point::new(x as f32 + 0.5, 24.0));
+            rig.frame(now);
+            if rig.surface.hovered == Some(Hover::InUse) {
+                break;
+            }
+        }
+        rig.play(now);
+        assert_eq!(rig.moves, [], "{name}");
+        for (on, length) in [(true, ENTER), (false, EXIT)] {
+            now += Duration::from_secs(1);
+            (case.set)(&mut rig, on, now);
+            rig.play(now);
+            let [(when, Hover::InUse, _)] = rig.moves[..] else {
+                panic!("{name} {on}: {:?}", rig.moves);
+            };
+            assert!(
+                when - now >= length,
+                "{name} {on}: {:?}",
+                when - now
+            );
+            assert_eq!(rig.surface.hovered, Some(Hover::InUse));
+            rig.moves.clear();
+        }
+    }
+}
+
 #[test]
 fn a_window_that_opens_with_the_focus_stays_inside_its_pill() {
     let _motion = motion::isolate(motion::State::DEFAULT);
