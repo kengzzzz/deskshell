@@ -82,7 +82,7 @@ pub enum Message {
     Keyring(keyring::view::Message),
     Escape,
     Enter,
-    Tab(bool),
+    Tab,
     Redraw,
     Shown(u64),
     Released(Key),
@@ -168,7 +168,8 @@ pub enum Request {
     Keyring(KeyringCommand),
     Notify(Post),
     Focus(&'static str),
-    FocusNext(bool),
+    /// The keyboard goes to the other one of the keyring's two fields.
+    OtherField,
     ReadFaillock,
     ReadSessionLock(u64),
 }
@@ -463,7 +464,7 @@ impl Auth {
             (Surface::Keyring, Message::Enter) => {
                 self.keyring_message(keyring::view::Message::Enter, now, requests);
             }
-            (Surface::Keyring, Message::Tab(back)) => requests.push(Request::FocusNext(back)),
+            (Surface::Keyring, Message::Tab) => requests.push(Request::OtherField),
             (Surface::Sheet(SheetKind::Polkit), Message::Shown(token)) => {
                 self.polkit_drawn.shown(token, now);
             }

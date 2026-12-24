@@ -19,6 +19,7 @@ use tracing::{debug, info, warn};
 use super::popover::{Hang, Room};
 use super::{LOCK_UNIT, Message, Shell, changes, session_locked};
 use crate::auth::keyring::service::{self as keyring, Command as KeyringCommand};
+use crate::auth::keyring::view::{CONFIRM_ID, PASSWORD_ID};
 use crate::auth::{self, Auth, Event, Request, Surface, faillock};
 use crate::feed::Feed;
 use crate::panel;
@@ -175,9 +176,7 @@ impl Shell {
                 self.auth.focus = Some(id);
                 Some(operation::focus(Id::new(id)))
             }
-            Request::FocusNext(back) => {
-                Some(if back { operation::focus_previous() } else { operation::focus_next() })
-            }
+            Request::OtherField => Some(other_field()),
             Request::ReadFaillock => {
                 let source = Arc::clone(self.auth.faillock.as_ref()?);
                 Some(Task::future(async move {
@@ -436,16 +435,28 @@ impl Shell {
     }
 }
 
+// iced's own next and previous leave the last field with no focus, and count the fields of every
+// other surface. Without a confirm field nothing moves.
+fn other_field<T: Send + 'static>() -> Task<T> {
+    operation::is_focused(Id::new(CONFIRM_ID)).then(|confirm| {
+        operation::focus(Id::new(if confirm {
+            PASSWORD_ID
+        } else {
+            CONFIRM_ID
+        }))
+    })
+}
+
 // A press marked as a repeat is dropped. iced_exwlshell marks none, so [`Auth`] also tells
 // repeats by the missing release.
 fn auth_key(event: IcedEvent, status: event::Status, window: window::Id) -> Option<Message> {
     let message = match event {
         IcedEvent::Keyboard(keyboard::Event::KeyPressed { repeat: true, .. }) => return None,
-        IcedEvent::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => match key {
+        IcedEvent::Keyboard(keyboard::Event::KeyPressed { key, .. }) => match key {
             keyboard::Key::Named(key::Named::Escape) => auth::Message::Escape,
             _ if status == event::Status::Captured => return None,
             keyboard::Key::Named(key::Named::Enter) => auth::Message::Enter,
-            keyboard::Key::Named(key::Named::Tab) => auth::Message::Tab(modifiers.shift()),
+            keyboard::Key::Named(key::Named::Tab) => auth::Message::Tab,
             _ => return None,
         },
         IcedEvent::Keyboard(keyboard::Event::KeyReleased { key, .. }) => match key {
@@ -1132,7 +1143,7 @@ pub(super) mod tests {
         );
         assert_matches!(
             press(key::Named::Tab, event::Status::Ignored),
-            Some(Message::Auth(_, auth::Message::Tab(false)))
+            Some(Message::Auth(_, auth::Message::Tab))
         );
         assert!(press(key::Named::Space, event::Status::Ignored).is_none());
     }

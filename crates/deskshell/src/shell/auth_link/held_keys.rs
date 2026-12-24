@@ -6,13 +6,16 @@ use std::time::{Duration, Instant};
 use iced::advanced::renderer::Headless as _;
 use iced::advanced::widget::operation::focusable;
 use iced::advanced::{clipboard, mouse};
+use iced::futures::StreamExt;
 use iced::keyboard::{self, key};
 use iced::widget::Id;
 use iced::{Event as IcedEvent, Pixels, Point, Size, window};
 use iced_test::futures::futures::executor::block_on;
+use iced_test::runtime::Action;
+use iced_test::runtime::task::into_stream;
 use iced_test::runtime::user_interface::{self, UserInterface};
 
-use super::auth_key;
+use super::{auth_key, other_field};
 use crate::auth::keyring::service::{
     Command as KeyringCommand, Kind, Prompt, State as KeyringState, test_prompt, test_state,
 };
@@ -26,6 +29,7 @@ struct KeyringSurface {
     renderer: iced::Renderer,
     cache: user_interface::Cache,
     focus: Option<&'static str>,
+    other_field: bool,
     window: window::Id,
     cursor: mouse::Cursor,
     sent: Vec<KeyringCommand>,
@@ -47,6 +51,7 @@ impl KeyringSurface {
             renderer,
             cache: user_interface::Cache::new(),
             focus: None,
+            other_field: false,
             window: window::Id::unique(),
             cursor: mouse::Cursor::Unavailable,
             sent: Vec::new(),
@@ -64,6 +69,7 @@ impl KeyringSurface {
             match request {
                 Request::Focus(id) => self.focus = Some(id),
                 Request::Keyring(command) => self.sent.push(command),
+                Request::OtherField => self.other_field = true,
                 _ => {}
             }
         }
@@ -100,6 +106,13 @@ impl KeyringSurface {
                     &self.renderer,
                     &mut focusable::focus::<()>(Id::new(id)),
                 );
+            }
+            if std::mem::take(&mut self.other_field) {
+                let mut actions = into_stream(other_field::<()>()).expect("a task");
+                while let Some(Action::Widget(mut operation)) = block_on(actions.next()) {
+                    ui.operate(&self.renderer, operation.as_mut());
+                    let _ = operation.finish();
+                }
             }
             let (_, statuses) = ui.update(
                 &events,
@@ -276,7 +289,8 @@ fn a_held_enter_answers_nothing_on_the_prompt_that_replaces_its_own() {
 }
 
 /// Bare parts of the card: its corner, beside the title, and its last row.
-const BESIDE: [Point; 3] = [Point::new(5.0, 60.0), Point::new(400.0, 30.0), Point::new(300.0, 206.0)];
+const BESIDE: [Point; 3] =
+    [Point::new(5.0, 60.0), Point::new(400.0, 30.0), Point::new(300.0, 206.0)];
 
 #[test]
 fn typing_reaches_the_field_after_a_press_beside_it() {
@@ -288,7 +302,11 @@ fn typing_reaches_the_field_after_a_press_beside_it() {
         surface.batch(&[named(key::Named::ArrowLeft, true)], 150);
         surface.click(at, 200);
         surface.batch(&[letter("b")], 300);
-        assert_eq!(surface.typed(), ["abc", ""], "press {index}, and the caret stays");
+        assert_eq!(
+            surface.typed(),
+            ["abc", ""],
+            "press {index}, and the caret stays"
+        );
     }
 }
 
@@ -306,7 +324,11 @@ fn a_press_beside_the_two_fields_leaves_the_focus_where_it_was() {
     assert_eq!(surface.typed(), ["a", "bc"]);
     surface.click(PASSWORD_FIELD, 700);
     surface.batch(&[letter("d")], 800);
-    assert_eq!(surface.typed(), ["ad", "bc"], "a press in a field moves the focus");
+    assert_eq!(
+        surface.typed(),
+        ["ad", "bc"],
+        "a press in a field moves the focus"
+    );
 }
 
 #[test]
@@ -323,6 +345,30 @@ fn typing_reaches_the_field_after_an_escape_that_did_not_cancel() {
         surface.batch(&[letter("a")], 300);
         assert_eq!(surface.typed(), ["a", ""]);
     }
+}
+
+#[test]
+fn tab_stays_on_the_fields() {
+    let tab = |pressed| named(key::Named::Tab, pressed);
+    let mut surface = KeyringSurface::new();
+    surface.prompt(test_prompt(Kind::Password, 0), 1);
+    surface.batch(&[], 0);
+    surface.batch(&[tab(true), tab(false)], 100);
+    surface.batch(&[letter("a")], 200);
+    assert_eq!(surface.typed(), ["a", ""], "one field keeps it");
+
+    let mut surface = KeyringSurface::new();
+    surface.prompt(new_password(), 1);
+    surface.batch(&[], 0);
+    for (ms, text) in [(100, "a"), (200, "b"), (300, "c"), (400, "d")] {
+        surface.batch(&[letter(text)], ms);
+        surface.batch(&[tab(true), tab(false)], ms + 50);
+    }
+    assert_eq!(
+        surface.typed(),
+        ["ac", "bd"],
+        "and two take turns"
+    );
 }
 
 fn kstate(prompt: Prompt, serial: u64) -> KeyringState {
