@@ -97,15 +97,25 @@ impl Popover {
     }
 
     fn frame(&mut self, now: Instant) -> Frame {
-        let event = Event::Window(window::Event::RedrawRequested(now));
-        self.run(now, &[event], true)
+        self.run(now, &[], [now]).1.remove(0)
     }
 
-    fn run(&mut self, now: Instant, events: &[Event], draw: bool) -> Frame {
+    /// One build, one batch of input, and then a frame at each of these times, up to the first
+    /// that asks for no more.
+    fn run(
+        &mut self,
+        now: Instant,
+        input: &[Event],
+        frames: impl IntoIterator<Item = Instant>,
+    ) -> (Vec<Message>, Vec<Frame>) {
         let theme = Theme::default();
         let sources = Sources::default();
         let env = sources.env(&theme);
         let size = theme.frame_size(CONTENT);
+        let pixels = Size::new(
+            (size.width * self.scale).round() as u32,
+            (size.height * self.scale).round() as u32,
+        );
         let cache = std::mem::take(&mut self.cache);
         let mut ui = clock::at(now, || {
             UserInterface::build(
@@ -115,48 +125,55 @@ impl Popover {
                 &mut self.renderer,
             )
         });
-        let mut messages = Vec::new();
-        let (state, _) = ui.update(
-            events,
-            self.cursor,
-            &mut self.renderer,
-            &mut clipboard::Null,
-            &mut messages,
-        );
-        let user_interface::State::Updated { redraw_request, .. } = state else {
-            panic!("the widgets are outdated");
+        let update = |ui: &mut UserInterface<'_, _, _, _>, renderer: &mut _, events: &[_]| {
+            let mut messages = Vec::new();
+            let (state, _) = ui.update(
+                events,
+                self.cursor,
+                renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+            let user_interface::State::Updated { redraw_request, .. } = state else {
+                panic!("the widgets are outdated");
+            };
+            let messages: Vec<Message> = messages
+                .into_iter()
+                .map(|message| match message {
+                    panel::Message::Calendar(message) => message,
+                    message => panic!("{message:?}"),
+                })
+                .collect();
+            (redraw_request, messages)
         };
-        let mut image = RgbaImage::default();
-        if draw {
+        let (_, answers) = update(&mut ui, &mut self.renderer, input);
+        let mut drawn = Vec::new();
+        for now in frames {
+            let event = Event::Window(window::Event::RedrawRequested(now));
+            let (redraw, messages) = update(&mut ui, &mut self.renderer, &[event]);
             ui.draw(
                 &mut self.renderer,
                 &iced::Theme::Dark,
                 &renderer::Style { text_color: Color::WHITE },
                 self.cursor,
             );
-            let size = Size::new(
-                (size.width * self.scale).round() as u32,
-                (size.height * self.scale).round() as u32,
-            );
-            let pixels = self
+            let image = self
                 .renderer
-                .screenshot(size, self.scale, WALL);
-            image = RgbaImage::from_raw(size.width, size.height, pixels).expect("a full image");
+                .screenshot(pixels, self.scale, WALL);
+            let image =
+                RgbaImage::from_raw(pixels.width, pixels.height, image).expect("a full image");
+            drawn.push(Frame { redraw, messages, image });
+            if redraw == RedrawRequest::Wait {
+                break;
+            }
         }
         self.cache = ui.into_cache();
-        let messages = messages
-            .into_iter()
-            .map(|message| match message {
-                panel::Message::Calendar(message) => message,
-                message => panic!("{message:?}"),
-            })
-            .collect();
-        Frame { redraw: redraw_request, messages, image }
+        (answers, drawn)
     }
 
     /// One batch of input and the update it brings, without a frame.
     fn input(&mut self, now: Instant, events: &[Event]) -> Vec<Message> {
-        let messages = self.run(now, events, false).messages;
+        let (messages, _) = self.run(now, events, []);
         self.apply(now, &messages);
         messages
     }
@@ -166,22 +183,17 @@ impl Popover {
         for message in messages {
             self.calendar.update(*message);
         }
-        self.run(now, &[], false);
+        self.run(now, &[], []);
     }
 
-    /// Frames at 240 Hz from the change on, up to the one that asks for no more.
+    /// Frames at 240 Hz from the change on, up to the one that asks for no more. Nothing builds
+    /// the view between them, so `diff` cannot do the work of a frame.
     fn slide(&mut self, start: Instant) -> Vec<(Duration, Frame)> {
-        let mut frames = Vec::new();
-        for frame in 0..200 {
-            let after = frame * FRAME;
-            let drawn = self.frame(start + after);
-            let done = drawn.redraw == RedrawRequest::Wait;
-            frames.push((after, drawn));
-            if done {
-                return frames;
-            }
-        }
-        panic!("it never rests");
+        let times = || (0..200).map(|frame| frame * FRAME);
+        let (_, frames) = self.run(start, &[], times().map(|after| start + after));
+        let last = frames.last().expect("a frame");
+        assert_eq!(last.redraw, RedrawRequest::Wait, "it never rests");
+        times().zip(frames).collect()
     }
 }
 
@@ -257,22 +269,24 @@ fn both_months_move_as_they_are_at_rest() {
             popover.apply(start, &[message]);
             let pitch = (PITCH * scale).round();
             let area = Area::weeks(scale);
-            for time in [60 * MS, 90 * MS, 110 * MS, 130 * MS, 160 * MS] {
-                let frame = popover.frame(start + time).image;
+            let times = [60, 90, 110, 130, 160, 220].map(|ms| ms * MS);
+            let (_, frames) = popover.run(start, &[], times.map(|time| start + time));
+            let (last, moving) = frames.split_last().expect("frames");
+            assert_eq!(moving.len(), 5);
+            for (time, frame) in times.into_iter().zip(moving) {
                 let at = sign * left(pitch, time);
                 assert!(
-                    shows(&frame, &new, at, area),
+                    shows(&frame.image, &new, at, area),
                     "the new month at {at}, {scale}"
                 );
                 let at = at - sign * pitch as i32;
                 assert!(
-                    shows(&frame, &old, at, area),
+                    shows(&frame.image, &old, at, area),
                     "the old month at {at}, {scale}"
                 );
             }
-            let frame = popover.frame(start + motion::TRAVEL);
-            assert_eq!(frame.redraw, RedrawRequest::Wait);
-            assert!(frame.image == new, "at rest, {scale}");
+            assert_eq!(last.redraw, RedrawRequest::Wait);
+            assert!(last.image == new, "at rest, {scale}");
         }
     }
 }

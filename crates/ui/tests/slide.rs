@@ -155,7 +155,13 @@ impl Surface {
         surface
     }
 
-    fn run(&mut self, view: Element<'_, Message>, now: Instant, events: &[Event]) -> Vec<Drawn> {
+    /// One build and then these events on it, up to the first that asks for no more frames.
+    fn run(
+        &mut self,
+        view: Element<'_, Message>,
+        now: Instant,
+        events: impl IntoIterator<Item = Event>,
+    ) -> Vec<Drawn> {
         let cache = std::mem::take(&mut self.cache);
         let size = Size::new(
             (SURFACE.width * self.scale).round() as u32,
@@ -168,7 +174,7 @@ impl Surface {
         for event in events {
             let mut messages = Vec::new();
             let (state, _) = ui.update(
-                std::slice::from_ref(event),
+                &[event],
                 self.cursor,
                 &mut self.renderer,
                 &mut clipboard::Null,
@@ -192,6 +198,9 @@ impl Surface {
                 messages,
                 pixels,
             });
+            if redraw_request == RedrawRequest::Wait {
+                break;
+            }
         }
         self.cache = ui.into_cache();
         drawn
@@ -200,7 +209,7 @@ impl Surface {
     fn send(&mut self, page: Page, now: Instant, event: Event) -> Drawn {
         let built = std::mem::take(&mut self.built);
         let drawn = self
-            .run(sliding(&page, &built, self.scale), now, &[event])
+            .run(sliding(&page, &built, self.scale), now, [event])
             .remove(0);
         self.built = built;
         drawn
@@ -214,25 +223,23 @@ impl Surface {
     fn rebuild(&mut self, page: Page, now: Instant) {
         let built = std::mem::take(&mut self.built);
         assert!(
-            self.run(sliding(&page, &built, self.scale), now, &[])
+            self.run(sliding(&page, &built, self.scale), now, [])
                 .is_empty()
         );
         self.built = built;
     }
 
-    /// Frames at 240 Hz from the change on, up to the one that asks for no more.
+    /// Frames at 240 Hz from the change on, up to the one that asks for no more. Nothing builds
+    /// the view between them, so `diff` cannot do the work of a frame.
     fn slide(&mut self, page: Page, start: Instant) -> Vec<(Duration, Drawn)> {
-        let mut frames = Vec::new();
-        for frame in 0..200 {
-            let after = frame * FRAME;
-            let drawn = self.frame(page, start + after);
-            let done = drawn.redraw == RedrawRequest::Wait;
-            frames.push((after, drawn));
-            if done {
-                return frames;
-            }
-        }
-        panic!("it never rests");
+        let times = || (0..200).map(|frame| frame * FRAME);
+        let built = std::mem::take(&mut self.built);
+        let frames = times().map(|after| redraw(start + after));
+        let drawn = self.run(sliding(&page, &built, self.scale), start, frames);
+        self.built = built;
+        let last = drawn.last().expect("a frame");
+        assert_eq!(last.redraw, RedrawRequest::Wait, "it never rests");
+        times().zip(drawn).collect()
     }
 }
 
@@ -313,7 +320,7 @@ fn at_rest_it_draws_the_plain_page() {
     let start = Instant::now();
     let mut plain = Surface::new();
     let plain = plain
-        .run(placed(plate(page(5))), start, &[redraw(start)])
+        .run(placed(plate(page(5))), start, [redraw(start)])
         .remove(0);
     let mut surface = Surface::on(page(4), start);
     let frames = surface.slide(page(5), start);
@@ -346,6 +353,20 @@ fn the_pages_move_by_whole_physical_pixels() {
                 "{scale} at {time:?}"
             );
         }
+    }
+}
+
+#[test]
+fn a_rebuild_on_every_frame_changes_nothing() {
+    let _motion = isolate(State::DEFAULT);
+    let start = Instant::now();
+    let mut surface = Surface::on(page(1), start - MS);
+    let frames = surface.slide(page(2), start);
+    let mut rebuilt = Surface::on(page(1), start - MS);
+    for (time, drawn) in &frames {
+        let again = rebuilt.frame(page(2), start + *time);
+        assert_eq!(again.pages, drawn.pages, "{time:?}");
+        assert_eq!(again.redraw, drawn.redraw, "{time:?}");
     }
 }
 
@@ -586,7 +607,7 @@ fn a_change_without_a_frame_is_done_when_one_comes() {
     let page = page(2);
     let built = Built::default();
     let late = redraw(start + 5_000 * MS);
-    let drawn = surface.run(sliding(&page, &built, 1.0), start, &[late]);
+    let drawn = surface.run(sliding(&page, &built, 1.0), start, [late]);
     assert!(
         drawn[0].rests_on(page),
         "with no rebuild in between"
@@ -686,13 +707,20 @@ fn a_frame_builds_and_lays_out_nothing() {
         placed(pages.gap(GAP))
     };
     let start = Instant::now();
-    let times = [0, 40, 80, 120].map(|ms| redraw(start + ms * MS));
+    let times = [0, 40, 80, 120].map(|ms| start + ms * MS);
     let costs = [1, 4].map(|frames| {
         let mut surface = Surface::new();
-        surface.run(view(ONE), start - MS, &[redraw(start - MS)]);
+        surface.run(view(ONE), start - MS, [redraw(start - MS)]);
         built.take();
         layouts.take();
-        let drawn = surface.run(view(TWO), start, &times[..frames]);
+        let drawn = surface.run(
+            view(TWO),
+            start,
+            times
+                .map(redraw)
+                .into_iter()
+                .take(frames),
+        );
         assert_eq!(drawn[frames - 1].redraw, RedrawRequest::NextFrame);
         (built.take(), layouts.take())
     });
