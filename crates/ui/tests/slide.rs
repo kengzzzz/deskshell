@@ -481,16 +481,19 @@ fn the_side_is_that_of_what_is_on_screen() {
         "3 is before 4, but only 1 was ever seen"
     );
 
-    let mut surface = Surface::on(page(2), start - MS);
-    surface.frame(page(8), start);
-    surface.frame(page(8), start + 100 * MS);
-    surface.frame(page(5), start + 101 * MS);
-    let drawn = surface.frame(page(5), start + 180 * MS);
-    assert_eq!(
-        drawn.keys(),
-        [5, 2],
-        "between both, the last step decides"
-    );
+    for (first, second, drawn) in [(2, 8, [5, 2]), (8, 2, [8, 5])] {
+        let mut surface = Surface::on(page(first), start - MS);
+        surface.frame(page(second), start);
+        surface.frame(page(second), start + 100 * MS);
+        surface.frame(page(5), start + 101 * MS);
+        assert_eq!(
+            surface
+                .frame(page(5), start + 180 * MS)
+                .keys(),
+            drawn,
+            "between both, the last step decides"
+        );
+    }
 }
 
 #[test]
