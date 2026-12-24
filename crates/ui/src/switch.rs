@@ -82,9 +82,15 @@ impl Knob {
     fn frame(&mut self, checked: bool, now: Instant) -> bool {
         self.size.set(knob_size(checked), now);
         self.size.settle(now);
-        self.x
-            .set(knob_x(checked, self.size.value()), now);
+        let target = knob_x(checked, self.size.value());
         self.x.settle(now);
+        // With frames far apart x passes the place that the knob, grown since, leaves it.
+        if checked && self.x.value() > target {
+            self.x.jump(target);
+        } else {
+            self.x.set(target, now);
+            self.x.settle(now);
+        }
         self.moving()
     }
 
@@ -289,6 +295,27 @@ mod tests {
             frames_to_rest(&mut Knob::new(true), false, start),
             9
         );
+    }
+
+    #[test]
+    fn frames_far_apart_keep_the_knob_on_its_track() {
+        for gap in [40, 70, 100] {
+            let start = Instant::now();
+            let mut knob = Knob::new(false);
+            knob.frame(true, start);
+            let mut now = start;
+            while knob.moving() {
+                now += gap * MS;
+                knob.frame(true, now);
+                let end = knob.x.value() + knob.size.value();
+                assert!(
+                    end <= WIDTH - 3.0,
+                    "{gap} ms apart: the knob ends at {end}"
+                );
+                assert!(now < start + 2000 * MS, "the knob never rests");
+            }
+            assert_eq!((knob.size.value(), knob.x.value()), (20.0, 21.0));
+        }
     }
 
     #[test]
