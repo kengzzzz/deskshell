@@ -135,14 +135,19 @@ impl View {
         self.ended = job.ended;
     }
 
-    /// No check that started after the last run has ended yet, so `updates` still lists what
-    /// the run installed.
+    /// The count is from before the last run ended, so it still has what the run installed.
     pub fn count_is_old(&self, updates: &Updates) -> bool {
-        self.ended.is_some_and(|ended| {
-            updates
-                .answered
-                .is_none_or(|started| started < ended)
-        })
+        self.ended_after(updates.counted)
+    }
+
+    /// No check that started after the last run has ended yet, not even one that failed.
+    pub fn waits_for_check(&self, updates: &Updates) -> bool {
+        self.ended_after(updates.answered)
+    }
+
+    fn ended_after(&self, check: Option<Instant>) -> bool {
+        self.ended
+            .is_some_and(|ended| check.is_none_or(|started| started < ended))
     }
 }
 

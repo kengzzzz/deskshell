@@ -774,6 +774,7 @@ impl UpdateCheck {
                     updates.aur = counts.aur;
                     updates.packages = packages;
                     updates.checked_at = Some(SystemTime::now());
+                    updates.counted = Some(started);
                     updates.ready = true;
                     updates.error = warning;
                 }

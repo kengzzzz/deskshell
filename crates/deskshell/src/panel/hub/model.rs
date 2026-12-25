@@ -236,11 +236,12 @@ pub fn mode_note(power: &CpuPower) -> Option<&'static str> {
 }
 
 pub const CHECKING: &str = "Checking for updates…";
+pub const CHECK_FAILED: &str = "Update check failed";
 
 pub fn update_text(updates: &Updates, out: &mut String) {
     out.clear();
     if !updates.ready {
-        out.push_str(if updates.error.is_some() { "Update check failed" } else { CHECKING });
+        out.push_str(if updates.error.is_some() { CHECK_FAILED } else { CHECKING });
         return;
     }
     if updates.total > 0 {

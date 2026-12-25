@@ -436,7 +436,7 @@ mod tests {
         let mut state = SystemState::default();
         state.updates.ready = true;
         state.updates.total = 12;
-        state.updates.answered = Some(begin);
+        state.updates.counted = Some(begin);
         let (counts, receiver) = watch::channel(state);
         let mut boot = Boot::inert();
         boot.bar.system = Some((system, receiver));
@@ -455,7 +455,7 @@ mod tests {
         job.send_modify(|job| job.ended = Some(ended));
         let _ = shell.updates_event(Event::Changed);
         assert_eq!(total(&shell), 0, "a run ended after the check");
-        counts.send_modify(|state| state.updates.answered = Some(ended));
+        counts.send_modify(|state| state.updates.counted = Some(ended));
         assert_eq!(total(&shell), 12);
     }
 

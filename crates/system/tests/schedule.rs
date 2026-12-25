@@ -204,6 +204,12 @@ async fn an_answer_tells_when_its_check_started() {
             .is_some_and(|started| started >= asked),
         "a failed check answers too"
     );
+    assert!(
+        updates
+            .counted
+            .is_some_and(|started| started < asked),
+        "but the count stays the older one's"
+    );
     service.shutdown().await;
 }
 

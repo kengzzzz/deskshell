@@ -1448,6 +1448,9 @@ fn a_run_that_ended_offers_no_install_until_a_later_check_answered() {
         rig.change(MS, |rig| {
             let updates = &mut rig.sources.system.updates;
             updates.answered = Some(started);
+            if error.is_none() {
+                updates.counted = Some(started);
+            }
             (updates.total, updates.official, updates.aur) = (left, left, 0);
             updates.error = error.map(String::from);
             rig.refresh();
@@ -1495,13 +1498,28 @@ fn a_run_that_ended_offers_no_install_until_a_later_check_answered() {
         "a check from before the end"
     );
     answer(&mut rig, ended, 12, Some("offline"));
-    assert_eq!(shown(&mut rig), known, "a failed check");
+    assert_eq!(
+        shown(&mut rig),
+        (false, false, false),
+        "a failed check"
+    );
     assert!(
         rig.found()
-            .texts
-            .iter()
-            .any(|(text, _)| text.ends_with("last check failed"))
+            .text("Update check failed")
+            .is_some()
     );
+    let refresh = rig.found().text("refresh").unwrap();
+    over(&mut rig, refresh.center());
+    rig.messages.clear();
+    rig.events(&[press()]);
+    rig.events(&[release()]);
+    let sent = clicks(&mut rig);
+    assert!(
+        matches!(sent[..], [Message::Controls(Ctl::RefreshUpdates)]),
+        "the check can be asked for again: {sent:?}"
+    );
+    answer(&mut rig, ended + MS, 12, None);
+    assert_eq!(shown(&mut rig), known, "a good check");
 
     run(&mut rig, true, Some(ended));
     let ended = ended + Duration::from_secs(5);

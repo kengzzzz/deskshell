@@ -586,6 +586,7 @@ fn updates<'a>(
     let updates = &inputs.system.updates;
     let active = install.active;
     let old = install.count_is_old(updates);
+    let waits = install.waits_for_check(updates);
     let pending = updates.total > 0 && !old;
     let badge = if active || pending { colors.tint_container } else { colors.success_container };
     let mark: Element<'a, Message> = if active {
@@ -622,8 +623,10 @@ fn updates<'a>(
     let text_color = if pending || active { colors.text_secondary } else { colors.text_primary };
     let line = if active {
         install.hub_text.as_str()
-    } else if old {
+    } else if waits {
         model::CHECKING
+    } else if old {
+        model::CHECK_FAILED
     } else {
         derived.update_text.as_str()
     };
@@ -664,7 +667,7 @@ fn updates<'a>(
             round_button(
                 "refresh",
                 Round::new(theme, 40.0),
-                (updates.ready && !old).then_some(Message::RefreshUpdates),
+                (updates.ready && !waits).then_some(Message::RefreshUpdates),
             )
         });
         content = content.push(row![slot(details), slot(refresh)]);

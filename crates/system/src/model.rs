@@ -175,6 +175,8 @@ pub struct Updates {
     pub checked_at: Option<SystemTime>,
     /// When the last check that ended was started, also one that failed.
     pub answered: Option<Instant>,
+    /// When the check that gave the count was started.
+    pub counted: Option<Instant>,
     pub error: Option<String>,
 }
 

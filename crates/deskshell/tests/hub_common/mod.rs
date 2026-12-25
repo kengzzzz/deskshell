@@ -288,6 +288,7 @@ pub fn system() -> deskshell_system::State {
             packages: Vec::new(),
             checked_at: None,
             answered: None,
+            counted: None,
             error: None,
         },
         display: Display {
