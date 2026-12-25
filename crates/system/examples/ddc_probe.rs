@@ -19,7 +19,7 @@ fn main() -> ExitCode {
     println!("display buses {:?}", ddc::display_buses(sys));
     let started = Instant::now();
     let buses = LinuxI2c::new(PathBuf::from("/dev"));
-    match ddc::detect(sys, &buses, &Timing::default()) {
+    match ddc::detect(sys, &buses, &Timing::default(), None) {
         Some(found) => {
             println!(
                 "found {:?} on i2c-{}: brightness {} of {} in {:?}",

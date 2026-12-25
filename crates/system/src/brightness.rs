@@ -1,7 +1,11 @@
 //! DDC/CI brightness. I2C runs on a blocking thread, one job at a time, each taking tens of ms.
 
-use std::path::PathBuf;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinError, JoinHandle};
@@ -14,6 +18,12 @@ pub(crate) enum Msg {
     RefreshIfUnknown,
     Read,
     Set(i32),
+}
+
+/// The first probe: how long it waits and the file that remembers the bus.
+pub(crate) struct First {
+    pub delay: Duration,
+    pub bus_file: Option<PathBuf>,
 }
 
 struct Device {
@@ -46,6 +56,7 @@ struct Machine {
     buses: Arc<dyn I2cBuses>,
     sys: PathBuf,
     timing: Timing,
+    bus_file: Option<Arc<Path>>,
     device: Option<Device>,
     known: Option<Known>,
     want_read: bool,
@@ -101,8 +112,18 @@ impl Machine {
             None => {
                 let buses = Arc::clone(&self.buses);
                 let sys = self.sys.clone();
+                let bus_file = self.bus_file.clone();
                 tokio::task::spawn_blocking(move || {
-                    let found = ddc::detect(&sys, &*buses, &timing).map(|found| {
+                    let remembered = bus_file
+                        .as_deref()
+                        .and_then(remembered_bus);
+                    let found = ddc::detect(&sys, &*buses, &timing, remembered).map(|found| {
+                        if remembered != Some(found.bus_number)
+                            && let Some(file) = &bus_file
+                            && let Err(error) = remember_bus(file, found.bus_number)
+                        {
+                            tracing::warn!("cannot write {}: {error}", file.display());
+                        }
                         let device = Device {
                             number: found.bus_number,
                             bus: found.bus,
@@ -210,6 +231,21 @@ impl Machine {
     }
 }
 
+fn remembered_bus(file: &Path) -> Option<u32> {
+    fs::read_to_string(file)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn remember_bus(file: &Path, bus: u32) -> io::Result<()> {
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(file, format!("{bus}\n"))
+}
+
 async fn join(job: &mut Option<JoinHandle<Done>>) -> Result<Done, JoinError> {
     match job {
         Some(handle) => handle.await,
@@ -221,17 +257,33 @@ pub(crate) async fn run(
     buses: Arc<dyn I2cBuses>,
     sys: PathBuf,
     timing: Timing,
+    first: First,
     state: watch::Sender<State>,
     mut rx: mpsc::UnboundedReceiver<Msg>,
 ) {
-    let mut machine =
-        Machine { buses, sys, timing, device: None, known: None, want_read: false, state };
+    let mut machine = Machine {
+        buses,
+        sys,
+        timing,
+        bus_file: first.bus_file.map(Arc::from),
+        device: None,
+        known: None,
+        want_read: false,
+        state,
+    };
     let mut job: Option<JoinHandle<Done>> = None;
+    let mut probe = pin!(tokio::time::sleep(first.delay));
+    let mut waiting = true;
     loop {
         tokio::select! {
             msg = rx.recv() => {
                 let Some(msg) = msg else { break };
+                waiting &= matches!(msg, Msg::Set(_));
                 machine.handle(msg);
+            }
+            () = &mut probe, if waiting => {
+                waiting = false;
+                machine.handle(Msg::RefreshIfUnknown);
             }
             done = join(&mut job) => {
                 job = None;

@@ -13,6 +13,8 @@ hl.config({
         no_donation_nag = true,
     },
     misc = {
+        -- The greeter's and the session's colour, so nothing flashes between them.
+        background_color                = 0xff0d0e14,
         disable_hyprland_logo           = true,
         disable_splash_rendering        = true,
         disable_hyprland_guiutils_check = true,

@@ -215,15 +215,15 @@ fn happy_path() {
 }
 
 #[test]
-fn timers_have_the_qs_delays() {
+fn timer_delays() {
     assert_eq!(
         Timer::Watchdog(1).delay(),
         Duration::from_secs(45)
     );
-    assert_eq!(Timer::Fade(1).delay(), Duration::from_millis(450));
+    assert_eq!(Timer::Fade(1).delay(), Duration::from_millis(260));
     assert_eq!(
         Timer::Launch(1).delay(),
-        Duration::from_millis(280)
+        Duration::from_millis(90)
     );
     assert_eq!(
         Timer::LaunchTimeout(1).delay(),

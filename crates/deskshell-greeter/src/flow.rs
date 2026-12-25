@@ -11,8 +11,10 @@ use deskshell_auth::pin::PinBuffer;
 
 /// Only marks the attempt stalled. A cancel would queue behind the running PAM call in greetd.
 pub const WATCHDOG: Duration = Duration::from_secs(45);
-pub const FADE: Duration = Duration::from_millis(450);
-pub const LAUNCH_DELAY: Duration = Duration::from_millis(280);
+/// As long as the view's fade.
+pub const FADE: Duration = Duration::from_millis(260);
+/// Lets the empty screen show before greetd ends the greeter.
+pub const LAUNCH_DELAY: Duration = Duration::from_millis(90);
 pub const LAUNCH_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug, PartialEq, Eq)]

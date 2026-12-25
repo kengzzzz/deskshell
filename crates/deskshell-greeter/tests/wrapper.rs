@@ -224,3 +224,17 @@ fn hang_guard_ends_with_its_compositor() {
     let events = Events { gone: Some(50), ..Events::default() };
     assert_eq!(guard(dir.path(), &events), (vec![], 50));
 }
+
+#[test]
+fn the_vt_takes_the_greeters_colour_and_hides_its_cursor() {
+    let (output, _) = run(&format!("{}\nblank_vt\n", function("blank_vt")));
+    assert_eq!(output, "\x1b]P00d0e14\x1b[?25l\x1b[2J\x1b[H");
+    assert!(function("run_greeter").contains("\n    blank_vt\n"));
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/greetd/deskshell-greeter.sh");
+    let prompt = fs::read_to_string(script).unwrap();
+    assert!(
+        prompt.contains(r"printf '\033[?25h\033[2J"),
+        "the retry prompt shows the cursor again"
+    );
+}

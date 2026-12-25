@@ -35,6 +35,10 @@ const WATCHER: &str = "deskshell-session-watch@";
 const READY: [&str; 2] = ["WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"];
 const RECONNECT_PAUSE: Duration = Duration::from_millis(200);
 const LOCK_POLL: Duration = Duration::from_millis(50);
+/// The VT shows until Hyprland draws, so it takes the greeter's colour with no cursor, as
+/// `deskshell-greeter.sh` does.
+const BLANK_VT: &[u8] = b"\x1b]P00d0e14\x1b[?25l\x1b[2J\x1b[H";
+const SHOW_CURSOR: &[u8] = b"\x1b[?25h";
 
 #[derive(Debug, Clone, Copy)]
 struct Limits {
@@ -222,6 +226,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
         match command {
             Command::Start => {
                 let signals = Signals::new()?;
+                write_vt(BLANK_VT);
                 let login: Vec<(OsString, OsString)> = std::env::vars_os().collect();
                 let pid = std::process::id();
                 let start = process_start(pid)
@@ -238,6 +243,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
                 match outcome {
                     Outcome::Ended | Outcome::Stopped => Ok(()),
                     Outcome::Refused(reason) | Outcome::Failed(reason) | Outcome::Lost(reason) => {
+                        write_vt(SHOW_CURSOR);
                         Err(reason)
                     }
                 }
@@ -278,6 +284,25 @@ pub fn main(args: &[OsString]) -> ExitCode {
             ExitCode::from(EXIT_FAILED)
         }
     }
+}
+
+// Only on a VT. A terminal emulator would read the colour as the start of a long string.
+fn write_vt(bytes: &[u8]) {
+    let stdin = std::fs::read_link("/proc/self/fd/0");
+    if stdin.is_ok_and(|path| is_vt(&path)) {
+        let _ = rustix::io::write(rustix::stdio::stdin(), bytes);
+    }
+}
+
+fn is_vt(path: &Path) -> bool {
+    path.to_str()
+        .and_then(|path| path.strip_prefix("/dev/tty"))
+        .is_some_and(|number| {
+            !number.is_empty()
+                && number
+                    .bytes()
+                    .all(|b| b.is_ascii_digit())
+        })
 }
 
 fn complain(prefix: &str, message: &dyn Display) {

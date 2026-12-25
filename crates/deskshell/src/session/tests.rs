@@ -1752,6 +1752,20 @@ async fn a_manager_that_stops_answering_ends_the_wait() {
 }
 
 #[test]
+fn only_a_vt_is_blanked() {
+    for (path, vt) in [
+        ("/dev/tty1", true),
+        ("/dev/tty12", true),
+        ("/dev/tty", false),
+        ("/dev/ttyS0", false),
+        ("/dev/pts/3", false),
+        ("/dev/null", false),
+    ] {
+        assert_eq!(is_vt(Path::new(path)), vt, "{path}");
+    }
+}
+
+#[test]
 fn process_start_reads_field_22() {
     let mine = process_start(std::process::id()).unwrap();
     assert!(mine > 0);

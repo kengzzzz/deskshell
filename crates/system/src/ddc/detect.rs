@@ -130,6 +130,32 @@ fn adapter(bus: &Path, root: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// The monitor of `connector`, if it is on that bus. Bus numbers can change between boots.
+fn on_bus(
+    sys: &Path,
+    buses: &dyn I2cBuses,
+    timing: &Timing,
+    connector: &Connector,
+    number: u32,
+) -> Option<Found> {
+    let edid = connector.edid.get(..edid::BLOCK)?;
+    if connector.ddc_bus.is_some() || !display_buses(sys).contains(&number) {
+        return None;
+    }
+    let mut bus = buses.open(number).ok()?;
+    let block = read_edid(&mut *bus).ok()??;
+    if block[..] != *edid {
+        return None;
+    }
+    let value = get_vcp(&mut *bus, VCP_LUMINANCE, timing).ok()?;
+    Some(Found {
+        bus_number: number,
+        bus,
+        monitor: edid::model_name(&block).unwrap_or_default(),
+        value,
+    })
+}
+
 pub struct Found {
     pub bus_number: u32,
     pub bus: Box<dyn I2c>,
@@ -143,9 +169,21 @@ struct Candidate {
     monitor: String,
 }
 
-/// Opens only the buses named by `ddc` links and the [`display_buses`].
-pub fn detect(sys: &Path, buses: &dyn I2cBuses, timing: &Timing) -> Option<Found> {
+/// Opens only the buses named by `ddc` links and the [`display_buses`]. With one connected monitor
+/// the `remembered` bus goes first, since every bus without a monitor holds up the GPU for a while.
+pub fn detect(
+    sys: &Path,
+    buses: &dyn I2cBuses,
+    timing: &Timing,
+    remembered: Option<u32>,
+) -> Option<Found> {
     let connectors = connected_connectors(sys);
+    if let [connector] = connectors.as_slice()
+        && let Some(number) = remembered
+        && let Some(found) = on_bus(sys, buses, timing, connector, number)
+    {
+        return Some(found);
+    }
     let mut candidates: Vec<Candidate> = connectors
         .iter()
         .filter_map(|connector| {

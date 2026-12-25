@@ -15,7 +15,8 @@ CollectMode=inactive-or-failed
 # waits for WAYLAND_DISPLAY and HYPRLAND_INSTANCE_SIGNATURE before it starts deskshell-session.target.
 Type=notify
 NotifyAccess=all
-ExecStart=/usr/bin/start-hyprland
+# --no-nixgl skips three extra runs of Hyprland that only look for nixGL.
+ExecStart=/usr/bin/start-hyprland --no-nixgl
 # Sets the manager's environment back on every exit, a crash included.
 ExecStopPost=/usr/bin/deskshell session cleanup
 # `deskshell session` writes the seat here. libseat needs it to open the seat through logind.

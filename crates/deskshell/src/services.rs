@@ -43,7 +43,7 @@ pub fn pulse_socket(pulse_server: Option<&str>, runtime_dir: Option<&OsStr>) -> 
         .map(|dir| PathBuf::from(dir).join("pulse/native"))
 }
 
-pub fn hypr_state_dir(state: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+fn state_home(state: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     state
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
@@ -51,18 +51,18 @@ pub fn hypr_state_dir(state: Option<&OsStr>, home: Option<&OsStr>) -> Option<Pat
             home.filter(|home| !home.is_empty())
                 .map(|home| PathBuf::from(home).join(".local/state"))
         })
-        .map(|state| state.join("hypr"))
+}
+
+pub fn hypr_state_dir(state: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    state_home(state, home).map(|state| state.join("hypr"))
 }
 
 pub fn cpu_power_state(state: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
-    state
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            home.filter(|home| !home.is_empty())
-                .map(|home| PathBuf::from(home).join(".local/state"))
-        })
-        .map(|state| state.join(deskshell_system::cpufreq::STATE_FILE))
+    state_home(state, home).map(|state| state.join(deskshell_system::cpufreq::STATE_FILE))
+}
+
+pub fn ddc_bus_state(state: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    state_home(state, home).map(|state| state.join("deskshell/ddc-bus"))
 }
 
 /// `0` turns the GPU keepalive off.
@@ -324,6 +324,10 @@ pub fn start(
     {
         let mut config = SystemConfig::new();
         config.cpu_power_state = cpu_power_state(
+            env::var_os("XDG_STATE_HOME").as_deref(),
+            env::var_os("HOME").as_deref(),
+        );
+        config.ddc_bus_state = ddc_bus_state(
             env::var_os("XDG_STATE_HOME").as_deref(),
             env::var_os("HOME").as_deref(),
         );
@@ -704,6 +708,15 @@ mod tests {
             ))
         );
         assert_eq!(cpu_power_state(Some(OsStr::new("")), None), None);
+    }
+
+    #[test]
+    fn ddc_bus_states() {
+        assert_eq!(
+            ddc_bus_state(Some(OsStr::new("/state")), None),
+            Some(PathBuf::from("/state/deskshell/ddc-bus"))
+        );
+        assert_eq!(ddc_bus_state(None, None), None);
     }
 
     #[test]

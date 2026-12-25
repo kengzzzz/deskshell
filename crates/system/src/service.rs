@@ -36,6 +36,11 @@ pub struct Config {
     pub update_interval: Duration,
     pub update_retry: Duration,
     pub ddc_timing: Timing,
+    /// How long the first DDC/CI probe waits. It holds NVIDIA's GPU locks, so a probe at the start
+    /// delays the first frames. A display refresh starts it at once.
+    pub ddc_delay: Duration,
+    /// Remembers the monitor's I2C bus. `None` scans every bus at each start.
+    pub ddc_bus_state: Option<PathBuf>,
     pub cpu_power_state: Option<PathBuf>,
     pub boost_interval: Duration,
     pub peripheral_interval: Duration,
@@ -57,6 +62,8 @@ impl Config {
             update_interval: Duration::from_mins(30),
             update_retry: Duration::from_mins(5),
             ddc_timing: Timing::default(),
+            ddc_delay: Duration::from_secs(5),
+            ddc_bus_state: None,
             cpu_power_state: None,
             boost_interval: boost::INTERVAL,
             peripheral_interval: Duration::from_mins(5),
@@ -191,6 +198,7 @@ impl Service {
                 buses,
                 config.sys_root,
                 config.ddc_timing,
+                brightness::First { delay: config.ddc_delay, bus_file: config.ddc_bus_state },
                 state.clone(),
                 rx,
             )));
@@ -249,7 +257,7 @@ impl Service {
             ups: ups_tx,
         };
         router.refresh_system();
-        router.send_display(DisplayMsg::Refresh);
+        router.send_display(DisplayMsg::Start);
         let router = Some(tokio::spawn(router.run(config.poll_interval, rx)));
 
         (
@@ -837,6 +845,8 @@ enum DisplayAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DisplayMsg {
+    /// The first read, without the brightness, which has its own delay.
+    Start,
     Refresh,
     Action(DisplayAction),
 }
@@ -885,7 +895,7 @@ struct DisplayPart {
 }
 
 impl DisplayPart {
-    fn refresh(&self, night_light: &mut Read<NightLight>, vrr: &mut Read<Result<i32, String>>) {
+    fn read(&self, night_light: &mut Read<NightLight>, vrr: &mut Read<Result<i32, String>>) {
         let _ = self
             .effects
             .send(Effect::RefreshMonitors);
@@ -893,6 +903,10 @@ impl DisplayPart {
             night_light.trigger(|| control.night_light());
             vrr.trigger(|| control.vrr());
         }
+    }
+
+    fn refresh(&self, night_light: &mut Read<NightLight>, vrr: &mut Read<Result<i32, String>>) {
+        self.read(night_light, vrr);
         if let Some(brightness) = &self.brightness {
             let _ = brightness.send(brightness::Msg::RefreshIfUnknown);
         }
@@ -925,6 +939,7 @@ impl DisplayPart {
             tokio::select! {
                 msg = rx.recv() => match msg {
                     None => break,
+                    Some(DisplayMsg::Start) => self.read(&mut night_light, &mut vrr),
                     Some(DisplayMsg::Refresh) => self.refresh(&mut night_light, &mut vrr),
                     Some(DisplayMsg::Action(action)) => match &self.control {
                         Some(control) => {

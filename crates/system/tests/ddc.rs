@@ -3,7 +3,7 @@
 mod common;
 
 use std::assert_matches;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -208,7 +208,7 @@ fn detects_by_edid_on_nvidia() {
     assert_eq!(connectors[0].name, "card1-DP-3");
     assert_eq!(connectors[0].ddc_bus, None);
 
-    let found = detect(sys, &buses, &Timing::default()).expect("a monitor");
+    let found = detect(sys, &buses, &Timing::default(), None).expect("a monitor");
     assert_eq!(found.bus_number, 5);
     assert_eq!(found.monitor, "TEST 27Q");
     assert_eq!(found.value, VcpValue { current: 42, max: 100 });
@@ -250,7 +250,7 @@ fn detects_through_the_ddc_link() {
             Monitor::ddc(10, 100, Some(edid("LINKED 32", 3))),
         );
 
-    let found = detect(sys, &buses, &Timing::default()).expect("a monitor");
+    let found = detect(sys, &buses, &Timing::default(), None).expect("a monitor");
     assert_eq!(
         (found.bus_number, found.monitor.as_str()),
         (7, "LINKED 32")
@@ -268,15 +268,91 @@ fn no_monitor_answers() {
     let sys = root.path();
     nvidia_tree(sys, &edid("TEST 27Q", 1));
     let buses = FakeBuses::default().with(5, Monitor::edid_only(edid("TEST 27Q", 1)));
-    assert!(detect(sys, &buses, &Timing::default()).is_none());
+    assert!(detect(sys, &buses, &Timing::default(), None).is_none());
     assert_eq!(buses.opened(), [3, 4, 5, 6]);
 
     let empty = TempDir::new("empty");
-    assert!(detect(empty.path(), &buses, &Timing::default()).is_none());
+    assert!(detect(empty.path(), &buses, &Timing::default(), None).is_none());
+}
+
+#[test]
+fn the_remembered_bus_goes_first() {
+    let (root, buses) = detected_tree("remembered");
+    let sys = root.path();
+    let found = detect(sys, &buses, &Timing::default(), Some(5)).expect("a monitor");
+    assert_eq!(
+        (found.bus_number, found.monitor.as_str()),
+        (5, "TEST 27Q")
+    );
+    assert_eq!(buses.opened(), [5], "no other bus is opened");
+}
+
+#[test]
+fn a_wrong_remembered_bus_falls_back_to_the_scan() {
+    for (wrong, opened) in [
+        (3, vec![3, 3, 4, 5, 6]),
+        (4, vec![4, 3, 4, 5, 6]),
+        (0, vec![3, 4, 5, 6]),
+        (99, vec![3, 4, 5, 6]),
+    ] {
+        let root = TempDir::new("remembered-wrong");
+        let sys = root.path();
+        nvidia_tree(sys, &edid("TEST 27Q", 1));
+        let buses = FakeBuses::default()
+            .with(0, Monitor::ddc(1, 100, Some(edid("TEST 27Q", 1))))
+            .with(3, Monitor::ddc(2, 100, Some(edid("OTHER 24", 2))))
+            .with(
+                5,
+                Monitor::ddc(42, 100, Some(edid("TEST 27Q", 1))),
+            );
+        let found = detect(sys, &buses, &Timing::default(), Some(wrong)).expect("a monitor");
+        assert_eq!(found.bus_number, 5, "remembered {wrong}");
+        assert_eq!(
+            buses.opened(),
+            opened,
+            "remembered {wrong}, the SMBus stays closed"
+        );
+    }
+}
+
+#[test]
+fn two_monitors_are_scanned_as_before() {
+    let root = TempDir::new("remembered-two");
+    let sys = root.path();
+    nvidia_tree(sys, &edid("TEST 27Q", 1));
+    connector(
+        sys,
+        "card1-DP-4",
+        true,
+        &edid("OTHER 24", 2),
+        None,
+    );
+    let buses = FakeBuses::default()
+        .with(
+            3,
+            Monitor::ddc(10, 100, Some(edid("OTHER 24", 2))),
+        )
+        .with(
+            5,
+            Monitor::ddc(42, 100, Some(edid("TEST 27Q", 1))),
+        );
+    let found = detect(sys, &buses, &Timing::default(), Some(5)).expect("a monitor");
+    assert_eq!(found.bus_number, 3, "the lowest bus wins");
 }
 
 fn start(sys: &Path, buses: &FakeBuses) -> (Service, watch::Receiver<State>) {
+    start_with(sys, buses, Duration::ZERO, None)
+}
+
+fn start_with(
+    sys: &Path,
+    buses: &FakeBuses,
+    ddc_delay: Duration,
+    ddc_bus_state: Option<PathBuf>,
+) -> (Service, watch::Receiver<State>) {
     let mut config = Config::new();
+    config.ddc_delay = ddc_delay;
+    config.ddc_bus_state = ddc_bus_state;
     config.proc_root = sys.join("proc");
     config.sys_root = sys.to_path_buf();
     let backends = Backends {
@@ -414,6 +490,50 @@ async fn a_read_never_overwrites_a_waiting_write() {
     })
     .await;
     service.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_first_probe_waits_and_a_refresh_starts_it() {
+    let (root, buses) = detected_tree("svc-delay");
+    let (service, mut state) = start_with(root.path(), &buses, Duration::from_hours(1), None);
+    service.send(Command::SetBrightness(10));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        buses.opened().is_empty(),
+        "nothing touches I2C at the start"
+    );
+    service.send(Command::RefreshDisplay);
+    until(&mut state, |state| shown(state).is_some()).await;
+    service.shutdown().await;
+
+    let (root, buses) = detected_tree("svc-delay-over");
+    let delay = Duration::from_millis(150);
+    let (service, mut state) = start_with(root.path(), &buses, delay, None);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(buses.opened().is_empty());
+    until(&mut state, |state| shown(state).is_some()).await;
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_found_bus_is_remembered() {
+    let (root, buses) = detected_tree("svc-remember");
+    let file = root
+        .path()
+        .join("state/deskshell/ddc-bus");
+    for opened in [vec![3, 4, 5, 6], vec![5]] {
+        buses.opened.lock().unwrap().clear();
+        let (service, mut state) = start_with(
+            root.path(),
+            &buses,
+            Duration::ZERO,
+            Some(file.clone()),
+        );
+        until(&mut state, |state| shown(state).is_some()).await;
+        service.shutdown().await;
+        assert_eq!(buses.opened(), opened);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "5\n");
+    }
 }
 
 #[tokio::test]

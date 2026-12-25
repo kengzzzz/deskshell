@@ -70,7 +70,13 @@ hang_guard() {
     kill -KILL "$1" 2>/dev/null
 }
 
+# The VT shows between the greeter and the session, so it takes the greeter's colour with no cursor.
+blank_vt() {
+    printf '\033]P00d0e14\033[?25l\033[2J\033[H'
+}
+
 run_greeter() {
+    blank_vt
     rm -f "$ready" "$launched"
     systemd-cat --identifier=deskshell-greeter Hyprland -c "$config" <&0 &
     pid=$!
@@ -96,7 +102,7 @@ while :; do
         [ -n "${stopped:-}" ] && exit 0
         problem="greetd did not answer, so the greeter did not start."
     fi
-    printf '\033[2J\033[H%s\n\n%s\n%s\n%s\n' \
+    printf '\033[?25h\033[2J\033[H%s\n\n%s\n%s\n%s\n' \
         "$problem" \
         "Press Enter to try again." \
         "Ctrl+Alt+F2 opens a text login." \
