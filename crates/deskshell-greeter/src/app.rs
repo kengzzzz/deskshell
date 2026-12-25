@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use deskshell_auth::faillock;
 use deskshell_auth::key;
+use deskshell_ui::lock::on_input;
 use deskshell_ui::shake::{self, Failure};
 use deskshell_ui::{Theme, fonts};
 use iced::futures::{Stream, StreamExt, stream};
@@ -656,7 +657,10 @@ impl Greeter {
             failed_at: self.failure.at(),
             scale_factor: self.scale_factor(id),
         };
-        deskshell_ui::primed(view::view(scene).map(Message::Ui))
+        on_input(
+            deskshell_ui::primed(view::view(scene).map(Message::Ui)),
+            input,
+        )
     }
 
     fn scale_factor(&self, id: window::Id) -> f32 {
@@ -694,7 +698,6 @@ impl Greeter {
             window::open_events().map(Message::Opened),
             Subscription::run_with(self.replies.clone(), replies)
                 .map(|reply| Message::Flow(Event::Greetd(reply))),
-            iced::event::listen_with(input),
             Subscription::run(clock::minutes).map(|()| Message::Minute),
         ];
         if let Some(flow) = self.flow() {
@@ -994,9 +997,11 @@ fn surface_settings(output: u32) -> NewLayerShellSettings {
     }
 }
 
-fn input(event: IcedEvent, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
+fn input(event: &IcedEvent) -> Option<Message> {
     let input = match event {
-        IcedEvent::Keyboard(event @ keyboard::Event::KeyPressed { .. }) => Input::Key(event),
+        IcedEvent::Keyboard(event @ keyboard::Event::KeyPressed { .. }) => {
+            Input::Key(event.clone())
+        }
         IcedEvent::Mouse(mouse::Event::CursorMoved { position }) => {
             Input::Moved(position.x, position.y)
         }

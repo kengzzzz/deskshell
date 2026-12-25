@@ -4,7 +4,7 @@ use deskshell_auth::faillock::{Config, Locked, Status};
 use deskshell_auth::flow::View;
 use deskshell_ui::fade_through::inked;
 use deskshell_ui::lock::{
-    FieldLook, fade, lock_chip, offset_top, round_button, status_line, touch_ring,
+    FieldLook, fade, lock_chip, offset_top, on_input, round_button, status_line, touch_ring,
 };
 use deskshell_ui::theme::dim;
 use deskshell_ui::{Picture, Theme, avatar, card_edge, fade_through, pin_field, primed, shake};
@@ -13,7 +13,7 @@ use iced::font::Weight;
 use iced::widget::{Space, column, container, image, row, stack, text};
 use iced::{Alignment, Background, Color, ContentFit, Element, Length};
 
-use crate::app::{Lock, Message, Power};
+use crate::app::{Lock, Message, Power, key_input};
 use crate::polls::{self, Remaining};
 use crate::{clock, probe};
 
@@ -236,7 +236,7 @@ pub fn view(lock: &Lock) -> Element<'_, Message> {
     if probe::enabled() {
         layers.push(probe::probe());
     }
-    primed(fade(stack(layers), BACKDROP))
+    on_input(primed(fade(stack(layers), BACKDROP)), key_input)
 }
 
 fn center(lock: &Lock) -> Element<'_, Message> {
@@ -341,6 +341,7 @@ mod motion;
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Instant;
 
     use deskshell_auth::flow::Event as FlowEvent;
@@ -348,9 +349,12 @@ mod tests {
     use deskshell_auth::worker::{Outcome, ToParent};
     use deskshell_ui::lock::size;
     use iced::advanced::renderer::Headless;
+    use iced::advanced::subscription::{self, into_recipes};
     use iced::advanced::widget::Tree;
     use iced::advanced::{Layout, Shell, clipboard, layout, mouse};
-    use iced::{Pixels, Point, Rectangle, Size};
+    use iced::futures::{FutureExt, StreamExt, stream};
+    use iced::keyboard::{self, Key, key::Named};
+    use iced::{Pixels, Point, Rectangle, Size, event, window};
     use tokio::sync::{mpsc, watch};
 
     use super::*;
@@ -568,6 +572,28 @@ mod tests {
             self.update(events, at).0
         }
 
+        /// One dispatch of the toolkit: the widgets see the whole batch, then the messages run.
+        fn dispatch(&mut self, events: &[iced::Event], at: Point) {
+            for message in self.feed(events, at) {
+                let _ = self.lock.update(message);
+            }
+        }
+
+        /// What PAM gets for a PIN that was sent, or nothing when none was.
+        fn sent(&mut self) -> Option<String> {
+            let effects = self.flow(FlowEvent::KeyChecked(true));
+            let [Effect::StartPam { attempt }] = effects[..] else {
+                return None;
+            };
+            let prompt =
+                ToParent::Prompt { echo: false, text: String::from("Please enter the PIN: ") };
+            let effects = self.flow(FlowEvent::Worker { attempt, message: prompt });
+            let [Effect::Answer { secret, .. }] = &effects[..] else {
+                panic!("expected Answer, got {effects:?}");
+            };
+            Some(String::from_utf8_lossy(secret.as_bytes()).into_owned())
+        }
+
         /// The middle of the submit arrow, found by its pointer cursor along its column.
         fn arrow(&mut self) -> Point {
             let x = WINDOW.width / 2.0 + CONTENT_WIDTH / 2.0 - size::FIELD_HEIGHT / 2.0;
@@ -595,6 +621,39 @@ mod tests {
 
     fn release() -> iced::Event {
         iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+    }
+
+    fn pressed(key: Key, text: Option<&str>) -> iced::Event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: text.map(Into::into),
+            repeat: false,
+        })
+    }
+
+    /// A press and the repeats of a key that stays down.
+    fn held(key: Key, text: Option<&str>) -> Vec<iced::Event> {
+        let mut events = vec![pressed(key, text); 10];
+        for event in &mut events[1..] {
+            let iced::Event::Keyboard(keyboard::Event::KeyPressed { repeat, .. }) = event else {
+                unreachable!()
+            };
+            *repeat = true;
+        }
+        events
+    }
+
+    fn typed(text: &str) -> Vec<iced::Event> {
+        text.chars()
+            .map(|c| c.to_string())
+            .map(|c| pressed(Key::Character(c.as_str().into()), Some(&c)))
+            .collect()
     }
 
     fn submits(messages: &[Message]) -> bool {
@@ -741,5 +800,118 @@ mod tests {
             0,
             "a fresh click still submits"
         );
+    }
+
+    #[test]
+    fn a_click_after_digits_sends_them_all() {
+        for before in ["", "123"] {
+            let mut screen = Screen::new();
+            screen.flow(FlowEvent::Type('1'));
+            let arrow = screen.arrow();
+            screen.flow(FlowEvent::Clear);
+            screen.dispatch(&typed(before), arrow);
+            // One read of the socket. exwlshellev hands the click out after the digits.
+            screen.dispatch(&typed("456"), arrow);
+            screen.dispatch(&[press(), release()], arrow);
+            assert_eq!(
+                screen.sent(),
+                Some(format!("{before}456")),
+                "after {before:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn digits_after_a_click_in_one_batch_do_not_join_its_pin() {
+        let mut screen = Screen::new();
+        screen.flow(FlowEvent::Type('1'));
+        let arrow = screen.arrow();
+        let mut batch = vec![press(), release()];
+        batch.extend(typed("23"));
+        let messages = screen.feed(&batch, arrow);
+        assert!(
+            matches!(
+                messages[..],
+                [
+                    Message::Submit(_),
+                    Message::Key(KeyInput::Char('2')),
+                    Message::Key(KeyInput::Char('3'))
+                ]
+            ),
+            "{messages:?}"
+        );
+        for message in messages {
+            let _ = screen.lock.update(message);
+        }
+        assert_eq!(screen.sent().as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn a_held_key_types_one_digit_and_only_backspace_repeats() {
+        let nowhere = Point::new(-1.0, -1.0);
+        let mut screen = Screen::new();
+        screen.dispatch(
+            &held(Key::Character("1".into()), Some("1")),
+            nowhere,
+        );
+        assert_eq!(screen.lock.driver.flow().pin_len(), 1);
+        screen.dispatch(&typed("23456"), nowhere);
+        screen.dispatch(&held(Key::Named(Named::Backspace), None), nowhere);
+        assert_eq!(screen.lock.driver.flow().pin_len(), 0);
+    }
+
+    /// `event::listen_with` beside `on_input` would type each digit twice.
+    #[test]
+    fn no_subscription_takes_input_a_second_time() {
+        let screen = Screen::new();
+        for recipe in into_recipes(screen.lock.subscription()) {
+            let events: Vec<_> = [pressed(Key::Character("1".into()), Some("1")), press()]
+                .into_iter()
+                .map(|event| subscription::Event::Interaction {
+                    window: window::Id::unique(),
+                    event,
+                    status: event::Status::Ignored,
+                })
+                .collect();
+            let listening = Arc::new(());
+            let held = Arc::clone(&listening);
+            let mut messages = recipe.stream(
+                stream::iter(events)
+                    .inspect(move |_| _ = &held)
+                    .boxed(),
+            );
+            // The other streams drop the events at once. They ask the system, so they never run.
+            if Arc::strong_count(&listening) == 2 {
+                assert!(matches!(
+                    messages.next().now_or_never(),
+                    Some(None)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_batch_of_keys_arrives_whole_and_in_order() {
+        let mut screen = Screen::new();
+        let typed_text = "1234567890".repeat(20);
+        let mut batch = typed(&typed_text);
+        batch.push(pressed(Key::Named(Named::Backspace), None));
+        batch.push(pressed(Key::Named(Named::Enter), None));
+        let nowhere = Point::new(-1.0, -1.0);
+        let keys: Vec<KeyInput> = screen
+            .feed(&batch, nowhere)
+            .into_iter()
+            .map(|message| match message {
+                Message::Key(key) => key,
+                other => panic!("expected a key, got {other:?}"),
+            })
+            .collect();
+        let expected: Vec<KeyInput> = typed_text
+            .chars()
+            .map(KeyInput::Char)
+            .chain([KeyInput::Backspace, KeyInput::Submit])
+            .collect();
+        assert_eq!(keys.len(), expected.len());
+        assert!(keys == expected, "the keys changed their order");
     }
 }

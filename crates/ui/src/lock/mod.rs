@@ -2,6 +2,7 @@
 
 mod fade;
 mod field;
+mod input;
 mod offset;
 mod pulse;
 mod tone;
@@ -15,6 +16,7 @@ use iced::{Alignment, Background, Border, Color, Element, Font, Padding};
 
 pub use fade::{Fade, fade};
 pub use field::{FieldLook, PinField, pin_field};
+pub use input::on_input;
 pub use offset::{OffsetTop, offset_top};
 pub use pulse::{TouchRing, touch_ring};
 pub use tone::tone_down;

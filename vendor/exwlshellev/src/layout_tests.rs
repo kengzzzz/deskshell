@@ -1,6 +1,7 @@
 //! The requests a layer resize sends, read back from the other end of the socket, and where a batch of input splits.
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
+use std::sync::Mutex;
 
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 
@@ -501,8 +502,11 @@ fn nothing_is_drawn_while_the_empty_commit_waits() {
     assert_eq!(f.sent(), ["frame", "commit", "size 179", "commit"]);
 }
 
+/// A capital letter is the same event for a second window.
 #[test]
-fn a_batch_splits_where_the_pointer_moves_after_a_press() {
+fn a_batch_splits_where_iced_would_mix_its_inputs_up() {
+    use crate::keyboard::{Key, KeyLocation, NativeKeyCode, PhysicalKey};
+    use crate::xkb_keyboard::KeyEvent;
     use wayland_client::WEnum;
     use wayland_client::protocol::wl_pointer::ButtonState;
     use wayland_client::protocol::wl_seat::WlSeat;
@@ -568,14 +572,28 @@ fn a_batch_splits_where_the_pointer_moves_after_a_press() {
             x: 0.0,
             y: 0.0,
         },
-        'k' => DispatchMessage::Unfocus,
+        'k' => DispatchMessage::KeyboardInput {
+            event: KeyEvent {
+                physical_key: PhysicalKey::Unidentified(NativeKeyCode::Unidentified),
+                logical_key: Key::Dead(None),
+                text: None,
+                location: KeyLocation::Standard,
+                state: ElementState::Pressed,
+                repeat: false,
+                text_with_all_modifiers: None,
+                key_without_modifiers: Key::Dead(None),
+            },
+            is_synthetic: false,
+        },
+        'f' => DispatchMessage::Unfocus,
         _ => unreachable!(),
     };
+    let windows = [id::Id::unique(), id::Id::unique()];
     for (batch, split) in [
         ("mmbb", "mmbb"),
         ("mbmmm", "mb|mmm"),
         ("bl", "b|l"),
-        ("bkm", "bk|m"),
+        ("bfm", "bf|m"),
         ("bmbm", "b|mb|m"),
         ("du", "d|u"),
         ("dudu", "d|u|d|u"),
@@ -590,11 +608,37 @@ fn a_batch_splits_where_the_pointer_moves_after_a_press() {
         ("aamm", "aa|mm"),
         ("al", "a|l"),
         ("pam", "pa|m"),
+        ("kkkk", "kkkk"),
+        ("kmmk", "kmmk"),
+        ("kkpb", "kk|pb"),
+        ("kmpb", "km|pb"),
+        ("kd", "k|d"),
+        ("ka", "k|a"),
+        ("pbkk", "pb|kk"),
+        ("pkb", "p|k|b"),
+        ("kkfFKK", "kkfF|KK"),
+        ("kKk", "k|K|k"),
+        ("kB", "k|B"),
+        ("bB", "b|B"),
+        ("bmB", "b|mB"),
+        ("mlEMLem", "mlEMLem"),
+        ("klEMLek", "kl|EMLek"),
+        ("MMkk", "MM|kk"),
+        ("kkMM", "kk|MM"),
+        ("kMkM", "k|M|k|M"),
+        ("mMK", "mMK"),
+        ("Mmk", "Mmk"),
+        ("mMk", "mM|k"),
+        ("kmM", "km|M"),
+        ("eMLlk", "eMLlk"),
+        ("kflFEMK", "kflF|EMK"),
+        ("blEM", "b|lEM"),
     ] {
-        let mut pressed = false;
+        let mut split_at = events::Batch::default();
         let mut seen = String::new();
         for step in batch.chars() {
-            if at(step).moves_after_press(&mut pressed) {
+            let window = windows[usize::from(step.is_uppercase())];
+            if split_at.splits(window, &at(step.to_ascii_lowercase())) {
                 seen.push('|');
             }
             seen.push(step);
@@ -603,16 +647,38 @@ fn a_batch_splits_where_the_pointer_moves_after_a_press() {
     }
 }
 
-/// Plays the compositor for a client with one layer and one pointer. Its input comes in one
-/// write, as a client that was busy reads it.
-fn send_input_in_one_write(mut stream: UnixStream) -> std::io::Result<()> {
-    fn message(object: u32, opcode: u32, args: &[u32]) -> Vec<u8> {
-        let head = [object, (8 + args.len() as u32 * 4) << 16 | opcode];
-        head.iter()
-            .chain(args)
-            .flat_map(|word| word.to_ne_bytes())
-            .collect()
-    }
+fn message(object: u32, opcode: u32, args: &[u32]) -> Vec<u8> {
+    let head = [object, (8 + args.len() as u32 * 4) << 16 | opcode];
+    head.iter()
+        .chain(args)
+        .flat_map(|word| word.to_ne_bytes())
+        .collect()
+}
+
+/// The object, the opcode and the arguments of the next request.
+fn request(stream: &mut UnixStream) -> std::io::Result<(u32, u32, Vec<u32>)> {
+    let mut head = [0; 8];
+    stream.read_exact(&mut head)?;
+    let [object, size] = [0, 4].map(|at| u32::from_ne_bytes(head[at..at + 4].try_into().unwrap()));
+    let mut args = vec![0; (size >> 16) as usize - 8];
+    stream.read_exact(&mut args)?;
+    let args = args
+        .chunks_exact(4)
+        .map(|word| u32::from_ne_bytes(word.try_into().unwrap()))
+        .collect();
+    Ok((object, size & 0xffff, args))
+}
+
+/// The ids the client gave its objects.
+#[derive(Default)]
+struct Objects {
+    pointer: Option<u32>,
+    keyboard: Option<u32>,
+    surfaces: Vec<u32>,
+}
+
+/// Plays the compositor until the client has two layers, a pointer and a keyboard.
+fn answer_requests(stream: &mut UnixStream) -> std::io::Result<Objects> {
     const GLOBALS: [(&str, u32); 5] = [
         ("wl_compositor", 5),
         ("wl_shm", 1),
@@ -621,19 +687,11 @@ fn send_input_in_one_write(mut stream: UnixStream) -> std::io::Result<()> {
         ("zwlr_layer_shell_v1", 4),
     ];
     let mut bound = HashMap::new();
-    let (mut registry, mut pointer, mut surface) = (0, None, None);
+    let mut registry = 0;
+    let mut objects = Objects::default();
     loop {
-        let mut head = [0; 8];
-        stream.read_exact(&mut head)?;
-        let [object, size] =
-            [0, 4].map(|at| u32::from_ne_bytes(head[at..at + 4].try_into().unwrap()));
-        let mut args = vec![0; (size >> 16) as usize - 8];
-        stream.read_exact(&mut args)?;
-        let args: Vec<u32> = args
-            .chunks_exact(4)
-            .map(|word| u32::from_ne_bytes(word.try_into().unwrap()))
-            .collect();
-        match (object, size & 0xffff) {
+        let (object, opcode, args) = request(stream)?;
+        match (object, opcode) {
             (1, 0) => stream.write_all(&message(args[0], 0, &[0]))?,
             (1, 1) => {
                 registry = args[0];
@@ -654,48 +712,50 @@ fn send_input_in_one_write(mut stream: UnixStream) -> std::io::Result<()> {
                 let interface = GLOBALS[args[0] as usize].0;
                 bound.insert(id, interface);
                 if interface == "wl_seat" {
-                    stream.write_all(&message(id, 0, &[1]))?;
+                    stream.write_all(&message(id, 0, &[3]))?;
                 }
             }
-            (object, 0) => match bound.get(&object) {
-                Some(&"wl_seat") => pointer = pointer.or(Some(args[0])),
-                Some(&"zwlr_layer_shell_v1") => surface = Some(args[1]),
+            (object, opcode) => match (bound.get(&object), opcode) {
+                (Some(&"wl_seat"), 0) => objects.pointer = Some(args[0]),
+                (Some(&"wl_seat"), 1) => objects.keyboard = Some(args[0]),
+                (Some(&"zwlr_layer_shell_v1"), 0) => objects.surfaces.push(args[1]),
                 _ => {}
             },
-            _ => {}
         }
-        if let (Some(at), Some(on)) = (pointer, surface) {
-            let frame = message(at, 5, &[]);
-            let enter = message(at, 0, &[1, on, 0, 0]);
-            let release = message(at, 3, &[2, 0, 0x110, 0]);
-            let motion = message(at, 2, &[0, 256, 0]);
-            stream.write_all(
-                &[&enter, &frame, &release, &frame, &motion, &frame]
-                    .map(Vec::as_slice)
-                    .concat(),
-            )?;
-            surface = None;
+        if objects.pointer.is_some() && objects.keyboard.is_some() && objects.surfaces.len() == 2 {
+            return Ok(objects);
         }
     }
 }
 
-/// The input events the loop hands out, and a `|` for each dispatch after the first of them.
-struct Log(String);
+/// The input events the loop hands out, and a `|` for each dispatch that follows one.
+/// A key press shows as its text, with an `r` when it is a repeat.
+struct Log {
+    seen: String,
+    /// Gets the log after each dispatch with input. The loop ends with true.
+    play: Box<dyn FnMut(&str) -> bool>,
+}
 
 impl ExWlShellHandler for Log {
     type Ret = String;
 
     fn return_value(&self) -> Option<String> {
-        Some(self.0.clone())
+        Some(self.seen.clone())
     }
 
     fn on_window_event(&mut self, _: HaveIdEventContext<Self>, event: ExWlShellEvent) {
-        self.0.push(match event {
-            ExWlShellEvent::MouseEnter { .. } => 'e',
-            ExWlShellEvent::MouseButton { .. } => 'b',
-            ExWlShellEvent::MouseMotion { .. } => 'm',
-            _ => return,
-        });
+        match event {
+            ExWlShellEvent::MouseEnter { .. } => self.seen.push('e'),
+            ExWlShellEvent::MouseButton { .. } => self.seen.push('b'),
+            ExWlShellEvent::MouseMotion { .. } => self.seen.push('m'),
+            ExWlShellEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                self.seen.push_str(event.text.as_deref().unwrap());
+                if event.repeat {
+                    self.seen.push('r');
+                }
+            }
+            _ => {}
+        }
     }
 
     fn on_broadcast(&mut self, _: NoIdEventContext<Self>, _: ExWlShellBroadcast) {}
@@ -703,31 +763,299 @@ impl ExWlShellHandler for Log {
     fn on_refresh(&mut self, _: RefreshEventContext<Self>) {}
 
     fn on_normal_dispatch(&mut self, mut context: NoIdEventContext<Self>) {
-        if !self.0.is_empty() {
-            self.0.push('|');
+        if self.seen.is_empty() || self.seen.ends_with('|') {
+            return;
         }
-        if self.0.contains('m') {
+        if (self.play)(&self.seen) {
             context.global_state_mut().exit();
         }
+        self.seen.push('|');
     }
 }
 
-#[test]
-fn the_loop_dispatches_a_release_before_the_motion_of_the_same_read() {
+const KEYMAP: &str = r#"xkb_keymap {
+    xkb_keycodes { minimum = 8; maximum = 255; <1> = 10; <2> = 11; <3> = 12; <4> = 13; };
+    xkb_types { type "ONE_LEVEL" { modifiers = none; level_name[1] = "Any"; }; };
+    xkb_compat { };
+    xkb_symbols { key <1> { [1] }; key <2> { [2] }; key <3> { [3] }; key <4> { [4] }; };
+};"#;
+
+/// A loop with two layers, a pointer and a keyboard, and the compositor's end of its socket.
+fn attach() -> (ExWlEventLoop<(), Log>, UnixStream, Objects) {
     let (client, server) = UnixStream::pair().unwrap();
     // A loop that gets no input ends with the socket.
     server
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    let compositor = std::thread::spawn(move || send_input_in_one_write(server));
-    let log = ExWlEventLoopBuilder::new("test")
+    let mut answers = server.try_clone().unwrap();
+    let compositor = std::thread::spawn(move || answer_requests(&mut answers).unwrap());
+    let mut event_loop = ExWlEventLoopBuilder::new("test")
         .with_connection(WithConnection::from(
             Connection::from_socket(client).unwrap(),
         ))
-        .attach::<(), Log>(Log(String::new()))
-        .unwrap()
-        .run()
+        .attach::<(), Log>(Log {
+            seen: String::new(),
+            play: Box::new(|_| true),
+        })
         .unwrap();
-    assert_eq!(log.as_deref(), Some("eb|m|"));
-    let _ = compositor.join();
+    let state = &mut event_loop.state;
+    let mut queue = state.event_queue.take().unwrap();
+    while state
+        .seats
+        .values()
+        .all(|seat| seat.keyboard_state.is_none())
+    {
+        queue.blocking_dispatch(state).unwrap();
+    }
+    // The socket of std cannot send the keymap's file descriptor.
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(KEYMAP.as_bytes()).unwrap();
+    file.write_all(&[0]).unwrap();
+    for seat in state.seats.values_mut() {
+        let context = &mut seat.keyboard_state.as_mut().unwrap().xkb_context;
+        context.set_keymap_from_fd(file.try_clone().unwrap().into(), KEYMAP.len() + 1);
+    }
+    state
+        .create_layershell(NewLayerShellSettings::default(), None)
+        .unwrap();
+    state.connection.flush().unwrap();
+    let objects = compositor.join().unwrap();
+    // Nothing older than a test's own events may wait in the socket.
+    if let Some(guard) = queue.prepare_read() {
+        let _ = guard.read();
+    }
+    queue.dispatch_pending(state).unwrap();
+    state.event_queue = Some(queue);
+    (event_loop, server, objects)
+}
+
+/// Runs the loop with `inputs` events that come in one write, as a client that was busy reads
+/// them.
+fn run(inputs: usize, write: impl Fn(&Objects) -> Vec<Vec<u8>>) -> String {
+    let (mut event_loop, mut server, objects) = attach();
+    server.write_all(&write(&objects).concat()).unwrap();
+    event_loop.window_context.play =
+        Box::new(move |seen| seen.chars().filter(|input| *input != '|').count() >= inputs);
+    event_loop.run().unwrap().unwrap()
+}
+
+fn pointer_enters(objects: &Objects) -> Vec<u8> {
+    let pointer = objects.pointer.unwrap();
+    [
+        message(pointer, 0, &[1, objects.surfaces[0], 0, 0]),
+        message(pointer, 5, &[]),
+    ]
+    .concat()
+}
+
+fn button(objects: &Objects, state: u32) -> Vec<u8> {
+    let pointer = objects.pointer.unwrap();
+    [
+        message(pointer, 3, &[2, 0, 0x110, state]),
+        message(pointer, 5, &[]),
+    ]
+    .concat()
+}
+
+fn motion(objects: &Objects) -> Vec<u8> {
+    let pointer = objects.pointer.unwrap();
+    [message(pointer, 2, &[0, 256, 0]), message(pointer, 5, &[])].concat()
+}
+
+fn keyboard_enters(objects: &Objects, window: usize) -> Vec<u8> {
+    message(
+        objects.keyboard.unwrap(),
+        1,
+        &[1, objects.surfaces[window], 0],
+    )
+}
+
+fn keyboard_leaves(objects: &Objects, window: usize) -> Vec<u8> {
+    message(objects.keyboard.unwrap(), 2, &[1, objects.surfaces[window]])
+}
+
+fn key(objects: &Objects, digit: u32) -> Vec<u8> {
+    message(objects.keyboard.unwrap(), 3, &[1, 0, digit + 1, 1])
+}
+
+fn key_release(objects: &Objects, digit: u32) -> Vec<u8> {
+    message(objects.keyboard.unwrap(), 3, &[1, 0, digit + 1, 0])
+}
+
+/// The keyboard enters, and a held key repeats 50 times a second after `delay` ms.
+fn repeating_keyboard(objects: &Objects, delay: u32) -> Vec<u8> {
+    let repeat_info = message(objects.keyboard.unwrap(), 5, &[50, delay]);
+    [repeat_info, keyboard_enters(objects, 0)].concat()
+}
+
+#[test]
+fn the_loop_dispatches_a_release_before_the_motion_of_the_same_read() {
+    let log = run(3, |on| vec![pointer_enters(on), button(on, 0), motion(on)]);
+    assert_eq!(log, "eb|m|");
+}
+
+#[test]
+fn the_loop_dispatches_keys_before_the_click_of_the_same_read() {
+    let log = run(6, |on| {
+        vec![
+            pointer_enters(on),
+            keyboard_enters(on, 0),
+            key(on, 1),
+            key(on, 2),
+            motion(on),
+            button(on, 1),
+            button(on, 0),
+        ]
+    });
+    assert_eq!(log, "e12m|bb|");
+}
+
+#[test]
+fn the_loop_keeps_the_order_of_keys_for_two_windows_in_one_read() {
+    let log = run(4, |on| {
+        vec![
+            keyboard_enters(on, 1),
+            key(on, 1),
+            key(on, 2),
+            keyboard_leaves(on, 1),
+            keyboard_enters(on, 0),
+            key(on, 3),
+            key(on, 4),
+        ]
+    });
+    assert_eq!(log, "12|34|");
+}
+
+/// The greeter swallows a key that wakes the screen, but not the one after a motion.
+#[test]
+fn the_loop_keeps_the_order_of_a_motion_and_a_key_for_two_windows_in_one_read() {
+    let log = run(3, |on| {
+        vec![
+            pointer_enters(on),
+            keyboard_enters(on, 1),
+            motion(on),
+            key(on, 1),
+        ]
+    });
+    assert_eq!(log, "em|1|");
+}
+
+#[test]
+fn a_key_released_while_the_loop_was_stalled_does_not_repeat() {
+    let (mut event_loop, mut server, on) = attach();
+    server
+        .write_all(&[repeating_keyboard(&on, 200), key(&on, 1)].concat())
+        .unwrap();
+    event_loop.window_context.play = Box::new(move |seen| {
+        match seen {
+            "1" => server.write_all(&pointer_enters(&on)).unwrap(),
+            "1|e" => {
+                std::thread::sleep(Duration::from_millis(300));
+                let mut waiting = motion(&on).repeat(3000);
+                waiting.extend([key_release(&on, 1), key(&on, 2)].concat());
+                server.write_all(&waiting).unwrap();
+            }
+            _ => {}
+        }
+        seen.contains('2')
+    });
+    let mut log = event_loop.run().unwrap().unwrap();
+    log.retain(|input| !matches!(input, 'm' | '|'));
+    assert_eq!(log, "1e2");
+}
+
+#[test]
+fn a_key_pressed_again_while_the_loop_was_stalled_counts_once_more() {
+    let (mut event_loop, mut server, on) = attach();
+    server
+        .write_all(&[repeating_keyboard(&on, 200), key(&on, 1)].concat())
+        .unwrap();
+    event_loop.window_context.play = Box::new(move |seen| {
+        match seen {
+            "1" => server.write_all(&pointer_enters(&on)).unwrap(),
+            "1|e" => {
+                std::thread::sleep(Duration::from_millis(300));
+                server
+                    .write_all(&[key_release(&on, 1), key(&on, 1)].concat())
+                    .unwrap();
+            }
+            _ => {}
+        }
+        seen.contains('r') || seen.len() > 12
+    });
+    let log = event_loop.run().unwrap().unwrap();
+    assert_eq!(log, "1|e|1|1r|", "the new press waits its own delay");
+}
+
+#[test]
+fn a_held_key_repeats_and_says_so_while_the_pointer_moves() {
+    let (mut event_loop, mut server, on) = attach();
+    server
+        .write_all(
+            &[
+                repeating_keyboard(&on, 20),
+                pointer_enters(&on),
+                key(&on, 1),
+            ]
+            .concat(),
+        )
+        .unwrap();
+    event_loop.window_context.play = Box::new(move |seen| {
+        // Every turn of the loop finds new input in the socket.
+        server.write_all(&motion(&on)).unwrap();
+        seen.matches('1').count() == 4
+    });
+    let mut log = event_loop.run().unwrap().unwrap();
+    log.retain(|input| !matches!(input, 'm' | '|'));
+    assert_eq!(log, "e11r1r1r");
+}
+
+/// Closes a window while the backend is in the middle of an event, as a second thread that reads
+/// the connection lets it happen.
+struct CloseMeanwhile(Mutex<Option<ExWlShellState<()>>>);
+
+impl std::task::Wake for CloseMeanwhile {
+    fn wake(self: Arc<Self>) {
+        self.0.lock().unwrap().take();
+    }
+}
+
+#[test]
+fn a_window_can_close_while_its_frame_callback_is_read() {
+    let (mut event_loop, mut server, objects) = attach();
+    let state = &mut event_loop.state;
+    let mut queue = state.event_queue.take().unwrap();
+    let mut window = state.shells.pop().unwrap();
+    let id = window.id;
+    window.present_available_state = PresentAvailableState::Taken;
+    window.request_next_present();
+    state.connection.flush().unwrap();
+    let callback = loop {
+        let (object, opcode, args) = request(&mut server).unwrap();
+        if (object, opcode) == (objects.surfaces[1], 3) {
+            break args[0];
+        }
+    };
+    // The queue wakes its waker from inside the backend's handler, before the handler destroys
+    // the callback.
+    let closing = Arc::new(CloseMeanwhile(Mutex::new(Some(window))));
+    let waker = std::task::Waker::from(closing.clone());
+    let mut context = std::task::Context::from_waker(&waker);
+    assert!(
+        queue
+            .poll_dispatch_pending(&mut context, state)
+            .is_pending()
+    );
+    server
+        .write_all(&[message(callback, 0, &[0]), message(1, 1, &[callback])].concat())
+        .unwrap();
+    queue.prepare_read().unwrap().read().unwrap();
+    assert!(closing.0.lock().unwrap().is_none(), "the window closed");
+    queue.dispatch_pending(state).unwrap();
+    assert!(
+        !state
+            .messages
+            .iter()
+            .any(|message| matches!(message, QueuedMessage::Targeted(to, _) if *to == id))
+    );
 }

@@ -36,7 +36,7 @@ After an update, check the held frame by hand. No test in the gate fails when it
 
 ## exwlshellev 0.21.4
 
-A copy of the crates.io release with three changes, kept in `exwlshellev.patch`. The root `Cargo.toml` swaps it in through `[patch.crates-io]`, so iced_exwlshell builds against it.
+A copy of the crates.io release with five changes, kept in `exwlshellev.patch`. The root `Cargo.toml` swaps it in through `[patch.crates-io]`, so iced_exwlshell builds against it.
 
 ### Unmap before the close
 
@@ -78,13 +78,49 @@ Drop the empty commits when Hyprland clears that wait with the fifo object, or o
 
 Drop this change when exwlshellev sends a smaller size after its buffer, or Hyprland keeps the old box until a layer commits a buffer of the new size.
 
-### A press before the pointer moves on
+### Input in the order it was made
 
-Why: exwlshellev hands iced_exwlshell every event of one read from the socket and then asks it once to act. iced_exwlshell passes them all to the widgets with one pointer position, the last one. When the shell was busy for a moment, a release and the motion after it come in one read. The release is then tested where the pointer is now, so the click is lost, or a press goes to the button beside the one that was meant. A wheel step goes to the slider beside it in the same way.
+Why: exwlshellev hands iced_exwlshell every event of one read from the socket and then asks it once to act. iced_exwlshell passes them to the widgets window by window, all with the last pointer position and all to the view from before the read. When the program was busy for a moment, one read holds many events, and four things go wrong:
 
-The change: when a pointer or a finger moves, enters or leaves after a press, a release or a wheel step in the same read, iced_exwlshell acts on what came before the move first. `moves_after_press` in `src/events.rs` decides that, and the loop in `src/lib.rs` calls it. `src/layout_tests.rs` has a test for each. The one for the loop plays the compositor on a socket and sends a release and a motion in one write. A read without such a pair goes out in one piece, as upstream.
+- A release and the motion after it come in one read. The release is then tested where the pointer is now, so the click is lost, or a press goes to the button beside the one that was meant. A wheel step goes to the slider beside it in the same way.
+- Keys for two windows change their order. A PIN typed while the focus goes to the other output reached the lock as 456123.
+- A click after keys meets a view that does not know them yet. The arrow in the PIN field belongs to the PIN it was drawn with, so the click does nothing after new digits.
+- A motion in one window and a key in another change their order. The greeter swallows the key that wakes the screen, so a digit after the motion was lost.
 
-Drop this change when iced_exwlshell keeps the pointer position of each event.
+The change: iced_exwlshell acts on what came before first when, in the same read, one of these comes:
+
+- a pointer or a finger moves, enters or leaves after a press, a release or a wheel step
+- a key, a button, a wheel step or a touch is for another window than the one before it
+- a button, a wheel step or a touch comes after a key, or a key after one of those
+- a key is for another window than the last motion, or a motion for another window than the last key
+
+`Batch::splits` in `src/events.rs` decides that, and the loop in `src/lib.rs` calls it. `src/layout_tests.rs` has a table of batches for it, and four tests that play the compositor on a socket and send the input in one write. A read without such a pair goes out in one piece, as upstream.
+
+The cost: each split is one more dispatch, which a program that is not busy does for every read anyway. A motion alone never splits, also when it crosses windows. The other rules add nothing for the pointer on its own, because it cannot press in another window without entering it, and that splits by the first rule. They only add a dispatch where keys and the pointer, or keys for two windows, meet in one read.
+
+Drop this change when iced_exwlshell keeps the order, the pointer position and the view of each event.
+
+### A frame callback ends with its `done`
+
+Why: when a window closed, exwlshellev destroyed the frame callback that was still out. The focus grab of the shell reads the same connection on a thread of its own, so that thread can be handling the callback's `done` at that moment. wayland-backend 0.3.17 destroys the object after a `done` without a second look, and panics with "NULL user data on object" when it is already gone. The shell aborted on that once in a guest on 2026-12-25.
+
+The change: exwlshellev keeps no handle of the callback, and only `done` destroys it. A `done` for a window that is gone does nothing, because window ids are never used twice. `src/layout_tests.rs` closes a window from inside the handler of the `done`, which aborts without the change.
+
+The cost: if the compositor drops the surface without a `done`, the client's side of the callback stays until the process ends. That is about 270 bytes for each close (measured), so 500 closes a day keep at most 135 kB.
+
+Drop this change when wayland-backend looks whether the object is alive before it destroys it after an event.
+
+### A key repeat is marked and comes after the release
+
+Why: exwlshellev typed a held key again as soon as its timer ran out, before it handled the events of the same read. When the program was busy for longer than the repeat delay, the release waited in the socket and the key was typed twice. A digit of the PIN could double that way. The repeat also looked like a new press, so nothing could drop it.
+
+The change: the timer only notes the key in `repeat_due`. `repeat_key` in `src/lib.rs` queues it after the events of the read, when the timer still holds its token. A release, a new press and a new focus take the token. The repeat goes out with `repeat` set. xkb then leaves it out of a compose sequence, as winit does.
+
+`src/layout_tests.rs` stalls the loop past the delay with a release, or a release and a new press, in the socket. One read takes everything that waits (84 kB in the test, libwayland 1.26).
+
+Not covered: when the compositor stalls between the press and the release, the key repeats, because nothing says yet that it is up. Who must not type twice has to drop the marked repeats, as the lock and the greeter do.
+
+Drop this change when exwlshellev marks repeats and looks at the release first.
 
 Drop the copy when none of the changes is needed.
 

@@ -1,4 +1,4 @@
-//! The greeter's shake and touch view, driven frame by frame with made-up instants.
+//! The greeter's shake, touch view and input, driven frame by frame with made-up instants.
 
 use std::borrow::Cow;
 use std::sync::Once;
@@ -9,10 +9,12 @@ use deskshell_ui::anim::motion::{State, isolate};
 use deskshell_ui::lock::size;
 use iced::advanced::graphics::text::font_system;
 use iced::advanced::renderer::{self, Headless};
+use iced::advanced::subscription::{self, into_recipes};
 use iced::advanced::{clipboard, mouse};
+use iced::futures::FutureExt;
 use iced::futures::executor::block_on;
 use iced::window::RedrawRequest;
-use iced::{Color, Pixels, Size};
+use iced::{Color, Pixels, Point, Size};
 use iced_test::runtime::user_interface::{self, UserInterface};
 
 use super::*;
@@ -175,6 +177,11 @@ impl Rig {
             self.flow(ms, Event::Type(digit));
         }
         self.flow(ms, Event::Submit);
+        self.reach_prompt(ms);
+    }
+
+    /// From a sent PIN up to PAM's prompt.
+    fn reach_prompt(&mut self, ms: u32) {
         let check = self
             .greeter
             .flow()
@@ -188,6 +195,22 @@ impl Rig {
         };
         self.reply(ms, Kind::CreateSession, prompt);
         assert_eq!(self.view(), View::Checking);
+    }
+
+    /// What PAM gets for the PIN that was sent.
+    fn answer(&mut self, ms: u32) -> String {
+        self.reach_prompt(ms);
+        let sent = std::iter::from_fn(|| self.sent.try_recv().ok());
+        let answers: Vec<String> = sent
+            .filter_map(|outgoing| match &outgoing.request {
+                Request::PostAuthMessageResponse { response } => response
+                    .as_ref()
+                    .map(|pin| String::from_utf8_lossy(pin.as_bytes()).into_owned()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers.len(), 1);
+        answers.concat()
     }
 
     fn ask_for_touch(&mut self, ms: u32) {
@@ -244,6 +267,41 @@ impl Rig {
         Shot { redraw: redraw_request, messages: messages.len(), pixels }
     }
 
+    /// One dispatch of the toolkit: the widgets see the whole batch, then the messages run.
+    fn dispatch(&mut self, ms: u32, events: &[iced::Event]) -> usize {
+        let arrow = Point::new(
+            f32::midpoint(WINDOW.width, size::FIELD_WIDTH) - size::FIELD_HEIGHT / 2.0,
+            self.row as f32,
+        );
+        let mut messages = Vec::new();
+        let mut ui = UserInterface::build(
+            self.greeter.view(self.surface),
+            WINDOW,
+            std::mem::take(&mut self.cache),
+            &mut self.renderer,
+        );
+        let _ = ui.update(
+            events,
+            mouse::Cursor::Available(arrow),
+            &mut self.renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        self.cache = ui.into_cache();
+        let count = messages.len();
+        for message in messages {
+            self.update(ms, message);
+        }
+        count
+    }
+
+    fn pin_len(&self) -> usize {
+        self.greeter
+            .flow()
+            .expect("a flow")
+            .pin_len()
+    }
+
     fn shoot(&mut self, ms: u32) -> Shot {
         let redraw = iced::Event::Window(window::Event::RedrawRequested(self.at(ms)));
         self.run(ms, &[redraw])
@@ -276,6 +334,53 @@ fn refused(ms: u32) -> Rig {
     rig.refuse(ms);
     rig
 }
+
+fn typed(text: &str) -> Vec<iced::Event> {
+    text.chars()
+        .map(|c| {
+            let text: String = c.into();
+            let key = Key::Character(text.as_str().into());
+            iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                modified_key: key.clone(),
+                key,
+                physical_key: keyboard::key::Physical::Unidentified(
+                    keyboard::key::NativeCode::Unidentified,
+                ),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::empty(),
+                text: Some(text.as_str().into()),
+                repeat: false,
+            })
+        })
+        .collect()
+}
+
+/// The repeats of a key that stays down.
+fn repeats(press: &iced::Event) -> Vec<iced::Event> {
+    let mut press = press.clone();
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed { repeat, .. }) = &mut press else {
+        unreachable!()
+    };
+    *repeat = true;
+    vec![press; 9]
+}
+
+fn backspace() -> iced::Event {
+    let mut event = typed("1").remove(0);
+    if let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modified_key, text, .. }) =
+        &mut event
+    {
+        *key = Key::Named(Named::Backspace);
+        modified_key.clone_from(key);
+        *text = None;
+    }
+    event
+}
+
+const CLICK: [iced::Event; 2] = [
+    iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+    iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+];
 
 fn difference(a: &[u8], b: &[u8]) -> f64 {
     a.iter()
@@ -555,4 +660,127 @@ fn each_surface_shakes_in_its_own_output_s_pixels() {
     rig.greeter.output_removed(OUTPUT);
     assert_eq!(rig.greeter.scale_factor(first), 1.0);
     assert_eq!(rig.greeter.scales, [(OUTPUT + 1, 2.0)]);
+}
+
+#[test]
+fn a_click_after_digits_sends_them_all() {
+    let _motion = isolate(State::DEFAULT);
+    for before in ["", "123"] {
+        let mut rig = Rig::new();
+        rig.dispatch(1000, &typed(before));
+        // One read of the socket. exwlshellev hands the click out after the digits.
+        rig.dispatch(1000, &typed("456"));
+        rig.dispatch(1000, &CLICK);
+        assert_eq!(rig.answer(1000), format!("{before}456"));
+    }
+}
+
+#[test]
+fn a_long_batch_of_keys_arrives_whole_and_in_order() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::new();
+    let mut batch = typed(&"1234567890".repeat(20));
+    let count = rig.dispatch(1000, &batch);
+    assert_eq!(count, 200);
+    rig.flow(1000, Event::Clear);
+    batch.truncate(24);
+    rig.dispatch(1000, &batch);
+    rig.flow(1000, Event::Submit);
+    assert_eq!(rig.answer(1000), "123456789012345678901234");
+}
+
+#[test]
+fn a_held_key_types_one_digit_and_only_backspace_repeats() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::new();
+    let digit = typed("1");
+    rig.dispatch(1000, &digit);
+    rig.dispatch(1000, &repeats(&digit[0]));
+    assert_eq!(rig.pin_len(), 1);
+    rig.dispatch(1000, &typed("23456"));
+    rig.dispatch(1000, &[backspace()]);
+    rig.dispatch(1000, &repeats(&backspace()));
+    assert_eq!(rig.pin_len(), 0);
+}
+
+#[test]
+fn a_key_held_to_wake_the_screen_types_nothing() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = blanked();
+    let digit = typed("1");
+    rig.dispatch(1000, &digit);
+    rig.dispatch(1000, &repeats(&digit[0]));
+    assert_eq!(rig.pin_len(), 0);
+    rig.dispatch(1000, &digit);
+    assert_eq!(rig.pin_len(), 1, "the next press counts");
+}
+
+/// `event::listen_with` beside `on_input` would type each digit twice.
+#[test]
+fn no_subscription_takes_input_a_second_time() {
+    let _motion = isolate(State::DEFAULT);
+    let rig = Rig::new();
+    // iced's timers need one.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let _runtime = runtime.enter();
+    for recipe in into_recipes(rig.greeter.subscription()) {
+        let mut events = typed("1");
+        events.extend(CLICK);
+        events.push(iced::Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::ORIGIN,
+        }));
+        let events: Vec<_> = events
+            .into_iter()
+            .map(|event| subscription::Event::Interaction {
+                window: rig.surface,
+                event,
+                status: iced::event::Status::Ignored,
+            })
+            .collect();
+        let listening = Arc::new(());
+        let held = Arc::clone(&listening);
+        let mut messages = recipe.stream(
+            stream::iter(events)
+                .inspect(move |_| _ = &held)
+                .boxed(),
+        );
+        // The other streams drop the events at once. They ask the system, so they never run.
+        if Arc::strong_count(&listening) == 2 {
+            assert!(matches!(
+                messages.next().now_or_never(),
+                Some(None)
+            ));
+        }
+    }
+}
+
+/// A greeter whose screen went dark.
+fn blanked() -> Rig {
+    let mut rig = Rig::new();
+    rig.greeter.idle = Idle::new(Duration::ZERO, rig.start, true);
+    rig.update(1000, Message::IdleFire);
+    rig.update(1000, Message::BlankDone(true));
+    assert_eq!(rig.greeter.idle.screen(), idle::Screen::Off);
+    rig
+}
+
+#[test]
+fn what_wakes_the_screen_first_decides_about_the_next_key() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = blanked();
+    rig.dispatch(1000, &typed("12"));
+    assert_eq!(rig.pin_len(), 1, "the first key only wakes");
+
+    let mut batch = CLICK.to_vec();
+    batch.extend(typed("12"));
+    let mut rig = blanked();
+    rig.dispatch(1000, &batch);
+    assert_eq!(
+        rig.pin_len(),
+        2,
+        "the click woke the screen, so no key is lost"
+    );
 }

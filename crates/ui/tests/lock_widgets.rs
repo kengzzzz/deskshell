@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use deskshell_ui::lock::{
-    self, FieldLook, fade, lock_chip, round_button, spaced_text, status_line, touch_ring,
+    self, FieldLook, fade, lock_chip, on_input, round_button, spaced_text, status_line, touch_ring,
 };
 use deskshell_ui::{Theme, avatar, card_edge, fonts, pin_field};
 use iced::advanced::graphics::text::font_system;
@@ -15,7 +15,7 @@ use iced::advanced::{clipboard, mouse};
 use iced::widget::image::Handle;
 use iced::widget::{column, container, row, stack};
 use iced::window::{self, RedrawRequest};
-use iced::{Alignment, Color, Element, Event, Length, Pixels, Point, Size};
+use iced::{Alignment, Color, Element, Event, Length, Pixels, Point, Size, keyboard};
 use iced_test::futures::futures::executor::block_on;
 use iced_test::runtime::user_interface::{self, UserInterface};
 
@@ -27,6 +27,7 @@ const BACKDROP: Color = Color::from_rgb8(0x0d, 0x0e, 0x14);
 enum Message {
     Submit,
     Power,
+    Input(char),
 }
 
 struct Surface {
@@ -255,6 +256,39 @@ fn the_submit_button_sends_on_a_click_and_tints_on_hover() {
         None,
     );
     assert!(miss.messages.is_empty());
+}
+
+#[test]
+fn input_and_clicks_come_in_the_order_of_the_events() {
+    fn read(event: &Event) -> Option<Message> {
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(_)) => Some(Message::Input('p')),
+            Event::Keyboard(keyboard::Event::ModifiersChanged(keyboard::Modifiers::CTRL)) => {
+                Some(Message::Input('c'))
+            }
+            Event::Keyboard(_) => Some(Message::Input('k')),
+            _ => None,
+        }
+    }
+    let key = |modifiers| Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers));
+    let theme = Theme::default();
+    let mut surface = Surface::new(Size::new(600.0, 104.0));
+    let update = surface.update(
+        on_input(field(&theme, typing(&theme), 3), read),
+        &[
+            key(keyboard::Modifiers::CTRL),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            key(keyboard::Modifiers::ALT),
+        ],
+        mouse::Cursor::Available(Point::new(548.0, 52.0)),
+        None,
+    );
+    assert_eq!(
+        update.messages,
+        [Message::Input('c'), Message::Input('p'), Message::Submit, Message::Input('k')],
+        "each once, also the press the button captured"
+    );
 }
 
 #[test]
