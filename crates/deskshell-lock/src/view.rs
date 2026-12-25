@@ -226,6 +226,11 @@ pub fn view(lock: &Lock) -> Element<'_, Message> {
             ),
             round_button(
                 theme,
+                "restart_alt",
+                Some(Message::Power(Power::Reboot))
+            ),
+            round_button(
+                theme,
                 "power_settings_new",
                 Some(Message::Power(Power::Poweroff)),
             ),

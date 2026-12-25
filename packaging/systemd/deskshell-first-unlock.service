@@ -1,0 +1,20 @@
+# The gate for programs that wait for the first unlock of a session. Nothing pulls it in by itself.
+# A program waits when its unit has /usr/share/deskshell/after-unlock.conf as a drop-in.
+
+[Unit]
+Description=First unlock of the deskshell session
+PartOf=graphical-session.target
+After=graphical-session.target
+# It must keep trying while the session lasts, or the waiting programs never start.
+StartLimitIntervalSec=0
+
+[Service]
+# Active from the first unlock to the end of the session, so a later lock stops nothing. A session
+# that is not locked passes at once.
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/deskshell session wait-unlocked
+# With direct, a restart does not fail the programs that wait.
+Restart=on-failure
+RestartMode=direct
+RestartSec=500ms

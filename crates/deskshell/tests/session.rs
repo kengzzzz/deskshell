@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use fake_manager::{Config, GRAPHICAL, HYPRLAND, SESSION_TARGET, Session, Start};
 use rustix::process::{Pid, Signal};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixListener;
 use tokio::process::{Child, Command};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -152,6 +154,88 @@ async fn a_session_follows_the_shape_and_restores_the_environment() {
     assert_eq!(fake.env(), AFTER);
     assert!(!fake.state_file().exists());
     assert!(!fake.seat_file().exists());
+}
+
+/// Answers one request on the socket of the Hyprland that the fake manager imports.
+async fn hyprland_answers(fake: &Session, reply: &str) -> String {
+    let dir = fake.dir().join("hypr/abc_1");
+    fs::create_dir_all(&dir).unwrap();
+    let socket = UnixListener::bind(dir.join(".socket.sock")).unwrap();
+    let (mut stream, _) = socket.accept().await.unwrap();
+    let mut request = [0; 64];
+    let len = stream.read(&mut request).await.unwrap();
+    stream
+        .write_all(reply.as_bytes())
+        .await
+        .unwrap();
+    String::from_utf8_lossy(&request[..len]).into_owned()
+}
+
+#[tokio::test]
+async fn a_locked_start_needs_a_locked_hyprland() {
+    for (reply, locked) in [(r#"{"locked": true}"#, true), (r#"{"locked": false}"#, false)] {
+        let fake = Session::start(Config::default()).await;
+        let child = session(&fake, fake.address(), &["--locked"])
+            .spawn()
+            .unwrap();
+        let request = tokio::time::timeout(WAIT, hyprland_answers(&fake, reply))
+            .await
+            .unwrap();
+        assert_eq!(request, "j/locked");
+        if locked {
+            fake.called(&format!("start:{SESSION_TARGET}"))
+                .await;
+            assert_eq!(fake.state("deskshell-lock.service"), "active");
+            assert!(
+                fs::read_to_string(fake.seat_file())
+                    .unwrap()
+                    .ends_with(
+                        "\nDESKSHELL_HYPRLAND_ARGS='--locked-cmd \"/usr/bin/deskshell session \
+                         first-lock\"'\n"
+                    )
+            );
+            fake.end_hyprland().await;
+        }
+        let output = finish(child, WAIT).await;
+        if locked {
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "{}",
+                stderr(&output)
+            );
+        } else {
+            assert_exit(&output, 1, "Hyprland is not locked");
+            let calls = fake.calls();
+            assert!(calls.contains(&STOP.to_owned()), "{calls:?}");
+            assert!(
+                !calls
+                    .iter()
+                    .any(|call| call.contains(SESSION_TARGET) || call.contains("deskshell-lock")),
+                "{calls:?}"
+            );
+        }
+        assert_eq!(fake.env(), AFTER);
+    }
+}
+
+#[tokio::test]
+async fn first_lock_starts_the_lock_with_hyprlands_variables() {
+    let fake = Session::start(Config::default()).await;
+    let child = session(&fake, fake.address(), &["first-lock"])
+        .env("WAYLAND_DISPLAY", "wayland-1")
+        .env("HYPRLAND_INSTANCE_SIGNATURE", "abc_1")
+        .spawn()
+        .unwrap();
+    let output = finish(child, WAIT).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        fake.calls(),
+        [
+            "set:WAYLAND_DISPLAY=wayland-1,HYPRLAND_INSTANCE_SIGNATURE=abc_1",
+            "start:deskshell-lock.service:fail"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -807,7 +891,14 @@ async fn session_watch_does_not_watch_a_pid_that_another_process_took() {
 #[tokio::test]
 async fn bad_commands_are_usage_errors() {
     let fake = Session::start(Config::default()).await;
-    for args in [&["bogus"][..], &["watch"], &["watch", "x"], &["watch", "0"], &["stop", "now"]] {
+    for args in [
+        &["bogus"][..],
+        &["watch"],
+        &["watch", "x"],
+        &["watch", "0"],
+        &["stop", "now"],
+        &["--locked", "now"],
+    ] {
         let output = finish(
             session(&fake, fake.address(), args)
                 .spawn()
@@ -817,7 +908,7 @@ async fn bad_commands_are_usage_errors() {
         .await;
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(
-            stderr(&output).contains("deskshell session [stop | cleanup | watch PID]"),
+            stderr(&output).contains("deskshell session [--locked]\n"),
             "{args:?}: {}",
             stderr(&output)
         );

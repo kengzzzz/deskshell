@@ -1,4 +1,4 @@
-//! The udev rule and the sysusers file of the CPU power mode, in `packaging`.
+//! The files in `packaging`: the CPU power mode's udev rule and sysusers file, and the login units.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -108,4 +108,52 @@ fn pkgbuild_installs_both() {
     assert!(text.contains(
         r#"install -Dm644 packaging/sysusers/deskshell.conf "$pkgdir/usr/lib/sysusers.d/deskshell.conf""#
     ));
+}
+
+fn lines(file: &str) -> Vec<String> {
+    fs::read_to_string(packaging(file))
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_program_that_waits_for_the_first_unlock_never_holds_the_session() {
+    let waits = lines("systemd/after-unlock.conf");
+    assert_eq!(
+        waits,
+        [
+            "[Unit]",
+            "Requires=deskshell-first-unlock.service",
+            "After=deskshell-first-unlock.service graphical-session.target",
+        ]
+    );
+    let gate = lines("systemd/deskshell-first-unlock.service");
+    for line in [
+        "After=graphical-session.target",
+        "PartOf=graphical-session.target",
+        "RemainAfterExit=yes",
+        "RestartMode=direct",
+        "ExecStart=/usr/bin/deskshell session wait-unlocked",
+    ] {
+        assert!(gate.iter().any(|own| own == line), "{line}");
+    }
+    assert!(
+        !gate
+            .iter()
+            .any(|line| line.starts_with("Condition")),
+        "a failed condition would open the gate"
+    );
+    let hyprland = lines("systemd/deskshell-hyprland.service");
+    assert!(
+        hyprland.iter().any(|line| line
+            == "ExecStart=/usr/bin/start-hyprland --no-nixgl -- $DESKSHELL_HYPRLAND_ARGS")
+    );
+    let pkgbuild = fs::read_to_string(packaging("PKGBUILD")).unwrap();
+    assert!(pkgbuild.contains(
+        r#"install -Dm644 packaging/systemd/after-unlock.conf -t "$pkgdir/usr/share/deskshell/""#
+    ));
+    assert!(pkgbuild.contains("packaging/greetd/greetd-first-session.conf"));
 }

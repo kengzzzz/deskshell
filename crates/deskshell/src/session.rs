@@ -6,7 +6,7 @@ mod state;
 mod tests;
 
 use std::cell::Cell;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
 use std::fs::File;
 use std::io::{self, Write};
@@ -15,6 +15,7 @@ use std::pin::{Pin, pin};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use deskshell_hypr::{Client, LockState, Paths};
 use deskshell_system::systemd::{ActiveState, StartError, Systemd, WaitError};
 use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
@@ -32,6 +33,11 @@ const HYPRLAND: &str = "deskshell-hyprland.service";
 const SESSION_TARGET: &str = "deskshell-session.target";
 const GRAPHICAL: &str = "graphical-session.target";
 const WATCHER: &str = "deskshell-session-watch@";
+const LOCK: &str = "deskshell-lock.service";
+/// Hyprland's unit reads it from `session.env`. Hyprland locks before its first output, and with a
+/// command it stays black until the lock draws.
+const LOCKED_ARGS: &str =
+    "DESKSHELL_HYPRLAND_ARGS='--locked-cmd \"/usr/bin/deskshell session first-lock\"'\n";
 const READY: [&str; 2] = ["WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"];
 const RECONNECT_PAUSE: Duration = Duration::from_millis(200);
 const LOCK_POLL: Duration = Duration::from_millis(50);
@@ -49,6 +55,8 @@ struct Limits {
     watcher: Duration,
     // Hyprland's start job. The unit's own `TimeoutStartSec=30` ends the job first.
     hyprland: Duration,
+    // The unit's own `TimeoutStartSec=15` ends the job first.
+    lock_unit: Duration,
     target: Duration,
     readiness: Duration,
     poll: Duration,
@@ -63,6 +71,7 @@ const LIMITS: Limits = Limits {
     call: Duration::from_secs(10),
     watcher: Duration::from_secs(10),
     hyprland: Duration::from_secs(40),
+    lock_unit: Duration::from_secs(20),
     target: Duration::from_secs(30),
     readiness: Duration::from_secs(30),
     poll: Duration::from_millis(100),
@@ -92,6 +101,7 @@ trait Manager {
 trait Bus {
     type Manager: Manager;
     async fn connect(&self) -> zbus::Result<Self::Manager>;
+    async fn hyprland_locked(&self, signature: &str) -> Result<bool, String>;
 }
 
 impl Manager for Systemd {
@@ -152,6 +162,17 @@ impl Bus for SessionBus {
         let conn = Connection::session().await?;
         Systemd::new(&conn).await
     }
+
+    async fn hyprland_locked(&self, signature: &str) -> Result<bool, String> {
+        let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+        let paths = Paths::for_instance(Path::new(&runtime_dir), OsStr::new(signature));
+        Client::new(paths)
+            .with_timeout(LIMITS.call)
+            .json::<LockState>("locked")
+            .await
+            .map(|state| state.locked)
+            .map_err(|err| err.to_string())
+    }
 }
 
 fn stopped(state: &ActiveState) -> bool {
@@ -164,10 +185,12 @@ fn running(state: &ActiveState) -> bool {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
-    Start,
+    Start { locked: bool },
     Stop,
     Watch(u32),
     Cleanup,
+    FirstLock,
+    WaitUnlocked,
 }
 
 fn parse(args: &[OsString]) -> Result<Command, String> {
@@ -179,7 +202,10 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
         })
         .collect::<Result<_, _>>()?;
     match args.as_slice() {
-        [] => Ok(Command::Start),
+        [] => Ok(Command::Start { locked: false }),
+        ["--locked"] => Ok(Command::Start { locked: true }),
+        ["first-lock"] => Ok(Command::FirstLock),
+        ["wait-unlocked"] => Ok(Command::WaitUnlocked),
         ["stop"] => Ok(Command::Stop),
         ["cleanup"] => Ok(Command::Cleanup),
         ["watch", pid] => pid
@@ -198,11 +224,22 @@ pub fn main(args: &[OsString]) -> ExitCode {
         Err(message) => return usage_error(Some(&message)),
     };
     let prefix = match command {
-        Command::Start => "deskshell session",
+        Command::Start { .. } => "deskshell session",
         Command::Stop => "deskshell session stop",
         Command::Watch(_) => "deskshell session watch",
         Command::Cleanup => "deskshell session cleanup",
+        Command::FirstLock => "deskshell session first-lock",
+        Command::WaitUnlocked => "deskshell session wait-unlocked",
     };
+    if command == Command::WaitUnlocked {
+        return match deskshell_wl::lock::wait_unlocked() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(reason) => {
+                complain(prefix, &reason);
+                ExitCode::from(EXIT_FAILED)
+            }
+        };
+    }
     let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty())
     else {
         complain(prefix, &"XDG_RUNTIME_DIR is not set");
@@ -224,7 +261,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
     };
     let result = runtime.block_on(async {
         match command {
-            Command::Start => {
+            Command::Start { locked } => {
                 let signals = Signals::new()?;
                 write_vt(BLANK_VT);
                 let login: Vec<(OsString, OsString)> = std::env::vars_os().collect();
@@ -235,6 +272,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
                     &SessionBus,
                     &login,
                     Login { pid, start },
+                    locked,
                     &files,
                     &LIMITS,
                     signals.any(),
@@ -273,6 +311,11 @@ pub fn main(args: &[OsString]) -> ExitCode {
                     .await
                     .map(drop)
             }
+            Command::FirstLock => {
+                let manager = connect(&SessionBus, LIMITS.bus).await?;
+                first_lock(&manager, |name| std::env::var(name).ok(), &LIMITS).await
+            }
+            Command::WaitUnlocked => Ok(()),
         }
     });
     // The watcher's poll may still block a thread, which must not hold the exit.
@@ -397,10 +440,12 @@ struct Login {
     start: u64,
 }
 
+// With `locked`, Hyprland starts locked and the session starts only behind a confirmed lock.
 async fn run<B: Bus>(
     bus: &B,
     env: &[(OsString, OsString)],
     login: Login,
+    locked: bool,
     files: &Files,
     limits: &Limits,
     stop: impl Future<Output = ()>,
@@ -428,7 +473,10 @@ async fn run<B: Bus>(
                 ));
             }
         };
-    let plan = env::plan(env, &environment, login.pid, login.start);
+    let mut plan = env::plan(env, &environment, login.pid, login.start);
+    if locked {
+        plan.seat.push_str(LOCKED_ARGS);
+    }
     if let Err(err) = files.write(&plan.state, &plan.seat) {
         let _ = files.remove();
         return Outcome::Refused(format!(
@@ -437,7 +485,7 @@ async fn run<B: Bus>(
         ));
     }
     let started = tokio::select! {
-        result = start(&manager, &plan, login.pid, limits) => result.map_err(Some),
+        result = start(bus, &manager, &plan, login.pid, locked, limits) => result.map_err(Some),
         () = stop.as_mut() => Err(None),
     };
     let (waited, manager) = wait(bus, manager, limits, stop, started.is_err()).await;
@@ -508,10 +556,12 @@ async fn check<B: Bus>(
     Ok((manager, environment))
 }
 
-async fn start<M: Manager>(
-    manager: &M,
+async fn start<B: Bus>(
+    bus: &B,
+    manager: &B::Manager,
     plan: &Plan,
     pid: u32,
+    locked: bool,
     limits: &Limits,
 ) -> Result<(), String> {
     start_unit(
@@ -545,8 +595,58 @@ async fn start<M: Manager>(
     )
     .await?;
     start_unit(manager, HYPRLAND, limits.hyprland).await?;
-    ready(manager, limits).await?;
+    let signature = ready(manager, limits).await?;
+    if locked {
+        confirm_lock(bus, manager, &signature, limits).await?;
+    }
     start_unit(manager, SESSION_TARGET, limits.target).await
+}
+
+// Nobody has logged in yet, so any doubt here must end the session and bring the greeter.
+async fn confirm_lock<B: Bus>(
+    bus: &B,
+    manager: &B::Manager,
+    signature: &str,
+    limits: &Limits,
+) -> Result<(), String> {
+    let locked = bounded(
+        limits.call,
+        "cannot ask Hyprland whether it is locked",
+        bus.hyprland_locked(signature),
+    )
+    .await?;
+    if !locked {
+        return Err(String::from(
+            "Hyprland is not locked, so the session ends",
+        ));
+    }
+    // `first-lock` starts it too, and this job ends once the compositor confirms the lock.
+    start_unit(manager, LOCK, limits.lock_unit).await
+}
+
+// Hyprland runs it at a locked start, and again when it restarts after a crash. Hyprland's own
+// import comes later, and the lock needs these variables.
+async fn first_lock<M: Manager>(
+    manager: &M,
+    own: impl Fn(&str) -> Option<String>,
+    limits: &Limits,
+) -> Result<(), String> {
+    let mut assignments = Vec::with_capacity(READY.len());
+    for name in READY {
+        let value = own(name).ok_or_else(|| format!("{name} is not set"))?;
+        assignments.push(format!("{name}={value}"));
+    }
+    let assignments: Vec<&str> = assignments
+        .iter()
+        .map(String::as_str)
+        .collect();
+    bounded(
+        limits.call,
+        "cannot push Hyprland's variables",
+        manager.set_environment(&assignments),
+    )
+    .await?;
+    start_unit(manager, LOCK, limits.lock_unit).await
 }
 
 async fn start_unit<M: Manager>(manager: &M, unit: &str, limit: Duration) -> Result<(), String> {
@@ -562,7 +662,8 @@ async fn start_unit<M: Manager>(manager: &M, unit: &str, limit: Duration) -> Res
     }
 }
 
-async fn ready<M: Manager>(manager: &M, limits: &Limits) -> Result<(), String> {
+// Returns Hyprland's instance signature.
+async fn ready<M: Manager>(manager: &M, limits: &Limits) -> Result<String, String> {
     let deadline = Instant::now() + limits.readiness;
     loop {
         let environment = bounded(
@@ -571,15 +672,17 @@ async fn ready<M: Manager>(manager: &M, limits: &Limits) -> Result<(), String> {
             manager.environment(),
         )
         .await?;
-        let has = |name: &str| {
-            environment.iter().any(|assignment| {
-                assignment
-                    .split_once('=')
-                    .is_some_and(|(key, _)| key == name)
-            })
-        };
-        if READY.iter().all(|name| has(name)) {
-            return Ok(());
+        let values = READY.map(|name| {
+            environment
+                .iter()
+                .find_map(|assignment| {
+                    assignment
+                        .strip_prefix(name)?
+                        .strip_prefix('=')
+                })
+        });
+        if let [Some(_), Some(signature)] = values {
+            return Ok(signature.to_owned());
         }
         if Instant::now() >= deadline {
             return Err(format!(

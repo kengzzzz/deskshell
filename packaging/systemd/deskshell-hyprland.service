@@ -16,10 +16,11 @@ CollectMode=inactive-or-failed
 Type=notify
 NotifyAccess=all
 # --no-nixgl skips three extra runs of Hyprland that only look for nixGL.
-ExecStart=/usr/bin/start-hyprland --no-nixgl
+ExecStart=/usr/bin/start-hyprland --no-nixgl -- $DESKSHELL_HYPRLAND_ARGS
 # Sets the manager's environment back on every exit, a crash included.
 ExecStopPost=/usr/bin/deskshell session cleanup
 # `deskshell session` writes the seat here. libseat needs it to open the seat through logind.
+# `deskshell session --locked` adds Hyprland's arguments for a locked start.
 EnvironmentFile=-%t/deskshell/session.env
 Slice=session.slice
 TimeoutStartSec=30

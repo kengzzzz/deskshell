@@ -6,6 +6,7 @@ mod compare;
 mod feedback;
 mod format;
 mod inhibit;
+pub mod lock;
 mod machine;
 mod memory;
 mod modifiers;

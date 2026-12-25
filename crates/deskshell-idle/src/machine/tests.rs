@@ -554,6 +554,21 @@ fn unlock_rearms_every_step() {
 }
 
 #[test]
+fn a_session_that_starts_locked_suspends_only_after_its_first_unlock() {
+    for lock_before_sleep in [false, true] {
+        let mut run = Run::new(lock_before_sleep);
+        let (call, _) = dpms(&run.send(Event::Started { locked: true }));
+        run.send(Event::DpmsDone { id: call, ok: true });
+        assert!(run.due(Step::Suspend).is_empty());
+        run.display_off();
+
+        run.send(Event::Unlocked);
+        run.send(Event::Locked);
+        assert_eq!(run.due(Step::Suspend), [Effect::Suspend]);
+    }
+}
+
+#[test]
 fn locked_and_unlocked_change_the_state_once() {
     let mut run = Run::started(false);
     assert_eq!(

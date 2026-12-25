@@ -104,8 +104,10 @@ package() {
         install -Dm644 "packaging/systemd/$slice.slice.d/deskshell.conf" \
             -t "$pkgdir/usr/lib/systemd/user/$slice.slice.d/"
     done
+    install -Dm644 packaging/systemd/after-unlock.conf -t "$pkgdir/usr/share/deskshell/"
     # Examples. Inactive until copied into /etc by hand.
     install -Dm644 packaging/greetd/config.toml packaging/greetd/deskshell-hyprland.lua \
+        packaging/greetd/greetd-first-session.conf \
         packaging/greetd/greeter.toml packaging/greetd/deskshell-greeter.tmpfiles \
         -t "$pkgdir/usr/share/deskshell/greetd/"
     install -Dm755 packaging/greetd/deskshell-greeter.sh -t "$pkgdir/usr/share/deskshell/greetd/"

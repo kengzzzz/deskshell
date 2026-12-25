@@ -39,6 +39,14 @@ struct World {
     kill_no_process: bool,
     wrong_ends: usize,
     dropped_unsets: usize,
+    locked: Answer,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Answer {
+    Locked(bool),
+    Fails,
+    Never,
 }
 
 #[derive(Clone)]
@@ -65,6 +73,7 @@ impl Fake {
                     (WATCHER, Job::Done),
                     (HYPRLAND, Job::Done),
                     (SESSION_TARGET, Job::Done),
+                    (LOCK, Job::Done),
                 ]),
                 calls: Vec::new(),
                 import_after: Some(Duration::from_millis(300)),
@@ -81,6 +90,7 @@ impl Fake {
                 kill_no_process: false,
                 wrong_ends: 0,
                 dropped_unsets: 0,
+                locked: Answer::Locked(true),
             })),
             changed: Arc::new(watch::Sender::new(())),
         }
@@ -389,6 +399,21 @@ impl Bus for Fake {
         world.connects += 1;
         Ok(FakeManager { fake: self.clone(), connection: world.connection })
     }
+
+    async fn hyprland_locked(&self, signature: &str) -> Result<bool, String> {
+        let answer = {
+            let mut world = self.world.lock().unwrap();
+            world
+                .calls
+                .push(format!("locked:{signature}"));
+            world.locked
+        };
+        match answer {
+            Answer::Locked(locked) => Ok(locked),
+            Answer::Fails => Err(String::from("no socket")),
+            Answer::Never => std::future::pending().await,
+        }
+    }
 }
 
 struct Temp(PathBuf);
@@ -445,10 +470,20 @@ const CLEANUP_SET: &str = "set:PATH=/usr/bin,QT_QPA_PLATFORMTHEME=qt6ct";
 const LOGIN: Login = Login { pid: LOGIN_PID, start: 4242 };
 
 async fn run_session(fake: &Fake, temp: &Temp, stop: impl Future<Output = ()>) -> Outcome {
+    run_login(fake, temp, false, stop).await
+}
+
+async fn run_login(
+    fake: &Fake,
+    temp: &Temp,
+    locked: bool,
+    stop: impl Future<Output = ()>,
+) -> Outcome {
     run(
         fake,
         &login(),
         LOGIN,
+        locked,
         &temp.files(),
         &LIMITS,
         stop,
@@ -617,10 +652,14 @@ async fn a_manager_that_does_not_answer_is_refused_after_10_s() {
 }
 
 async fn fails(change: impl FnOnce(&mut World), reason: &str) -> (Fake, Duration) {
+    fails_at(false, change, reason).await
+}
+
+async fn fails_at(locked: bool, change: impl FnOnce(&mut World), reason: &str) -> (Fake, Duration) {
     let fake = Fake::new().with(change);
     let temp = Temp::new();
     let started = Instant::now();
-    let outcome = run_session(&fake, &temp, std::future::pending()).await;
+    let outcome = run_login(&fake, &temp, locked, std::future::pending()).await;
     let elapsed = started.elapsed();
     assert_matches!(
         &outcome,
@@ -719,6 +758,110 @@ async fn a_session_target_that_fails_ends_the_start() {
         "deskshell-session.target ended with result dependency",
     )
     .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_locked_start_waits_for_the_lock() {
+    let fake = Fake::new();
+    let temp = Temp::new();
+    let files = temp.files();
+    let logout = async {
+        fake.called(&format!("start:{SESSION_TARGET}"))
+            .await;
+        assert_eq!(fake.state(LOCK), ActiveState::Active);
+        assert_eq!(
+            fs::read_to_string(files.seat_path()).unwrap(),
+            "XDG_SEAT=seat0\nXDG_SESSION_ID=4\nXDG_VTNR=1\n\
+             DESKSHELL_HYPRLAND_ARGS='--locked-cmd \"/usr/bin/deskshell session first-lock\"'\n"
+        );
+        fake.end_session();
+    };
+    let (outcome, ()) = tokio::join!(
+        run_login(&fake, &temp, true, std::future::pending()),
+        logout
+    );
+    assert_eq!(outcome, Outcome::Ended);
+    let calls = fake.calls();
+    let hyprland = calls
+        .iter()
+        .position(|call| call == "start:deskshell-hyprland.service")
+        .unwrap();
+    assert_eq!(
+        calls[hyprland + 1..hyprland + 5],
+        ["env", "locked:abc", "start:deskshell-lock.service", "start:deskshell-session.target"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_locked_start_without_a_confirmed_lock_ends_the_session() {
+    let locked = Answer::Locked(true);
+    for (answer, lock, reason, secs) in [
+        (
+            Answer::Locked(false),
+            Job::Done,
+            "Hyprland is not locked",
+            0,
+        ),
+        (Answer::Fails, Job::Done, "no socket", 0),
+        (
+            Answer::Never,
+            Job::Done,
+            "no answer within 10s",
+            10,
+        ),
+        (
+            locked,
+            Job::Ends("failed"),
+            "deskshell-lock.service ended with result failed",
+            0,
+        ),
+        (
+            locked,
+            Job::Never,
+            "deskshell-lock.service did not start within 20s",
+            20,
+        ),
+    ] {
+        let change = |world: &mut World| {
+            world.locked = answer;
+            world.jobs.insert(LOCK, lock);
+        };
+        let (fake, elapsed) = fails_at(true, change, reason).await;
+        assert!(
+            fake.calls()
+                .iter()
+                .all(|call| !call.contains(SESSION_TARGET)),
+            "{reason}: the session target started"
+        );
+        assert_eq!(elapsed.as_secs(), secs, "{reason}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_lock_pushes_hyprlands_variables_before_the_lock() {
+    let own = |name: &str| match name {
+        "WAYLAND_DISPLAY" => Some(String::from("wayland-1")),
+        "HYPRLAND_INSTANCE_SIGNATURE" => Some(String::from("abc")),
+        _ => None,
+    };
+    let fake = Fake::new();
+    assert_eq!(
+        first_lock(&fake.manager(), own, &LIMITS).await,
+        Ok(())
+    );
+    assert_eq!(
+        fake.calls(),
+        [
+            "set:WAYLAND_DISPLAY=wayland-1,HYPRLAND_INSTANCE_SIGNATURE=abc",
+            "start:deskshell-lock.service"
+        ]
+    );
+    let fake = Fake::new();
+    let reason = first_lock(&fake.manager(), |_| None, &LIMITS)
+        .await
+        .unwrap_err();
+    assert_eq!(reason, "WAYLAND_DISPLAY is not set");
+    assert!(fake.calls().is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -1783,7 +1926,22 @@ fn session_commands() {
             .map(OsString::from)
             .collect()
     };
-    assert_eq!(parse(&os(&[])), Ok(Command::Start));
+    assert_eq!(
+        parse(&os(&[])),
+        Ok(Command::Start { locked: false })
+    );
+    assert_eq!(
+        parse(&os(&["--locked"])),
+        Ok(Command::Start { locked: true })
+    );
+    assert_eq!(
+        parse(&os(&["first-lock"])),
+        Ok(Command::FirstLock)
+    );
+    assert_eq!(
+        parse(&os(&["wait-unlocked"])),
+        Ok(Command::WaitUnlocked)
+    );
     assert_eq!(parse(&os(&["stop"])), Ok(Command::Stop));
     assert_eq!(parse(&os(&["cleanup"])), Ok(Command::Cleanup));
     assert_eq!(

@@ -60,6 +60,7 @@ impl fmt::Debug for KeyInput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Power {
     Suspend,
+    Reboot,
     Poweroff,
 }
 
@@ -582,6 +583,7 @@ fn load_avatar() -> Task<Message> {
 fn power_action(power: Power) {
     let verb = match power {
         Power::Suspend => "suspend",
+        Power::Reboot => "reboot",
         Power::Poweroff => "poweroff",
     };
     info!(verb, "power button");

@@ -6,3 +6,10 @@ vt = 1
 [default_session]
 command = "/etc/greetd/deskshell-greeter.sh"
 user = "greeter"
+
+# Optional, for a PC with one user in a safe place. The session starts at boot, once, and locked, so
+# the lock is the login screen and the desktop is ready behind it. A logout still ends at the
+# greeter. It needs greetd-first-session.conf from this directory.
+# [initial_session]
+# command = "env XDG_SESSION_TYPE=wayland XDG_SESSION_DESKTOP=Hyprland XDG_CURRENT_DESKTOP=Hyprland DESKTOP_SESSION=hyprland systemd-cat --identifier=deskshell-session -- deskshell session --locked"
+# user = "alice"

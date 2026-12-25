@@ -220,6 +220,9 @@ pub struct Machine {
     lock_before_sleep: bool,
     startup: Startup,
     locked: bool,
+    /// Locked since before this daemon started, as at boot. Nobody may be there yet to wake the PC,
+    /// and the greeter never suspends either.
+    never_unlocked: bool,
     generation: u64,
     steps: [StepState; 3],
     skip_pending: bool,
@@ -267,6 +270,7 @@ impl Machine {
             lock_before_sleep,
             startup: Startup::Waiting,
             locked: false,
+            never_unlocked: false,
             generation: 0,
             steps: [StepState::default(); 3],
             skip_pending: false,
@@ -335,6 +339,7 @@ impl Machine {
             return;
         }
         self.locked = locked;
+        self.never_unlocked = locked;
         self.arm(out);
         // A restart while the display was off must not leave it off.
         self.set_power(true, out);
@@ -509,6 +514,9 @@ impl Machine {
                 info!("idle, locking before the suspend");
                 self.suspend_waits = true;
                 self.request_lock(Source::Idle, out);
+            }
+            Step::Suspend if self.never_unlocked => {
+                info!("idle, but there was no unlock yet, so no suspend");
             }
             Step::Suspend => {
                 info!("idle, suspending");
@@ -802,6 +810,7 @@ impl Machine {
         }
         info!("the session is unlocked, every step counts again from now");
         self.locked = false;
+        self.never_unlocked = false;
         out.push(Effect::ActiveChanged(false));
         self.arm(out);
         if self.sleeping {

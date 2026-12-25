@@ -14,7 +14,8 @@ const USAGE: &str = "usage: deskshell
        deskshell ipc [--timeout MS] TARGET FUNCTION [ARGS...]
        deskshell ipc show
        deskshell launch [--background] -- PROGRAM [ARGS...]
-       deskshell session [stop | cleanup | watch PID]
+       deskshell session [--locked]
+       deskshell session stop | cleanup | first-lock | wait-unlocked | watch PID
        deskshell lock
        deskshell restart
        deskshell notify [--image PATH] [--wait SECONDS] --action KEY=LABEL... SUMMARY [BODY]
