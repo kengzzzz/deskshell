@@ -550,6 +550,7 @@ pub enum Message {
     Auth(window::Id, crate::auth::Message),
     AuthEvent(crate::auth::Event),
     AuthTakeKeyboard,
+    LayerClosed(String),
     Clipboard(clipboard_link::Change),
     ShareHangup(u64),
     Pick(pick_link::Event),
@@ -649,6 +650,7 @@ struct Shell {
     notify_effects: Feed<mpsc::UnboundedReceiver<NotifyEffect>>,
     urgent_feed: Feed<broadcast::Receiver<Notice>>,
     reload_feed: Feed<broadcast::Receiver<Notice>>,
+    layer_feed: Feed<broadcast::Receiver<Notice>>,
     signals: Feed<Signals>,
     toasts: Toasts,
     toast_surface: Option<ToastSurface>,
@@ -689,6 +691,10 @@ impl Shell {
             _ => None,
         };
         let reload = boot
+            .store
+            .as_ref()
+            .map(Store::subscribe);
+        let layers = boot
             .store
             .as_ref()
             .map(Store::subscribe);
@@ -763,6 +769,7 @@ impl Shell {
             notify_effects: Feed::new(notify_effects),
             urgent_feed: Feed::new(urgent),
             reload_feed: Feed::new(reload),
+            layer_feed: Feed::new(layers),
             signals: Feed::new(signals),
             toasts: Toasts::default(),
             toast_surface: None,
@@ -793,7 +800,9 @@ impl Shell {
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::KeyboardFocus(id, focused) => {
+                let had = self.keyboard_focus.contains(&id);
                 self.keyboard_focus(id, focused);
+                self.auth_keyboard_moved(id, had, focused);
                 Task::none()
             }
             Message::Shell(event) => {
@@ -917,6 +926,10 @@ impl Shell {
             Message::Auth(id, message) => self.auth_message(id, message),
             Message::AuthEvent(event) => self.updates_auth_event(event),
             Message::AuthTakeKeyboard => self.auth_take_keyboard(),
+            Message::LayerClosed(namespace) => {
+                self.auth_layer_closed(&namespace);
+                Task::none()
+            }
             Message::Clipboard(change) => self.clipboard_change(change),
             Message::ShareHangup(pick) => self.share_hangup(pick),
             Message::Pick(event) => self.pick_event(event),
@@ -1460,6 +1473,8 @@ impl Shell {
                 clearance_link::reload_notices,
             )
             .map(|()| Message::ConfigReloaded),
+            Subscription::run_with(self.layer_feed.clone(), auth_link::closed_layers)
+                .map(Message::LayerClosed),
         ]);
         if self.notify.is_some() {
             subscriptions.extend([

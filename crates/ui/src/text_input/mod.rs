@@ -670,6 +670,13 @@ where
         shell: &mut Shell<'_, Message>,
         _viewport: &Rectangle,
     ) {
+        // A press can take the focus off the field and then not reach it, with no `diff` before
+        // the next key.
+        let is_focused = &mut state::<Renderer>(tree).is_focused;
+        if is_focused.is_none() {
+            *is_focused = self.focus_now();
+        }
+
         let font = self
             .font
             .unwrap_or_else(|| renderer.default_font());
