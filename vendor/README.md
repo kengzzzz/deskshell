@@ -78,13 +78,25 @@ Drop the empty commits when Hyprland clears that wait with the fifo object, or o
 
 Drop this change when exwlshellev sends a smaller size after its buffer, or Hyprland keeps the old box until a layer commits a buffer of the new size.
 
-### A press before the pointer moves on
+### Input in the order it was made
 
-Why: exwlshellev hands iced_exwlshell every event of one read from the socket and then asks it once to act. iced_exwlshell passes them all to the widgets with one pointer position, the last one. When the shell was busy for a moment, a release and the motion after it come in one read. The release is then tested where the pointer is now, so the click is lost, or a press goes to the button beside the one that was meant. A wheel step goes to the slider beside it in the same way.
+Why: exwlshellev hands iced_exwlshell every event of one read from the socket and then asks it once to act. iced_exwlshell passes them to the widgets window by window, all with the last pointer position and all to the view from before the read. When the program was busy for a moment, one read holds many events, and three things go wrong:
 
-The change: when a pointer or a finger moves, enters or leaves after a press, a release or a wheel step in the same read, iced_exwlshell acts on what came before the move first. `moves_after_press` in `src/events.rs` decides that, and the loop in `src/lib.rs` calls it. `src/layout_tests.rs` has a test for each. The one for the loop plays the compositor on a socket and sends a release and a motion in one write. A read without such a pair goes out in one piece, as upstream.
+- A release and the motion after it come in one read. The release is then tested where the pointer is now, so the click is lost, or a press goes to the button beside the one that was meant. A wheel step goes to the slider beside it in the same way.
+- Keys for two windows change their order. A PIN typed while the focus goes to the other output reached the lock as 456123.
+- A click after keys meets a view that does not know them yet. The arrow in the PIN field belongs to the PIN it was drawn with, so the click does nothing after new digits.
 
-Drop this change when iced_exwlshell keeps the pointer position of each event.
+The change: iced_exwlshell acts on what came before first when, in the same read, one of these comes:
+
+- a pointer or a finger moves, enters or leaves after a press, a release or a wheel step
+- a key, a button, a wheel step or a touch is for another window than the one before it
+- a button, a wheel step or a touch comes after a key, or a key after one of those
+
+`Batch::splits` in `src/events.rs` decides that, and the loop in `src/lib.rs` calls it. `src/layout_tests.rs` has a table of batches for it, and three tests that play the compositor on a socket and send the input in one write. A read without such a pair goes out in one piece, as upstream.
+
+The cost: each split is one more dispatch, which a program that is not busy does for every read anyway. A motion alone never splits, also when it crosses windows. The last two rules add nothing for the pointer on its own, because it cannot press in another window without entering it, and that splits by the first rule. They only add a dispatch where keys and the pointer, or keys for two windows, meet in one read.
+
+Drop this change when iced_exwlshell keeps the order, the pointer position and the view of each event.
 
 Drop the copy when none of the changes is needed.
 
