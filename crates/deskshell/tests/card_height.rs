@@ -179,13 +179,21 @@ impl Surface {
     }
 
     /// What events bring that all reach one view, as they do when the shell was busy.
-    fn batch(&mut self, view: Element<'_, Message>, events: &[Event]) -> Vec<Message> {
+    fn batch(
+        &mut self,
+        view: Element<'_, Message>,
+        events: &[Event],
+        at: Option<Point>,
+    ) -> Vec<Message> {
         let cache = std::mem::take(&mut self.cache);
         let mut ui = UserInterface::build(view, SIZE, cache, &mut self.renderer);
         let mut messages = Vec::new();
         let _ = ui.update(
             events,
-            mouse::Cursor::Unavailable,
+            at.map_or(
+                mouse::Cursor::Unavailable,
+                mouse::Cursor::Available,
+            ),
             &mut self.renderer,
             &mut iced_clipboard::Null,
             &mut messages,
@@ -311,11 +319,15 @@ impl Launch {
     }
 
     fn batch(&mut self, events: &[Event]) -> Vec<Effect> {
+        self.batch_at(events, None)
+    }
+
+    fn batch_at(&mut self, events: &[Event], at: Option<Point>) -> Vec<Effect> {
         let view = self
             .launcher
             .view(&self.sources.env(&self.theme));
         let mut effects = Vec::new();
-        for message in self.surface.batch(view, events) {
+        for message in self.surface.batch(view, events, at) {
             let Message::Launcher(message) = message else {
                 panic!("{message:?}");
             };
@@ -606,6 +618,21 @@ fn a_backspace_in_a_batch_goes_by_what_the_field_holds_then() {
     assert_batch(">", "p\u{8}");
     assert_batch(">", "p\u{8}\u{8}");
     assert_batch(">", "\u{8}p");
+}
+
+#[test]
+fn a_backspace_in_one_batch_with_a_click_on_a_mode_steps_back() {
+    let mode = |at: Point, keys: &[Event]| {
+        let mut launch = Launch::new();
+        launch.batch_at(&[&[press(), release()], keys].concat(), Some(at));
+        launch.launcher.mode()
+    };
+    let commands = (300..980)
+        .step_by(10)
+        .map(|x| Point::new(x as f32, TOP + BARE / 2.0))
+        .find(|&at| mode(at, &[]) == Mode::Commands)
+        .expect("the button");
+    assert_eq!(mode(commands, &[typed('\u{8}')]), Mode::Apps);
 }
 
 #[test]

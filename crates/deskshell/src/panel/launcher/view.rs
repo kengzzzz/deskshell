@@ -111,13 +111,12 @@ impl Launcher {
         let theme = env.theme;
         let info = &self.info;
 
-        let in_mode = self.input.mode() != Mode::Apps;
         let field = search_field(theme, self.input.text())
             .placeholder(&info.placeholder)
             .token(&info.token)
             .trailing(self.modes(theme))
             .on_input(|text| msg(self.typed(text)))
-            .on_key(move |key, modifiers, empty| key_message(key, modifiers, empty && in_mode));
+            .on_key(key_message);
 
         let mut content = Column::with_capacity(3)
             .push(field)
@@ -378,11 +377,7 @@ pub const KEYS: Keys = &[
 ];
 
 /// Esc is left to the shell.
-pub(super) fn key_message(
-    key: &Key,
-    modifiers: Modifiers,
-    can_step_back: bool,
-) -> Option<panel::Message> {
+pub(super) fn key_message(key: &Key, modifiers: Modifiers, empty: bool) -> Option<panel::Message> {
     let shift = modifiers.shift();
     let ctrl = modifiers.control();
     let letter = |names: [&str; 2]| match key.as_ref() {
@@ -394,7 +389,7 @@ pub(super) fn key_message(
         _ => false,
     };
     let message = match key.as_ref() {
-        Key::Named(key::Named::Backspace) if can_step_back => Message::StepBack,
+        Key::Named(key::Named::Backspace) if empty => Message::StepBack,
         Key::Named(key::Named::Enter) => Message::Activate { alternate: shift },
         Key::Named(key::Named::ArrowDown) => Message::Move(1),
         Key::Named(key::Named::ArrowUp) => Message::Move(-1),
