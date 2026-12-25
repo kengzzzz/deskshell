@@ -70,6 +70,8 @@ pub enum Message {
     Opened(window::Id),
     Key(KeyInput),
     Submit(u64),
+    /// The PIN of this revision stood untouched for too long.
+    StalePin(u64),
     KeyChecked(bool),
     Faillock(Status),
     Touch(TouchState),
@@ -197,7 +199,10 @@ impl Lock {
             Message::Submit(revision) if revision == self.driver.flow().pin_revision() => {
                 self.input(Input::Flow(FlowEvent::Submit))
             }
-            Message::Submit(_) => Task::none(),
+            Message::StalePin(revision) if revision == self.driver.flow().pin_revision() => {
+                self.input(Input::Flow(FlowEvent::Clear))
+            }
+            Message::Submit(_) | Message::StalePin(_) => Task::none(),
             Message::KeyChecked(present) => self.input(Input::Flow(FlowEvent::KeyChecked(present))),
             Message::Faillock(status) => {
                 self.status = status.clone();
@@ -495,6 +500,12 @@ impl Lock {
         if flow.idle() {
             subscriptions
                 .push(Subscription::run_with((), polls::key_presence).map(Message::KeyChecked));
+        }
+        if flow.can_type() && flow.pin_len() > 0 {
+            subscriptions.push(
+                Subscription::run_with(flow.pin_revision(), polls::stale_pin)
+                    .map(Message::StalePin),
+            );
         }
         if let Some(Locked::Until(until)) = self.status.locked {
             subscriptions.push(

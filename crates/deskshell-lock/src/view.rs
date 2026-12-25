@@ -341,18 +341,21 @@ mod motion;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+    use std::hash::Hasher as _;
     use std::sync::Arc;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use deskshell_auth::flow::Event as FlowEvent;
     use deskshell_auth::touch::TouchState;
     use deskshell_auth::worker::{Outcome, ToParent};
     use deskshell_ui::lock::size;
     use iced::advanced::renderer::Headless;
-    use iced::advanced::subscription::{self, into_recipes};
+    use iced::advanced::subscription::{self, Hasher, Recipe, into_recipes};
     use iced::advanced::widget::Tree;
     use iced::advanced::{Layout, Shell, clipboard, layout, mouse};
-    use iced::futures::{FutureExt, StreamExt, stream};
+    use iced::futures::stream::{self, BoxStream};
+    use iced::futures::{FutureExt, StreamExt};
     use iced::keyboard::{self, Key, key::Named};
     use iced::{Pixels, Point, Rectangle, Size, event, window};
     use tokio::sync::{mpsc, watch};
@@ -897,6 +900,180 @@ mod tests {
                 "{waking:?}"
             );
         }
+    }
+
+    /// The one subscription that the lock has only for a typed PIN. As in iced's tracker it goes on
+    /// while its id stays and ends when the id is gone.
+    struct Timer {
+        at_rest: HashSet<u64>,
+        running: Option<(u64, BoxStream<'static, Message>)>,
+    }
+
+    impl Timer {
+        fn new(empty: &Lock) -> Self {
+            let at_rest = into_recipes(empty.subscription())
+                .iter()
+                .map(|recipe| Self::id(recipe.as_ref()))
+                .collect();
+            Self { at_rest, running: None }
+        }
+
+        fn id(recipe: &dyn Recipe<Output = Message>) -> u64 {
+            let mut hasher = Hasher::default();
+            recipe.hash(&mut hasher);
+            hasher.finish()
+        }
+
+        /// What the toolkit does after every update. Returns whether a timer runs.
+        fn track(&mut self, lock: &Lock) -> bool {
+            let mut recipes = into_recipes(lock.subscription());
+            recipes.retain(|recipe| {
+                !self
+                    .at_rest
+                    .contains(&Self::id(recipe.as_ref()))
+            });
+            assert!(recipes.len() < 2, "more than one timer");
+            let Some(recipe) = recipes.pop() else {
+                self.running = None;
+                return false;
+            };
+            let id = Self::id(recipe.as_ref());
+            if self
+                .running
+                .as_ref()
+                .is_none_or(|(running, _)| *running != id)
+            {
+                self.running = Some((id, recipe.stream(stream::empty().boxed())));
+            }
+            true
+        }
+
+        async fn fires_within(&mut self, secs: u64) -> Option<Message> {
+            let time = Duration::from_secs(secs);
+            let Some((_, timer)) = &mut self.running else {
+                tokio::time::sleep(time).await;
+                return None;
+            };
+            tokio::time::timeout(time, timer.next())
+                .await
+                .ok()
+                .flatten()
+        }
+
+        /// Lets the time pass and gives the lock what fires. Returns the length of its PIN.
+        async fn pass(&mut self, lock: &mut Lock, secs: u64) -> usize {
+            self.track(lock);
+            if let Some(message) = self.fires_within(secs).await {
+                let _ = lock.update(message);
+            }
+            self.track(lock);
+            lock.driver.flow().pin_len()
+        }
+    }
+
+    const NOWHERE: Point = Point::new(-1.0, -1.0);
+
+    fn paused_clock() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_half_typed_pin_is_gone_a_minute_after_its_last_edit() {
+        let mut screen = Screen::new();
+        let mut timer = Timer::new(&screen.lock);
+        paused_clock().block_on(async {
+            assert!(!timer.track(&screen.lock), "an empty field");
+            screen.dispatch(&typed("12"), NOWHERE);
+            assert_eq!(timer.pass(&mut screen.lock, 59).await, 2);
+            screen.dispatch(&typed("3"), NOWHERE);
+            assert_eq!(timer.pass(&mut screen.lock, 59).await, 3);
+            screen.dispatch(
+                &[pressed(Key::Named(Named::Backspace), None)],
+                NOWHERE,
+            );
+            assert_eq!(timer.pass(&mut screen.lock, 59).await, 2);
+            let at = Point::new(9.0, 9.0);
+            screen.dispatch(&[moved(at)], at);
+            assert_eq!(
+                timer.pass(&mut screen.lock, 2).await,
+                0,
+                "a motion is no edit"
+            );
+            assert!(!timer.track(&screen.lock), "an empty field again");
+        });
+        let flow = screen.lock.driver.flow();
+        assert_eq!((flow.view(), flow.failed()), (View::Idle, false));
+    }
+
+    #[test]
+    fn a_late_timer_leaves_a_newer_pin_alone() {
+        let mut screen = Screen::new();
+        let mut timer = Timer::new(&screen.lock);
+        screen.dispatch(&typed("12"), NOWHERE);
+        timer.track(&screen.lock);
+        let late = paused_clock().block_on(timer.fires_within(61));
+        let late = late.expect("the timer of the PIN");
+        screen.dispatch(&typed("3"), NOWHERE);
+        let _ = screen.lock.update(late);
+        assert_eq!(screen.lock.driver.flow().pin_len(), 3);
+    }
+
+    #[test]
+    fn a_late_timer_leaves_a_check_and_the_field_after_it_alone() {
+        let mut screen = Screen::new();
+        let mut timer = Timer::new(&screen.lock);
+        screen.dispatch(&typed("12"), NOWHERE);
+        timer.track(&screen.lock);
+        let late = paused_clock().block_on(timer.fires_within(61));
+        let late = late.expect("the timer of the PIN");
+        screen.dispatch(
+            &[pressed(Key::Named(Named::Enter), None)],
+            NOWHERE,
+        );
+        assert!(!timer.track(&screen.lock), "a check has no timer");
+        let _ = screen.lock.update(late.clone());
+        assert_eq!(screen.sent().as_deref(), Some("12"));
+        let attempt = screen
+            .lock
+            .driver
+            .flow()
+            .live_attempt()
+            .unwrap();
+        screen.flow(FlowEvent::Timeout { attempt });
+        screen.dispatch(&typed("3"), NOWHERE);
+        let _ = screen.lock.update(late);
+        assert_eq!(screen.lock.driver.flow().pin_len(), 1);
+    }
+
+    #[test]
+    fn a_lockout_stops_the_minute_and_its_end_starts_a_new_one() {
+        let mut screen = Screen::new();
+        let mut timer = Timer::new(&screen.lock);
+        paused_clock().block_on(async {
+            screen.dispatch(&typed("12"), NOWHERE);
+            assert_eq!(timer.pass(&mut screen.lock, 30).await, 2);
+            let lockout = faillock_status(Some(0), Some(Locked::Permanent));
+            screen.flow(FlowEvent::Faillock(lockout));
+            assert!(
+                !timer.track(&screen.lock),
+                "the field takes no text"
+            );
+            assert_eq!(timer.pass(&mut screen.lock, 600).await, 2);
+            screen.flow(FlowEvent::Faillock(faillock_status(
+                Some(3),
+                None,
+            )));
+            assert_eq!(timer.pass(&mut screen.lock, 59).await, 2);
+            assert_eq!(timer.pass(&mut screen.lock, 2).await, 0);
+            screen.dispatch(&typed("12"), NOWHERE);
+            assert!(timer.track(&screen.lock));
+            screen.flow(FlowEvent::KeyChecked(false));
+            assert!(!timer.track(&screen.lock), "no key, no PIN");
+        });
     }
 
     /// `event::listen_with` beside `on_input` would type each digit twice.
