@@ -18,6 +18,7 @@ const KEY_PRESENT: Duration = Duration::from_secs(2);
 const KEY_MISSING: Duration = Duration::from_millis(500);
 const FAILLOCK: Duration = Duration::from_secs(2);
 pub const NOTIFICATIONS: Duration = Duration::from_secs(10);
+const PIN_KEPT: Duration = Duration::from_secs(60);
 const NOTIFICATIONS_TIMEOUT: Duration = Duration::from_millis(300);
 /// After a second boundary, so the new second has begun when it is read.
 const MARGIN: Duration = Duration::from_millis(5);
@@ -144,6 +145,15 @@ pub fn lockout_ticks(until: &u64) -> impl Stream<Item = ()> + use<> {
             }
         },
     )
+}
+
+/// Every edit moves the revision, and with it the subscription starts again.
+pub fn stale_pin(revision: &u64) -> impl Stream<Item = u64> + use<> {
+    let revision = *revision;
+    stream::once(async move {
+        sleep(PIN_KEPT).await;
+        revision
+    })
 }
 
 pub fn notification_count(_: &()) -> impl Stream<Item = Option<u32>> + use<> {

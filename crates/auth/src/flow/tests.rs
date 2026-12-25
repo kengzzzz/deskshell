@@ -145,7 +145,7 @@ fn dark() -> LockFlow {
     let mut flow = LockFlow::new();
     feed(
         &mut flow,
-        &[Event::Display(true), Event::Display(false)],
+        &[Event::Display(Light::On), Event::Display(Light::Off)],
     );
     flow
 }
@@ -178,6 +178,21 @@ fn a_key_that_wakes_a_dark_display_is_not_typed() {
 }
 
 #[test]
+fn only_a_first_space_is_not_typed_while_the_panel_lights_up() {
+    let mut flow = dark();
+    flow.handle(Event::Display(Light::Waking));
+    feed(&mut flow, &typed("  a b"));
+    assert_eq!(sent(flow), Secret::new(b"a b"));
+    let mut flow = dark();
+    feed(
+        &mut flow,
+        &[Event::Display(Light::Waking), Event::Display(Light::On)],
+    );
+    feed(&mut flow, &typed(" 1"));
+    assert_eq!(sent(flow), Secret::new(b" 1"));
+}
+
+#[test]
 fn a_pin_typed_into_the_dark_counts_from_its_first_digit() {
     let mut flow = dark();
     feed(&mut flow, &typed("1 a"));
@@ -194,12 +209,12 @@ fn a_pin_typed_into_the_dark_counts_from_its_first_digit() {
 #[test]
 fn a_display_that_goes_dark_clears_the_pin() {
     let mut flow = LockFlow::new();
-    flow.handle(Event::Display(true));
+    flow.handle(Event::Display(Light::On));
     feed(&mut flow, &typed("12"));
-    flow.handle(Event::Display(false));
+    flow.handle(Event::Display(Light::Off));
     assert_eq!(flow.pin_len(), 0);
     feed(&mut flow, &typed("123456"));
-    flow.handle(Event::Display(true));
+    flow.handle(Event::Display(Light::On));
     assert_eq!(
         flow.pin_len(),
         6,
@@ -214,10 +229,20 @@ fn a_display_that_goes_dark_clears_the_pin() {
 }
 
 #[test]
+fn a_display_that_never_settled_keeps_the_pin_when_it_goes_dark() {
+    let mut flow = dark();
+    flow.handle(Event::Display(Light::Waking));
+    feed(&mut flow, &typed("123"));
+    flow.handle(Event::Display(Light::Off));
+    feed(&mut flow, &typed("456"));
+    assert_eq!(sent(flow), Secret::new(b"123456"));
+}
+
+#[test]
 fn a_lock_that_starts_dark_keeps_what_came_before_the_first_word() {
     let mut flow = LockFlow::new();
     feed(&mut flow, &typed("12"));
-    flow.handle(Event::Display(false));
+    flow.handle(Event::Display(Light::Off));
     assert_eq!(flow.pin_len(), 2);
     feed(&mut flow, &[Event::Clear, Event::Type(' ')]);
     assert_eq!(flow.pin_len(), 0);
@@ -226,10 +251,10 @@ fn a_lock_that_starts_dark_keeps_what_came_before_the_first_word() {
 #[test]
 fn a_check_goes_on_when_the_display_goes_dark() {
     let mut flow = LockFlow::new();
-    flow.handle(Event::Display(true));
+    flow.handle(Event::Display(Light::On));
     feed(&mut flow, &typed("123456"));
     flow.handle(Event::Submit);
-    flow.handle(Event::Display(false));
+    flow.handle(Event::Display(Light::Off));
     assert_eq!(
         flow.handle(Event::KeyChecked(true)),
         [Action::StartPam { attempt: 1 }]
@@ -254,9 +279,38 @@ fn locked_out_blocks_typing_and_submit() {
         ),
         []
     );
-    assert_eq!(flow.pin_len(), 2);
     flow.handle(Event::Faillock(open_status()));
-    assert_eq!(flow.view(), View::Typing);
+    assert_eq!(flow.view(), View::Idle);
+}
+
+#[test]
+fn a_lockout_from_outside_clears_a_half_typed_pin() {
+    let mut flow = LockFlow::new();
+    feed(&mut flow, &typed("12"));
+    flow.handle(Event::Faillock(locked_status()));
+    assert_eq!(flow.pin_len(), 0);
+    let revision = flow.pin_revision();
+    flow.handle(Event::Faillock(locked_status()));
+    assert_eq!(flow.pin_revision(), revision);
+    flow.handle(Event::Faillock(open_status()));
+    feed(&mut flow, &typed("123456"));
+    flow.handle(Event::Faillock(open_status()));
+    assert_eq!(sent(flow), Secret::new(b"123456"));
+}
+
+#[test]
+fn a_check_goes_on_when_a_lockout_comes() {
+    let mut flow = submitted("123456");
+    flow.handle(Event::Faillock(locked_status()));
+    assert_eq!(
+        flow.handle(Event::KeyChecked(true)),
+        [Action::StartPam { attempt: 1 }]
+    );
+    flow.handle(Event::Faillock(locked_status()));
+    assert_eq!(
+        flow.handle(worker(1, prompt())),
+        [Action::Answer { attempt: 1, secret: Secret::new(b"123456") }]
+    );
 }
 
 #[test]
@@ -444,8 +498,9 @@ fn alphabet() -> Vec<Event> {
         Event::Touch(TouchState::default()),
         Event::Touch(TouchState { u2f: Some(true), ..TouchState::default() }),
         Event::Touch(TouchState { u2f: Some(false), ..TouchState::default() }),
-        Event::Display(true),
-        Event::Display(false),
+        Event::Display(Light::On),
+        Event::Display(Light::Waking),
+        Event::Display(Light::Off),
     ];
     for attempt in 0..=3 {
         events.extend([
@@ -650,6 +705,10 @@ fn invariant_over_all_event_sequences() {
                 let actions = flow.handle(event.clone());
                 oracle.step(event, &actions, trace);
                 assert_eq!(flow.unlocked(), oracle.unlocked);
+                assert!(
+                    flow.pin_len() == 0 || flow.can_type(),
+                    "a PIN that nobody can remove: trace {trace:?}, event {event:?}"
+                );
                 unlocks += usize::from(actions.contains(&Action::Unlock));
                 let state = (flow, oracle);
                 if seen.insert(state.clone()) {

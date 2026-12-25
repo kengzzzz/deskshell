@@ -11,7 +11,7 @@ use std::time::Instant;
 use std::{env, fs, path::PathBuf, time::Duration};
 
 use deskshell_auth::faillock::{Locked, Status};
-use deskshell_auth::flow::{Event as FlowEvent, View};
+use deskshell_auth::flow::{Event as FlowEvent, Light, View};
 use deskshell_auth::key;
 use deskshell_auth::touch::TouchState;
 use deskshell_hypr::{Client, Store};
@@ -70,10 +70,12 @@ pub enum Message {
     Opened(window::Id),
     Key(KeyInput),
     Submit(u64),
+    /// The PIN of this revision stood untouched for too long.
+    StalePin(u64),
     KeyChecked(bool),
     Faillock(Status),
     Touch(TouchState),
-    Display(bool),
+    Display(Light),
     Layout(String),
     Report(Report),
     Minute,
@@ -197,7 +199,10 @@ impl Lock {
             Message::Submit(revision) if revision == self.driver.flow().pin_revision() => {
                 self.input(Input::Flow(FlowEvent::Submit))
             }
-            Message::Submit(_) => Task::none(),
+            Message::StalePin(revision) if revision == self.driver.flow().pin_revision() => {
+                self.input(Input::Flow(FlowEvent::Clear))
+            }
+            Message::Submit(_) | Message::StalePin(_) => Task::none(),
             Message::KeyChecked(present) => self.input(Input::Flow(FlowEvent::KeyChecked(present))),
             Message::Faillock(status) => {
                 self.status = status.clone();
@@ -205,9 +210,9 @@ impl Lock {
                 self.input(Input::Flow(FlowEvent::Faillock(status)))
             }
             Message::Touch(touch) => self.input(Input::Flow(FlowEvent::Touch(touch))),
-            Message::Display(on) => {
-                info!(on, "display");
-                self.input(Input::Flow(FlowEvent::Display(on)))
+            Message::Display(light) => {
+                info!(?light, "display");
+                self.input(Input::Flow(FlowEvent::Display(light)))
             }
             Message::Layout(layout) => {
                 info!(%layout, "keyboard layout");
@@ -484,7 +489,7 @@ impl Lock {
             Subscription::run_with(self.reports.clone(), polls::reports).map(Message::Report),
             Subscription::run_with(self.faillock.clone(), polls::faillock).map(Message::Faillock),
             Subscription::run_with(self.touch.clone(), polls::touch).map(Message::Touch),
-            Subscription::run_with((), display::on).map(Message::Display),
+            Subscription::run_with((), display::light).map(Message::Display),
             Subscription::run_with((), polls::notification_count).map(Message::Notifications),
             Subscription::run(clock::minutes).map(|()| Message::Minute),
         ];
@@ -495,6 +500,12 @@ impl Lock {
         if flow.idle() {
             subscriptions
                 .push(Subscription::run_with((), polls::key_presence).map(Message::KeyChecked));
+        }
+        if flow.pin_len() > 0 {
+            subscriptions.push(
+                Subscription::run_with(flow.pin_revision(), polls::stale_pin)
+                    .map(Message::StalePin),
+            );
         }
         if let Some(Locked::Until(until)) = self.status.locked {
             subscriptions.push(
