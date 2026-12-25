@@ -170,7 +170,13 @@ impl LockFlow {
                 }
             }
             Event::KeyChecked(present) => return self.key_checked(present),
-            Event::Faillock(status) => self.faillock = status,
+            Event::Faillock(status) => {
+                // A lockout refuses every edit, so nobody could remove a PIN that stays here.
+                if status.locked.is_some() {
+                    self.pin.clear();
+                }
+                self.faillock = status;
+            }
             Event::Touch(touch) => self.touch = touch,
             Event::Display(on) => {
                 if self.display_on == Some(true) && !on {

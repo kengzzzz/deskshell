@@ -501,7 +501,7 @@ impl Lock {
             subscriptions
                 .push(Subscription::run_with((), polls::key_presence).map(Message::KeyChecked));
         }
-        if flow.can_type() && flow.pin_len() > 0 {
+        if flow.pin_len() > 0 {
             subscriptions.push(
                 Subscription::run_with(flow.pin_revision(), polls::stale_pin)
                     .map(Message::StalePin),

@@ -254,9 +254,38 @@ fn locked_out_blocks_typing_and_submit() {
         ),
         []
     );
-    assert_eq!(flow.pin_len(), 2);
     flow.handle(Event::Faillock(open_status()));
-    assert_eq!(flow.view(), View::Typing);
+    assert_eq!(flow.view(), View::Idle);
+}
+
+#[test]
+fn a_lockout_from_outside_clears_a_half_typed_pin() {
+    let mut flow = LockFlow::new();
+    feed(&mut flow, &typed("12"));
+    flow.handle(Event::Faillock(locked_status()));
+    assert_eq!(flow.pin_len(), 0);
+    let revision = flow.pin_revision();
+    flow.handle(Event::Faillock(locked_status()));
+    assert_eq!(flow.pin_revision(), revision);
+    flow.handle(Event::Faillock(open_status()));
+    feed(&mut flow, &typed("123456"));
+    flow.handle(Event::Faillock(open_status()));
+    assert_eq!(sent(flow), Secret::new(b"123456"));
+}
+
+#[test]
+fn a_check_goes_on_when_a_lockout_comes() {
+    let mut flow = submitted("123456");
+    flow.handle(Event::Faillock(locked_status()));
+    assert_eq!(
+        flow.handle(Event::KeyChecked(true)),
+        [Action::StartPam { attempt: 1 }]
+    );
+    flow.handle(Event::Faillock(locked_status()));
+    assert_eq!(
+        flow.handle(worker(1, prompt())),
+        [Action::Answer { attempt: 1, secret: Secret::new(b"123456") }]
+    );
 }
 
 #[test]
@@ -650,6 +679,10 @@ fn invariant_over_all_event_sequences() {
                 let actions = flow.handle(event.clone());
                 oracle.step(event, &actions, trace);
                 assert_eq!(flow.unlocked(), oracle.unlocked);
+                assert!(
+                    flow.pin_len() == 0 || flow.can_type(),
+                    "a PIN that nobody can remove: trace {trace:?}, event {event:?}"
+                );
                 unlocks += usize::from(actions.contains(&Action::Unlock));
                 let state = (flow, oracle);
                 if seen.insert(state.clone()) {

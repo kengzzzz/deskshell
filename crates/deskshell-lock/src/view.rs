@@ -1050,30 +1050,31 @@ mod tests {
     }
 
     #[test]
-    fn a_lockout_stops_the_minute_and_its_end_starts_a_new_one() {
-        let mut screen = Screen::new();
-        let mut timer = Timer::new(&screen.lock);
-        paused_clock().block_on(async {
-            screen.dispatch(&typed("12"), NOWHERE);
-            assert_eq!(timer.pass(&mut screen.lock, 30).await, 2);
-            let lockout = faillock_status(Some(0), Some(Locked::Permanent));
-            screen.flow(FlowEvent::Faillock(lockout));
-            assert!(
-                !timer.track(&screen.lock),
-                "the field takes no text"
-            );
-            assert_eq!(timer.pass(&mut screen.lock, 600).await, 2);
-            screen.flow(FlowEvent::Faillock(faillock_status(
-                Some(3),
-                None,
-            )));
-            assert_eq!(timer.pass(&mut screen.lock, 59).await, 2);
-            assert_eq!(timer.pass(&mut screen.lock, 2).await, 0);
+    fn a_lockout_and_a_missing_key_empty_the_field_and_end_its_timer() {
+        let locked = faillock_status(Some(0), Some(Locked::Permanent));
+        for (event, over) in [
+            (
+                FlowEvent::Faillock(locked),
+                FlowEvent::Faillock(faillock_status(Some(3), None)),
+            ),
+            (
+                FlowEvent::KeyChecked(false),
+                FlowEvent::KeyChecked(true),
+            ),
+        ] {
+            let mut screen = Screen::new();
+            let mut timer = Timer::new(&screen.lock);
             screen.dispatch(&typed("12"), NOWHERE);
             assert!(timer.track(&screen.lock));
-            screen.flow(FlowEvent::KeyChecked(false));
-            assert!(!timer.track(&screen.lock), "no key, no PIN");
-        });
+            screen.flow(event.clone());
+            screen.flow(over);
+            assert_eq!(
+                screen.lock.driver.flow().pin_len(),
+                0,
+                "{event:?}"
+            );
+            assert!(!timer.track(&screen.lock), "{event:?}");
+        }
     }
 
     /// `event::listen_with` beside `on_input` would type each digit twice.
