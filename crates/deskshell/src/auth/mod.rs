@@ -230,6 +230,7 @@ pub const TAKEOVER_GRACE: Duration = Duration::from_millis(400);
 struct Drawn {
     token: Option<u64>,
     at: Option<Instant>,
+    locked: bool,
 }
 
 impl Drawn {
@@ -240,10 +241,18 @@ impl Drawn {
         }
     }
 
-    /// From when a press may begin. None while the request is not drawn.
+    // A surface that opens under the lock draws its first frame there, where nobody reads it.
+    fn lock_changed(&mut self, locked: bool, now: Instant) {
+        self.locked = locked;
+        if !locked && self.at.is_some() {
+            self.at = Some(now);
+        }
+    }
+
+    /// From when a press may begin. None under the lock and while the request is not drawn.
     fn ready_from(&self, token: u64) -> Option<Instant> {
         self.at
-            .filter(|_| self.token == Some(token))
+            .filter(|_| !self.locked && self.token == Some(token))
             .map(|at| at + TAKEOVER_GRACE)
     }
 
@@ -295,6 +304,13 @@ impl Auth {
             sheet.set_away(away);
         }
         self.keyring.set_away(away)
+    }
+
+    /// The session lock. At its end every drawn request waits as if it was drawn `now`.
+    pub fn lock_changed(&mut self, locked: bool, now: Instant) {
+        for drawn in [&mut self.polkit_drawn, &mut self.updates_drawn, &mut self.keyring_drawn] {
+            drawn.lock_changed(locked, now);
+        }
     }
 
     pub fn sheet(&self, kind: SheetKind) -> &Sheet {
@@ -489,7 +505,7 @@ impl Auth {
     }
 
     pub fn message(&mut self, surface: Surface, message: Message, requests: &mut Vec<Request>) {
-        self.message_at(surface, message, Instant::now(), requests);
+        self.message_at(surface, message, clock::now(), requests);
     }
 
     pub fn message_at(
