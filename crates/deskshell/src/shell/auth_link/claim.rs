@@ -42,7 +42,7 @@ impl Claim {
 
     pub(super) fn prompt_opens(&mut self) {
         self.tries = TRIES;
-        self.lost = None;
+        self.loss_ends();
     }
 
     pub(super) fn lock_changed(&mut self, locked: bool) {
@@ -54,9 +54,7 @@ impl Claim {
 
     pub(super) fn keyboard_moved(&mut self, has: bool, at: Instant) {
         if has {
-            if self.lost.take().is_some() {
-                self.asking = false;
-            }
+            self.loss_ends();
             self.since = Some(at);
         } else if !self.locked {
             let since = self.since.take();
@@ -67,6 +65,12 @@ impl Claim {
                 self.lost = Some(at);
                 self.blame();
             }
+        }
+    }
+
+    fn loss_ends(&mut self) {
+        if self.lost.take().is_some() {
+            self.asking = false;
         }
     }
 
@@ -95,20 +99,122 @@ impl Claim {
 
     /// Spends one try. Whether the open prompt asks now.
     pub(super) fn step(&mut self, has: bool) -> bool {
-        let left = self
-            .tries
-            .checked_sub(1)
-            .filter(|_| self.asking);
-        let Some(left) = left else {
-            self.asking = false;
+        if !self.asking {
             return false;
-        };
-        self.tries = left;
-        !has
+        }
+        let left = self.tries.checked_sub(1);
+        self.tries = left.unwrap_or(0);
+        if has && self.tries == 0 {
+            // Only the clock of an unlock gets here with the keyboard in hand. Its tries were
+            // spent on nothing, so the next loss has them all.
+            self.tries = TRIES;
+            self.stop();
+        } else if left.is_none() {
+            self.stop();
+        }
+        left.is_some() && !has
     }
 
     /// No prompt is open.
     pub(super) fn stop(&mut self) {
         self.asking = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ms(ms: u64) -> Duration {
+        Duration::from_millis(ms)
+    }
+
+    /// Of a prompt that has the keyboard since `at`.
+    fn held(at: Instant) -> Claim {
+        let mut claim = Claim::new();
+        claim.prompt_opens();
+        claim.keyboard_moved(true, at);
+        claim
+    }
+
+    /// Steps until the clock stops. How often the prompt asked.
+    fn run(claim: &mut Claim, has: bool) -> u8 {
+        let mut asked = 0;
+        for _ in 0..=TRIES {
+            asked += u8::from(claim.step(has));
+        }
+        assert!(!claim.asking(), "the clock stops");
+        asked
+    }
+
+    #[test]
+    fn an_unlock_leaves_a_prompt_with_the_keyboard_all_its_tries() {
+        let start = Instant::now();
+        let mut claim = held(start);
+        claim.lock_changed(true);
+        claim.keyboard_moved(false, start);
+        claim.lock_changed(false);
+        assert!(claim.step(false));
+        claim.keyboard_moved(true, start);
+        for _ in 1..TRIES - 1 {
+            assert!(!claim.step(true));
+            assert!(
+                claim.asking(),
+                "the leave of the lock can be read late"
+            );
+        }
+        assert!(!claim.step(true));
+        assert!(
+            !claim.asking(),
+            "it ends with the last try, so no tick is left without one"
+        );
+        assert_eq!(claim.tries(), TRIES);
+
+        claim.keyboard_moved(false, start + ms(700));
+        claim.layer_closed(start + ms(700));
+        assert_eq!(run(&mut claim, false), TRIES);
+        assert_eq!(claim.tries(), 0, "an unlock fills them once");
+    }
+
+    #[test]
+    fn the_last_try_of_an_unlock_can_be_the_one_that_lands() {
+        let start = Instant::now();
+        let mut claim = held(start);
+        claim.lock_changed(true);
+        claim.keyboard_moved(false, start);
+        claim.lock_changed(false);
+        for _ in 0..TRIES {
+            assert!(claim.step(false));
+        }
+        claim.keyboard_moved(true, start);
+        assert_eq!(run(&mut claim, true), 0);
+        assert_eq!(claim.tries(), TRIES);
+    }
+
+    #[test]
+    fn a_tick_behind_the_enter_fills_no_tries() {
+        let start = Instant::now();
+        let mut claim = held(start);
+        claim.keyboard_moved(false, start);
+        claim.layer_closed(start);
+        assert!(claim.step(false));
+        claim.keyboard_moved(true, start);
+        assert!(!claim.step(true));
+        assert_eq!(claim.tries(), TRIES - 1);
+    }
+
+    #[test]
+    fn a_prompt_that_replaces_one_without_the_keyboard_starts_at_rest() {
+        let start = Instant::now();
+        let mut claim = held(start);
+        claim.keyboard_moved(false, start);
+        claim.layer_closed(start);
+        assert!(claim.asking());
+        claim.prompt_opens();
+        assert!(!claim.asking());
+
+        claim.lock_changed(false);
+        claim.prompt_opens();
+        assert!(claim.asking(), "an unlock is for the new one too");
     }
 }
