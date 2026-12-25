@@ -229,6 +229,16 @@ fn a_display_that_goes_dark_clears_the_pin() {
 }
 
 #[test]
+fn a_display_that_never_settled_keeps_the_pin_when_it_goes_dark() {
+    let mut flow = dark();
+    flow.handle(Event::Display(Light::Waking));
+    feed(&mut flow, &typed("123"));
+    flow.handle(Event::Display(Light::Off));
+    feed(&mut flow, &typed("456"));
+    assert_eq!(sent(flow), Secret::new(b"123456"));
+}
+
+#[test]
 fn a_lock_that_starts_dark_keeps_what_came_before_the_first_word() {
     let mut flow = LockFlow::new();
     feed(&mut flow, &typed("12"));

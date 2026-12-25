@@ -23,8 +23,18 @@ use wayland_protocols_wlr::output_power_management::v1::client::zwlr_output_powe
 const KEY_BEHIND: Duration = Duration::from_millis(500);
 /// A monitor can stay black for up to 3 s after "on". This is the rest of them.
 const LIGHT_UP: Duration = Duration::from_millis(2500);
+/// A monitor can leave and come back when it wakes, while a person already types.
+const MOMENT: Duration = Duration::from_secs(2);
 /// Hyprland makes this output up while no monitor is left.
 const NO_MONITOR: &str = "FALLBACK";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Power {
+    On,
+    Off,
+    /// No monitor is left.
+    Gone,
+}
 
 /// Yields the first state and then only changes. It ends with `On` when Hyprland stops telling.
 pub fn light(_: &()) -> impl Stream<Item = Light> + use<> {
@@ -34,17 +44,18 @@ pub fn light(_: &()) -> impl Stream<Item = Light> + use<> {
 }
 
 /// Goes one state on after its wait, and any news starts the wait again.
-fn follow(receiver: watch::Receiver<Option<bool>>) -> impl Stream<Item = Light> {
+fn follow(receiver: watch::Receiver<Option<Power>>) -> impl Stream<Item = Light> {
     stream::unfold(
         (receiver, None),
         |(mut receiver, last)| async move {
             loop {
-                let on = *receiver.borrow_and_update();
-                let (light, wait) = match (on, last) {
-                    (Some(false), _) => (Some(Light::Off), None),
-                    (Some(true), Some(Light::Off)) => (Some(Light::Waking), Some(KEY_BEHIND)),
-                    (Some(true), Some(Light::Waking)) => (Some(Light::On), Some(LIGHT_UP)),
-                    (Some(true), _) => (Some(Light::On), None),
+                let power = *receiver.borrow_and_update();
+                let (light, wait) = match (power, last) {
+                    (Some(Power::Gone), Some(_)) => (Some(Light::Off), Some(MOMENT)),
+                    (Some(Power::Gone | Power::Off), _) => (Some(Light::Off), None),
+                    (Some(Power::On), Some(Light::Off)) => (Some(Light::Waking), Some(KEY_BEHIND)),
+                    (Some(Power::On), Some(Light::Waking)) => (Some(Light::On), Some(LIGHT_UP)),
+                    (Some(Power::On), _) => (Some(Light::On), None),
                     (None, _) => (None, None),
                 };
                 if light == last {
@@ -63,14 +74,14 @@ fn follow(receiver: watch::Receiver<Option<bool>>) -> impl Stream<Item = Light> 
 }
 
 /// A thread of its own, so nothing here can hold up a key.
-fn watch() -> watch::Receiver<Option<bool>> {
+fn watch() -> watch::Receiver<Option<Power>> {
     let (sender, receiver) = watch::channel(None);
     let started = thread::Builder::new()
         .name(String::from("display"))
         .spawn(move || {
             let Err(err) = run(&sender);
             warn!(%err, "cannot tell whether a display is on, so it counts as on");
-            sender.send_replace(Some(true));
+            sender.send_replace(Some(Power::On));
         });
     if let Err(err) = started {
         warn!(%err, "cannot start the display thread");
@@ -78,7 +89,7 @@ fn watch() -> watch::Receiver<Option<bool>> {
     receiver
 }
 
-fn run(sender: &watch::Sender<Option<bool>>) -> Result<Infallible, String> {
+fn run(sender: &watch::Sender<Option<Power>>) -> Result<Infallible, String> {
     let connection = Connection::connect_to_env().map_err(|err| err.to_string())?;
     let (globals, mut queue) =
         registry_queue_init::<State>(&connection).map_err(|err| err.to_string())?;
@@ -101,22 +112,25 @@ fn run(sender: &watch::Sender<Option<bool>>) -> Result<Infallible, String> {
         .roundtrip(&mut state)
         .map_err(|err| err.to_string())?;
     loop {
-        let on = any_on(
+        let power = power(
             state
                 .displays
                 .iter()
                 .map(|display| display.on),
         );
-        sender.send_if_modified(|known| known.replace(on) != Some(on));
+        sender.send_if_modified(|known| known.replace(power) != Some(power));
         queue
             .blocking_dispatch(&mut state)
             .map_err(|err| err.to_string())?;
     }
 }
 
-/// A display whose state is not known counts as on. No display at all is dark.
-fn any_on(mut displays: impl Iterator<Item = Option<bool>>) -> bool {
-    displays.any(|on| on != Some(false))
+/// A display whose state is not known counts as on.
+fn power(displays: impl Iterator<Item = Option<bool>>) -> Power {
+    displays.fold(Power::Gone, |power, on| match on {
+        Some(false) if power != Power::On => Power::Off,
+        _ => Power::On,
+    })
 }
 
 struct State {
@@ -235,10 +249,18 @@ mod tests {
 
     #[test]
     fn one_display_that_is_on_or_unknown_is_enough() {
-        assert!(any_on([Some(false), Some(true)].into_iter()));
-        assert!(any_on([Some(false), None].into_iter()));
-        assert!(!any_on([Some(false), Some(false)].into_iter()));
-        assert!(!any_on([].into_iter()), "no monitor is dark");
+        for (displays, want) in [
+            (&[Some(false), Some(true)][..], Power::On),
+            (&[Some(true), Some(false)], Power::On),
+            (&[Some(false), None], Power::On),
+            (&[Some(false), Some(false)], Power::Off),
+            (&[], Power::Gone),
+        ] {
+            assert!(
+                power(displays.iter().copied()) == want,
+                "{displays:?}"
+            );
+        }
     }
 
     #[derive(Clone)]
@@ -251,6 +273,7 @@ mod tests {
 
     const ON: Step = Outputs(&[Some(true)]);
     const OFF: Step = Outputs(&[Some(false)]);
+    const GONE: Step = Outputs(&[]);
 
     /// What PAM gets after these steps on a lock whose display was on.
     async fn sent(steps: &[Step]) -> String {
@@ -260,7 +283,7 @@ mod tests {
         for step in [ON].iter().chain(steps) {
             let mut wait = 1;
             match step {
-                Outputs(on) => drop(sender.send_replace(Some(any_on(on.iter().copied())))),
+                Outputs(on) => drop(sender.send_replace(Some(power(on.iter().copied())))),
                 Wait(ms) => wait = *ms,
                 Keys(keys) => keys
                     .chars()
@@ -298,6 +321,37 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_monitor_that_leaves_for_a_moment_keeps_the_pin() {
+        let mut got = Vec::new();
+        for steps in [
+            &[Keys("12"), GONE, Wait(1000), Keys("3"), ON, Keys("456")][..],
+            &[Keys("12"), GONE, Outputs(&[None]), GONE, Wait(1900), ON, Keys("3456")],
+            &[OFF, Keys(" "), ON, Wait(1500), Keys("12"), GONE, Wait(1000), ON, Keys("3456")],
+            &[OFF, Keys("12"), ON, Wait(1500), GONE, Wait(4000), ON, Keys("3456")],
+            &[OFF, Keys(" "), ON, Wait(1500), Keys("12"), OFF, Wait(500), Keys("3456")],
+        ] {
+            got.push(sent(steps).await);
+        }
+        assert_eq!(got, ["123456"; 5]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pin_from_before_the_dark_is_cleared() {
+        let mut got = Vec::new();
+        for steps in [
+            &[Keys("12"), GONE, Wait(2100), Keys(" 123456")][..],
+            &[Keys("12"), GONE, Wait(4000), ON, Wait(1000), Keys(" 123456")],
+            &[Keys("12"), GONE, Wait(1000), OFF, Keys(" 123456")],
+            &[Keys("12"), GONE, Wait(1000), ON, Wait(1000), OFF, Keys(" 123456")],
+            &[Keys("12"), OFF, GONE, Wait(1000), Keys(" 123456")],
+            &[OFF, Keys(" "), ON, Wait(1500), Keys("12"), Wait(1600), OFF, Keys(" 123456")],
+        ] {
+            got.push(sent(steps).await);
+        }
+        assert_eq!(got, ["123456"; 6]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn off_comes_at_once_and_on_in_two_steps() {
         let (sender, receiver) = watch::channel(None);
         let mut states = std::pin::pin!(follow(receiver));
@@ -306,17 +360,17 @@ mod tests {
             None,
             "nothing known yet"
         );
-        sender.send_replace(Some(true));
+        sender.send_replace(Some(Power::On));
         assert_eq!(
             states.next().now_or_never(),
             Some(Some(Light::On))
         );
-        sender.send_replace(Some(false));
+        sender.send_replace(Some(Power::Off));
         assert_eq!(
             states.next().now_or_never(),
             Some(Some(Light::Off))
         );
-        sender.send_replace(Some(true));
+        sender.send_replace(Some(Power::On));
         for (wait, state) in [(KEY_BEHIND, Light::Waking), (LIGHT_UP, Light::On)] {
             assert_eq!(
                 states.next().now_or_never(),
@@ -330,20 +384,20 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_display_that_goes_dark_again_stays_dark() {
-        let (sender, receiver) = watch::channel(Some(false));
+        let (sender, receiver) = watch::channel(Some(Power::Off));
         let mut states = std::pin::pin!(follow(receiver));
         assert_eq!(states.next().await, Some(Light::Off));
         let flicker = async {
-            sender.send_replace(Some(true));
+            sender.send_replace(Some(Power::On));
             sleep(KEY_BEHIND / 2).await;
-            sender.send_replace(Some(false));
+            sender.send_replace(Some(Power::Off));
             sleep(LIGHT_UP * 2).await;
         };
         tokio::select! {
             state = states.next() => panic!("{state:?} for a flicker"),
             () = flicker => {}
         }
-        sender.send_replace(Some(true));
+        sender.send_replace(Some(Power::On));
         assert_eq!(states.next().await, Some(Light::Waking));
         drop(sender);
         assert_eq!(states.next().await, Some(Light::On));

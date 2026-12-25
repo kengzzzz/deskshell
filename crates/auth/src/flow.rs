@@ -188,11 +188,7 @@ impl LockFlow {
             }
             Event::Touch(touch) => self.touch = touch,
             Event::Display(light) => {
-                if light == Light::Off
-                    && self
-                        .display
-                        .is_some_and(|last| last != Light::Off)
-                {
+                if self.display == Some(Light::On) && light == Light::Off {
                     self.pin.clear();
                 }
                 self.display = Some(light);
