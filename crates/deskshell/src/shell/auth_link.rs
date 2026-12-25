@@ -659,6 +659,7 @@ mod held_keys;
 #[cfg(test)]
 pub(super) mod tests {
     use std::assert_matches;
+    use std::hash::Hasher as _;
     use std::path::Path;
     use std::time::{Duration, Instant};
 
@@ -1387,6 +1388,36 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_sheet_that_replaces_one_without_the_keyboard_starts_no_clock() {
+        let start = Instant::now();
+        let (mut shell, id) = asking(start);
+        robbed(&mut shell, id, start);
+        tell(&mut shell, Event::Flow(None));
+        tell(
+            &mut shell,
+            polkit_flow("b", 1, "Authentication is needed"),
+        );
+        assert!(!shell.auth.claim.asking());
+        assert_eq!(take_keyboard(&mut shell), []);
+        assert_eq!(shell.auth.claim.tries(), claim::TRIES);
+    }
+
+    #[test]
+    fn a_toast_that_closes_after_the_clock_of_an_unlock_is_blamed() {
+        let start = Instant::now();
+        let (mut shell, id) = asking(start);
+        assert_eq!(lock_changed(&mut shell, true), []);
+        focused(&mut shell, id, false, start);
+        assert_eq!(lock_changed(&mut shell, false), taken(id));
+        focused(&mut shell, id, true, start);
+        while shell.auth.claim.asking() {
+            assert_eq!(take_keyboard(&mut shell), []);
+        }
+        robbed(&mut shell, id, start + Duration::from_millis(700));
+        assert_eq!(take_keyboard(&mut shell), taken(id));
+    }
+
+    #[test]
     fn a_closed_layer_of_the_sheet_itself_takes_nothing() {
         let start = Instant::now();
         let own = Surface::Sheet(SheetKind::Polkit).namespace();
@@ -1539,6 +1570,44 @@ pub(super) mod tests {
         drop(sender);
         let heard: Vec<_> = block_on(super::layers(&Feed::new(Some(receiver))).collect());
         assert_eq!(heard, layers);
+    }
+
+    #[tokio::test]
+    async fn the_shell_follows_the_layers_of_its_store() {
+        let mut boot = known_output();
+        let nowhere = deskshell_hypr::Paths::in_dir(Path::new("/nonexistent"));
+        boot.store = Some(deskshell_hypr::Store::spawn(deskshell_hypr::Client::new(nowhere)).0);
+        assert!(
+            Shell::new(boot)
+                .layer_feed
+                .take()
+                .is_some(),
+            "fed by the store"
+        );
+
+        let hashed = |recipe: &dyn subscription::Recipe<Output = Message>| {
+            let mut hasher = subscription::Hasher::default();
+            recipe.hash(&mut hasher);
+            hasher.finish()
+        };
+        let (sender, receiver) = broadcast::channel(8);
+        let (mut shell, id) = asking(Instant::now());
+        shell.layer_feed = Feed::new(Some(receiver));
+        let layers = Subscription::run_with(shell.layer_feed.clone(), layers).map(Message::Layer);
+        let layers = hashed(&*subscription::into_recipes(layers)[0]);
+        // Only this one runs, because others reach for the compositor.
+        let recipe = subscription::into_recipes(shell.subscription())
+            .into_iter()
+            .find(|recipe| hashed(&**recipe) == layers)
+            .expect("the shell listens");
+        let mut messages = recipe.stream(stream::pending().boxed());
+        layer_opened(&mut shell, "launcher");
+        focused(&mut shell, id, false, Instant::now());
+        sender
+            .send(Notice::CloseLayer(String::from("launcher")))
+            .unwrap();
+        let _ = shell.update(messages.next().await.unwrap());
+        assert!(shell.auth.claim.asking());
     }
 
     #[test]
