@@ -19,7 +19,7 @@ use deskshell_ui::Theme;
 use deskshell_ui::shake::{self, Failure};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::image::Handle;
-use iced::{Event, Subscription, Task, event, window};
+use iced::{Event, Subscription, Task, window};
 use iced_exwlshell::shell::{ExWlOutputInfo, ShellEvent, ShellReceiver, ShellType};
 use iced_exwlshell::to_sessionlock_message;
 use tokio::sync::{mpsc, watch};
@@ -476,7 +476,6 @@ impl Lock {
                 .listen()
                 .map(Message::Shell),
             window::open_events().map(Message::Opened),
-            event::listen_with(key_input),
             Subscription::run_with(self.reports.clone(), polls::reports).map(Message::Report),
             Subscription::run_with(self.faillock.clone(), polls::faillock).map(Message::Faillock),
             Subscription::run_with(self.touch.clone(), polls::touch).map(Message::Touch),
@@ -586,7 +585,7 @@ fn power_action(power: Power) {
     }
 }
 
-fn key_input(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+pub(crate) fn key_input(event: &Event) -> Option<Message> {
     let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, text, .. }) = event else {
         return None;
     };
