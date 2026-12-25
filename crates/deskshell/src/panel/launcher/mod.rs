@@ -192,7 +192,7 @@ pub struct Launcher {
 
 impl Launcher {
     pub fn open(&mut self, env: &Env<'_>) -> Task<Message> {
-        self.input.set_mode(Mode::Apps);
+        self.input.start_over();
         self.selected = 0;
         self.last_pointer = None;
         self.scroll = 0.0;

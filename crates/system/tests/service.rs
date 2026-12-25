@@ -317,6 +317,8 @@ async fn a_bare_service_leaves_the_state_alone_but_the_update_error() {
     let now = until(&mut state, |state| !state.updates.checking).await;
     let mut expected = State::default();
     expected.updates.error = Some(String::from("no server answered"));
+    assert!(now.updates.answered.is_some());
+    expected.updates.answered = now.updates.answered;
     expected.cpu_power = deskshell_system::cpufreq::unavailable();
     assert_eq!(now, expected);
     service.shutdown().await;

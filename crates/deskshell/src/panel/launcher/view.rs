@@ -111,13 +111,13 @@ impl Launcher {
         let theme = env.theme;
         let info = &self.info;
 
-        let can_step_back = self.input.text().is_empty() && self.input.mode() != Mode::Apps;
+        let in_mode = self.input.mode() != Mode::Apps;
         let field = search_field(theme, self.input.text())
             .placeholder(&info.placeholder)
             .token(&info.token)
             .trailing(self.modes(theme))
             .on_input(|text| msg(self.typed(text)))
-            .on_key(move |key, modifiers| key_message(key, modifiers, can_step_back));
+            .on_key(move |key, modifiers, empty| key_message(key, modifiers, empty && in_mode));
 
         let mut content = Column::with_capacity(3)
             .push(field)

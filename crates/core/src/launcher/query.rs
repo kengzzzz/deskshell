@@ -111,8 +111,9 @@ pub struct Input {
     text: String,
     /// Counts the times the text lost something that the field did not delete.
     rewrites: u64,
-    /// What a field from before those rewrites still holds in front of the text.
-    stale: String,
+    /// What each of those took, with the count from before it. A field with that count or an
+    /// older one still holds it in front of the text.
+    taken: Vec<(u64, String)>,
 }
 
 impl Input {
@@ -136,6 +137,11 @@ impl Input {
         self.rewrites
     }
 
+    /// For a new field. The count goes on, so nothing that an older field sends looks current.
+    pub fn start_over(&mut self) {
+        *self = Self { rewrites: self.rewrites + 1, ..Self::default() };
+    }
+
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
         self.filter_key = None;
@@ -144,8 +150,14 @@ impl Input {
     }
 
     fn take_text(&mut self) {
-        self.stale.push_str(&self.text);
-        self.text.clear();
+        let text = std::mem::take(&mut self.text);
+        self.rewritten(text);
+    }
+
+    fn rewritten(&mut self, taken: String) {
+        if !taken.is_empty() {
+            self.taken.push((self.rewrites, taken));
+        }
         self.rewrites += 1;
     }
 
@@ -154,11 +166,24 @@ impl Input {
     pub fn handle_field(&mut self, text: &str, rewrites: u64) {
         if rewrites == self.rewrites {
             self.handle_input(text);
-        } else if let Some(text) = text.strip_prefix(self.stale.as_str()) {
+            return;
+        }
+        self.taken
+            .retain(|(before, _)| *before >= rewrites);
+        let held: String = self
+            .taken
+            .iter()
+            .map(|(_, piece)| piece.as_str())
+            .collect();
+        if let Some(text) = text.strip_prefix(held.as_str()) {
             self.parse(text);
-        } else if self.stale.starts_with(text) {
+        } else if held.starts_with(text) {
             // A Backspace into what was taken out, which an up to date field sends as a step back.
-            self.stale.truncate(text.len());
+            let mut left = text.len();
+            for (_, piece) in &mut self.taken {
+                piece.truncate(left);
+                left -= piece.len();
+            }
             self.step_back();
             self.text.clear();
         } else {
@@ -167,7 +192,7 @@ impl Input {
     }
 
     pub fn handle_input(&mut self, text: &str) -> bool {
-        self.stale.clear();
+        self.taken.clear();
         self.parse(text)
     }
 
@@ -196,9 +221,7 @@ impl Input {
             break;
         }
         if rewritten {
-            self.stale
-                .push_str(&typed[..typed.len() - text.len()]);
-            self.rewrites += 1;
+            self.rewritten(typed[..typed.len() - text.len()].to_owned());
         }
         self.text.clear();
         self.text.push_str(text);
@@ -405,6 +428,154 @@ mod tests {
         assert_eq!(input.launcher_query(), "!");
         input.set_mode(Mode::Commands);
         assert_eq!(input.launcher_query(), ">");
+    }
+
+    /// The launcher's text field. It edits the text of its last build and knows which that was.
+    struct Field {
+        input: Input,
+        text: String,
+        rewrites: u64,
+    }
+
+    impl Field {
+        fn new(input: Input) -> Self {
+            let mut field = Self { input, text: String::new(), rewrites: 0 };
+            field.build();
+            field
+        }
+
+        fn build(&mut self) {
+            self.text = self.input.text().to_owned();
+            self.rewrites = self.input.rewrites();
+        }
+
+        /// The keys of one batch. Enter takes a filter or a bang, as on its row.
+        fn keys(&mut self, keys: &str) {
+            for key in keys.chars() {
+                match key {
+                    '\n' if self.input.mode() == Mode::Filters => self.input.use_filter('k'),
+                    '\n' if self.input.bang().is_none() => self.input.use_bang("yt"),
+                    '\n' => {}
+                    '\u{8}' if self.text.is_empty() => {
+                        self.input.step_back();
+                    }
+                    key => {
+                        if key == '\u{8}' {
+                            self.text.pop();
+                        } else {
+                            self.text.push(key);
+                        }
+                        self.input
+                            .handle_field(&self.text, self.rewrites);
+                    }
+                }
+            }
+        }
+
+        fn keys_one_by_one(&mut self, keys: &str) {
+            for key in keys.chars() {
+                self.keys(key.encode_utf8(&mut [0; 4]));
+                self.build();
+            }
+        }
+
+        fn state(&self) -> (Mode, Option<char>, Option<&str>, &str) {
+            let input = &self.input;
+            (
+                input.mode(),
+                input.filter_key(),
+                input.bang(),
+                input.text(),
+            )
+        }
+    }
+
+    #[test]
+    fn a_batch_of_keys_edits_as_keys_one_by_one() {
+        for keys in [
+            ">p",
+            ">power menu",
+            ">\u{8}x",
+            ">p\u{8}\u{8}x",
+            ">>",
+            "@k",
+            "@k fi",
+            "@k  fi",
+            "@k \u{8}x",
+            "@\nfoot",
+            "!yt",
+            "!yt\ncats",
+            "!yt\ncats\n",
+            "!yt\n\u{8}gh",
+            "fire",
+        ] {
+            let mut slow = Field::new(Input::default());
+            slow.keys_one_by_one(keys);
+            let mut quick = Field::new(Input::default());
+            quick.keys(keys);
+            assert_eq!(quick.state(), slow.state(), "{keys:?}");
+        }
+    }
+
+    /// The text of the last session, then a click on Filters and an `f` in one batch.
+    fn click_and_key(last: &str) -> Field {
+        let mut field = Field::new(typed(&[last]));
+        field.input.set_mode(Mode::Apps);
+        field.build();
+        field.input.set_mode(Mode::Filters);
+        field.keys("f");
+        field
+    }
+
+    #[test]
+    fn a_key_after_a_click_is_no_backspace_into_the_last_session() {
+        assert_eq!(
+            click_and_key("fire").state(),
+            (Mode::Filters, None, None, "f")
+        );
+    }
+
+    #[test]
+    fn a_key_after_a_click_stays_when_the_last_session_ended_with_it() {
+        assert_eq!(
+            click_and_key("f").state(),
+            (Mode::Filters, None, None, "f")
+        );
+    }
+
+    #[test]
+    fn a_key_after_a_bang_row_stays_when_the_row_before_took_it() {
+        let mut field = Field::new(Input::default());
+        field.keys_one_by_one("!y\n\u{8}");
+        field.keys("\ny");
+        assert_eq!(
+            field.state(),
+            (Mode::Bangs, None, Some("yt"), "y")
+        );
+    }
+
+    #[test]
+    fn a_click_takes_the_text_after_a_prefix_of_an_older_batch() {
+        let mut field = Field::new(Input::default());
+        field.keys(">ls");
+        field.build();
+        field.input.set_mode(Mode::Filters);
+        field.keys("x");
+        assert_eq!(field.state(), (Mode::Filters, None, None, "x"));
+        field.keys("\u{8}\u{8}");
+        assert_eq!(field.state(), (Mode::Apps, None, None, ""));
+    }
+
+    #[test]
+    fn a_new_session_keeps_nothing_but_the_count() {
+        let mut input = typed(&["@k fire"]);
+        let before = input.rewrites();
+        input.start_over();
+        assert!(input.rewrites() > before);
+        assert_eq!(
+            input,
+            Input { rewrites: input.rewrites(), ..Input::default() }
+        );
     }
 
     #[test]

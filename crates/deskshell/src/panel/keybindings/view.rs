@@ -35,7 +35,7 @@ impl Keybindings {
         let field = search_field(theme, &self.query)
             .placeholder("Search shortcuts or keys")
             .on_input(|text| msg(Message::Input(text)))
-            .on_key(key_message);
+            .on_key(|key, modifiers, _| key_message(key, modifiers));
         let inset = (INSET - card_padding).max(0.0);
         let radius = inner_radius(theme, card_padding + inset);
         let spacing = f32::from(GROUP_SPACING);

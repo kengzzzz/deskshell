@@ -287,6 +287,7 @@ pub fn system() -> deskshell_system::State {
             aur: 3,
             packages: Vec::new(),
             checked_at: None,
+            answered: None,
             error: None,
         },
         display: Display {

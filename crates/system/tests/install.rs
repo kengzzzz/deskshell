@@ -996,6 +996,7 @@ async fn a_run_from_start_to_finish() {
     let done = fake.state.borrow().clone();
     assert_eq!(done.job.phase, Some(Phase::Done));
     assert_eq!(done.job.done, Some(2));
+    assert!(state.ended.is_none() && done.ended.is_some());
     assert_eq!(fake.auth_log(), ["auth 123456"]);
     assert_eq!(fake.exit().await, 0);
 
@@ -1213,16 +1214,22 @@ async fn a_new_service_adopts_a_run_at_touch_with_no_stop() {
     service.send(install::Command::CancelCurrent { answer });
     assert_eq!(reply.await.unwrap(), CancelReply::NotNow);
     fake.touch("gate-auth");
-    until_in(&mut state, "the end", ended(Phase::Done)).await;
+    let done = until_in(&mut state, "the end", ended(Phase::Done)).await;
+    assert!(adopted.ended.is_none() && done.ended.is_some());
+    let mut asked = false;
     let mut notified = false;
     while let Ok(Some(effect)) = tokio::time::timeout(Duration::from_secs(2), effects.recv()).await
     {
+        asked |= effect == Effect::RefreshUpdates;
         notified |= matches!(effect, Effect::Notify(_));
         if notified {
             break;
         }
     }
-    assert!(notified, "the adopting shell posts the end");
+    assert!(
+        asked && notified,
+        "the adopting shell asks for a check and posts the end"
+    );
     assert_eq!(fake.stops(), 0);
     service.shutdown().await;
 }
@@ -1386,7 +1393,12 @@ async fn a_runner_that_dies_mid_run_shows_a_failure() {
     let failed = fake.state.borrow().clone();
     assert_eq!(failed.job.phase, Some(Phase::Failed));
     assert_eq!(failed.job.error, STOPPED_ERROR);
-    assert!(!failed.active());
+    assert!(!failed.active() && failed.ended.is_some());
+    assert_eq!(
+        effects.len(),
+        3,
+        "a check at the start, one at the end and the notice"
+    );
     assert_matches!(
         effects.last(),
         Some(Effect::Notify(notice)) if notice.body.starts_with("The update stopped unexpectedly")
@@ -1565,7 +1577,14 @@ async fn a_start_the_manager_refuses() {
         fake.effect().await,
         Effect::Notify(Notice::start_failed())
     );
-    assert!(!fake.state.borrow().active());
+    assert_eq!(
+        fake.effect().await,
+        Effect::RefreshUpdates,
+        "each end asks for a check"
+    );
+    fake.no_effect().await;
+    let state = fake.state.borrow().clone();
+    assert!(!state.active() && state.ended.is_some());
 }
 
 async fn a_start_job_that_fails() {
@@ -1577,7 +1596,14 @@ async fn a_start_job_that_fails() {
         fake.effect().await,
         Effect::Notify(Notice::start_failed())
     );
-    assert!(!fake.state.borrow().active());
+    assert_eq!(
+        fake.effect().await,
+        Effect::RefreshUpdates,
+        "each end asks for a check"
+    );
+    fake.no_effect().await;
+    let state = fake.state.borrow().clone();
+    assert!(!state.active() && state.ended.is_some());
 }
 
 async fn a_slow_start_job_is_followed_through_the_unit() {
@@ -1627,7 +1653,7 @@ async fn last_json_at_startup_posts_the_end_once() {
         .unwrap();
     let client = bus.connect().await;
     let systemd = Systemd::new(&client).await.unwrap();
-    let (service, _state, mut effects) = Service::start(config(&root.0), systemd.clone());
+    let (service, state, mut effects) = Service::start(config(&root.0), systemd.clone());
     let mut got = Vec::new();
     while let Ok(Some(effect)) =
         tokio::time::timeout(Duration::from_millis(500), effects.recv()).await
@@ -1649,6 +1675,11 @@ async fn last_json_at_startup_posts_the_end_once() {
     assert!(
         !update.join(install::LAST_FILE).exists(),
         "read once"
+    );
+    assert_eq!(
+        state.borrow().ended,
+        None,
+        "a run from before this shell"
     );
     service.shutdown().await;
     let (again, _state, mut effects) = Service::start(config(&root.0), systemd);

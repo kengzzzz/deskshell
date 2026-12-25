@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use deskshell::notification;
+use deskshell::notification::{self, Body, Content, Settings};
 use deskshell::toasts::place::Place;
 use deskshell::toasts::{
     CRITICAL_LIFETIME, GROW_WAIT, LIFETIME, Message, Request, Swipe, TICK, Toast, Toasts, WIDTH,
@@ -12,6 +12,13 @@ use deskshell_apps::Snapshot;
 use deskshell_notify::{Action, Command, Entry, Urgency};
 use deskshell_ui::Theme;
 use deskshell_ui::anim::motion::{self, State, isolate};
+use deskshell_ui::fonts;
+use iced::advanced::renderer::{Headless, Style};
+use iced::advanced::widget::{Id, Operation};
+use iced::advanced::{clipboard, mouse};
+use iced::{Color, Event, Pixels, Point, Rectangle, Size, window};
+use iced_test::futures::futures::executor::block_on;
+use iced_test::runtime::user_interface::{Cache, UserInterface};
 
 fn entry(uid: &str, summary: &str) -> Entry {
     Entry {
@@ -1051,4 +1058,94 @@ fn the_scale_stretches_the_exit_and_not_the_timeout() {
     let (at, _) = end(&mut rig, &popups, "timeout");
     assert!(!rig.due(at + 599));
     assert!(rig.due(at + 600));
+}
+
+struct Texts(Vec<(String, Rectangle)>);
+
+impl Operation for Texts {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
+        self.0.push((text.to_owned(), bounds));
+    }
+}
+
+/// How far the pointer on the pill with `label` lights up any part of an entry drawn at `alpha`.
+fn lit(label: &str, alpha: f32) -> u8 {
+    const VIEW: Size<u32> = Size::new(400, 200);
+    let theme = Theme::default();
+    let mut entry = entry("a", "Three buttons");
+    entry.actions = ["First", "Second", "Third"]
+        .map(|label| Action { identifier: label.to_lowercase(), label: label.to_owned() })
+        .into();
+    let body = Body::parse(&entry.body);
+    let state = notification::State::default();
+    let settings = Settings { primary_action: true, ..Settings::default() };
+    let mut renderer = block_on(iced::Renderer::new(
+        fonts::PLEX,
+        Pixels(16.0),
+        Some("tiny-skia"),
+    ))
+    .expect("a tiny-skia renderer");
+    let mut ui = UserInterface::build(
+        notification::view(
+            &theme,
+            Content { entry: &entry, body: &body, image: None, truncated: false },
+            &state,
+            &settings,
+            alpha,
+        ),
+        Size::new(VIEW.width as f32, VIEW.height as f32),
+        Cache::new(),
+        &mut renderer,
+    );
+    let mut texts = Texts(Vec::new());
+    ui.operate(&renderer, &mut texts);
+    let (_, pill) = texts
+        .0
+        .iter()
+        .find(|(text, _)| text == label)
+        .unwrap();
+    let mut draw = |position: Point| {
+        let cursor = mouse::Cursor::Available(position);
+        let _ = ui.update(
+            &[
+                Event::Mouse(mouse::Event::CursorMoved { position }),
+                Event::Window(window::Event::RedrawRequested(Instant::now())),
+            ],
+            cursor,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut Vec::new(),
+        );
+        ui.draw(
+            &mut renderer,
+            &iced::Theme::TokyoNight,
+            &Style { text_color: Color::WHITE },
+            cursor,
+        );
+        renderer.screenshot(VIEW, 1.0, Color::BLACK)
+    };
+    let rest = draw(Point::ORIGIN);
+    let hovered = draw(pill.center());
+    rest.iter()
+        .zip(&hovered)
+        .map(|(rest, hovered)| rest.abs_diff(*hovered))
+        .max()
+        .unwrap()
+}
+
+#[test]
+fn a_hovered_button_fades_with_its_toast() {
+    let _motion = isolate(State::DEFAULT);
+    for label in ["First", "Second", "more_horiz"] {
+        let seen = [1.0, 0.5, 0.1, 0.0].map(|alpha| lit(label, alpha));
+        assert!(seen[0] >= 7, "{label}: {seen:?}");
+        assert!(
+            seen.is_sorted_by(|a, b| a >= b) && seen[2] <= 3 && seen[3] == 0,
+            "{label}: {seen:?}"
+        );
+    }
 }

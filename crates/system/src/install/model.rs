@@ -1,6 +1,7 @@
 //! The update service's state machine with no I/O, fed by the runner's socket.
 
 use std::fmt::Write as _;
+use std::time::Instant;
 
 use serde_json::{Map, Value};
 
@@ -157,6 +158,8 @@ pub struct State {
     pub runner_can_stop: bool,
     /// The sheet takes a cancel again when this changes.
     pub cancels_failed: u32,
+    /// When the last run stopped being active. A count that is older has to be checked again.
+    pub ended: Option<Instant>,
 }
 
 impl Default for State {
@@ -175,6 +178,7 @@ impl Default for State {
             pin_sent: false,
             runner_can_stop: false,
             cancels_failed: 0,
+            ended: None,
         }
     }
 }
@@ -422,6 +426,7 @@ pub struct Model {
     /// Set while `last.json` is read after the unit went inactive. `Some(true)` if the run
     /// was launching.
     gone: Option<bool>,
+    was_active: bool,
 }
 
 impl Default for Model {
@@ -442,7 +447,18 @@ impl Model {
             invocation: None,
             stopping: false,
             gone: None,
+            was_active: false,
         }
+    }
+
+    /// Stamps the end of a run, and is true then. The packages have to be checked after it.
+    pub fn mark_end(&mut self, now: Instant) -> bool {
+        let active = self.state.active();
+        let ended = std::mem::replace(&mut self.was_active, active) && !active;
+        if ended {
+            self.state.ended = Some(now);
+        }
+        ended
     }
 
     pub fn state(&self) -> &State {

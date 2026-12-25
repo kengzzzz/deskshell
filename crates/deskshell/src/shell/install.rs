@@ -214,7 +214,10 @@ impl Shell {
                     .links()
                     .system
                     .as_ref()
-                    .map_or(0, |(_, state)| state.borrow().updates.total);
+                    .map_or(0, |(_, state)| {
+                        let updates = &state.borrow().updates;
+                        if self.updates.view.count_is_old(updates) { 0 } else { updates.total }
+                    });
                 install::Command::Start { total }
             }
             Request::Cancel => {
@@ -422,6 +425,38 @@ mod tests {
             Err(ClientError::Server(text)) if text == CANCEL_NO_JOB
         );
         assert!(sent.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_start_right_after_a_run_carries_no_old_count() {
+        let (commands, mut sent) = mpsc::unbounded_channel();
+        let (system, _asked) = mpsc::unbounded_channel();
+        let begin = std::time::Instant::now();
+        let ended = begin + Duration::from_secs(5);
+        let mut state = SystemState::default();
+        state.updates.ready = true;
+        state.updates.total = 12;
+        state.updates.answered = Some(begin);
+        let (counts, receiver) = watch::channel(state);
+        let mut boot = Boot::inert();
+        boot.bar.system = Some((system, receiver));
+        let mut shell = Shell::new(boot);
+        let (job, install) = watch::channel(install::State::default());
+        shell.updates = updates::Link::with_channels(commands, install);
+        let mut total = |shell: &Shell| {
+            let _ = shell.updates_request(Request::Start);
+            match sent.try_recv() {
+                Ok(install::Command::Start { total }) => total,
+                other => panic!("expected a start, got {other:?}"),
+            }
+        };
+        assert_eq!(total(&shell), 12);
+
+        job.send_modify(|job| job.ended = Some(ended));
+        let _ = shell.updates_event(Event::Changed);
+        assert_eq!(total(&shell), 0, "a run ended after the check");
+        counts.send_modify(|state| state.updates.answered = Some(ended));
+        assert_eq!(total(&shell), 12);
     }
 
     #[test]

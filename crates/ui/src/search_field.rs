@@ -72,7 +72,7 @@ impl<'a, Message: Clone + 'a> SearchField<'a, Message> {
     /// Sees each key press before the input edits. A returned message takes the key.
     pub fn on_key(
         mut self,
-        on_key: impl Fn(&keyboard::Key, keyboard::Modifiers) -> Option<Message> + 'a,
+        on_key: impl Fn(&keyboard::Key, keyboard::Modifiers, bool) -> Option<Message> + 'a,
     ) -> Self {
         self.on_key = Some(Box::new(on_key));
         self

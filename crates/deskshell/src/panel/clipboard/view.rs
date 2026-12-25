@@ -57,7 +57,7 @@ impl Clipboard {
             .placeholder("Search clipboard history")
             .trailing(self.filters(theme))
             .on_input(|text| msg(Message::Input(text)))
-            .on_key(key_message);
+            .on_key(|key, modifiers, _| key_message(key, modifiers));
 
         let pad = theme.sizes.card_padding;
         let (body, height): (Element<'a, panel::Message>, f32) = match self.selected() {

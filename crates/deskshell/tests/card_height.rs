@@ -544,6 +544,40 @@ fn the_plate_ends_at_the_edge_and_no_row_shows_below_it() {
     }
 }
 
+/// `keys` in one batch, after `before` was typed slowly, against every key on its own.
+fn assert_batch(before: &str, keys: &str) {
+    let mut slow = Launch::new();
+    let mut quick = Launch::new();
+    for launch in [&mut slow, &mut quick] {
+        for key in before.chars() {
+            launch.batch(&[typed(key)]);
+        }
+    }
+    let events: Vec<Event> = keys.chars().map(typed).collect();
+    let expected: Vec<Effect> = events
+        .iter()
+        .flat_map(|event| slow.batch(std::slice::from_ref(event)))
+        .collect();
+    let effects = quick.batch(&events);
+    let state = |launch: &Launch| -> (Mode, String, Vec<Item>) {
+        (
+            launch.launcher.mode(),
+            launch.launcher.text().to_owned(),
+            launch
+                .launcher
+                .items()
+                .cloned()
+                .collect(),
+        )
+    };
+    assert_eq!(
+        state(&quick),
+        state(&slow),
+        "{before:?} then {keys:?}"
+    );
+    assert_eq!(effects, expected, "{before:?} then {keys:?}");
+}
+
 #[test]
 fn keys_in_one_batch_do_what_they_do_one_by_one() {
     for keys in [
@@ -563,28 +597,23 @@ fn keys_in_one_batch_do_what_they_do_one_by_one() {
         "!yt\n\u{8}gh",
         "fire",
     ] {
-        let events: Vec<Event> = keys.chars().map(typed).collect();
-        let mut slow = Launch::new();
-        let expected: Vec<Effect> = events
-            .iter()
-            .flat_map(|event| slow.batch(std::slice::from_ref(event)))
-            .collect();
-        let mut quick = Launch::new();
-        let effects = quick.batch(&events);
-        let state = |launch: &Launch| -> (Mode, String, Vec<Item>) {
-            (
-                launch.launcher.mode(),
-                launch.launcher.text().to_owned(),
-                launch
-                    .launcher
-                    .items()
-                    .cloned()
-                    .collect(),
-            )
-        };
-        assert_eq!(state(&quick), state(&slow), "{keys:?}");
-        assert_eq!(effects, expected, "{keys:?}");
+        assert_batch("", keys);
     }
+}
+
+#[test]
+fn a_backspace_in_a_batch_goes_by_what_the_field_holds_then() {
+    assert_batch(">", "p\u{8}");
+    assert_batch(">", "p\u{8}\u{8}");
+    assert_batch(">", "\u{8}p");
+}
+
+#[test]
+fn two_backspaces_over_the_last_letter_step_back_once() {
+    assert_batch(">p", "\u{8}\u{8}");
+    assert_batch("@k p", "\u{8}\u{8}");
+    assert_batch("@k p", "\u{8}\u{8}\u{8}");
+    assert_batch("!yt\nc", "\u{8}\u{8}x");
 }
 
 struct Clip {

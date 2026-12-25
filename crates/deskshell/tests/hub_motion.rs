@@ -1438,6 +1438,87 @@ fn a_press_on_details_does_not_refresh_when_the_install_ends() {
     assert!(sent.is_empty(), "{sent:?}");
 }
 
+#[test]
+fn a_run_that_ended_offers_no_install_until_a_later_check_answered() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    let started = rig.now;
+    let ended = started + Duration::from_secs(5);
+    let answer = |rig: &mut Rig, started, left: u32, error: Option<&str>| {
+        rig.change(MS, |rig| {
+            let updates = &mut rig.sources.system.updates;
+            updates.answered = Some(started);
+            (updates.total, updates.official, updates.aur) = (left, left, 0);
+            updates.error = error.map(String::from);
+            rig.refresh();
+        });
+        rig.play(rig.now);
+    };
+    let run = |rig: &mut Rig, active: bool, ended| {
+        rig.change(MS, |rig| {
+            rig.install = Some(View { active, indeterminate: false, ended, ..View::default() });
+        });
+        rig.play(rig.now);
+    };
+    let shown = |rig: &mut Rig| {
+        let found = rig.found();
+        (
+            found.text("Install").is_some(),
+            found.text("12").is_some(),
+            found
+                .text("Checking for updates…")
+                .is_some(),
+        )
+    };
+    let known = (true, true, false);
+    let unknown = (false, false, true);
+
+    answer(&mut rig, started, 12, None);
+    run(&mut rig, false, None);
+    assert_eq!(shown(&mut rig), known, "no run in this session");
+
+    run(&mut rig, true, None);
+    let details = rig.found().text("Details").unwrap();
+    over(&mut rig, details.center());
+    run(&mut rig, false, Some(ended));
+    assert_eq!(shown(&mut rig), unknown, "the run ended");
+    rig.messages.clear();
+    rig.events(&[press()]);
+    rig.events(&[release()]);
+    let sent = clicks(&mut rig);
+    assert!(sent.is_empty(), "{sent:?}");
+
+    answer(&mut rig, ended - MS, 12, None);
+    assert_eq!(
+        shown(&mut rig),
+        unknown,
+        "a check from before the end"
+    );
+    answer(&mut rig, ended, 12, Some("offline"));
+    assert_eq!(shown(&mut rig), known, "a failed check");
+    assert!(
+        rig.found()
+            .texts
+            .iter()
+            .any(|(text, _)| text.ends_with("last check failed"))
+    );
+
+    run(&mut rig, true, Some(ended));
+    let ended = ended + Duration::from_secs(5);
+    run(&mut rig, false, Some(ended));
+    assert_eq!(shown(&mut rig), unknown, "the next run ended");
+    answer(&mut rig, ended + MS, 3, None);
+    assert_eq!(shown(&mut rig), (true, false, false));
+    assert!(rig.found().text("3").is_some(), "what is left");
+
+    // The check may answer before the shell sees the end.
+    run(&mut rig, true, Some(ended));
+    let ended = ended + Duration::from_secs(5);
+    answer(&mut rig, ended + MS, 12, None);
+    run(&mut rig, false, Some(ended));
+    assert_eq!(shown(&mut rig), known, "the check was faster");
+}
+
 /// Replaces an entry in place, as an app does with a notification it updates.
 fn replace(rig: &mut Rig, uid: &str, change: impl FnOnce(&mut Entry)) {
     let entry = rig

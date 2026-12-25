@@ -1,5 +1,5 @@
 //! The requests a layer resize sends, read back from the other end of the socket, and where a batch of input splits.
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
@@ -518,12 +518,23 @@ fn a_batch_splits_where_the_pointer_moves_after_a_press() {
     let pointer = seat.get_pointer(&qh, ());
 
     let at = |step: char| match step {
-        'b' => DispatchMessage::MouseButton {
+        'p' | 'b' => DispatchMessage::MouseButton {
             pointer: pointer.clone(),
-            state: WEnum::Value(ButtonState::Released),
+            state: WEnum::Value(if step == 'p' {
+                ButtonState::Pressed
+            } else {
+                ButtonState::Released
+            }),
             serial: 0,
             button: 0x110,
             time: 0,
+        },
+        'a' => events::AxisFrame::default().into_message(),
+        'e' => DispatchMessage::MouseEnter {
+            pointer: pointer.clone(),
+            serial: 0,
+            surface_x: 0.0,
+            surface_y: 0.0,
         },
         'm' => DispatchMessage::MouseMotion {
             pointer: pointer.clone(),
@@ -546,7 +557,19 @@ fn a_batch_splits_where_the_pointer_moves_after_a_press() {
             x: 0.0,
             y: 0.0,
         },
-        _ => DispatchMessage::Unfocus,
+        't' => DispatchMessage::TouchMotion {
+            time: 0,
+            id: 0,
+            x: 0.0,
+            y: 0.0,
+        },
+        'c' => DispatchMessage::TouchCancel {
+            id: 0,
+            x: 0.0,
+            y: 0.0,
+        },
+        'k' => DispatchMessage::Unfocus,
+        _ => unreachable!(),
     };
     for (batch, split) in [
         ("mmbb", "mmbb"),
@@ -556,6 +579,17 @@ fn a_batch_splits_where_the_pointer_moves_after_a_press() {
         ("bmbm", "b|mb|m"),
         ("du", "d|u"),
         ("dudu", "d|u|d|u"),
+        ("ep", "ep"),
+        ("pmb", "p|mb"),
+        ("ble", "b|le"),
+        ("be", "b|e"),
+        ("dttu", "d|ttu"),
+        ("dc", "d|c"),
+        ("ut", "u|t"),
+        ("maa", "maa"),
+        ("aamm", "aa|mm"),
+        ("al", "a|l"),
+        ("pam", "pa|m"),
     ] {
         let mut pressed = false;
         let mut seen = String::new();
@@ -567,4 +601,133 @@ fn a_batch_splits_where_the_pointer_moves_after_a_press() {
         }
         assert_eq!(seen, split);
     }
+}
+
+/// Plays the compositor for a client with one layer and one pointer. Its input comes in one
+/// write, as a client that was busy reads it.
+fn send_input_in_one_write(mut stream: UnixStream) -> std::io::Result<()> {
+    fn message(object: u32, opcode: u32, args: &[u32]) -> Vec<u8> {
+        let head = [object, (8 + args.len() as u32 * 4) << 16 | opcode];
+        head.iter()
+            .chain(args)
+            .flat_map(|word| word.to_ne_bytes())
+            .collect()
+    }
+    const GLOBALS: [(&str, u32); 5] = [
+        ("wl_compositor", 5),
+        ("wl_shm", 1),
+        ("wl_seat", 5),
+        ("xdg_wm_base", 2),
+        ("zwlr_layer_shell_v1", 4),
+    ];
+    let mut bound = HashMap::new();
+    let (mut registry, mut pointer, mut surface) = (0, None, None);
+    loop {
+        let mut head = [0; 8];
+        stream.read_exact(&mut head)?;
+        let [object, size] =
+            [0, 4].map(|at| u32::from_ne_bytes(head[at..at + 4].try_into().unwrap()));
+        let mut args = vec![0; (size >> 16) as usize - 8];
+        stream.read_exact(&mut args)?;
+        let args: Vec<u32> = args
+            .chunks_exact(4)
+            .map(|word| u32::from_ne_bytes(word.try_into().unwrap()))
+            .collect();
+        match (object, size & 0xffff) {
+            (1, 0) => stream.write_all(&message(args[0], 0, &[0]))?,
+            (1, 1) => {
+                registry = args[0];
+                for (name, (interface, version)) in GLOBALS.iter().enumerate() {
+                    let mut text = interface.as_bytes().to_vec();
+                    text.resize((text.len() / 4 + 1) * 4, 0);
+                    let mut event = vec![name as u32, interface.len() as u32 + 1];
+                    event.extend(
+                        text.chunks_exact(4)
+                            .map(|word| u32::from_ne_bytes(word.try_into().unwrap())),
+                    );
+                    event.push(*version);
+                    stream.write_all(&message(registry, 0, &event))?;
+                }
+            }
+            (object, 0) if object == registry => {
+                let id = args[args.len() - 1];
+                let interface = GLOBALS[args[0] as usize].0;
+                bound.insert(id, interface);
+                if interface == "wl_seat" {
+                    stream.write_all(&message(id, 0, &[1]))?;
+                }
+            }
+            (object, 0) => match bound.get(&object) {
+                Some(&"wl_seat") => pointer = pointer.or(Some(args[0])),
+                Some(&"zwlr_layer_shell_v1") => surface = Some(args[1]),
+                _ => {}
+            },
+            _ => {}
+        }
+        if let (Some(at), Some(on)) = (pointer, surface) {
+            let frame = message(at, 5, &[]);
+            let enter = message(at, 0, &[1, on, 0, 0]);
+            let release = message(at, 3, &[2, 0, 0x110, 0]);
+            let motion = message(at, 2, &[0, 256, 0]);
+            stream.write_all(
+                &[&enter, &frame, &release, &frame, &motion, &frame]
+                    .map(Vec::as_slice)
+                    .concat(),
+            )?;
+            surface = None;
+        }
+    }
+}
+
+/// The input events the loop hands out, and a `|` for each dispatch after the first of them.
+struct Log(String);
+
+impl ExWlShellHandler for Log {
+    type Ret = String;
+
+    fn return_value(&self) -> Option<String> {
+        Some(self.0.clone())
+    }
+
+    fn on_window_event(&mut self, _: HaveIdEventContext<Self>, event: ExWlShellEvent) {
+        self.0.push(match event {
+            ExWlShellEvent::MouseEnter { .. } => 'e',
+            ExWlShellEvent::MouseButton { .. } => 'b',
+            ExWlShellEvent::MouseMotion { .. } => 'm',
+            _ => return,
+        });
+    }
+
+    fn on_broadcast(&mut self, _: NoIdEventContext<Self>, _: ExWlShellBroadcast) {}
+
+    fn on_refresh(&mut self, _: RefreshEventContext<Self>) {}
+
+    fn on_normal_dispatch(&mut self, mut context: NoIdEventContext<Self>) {
+        if !self.0.is_empty() {
+            self.0.push('|');
+        }
+        if self.0.contains('m') {
+            context.global_state_mut().exit();
+        }
+    }
+}
+
+#[test]
+fn the_loop_dispatches_a_release_before_the_motion_of_the_same_read() {
+    let (client, server) = UnixStream::pair().unwrap();
+    // A loop that gets no input ends with the socket.
+    server
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let compositor = std::thread::spawn(move || send_input_in_one_write(server));
+    let log = ExWlEventLoopBuilder::new("test")
+        .with_connection(WithConnection::from(
+            Connection::from_socket(client).unwrap(),
+        ))
+        .attach::<(), Log>(Log(String::new()))
+        .unwrap()
+        .run()
+        .unwrap();
+    assert_eq!(log.as_deref(), Some("eb|m|"));
+    let _ = compositor.join();
 }
