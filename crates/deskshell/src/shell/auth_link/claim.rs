@@ -13,7 +13,8 @@ pub(super) const KEPT: Duration = Duration::from_secs(1);
 /// A layer that closed this close to the loss of the keyboard caused it. The two come over two
 /// sockets, so either can be read first. Measured up to 7 ms apart, and 25 ms under full load.
 pub(super) const SAME_MOMENT: Duration = Duration::from_millis(100);
-/// The names of the shell's own layers. None of them takes the keyboard while a prompt is open.
+/// The names of the shell's own layers. No panel opens over a prompt, so they are no launchers.
+/// One that was open under it can still take the keyboard on a click, and its close asks nothing.
 const OWN: &str = "deskshell-";
 
 #[derive(Debug)]
@@ -24,6 +25,8 @@ pub(super) struct Claim {
     since: Option<Instant>,
     /// Stays while the prompt asks because of this loss, and not because of an unlock.
     lost: Option<Instant>,
+    /// The layer that closed took the keyboard with it, and did not have it before.
+    robbed: bool,
     closed: Option<Instant>,
     /// Layers of other programs that opened over the prompt. One of them can have the keyboard, and
     /// Hyprland does not tell which.
@@ -38,6 +41,7 @@ impl Claim {
             tries: TRIES,
             since: None,
             lost: None,
+            robbed: false,
             closed: None,
             over: Vec::new(),
         }
@@ -94,7 +98,8 @@ impl Claim {
         }
         self.over.push(namespace);
         // A launcher can start the next one. That has the keyboard now, and its close asks again.
-        if self.lost.is_some() {
+        // After a theft it is more likely a popup that wants no keyboard.
+        if self.lost.is_some() && !self.robbed {
             self.asking = false;
         }
     }
@@ -131,6 +136,7 @@ impl Claim {
                 "a closed layer took the keyboard of an auth surface"
             );
             self.closed = None;
+            self.robbed = apart <= SAME_MOMENT;
             self.asking = true;
         }
     }
@@ -350,6 +356,20 @@ mod tests {
             claim.asking(),
             "the prompt goes first after an unlock"
         );
+    }
+
+    #[test]
+    fn a_popup_that_opens_right_after_a_theft_does_not_stop_the_clock() {
+        let start = Instant::now();
+        for toast in [TOAST, "notifications"] {
+            let mut claim = held(start);
+            claim.layer_opened(String::from(toast));
+            claim.layer_closed(toast, start + ms(1000));
+            claim.keyboard_moved(false, start + ms(1005));
+            claim.layer_opened(String::from("volume"));
+            assert!(claim.asking(), "{toast}");
+            assert!(claim.step(false));
+        }
     }
 
     #[test]
