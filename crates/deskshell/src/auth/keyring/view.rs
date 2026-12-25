@@ -215,6 +215,11 @@ impl KeyringPrompt {
         Some(Command::Submit { token, password: self.password.take(), choice: self.choice })
     }
 
+    /// The form is laid out around the header's last height, which was another prompt's.
+    pub fn forget_header(&mut self) {
+        self.texts_height = None;
+    }
+
     pub fn surface_height(&self) -> u32 {
         (self.form_height.unwrap_or(FORM_GUESS) + 2.0 * MARGIN).ceil() as u32
     }

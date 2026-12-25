@@ -1267,6 +1267,49 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_keyring_prompt_opens_at_its_own_height_after_one_with_another_header() {
+        let prompt = |serial, description: &str, warning: &str| auth::keyring::service::Prompt {
+            message: String::from("Authentication required"),
+            description: description.to_owned(),
+            warning: warning.to_owned(),
+            ..test_prompt(Kind::Password, serial)
+        };
+        let long = "An application wants access to the keyring, but it is locked. ".repeat(3);
+        let mut shell = shell();
+        for (serial, description, warning) in [
+            (
+                1,
+                long.as_str(),
+                "The unlock password was incorrect",
+            ),
+            (2, "An application wants access", ""),
+            (
+                3,
+                long.as_str(),
+                "The unlock password was incorrect",
+            ),
+        ] {
+            tell(
+                &mut shell,
+                Event::Keyring(test_state(prompt(serial, description, warning))),
+            );
+            let opened = shell
+                .auth
+                .state
+                .height(Surface::Keyring);
+            assert_eq!(
+                first_frame(&mut shell, Surface::Keyring),
+                [],
+                "prompt {serial} opened at {opened} px"
+            );
+            tell(
+                &mut shell,
+                Event::Keyring(KeyringState::default()),
+            );
+        }
+    }
+
+    #[test]
     fn the_updates_sheet_opens_at_its_own_height() {
         use deskshell_system::install::{Job, PamStage, Phase, State as Install};
 

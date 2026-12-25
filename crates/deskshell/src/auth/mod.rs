@@ -360,6 +360,9 @@ impl Auth {
     /// once off the screen, since the last height was another request's.
     pub fn open_height(&mut self, surface: Surface, theme: &Theme) -> u32 {
         if surface.keyboard() {
+            if surface == Surface::Keyring {
+                self.keyring.forget_header();
+            }
             let mut heights = self.first_messages(surface, theme);
             heights.retain(Message::is_height);
             for message in heights {
