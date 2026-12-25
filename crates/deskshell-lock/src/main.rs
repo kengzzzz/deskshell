@@ -3,6 +3,7 @@
 mod app;
 mod attempt;
 mod clock;
+mod display;
 mod driver;
 mod layout;
 mod notify;
