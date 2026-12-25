@@ -83,6 +83,8 @@ pub struct Report {
     pub updates: Vec<Update>,
     /// When set, `updates` holds the official half only.
     pub aur_error: Option<String>,
+    /// Name and version of the installed packages that no repo has. Set only with `aur_error`.
+    pub foreign: Vec<(String, String)>,
 }
 
 /// No partial list comes with it, since one would hide updates.
@@ -175,6 +177,7 @@ pub fn check(config: &Config) -> Result<Report, Error> {
     }
 
     let mut aur_error = None;
+    let mut unanswered = Vec::new();
     if !foreign.is_empty() {
         let names: Vec<&str> = foreign
             .iter()
@@ -201,10 +204,16 @@ pub fn check(config: &Config) -> Result<Report, Error> {
                 }
                 updates[start..].sort_unstable_by(|a, b| a.name.cmp(&b.name));
             }
-            Err(error) => aur_error = Some(error),
+            Err(error) => {
+                aur_error = Some(error);
+                unanswered = foreign
+                    .iter()
+                    .map(|package| (package.name.clone(), package.version.clone()))
+                    .collect();
+            }
         }
     }
-    Ok(Report { updates, aur_error })
+    Ok(Report { updates, aur_error, foreign: unanswered })
 }
 
 type Synced = (HashMap<String, Sync>, Fetched);

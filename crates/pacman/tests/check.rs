@@ -121,7 +121,7 @@ fn downloads_then_conditional_gets() {
             official("glibc", "2.40-1", "2.41-1"),
             official("zsh", "5.9-2", "5.9.1-1"),
         ],
-        aur_error: None,
+        ..Default::default()
     };
     assert_eq!(check(&setup.config).unwrap(), expected);
     assert_eq!(
@@ -334,7 +334,7 @@ fn foreign_packages_go_to_the_aur_in_batches() {
                 aur("tool005", "1.0-1", "1.1-1"),
                 aur("tool120", "1.0-1", "1:0.1-1"),
             ],
-            aur_error: None,
+            ..Default::default()
         }
     );
     let requests: Vec<Seen> = setup
@@ -387,6 +387,11 @@ fn an_aur_error_keeps_the_official_half() {
     assert_eq!(
         report.aur_error.as_deref(),
         Some("HTTP 502 Bad Gateway")
+    );
+    assert_eq!(
+        report.foreign,
+        [(String::from("tool"), String::from("1-1"))],
+        "what is installed is known without the AUR"
     );
 }
 

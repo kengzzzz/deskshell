@@ -488,6 +488,13 @@ pub fn update_packages(
             (packages, None)
         }
         Some(error) => {
+            // An install or a removal since the last answer makes its entry wrong.
+            last_aur.retain(|package| {
+                report
+                    .foreign
+                    .iter()
+                    .any(|(name, version)| *name == package.name && *version == package.old)
+            });
             packages.extend(last_aur.iter().cloned());
             (
                 packages,
@@ -577,32 +584,45 @@ mod tests {
     fn an_aur_failure_keeps_the_last_aur_half() {
         let mut last_aur = Vec::new();
         let report = deskshell_pacman::Report {
-            updates: vec![update("glibc", false), update("tool", true)],
-            aur_error: None,
+            updates: vec![
+                update("glibc", false),
+                update("gone", true),
+                update("new", true),
+                update("tool", true),
+            ],
+            ..Default::default()
         };
         let (packages, warning) = update_packages(report, &mut last_aur);
         assert_eq!(
             names(&packages),
-            [("glibc", false), ("tool", true)]
+            [("glibc", false), ("gone", true), ("new", true), ("tool", true)]
         );
         assert_eq!(warning, None);
-        assert_eq!(names(&last_aur), [("tool", true)]);
+        assert_eq!(
+            names(&last_aur),
+            [("gone", true), ("new", true), ("tool", true)]
+        );
 
         let report = deskshell_pacman::Report {
             updates: vec![update("bash", false)],
             aur_error: Some(String::from("HTTP 502")),
+            foreign: vec![
+                (String::from("new"), update("new", true).new),
+                (String::from("tool"), update("tool", true).old),
+            ],
         };
         let (packages, warning) = update_packages(report, &mut last_aur);
         assert_eq!(
             names(&packages),
-            [("bash", false), ("tool", true)]
+            [("bash", false), ("tool", true)],
+            "a package that was updated or removed since is not offered again"
         );
         assert_eq!(
             warning.as_deref(),
             Some("the AUR part is stale: HTTP 502")
         );
 
-        let report = deskshell_pacman::Report { updates: vec![], aur_error: None };
+        let report = deskshell_pacman::Report::default();
         assert_eq!(
             update_packages(report, &mut last_aur),
             (Vec::new(), None)
