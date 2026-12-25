@@ -190,7 +190,13 @@ async fn a_whole_run_through_the_binaries() {
         .until(|report| report.job.phase == Some(Phase::Done))
         .await;
     assert_eq!(done.job.done, Some(2));
-    assert_eq!(done.job.reboot, ["linux"]);
+    // The runner looks at the host's own modules, and adds "kernel" when an update removed them.
+    let reboot = done.job.reboot.iter();
+    assert!(
+        reboot
+            .filter(|name| *name != "kernel")
+            .eq(["linux"])
+    );
     assert_eq!(exit_code(&mut child).await, 0);
     assert_eq!(root.auth_log(), ["auth 123456"]);
     let log = root
