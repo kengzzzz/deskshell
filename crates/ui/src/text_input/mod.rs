@@ -986,6 +986,13 @@ where
                                 .next()
                                 .filter(|c| !c.is_control())
                         }) {
+                            // A stalled compositor lets a short press repeat, and a wrong PIN
+                            // costs a try.
+                            if self.is_secure && *repeat {
+                                shell.capture_event();
+                                return;
+                            }
+
                             let mut editor = Editor::new(&mut self.value, &mut state.cursor);
 
                             editor.insert(c);
@@ -1898,6 +1905,72 @@ mod tests {
             type_keys(true, &others),
             "+ฟ7",
             "the rest stays as typed"
+        );
+    }
+
+    #[test]
+    fn a_held_key_types_once_in_a_secure_field() {
+        type Null = ();
+        let press = |key: keyboard::Key, text: Option<&str>, repeat| {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                modified_key: key.clone(),
+                key,
+                physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::empty(),
+                text: text.map(Into::into),
+                repeat,
+            })
+        };
+        let messages = |secure: bool, event: Event| {
+            let mut widget: TextInput<'_, String, Null> = TextInput::new("", "12")
+                .keep_focus(true)
+                .secure(secure)
+                .on_input(|value| value);
+            let mut tree = Tree::new(&widget as &dyn Widget<String, Theme, Null>);
+            let limits = layout::Limits::new(Size::ZERO, Size::new(400.0, 40.0));
+            let node = widget.layout(&mut tree, &(), &limits);
+            let mut messages = Vec::new();
+            let mut shell = Shell::new(&mut messages);
+            widget.update(
+                &mut tree,
+                &event,
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &(),
+                &mut clipboard::Null,
+                &mut shell,
+                &Rectangle::with_size(Size::INFINITE),
+            );
+            assert!(
+                shell.is_event_captured(),
+                "nothing below the field sees it"
+            );
+            messages
+        };
+        let digit = |repeat| {
+            press(
+                keyboard::Key::Character("3".into()),
+                Some("3"),
+                repeat,
+            )
+        };
+        assert_eq!(messages(true, digit(false)), ["123"]);
+        assert_eq!(
+            messages(true, digit(true)),
+            [""; 0],
+            "a stall repeats a tap"
+        );
+        assert_eq!(messages(false, digit(true)), ["123"]);
+        let back = press(
+            keyboard::Key::Named(key::Named::Backspace),
+            Some("\u{8}"),
+            true,
+        );
+        assert_eq!(
+            messages(true, back),
+            ["1"],
+            "a held Backspace goes on"
         );
     }
 
