@@ -91,11 +91,16 @@ pub enum Message {
     Redraw,
     Shown(u64),
     Released(Key),
+    KeyboardLeft,
 }
 
 impl Message {
     pub fn redraws(&self) -> bool {
-        !self.is_height() && !matches!(self, Self::Shown(_) | Self::Released(_))
+        !self.is_height()
+            && !matches!(
+                self,
+                Self::Shown(_) | Self::Released(_) | Self::KeyboardLeft
+            )
     }
 
     fn is_height(&self) -> bool {
@@ -490,9 +495,18 @@ impl Auth {
         now: Instant,
         requests: &mut Vec<Request>,
     ) {
-        if let Message::Released(key) = message {
-            self.held.release(key);
-            return;
+        match message {
+            Message::Released(key) => {
+                self.held.release(key);
+                return;
+            }
+            // The release goes to whoever has the keyboard now, and iced_exwlshell sends no
+            // repeat of a key that was down before the keyboard came back.
+            Message::KeyboardLeft => {
+                self.held = Held::default();
+                return;
+            }
+            _ => {}
         }
         if let Some(key) = message.key_press()
             && !self.held.press(key)

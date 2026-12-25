@@ -545,6 +545,8 @@ fn auth_key(event: IcedEvent, status: event::Status, window: window::Id) -> Opti
             keyboard::Key::Named(key::Named::Enter) => auth::Message::Released(auth::Key::Enter),
             _ => return None,
         },
+        // In here and not with the other focus messages, so it stays behind the keys before it.
+        IcedEvent::Window(window::Event::Unfocused) => auth::Message::KeyboardLeft,
         _ => return None,
     };
     Some(Message::Auth(window, message))

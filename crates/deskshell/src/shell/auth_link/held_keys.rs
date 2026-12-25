@@ -546,3 +546,45 @@ fn kstate(prompt: Prompt, serial: u64) -> KeyringState {
     let token = test_prompt(prompt.kind, serial).token;
     test_state(Prompt { token, ..prompt })
 }
+
+fn moved(event: window::Event) -> IcedEvent {
+    IcedEvent::Window(event)
+}
+
+#[test]
+fn an_enter_released_while_a_window_has_the_keyboard_is_no_repeat_later() {
+    let mut surface = KeyringSurface::new();
+    surface.prompt(new_password(), 1);
+    surface.batch(&[], 0);
+    surface.batch(&[enter(true)], 100);
+    assert_eq!(surface.focus, Some(CONFIRM_ID));
+    surface.batch(&[moved(window::Event::Unfocused)], 150);
+    surface.batch(&[moved(window::Event::Focused)], 250);
+    assert!(surface.sent.is_empty(), "{:?}", surface.sent);
+    surface.batch(&[enter(true)], 400);
+    assert_eq!(surface.sent.len(), 1, "{:?}", surface.sent);
+}
+
+#[test]
+fn a_key_still_down_when_the_keyboard_comes_back_acts_once() {
+    for (key, answers) in [(key::Named::Enter, "submit"), (key::Named::Escape, "cancel")] {
+        let mut surface = KeyringSurface::new();
+        surface.prompt(test_prompt(Kind::Confirm, 0), 1);
+        surface.batch(&[], 0);
+        surface.batch(&[named(key, true)], 100);
+        assert_eq!(surface.sent.len(), 1, "{answers}");
+        surface.batch(
+            &[named(key, true), moved(window::Event::Unfocused)],
+            700,
+        );
+        surface.batch(&[moved(window::Event::Focused)], 800);
+        surface.batch(&[named(key, false)], 900);
+        assert_eq!(
+            surface.sent.len(),
+            1,
+            "no second {answers} from the repeat before the leave or the release after it"
+        );
+        surface.batch(&[named(key, true)], 1000);
+        assert_eq!(surface.sent.len(), 2, "a new press");
+    }
+}
