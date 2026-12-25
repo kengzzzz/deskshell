@@ -1,6 +1,7 @@
 //! The shell's side of the auth surfaces: their layer surfaces, service feeds and requests.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use deskshell_auth::touch::TouchState;
 use deskshell_ipc::{self as ipc, Request as IpcRequest};
@@ -27,6 +28,10 @@ use crate::panels::{self, Op, Panel};
 use crate::{pickers, screenshot};
 use deskshell_polkit::{Command as PolkitCommand, Event as PolkitEvent, Flow};
 
+/// How often a prompt without the keyboard asks for it after an unlock, and how many times.
+const TAKE_KEYBOARD_EVERY: Duration = Duration::from_millis(50);
+const TAKE_KEYBOARD_TRIES: u8 = 10;
+
 #[derive(Debug, Clone, Copy)]
 struct Open {
     id: window::Id,
@@ -48,6 +53,7 @@ pub struct AuthLink {
     faillock: Option<Arc<faillock::Source>>,
     requests: Vec<Request>,
     focus: Option<&'static str>,
+    keyboard_tries: u8,
 }
 
 impl AuthLink {
@@ -76,6 +82,7 @@ impl AuthLink {
             faillock: boot.faillock.map(Arc::new),
             requests: Vec::with_capacity(4),
             focus: None,
+            keyboard_tries: 0,
         }
     }
 
@@ -395,15 +402,27 @@ impl Shell {
     }
 
     pub(super) fn auth_lock_changed(&mut self, locked: bool) -> Task<Message> {
-        if locked {
-            return Task::none();
-        }
-        let tasks = Surface::ALL
+        self.auth.keyboard_tries = if locked { 0 } else { TAKE_KEYBOARD_TRIES };
+        self.auth_take_keyboard()
+    }
+
+    /// Hyprland applies everything that waits behind a held frame of a surface at once, and there
+    /// the two requests merge. So they go out again while the surface is without the keyboard.
+    pub(super) fn auth_take_keyboard(&mut self) -> Task<Message> {
+        let open = Surface::ALL
             .into_iter()
             .filter(|surface| surface.keyboard())
-            .filter_map(|surface| self.auth.surfaces[surface.index()])
-            .map(|open| self.margins.take_keyboard(open.id));
-        Task::batch(tasks)
+            .find_map(|surface| self.auth.surfaces[surface.index()]);
+        let left = self.auth.keyboard_tries.checked_sub(1);
+        let (Some(open), Some(left)) = (open, left) else {
+            self.auth.keyboard_tries = 0;
+            return Task::none();
+        };
+        self.auth.keyboard_tries = left;
+        if self.keyboard_focus.contains(&open.id) {
+            return Task::none();
+        }
+        self.margins.take_keyboard(open.id)
     }
 
     pub(super) fn auth_output_removed(&mut self, output: u32) -> Task<Message> {
@@ -446,6 +465,10 @@ impl Shell {
         }
         if self.auth_has_keyboard() {
             subscriptions.push(event::listen_with(auth_key));
+        }
+        if self.auth.keyboard_tries > 0 {
+            subscriptions
+                .push(iced::time::every(TAKE_KEYBOARD_EVERY).map(|_| Message::AuthTakeKeyboard));
         }
         subscriptions
     }
@@ -569,7 +592,6 @@ mod held_keys;
 pub(super) mod tests {
     use std::assert_matches;
     use std::path::Path;
-    use std::time::Duration;
 
     use deskshell_ui::{focus_grab, theme};
     use iced::futures::executor::block_on;
@@ -1100,6 +1122,66 @@ pub(super) mod tests {
                 .collect::<Vec<_>>(),
             "the second unlock counts while the first one's requests are on their way"
         );
+    }
+
+    fn take_keyboard(shell: &mut Shell) -> Vec<Change> {
+        let task = shell.update(Message::AuthTakeKeyboard);
+        deliver(shell, task)
+    }
+
+    #[test]
+    fn a_sheet_asks_until_it_has_the_keyboard() {
+        let mut shell = shell();
+        tell(
+            &mut shell,
+            polkit_flow("a", 1, "Authentication is needed"),
+        );
+        let id = polkit_id(&shell);
+        assert_eq!(lock_changed(&mut shell, false), taken(id));
+        assert_eq!(take_keyboard(&mut shell), taken(id));
+        let _ = shell.update(Message::KeyboardFocus(id, true));
+        assert_eq!(take_keyboard(&mut shell), []);
+
+        assert_eq!(lock_changed(&mut shell, true), []);
+        let _ = shell.update(Message::KeyboardFocus(id, false));
+        assert_eq!(take_keyboard(&mut shell), [], "not under a lock");
+
+        assert_eq!(lock_changed(&mut shell, false), taken(id));
+        let asked = (0..100)
+            .filter(|_| !take_keyboard(&mut shell).is_empty())
+            .count();
+        assert_eq!(asked, 9, "it gives up");
+        assert_eq!(
+            shell.auth.keyboard_tries, 0,
+            "and the clock stops"
+        );
+    }
+
+    #[test]
+    fn a_sheet_that_has_the_keyboard_at_the_unlock_is_left_alone() {
+        let mut shell = shell();
+        assert_eq!(lock_changed(&mut shell, true), []);
+        tell(
+            &mut shell,
+            polkit_flow("a", 1, "Authentication is needed"),
+        );
+        let id = polkit_id(&shell);
+        let _ = shell.update(Message::KeyboardFocus(id, true));
+        assert_eq!(lock_changed(&mut shell, false), []);
+        assert_eq!(take_keyboard(&mut shell), []);
+        let _ = shell.update(Message::KeyboardFocus(id, false));
+        assert_eq!(
+            take_keyboard(&mut shell),
+            taken(id),
+            "the leave of the lock can be read late"
+        );
+    }
+
+    #[test]
+    fn an_unlock_without_a_sheet_starts_no_clock() {
+        let mut shell = shell();
+        assert_eq!(lock_changed(&mut shell, false), []);
+        assert_eq!(shell.auth.keyboard_tries, 0);
     }
 
     #[test]
