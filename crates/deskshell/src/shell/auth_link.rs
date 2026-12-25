@@ -534,8 +534,7 @@ fn other_field<T: Send + 'static>() -> Task<T> {
     })
 }
 
-// A press marked as a repeat is dropped. iced_exwlshell marks none, so [`Auth`] also tells
-// repeats by the missing release.
+// A press marked as a repeat is dropped. [`Auth`] also drops a press whose key was not released.
 fn auth_key(event: IcedEvent, status: event::Status, window: window::Id) -> Option<Message> {
     let message = match event {
         IcedEvent::Keyboard(keyboard::Event::KeyPressed { repeat: true, .. }) => return None,

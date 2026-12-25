@@ -172,8 +172,8 @@ impl KeyringSurface {
         [keyring.password(), keyring.confirm()]
     }
 
-    // iced_exwlshell sends repeats as plain presses with `repeat` false, 600 ms after the press and
-    // then every 40 ms with Hyprland's defaults.
+    // Unmarked repeats get past `auth_key`, so they test the guard in `Auth`. They come 600 ms after
+    // the press and then every 40 ms, as with Hyprland's defaults.
     fn repeats(&mut self, from: u64, until: u64) {
         let mut at = from + 600;
         while at < until {

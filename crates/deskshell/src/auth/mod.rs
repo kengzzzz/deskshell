@@ -130,8 +130,8 @@ pub enum Key {
     Enter,
 }
 
-// iced_exwlshell sends a held key's repeats as plain presses with `repeat` false. So a press
-// while the key is down is a repeat, and only the first press acts.
+// Marked repeats are dropped before this. A press while the key is still down is one that nothing
+// marked, so only the first press acts.
 #[derive(Debug, Clone, Copy, Default)]
 struct Held {
     escape: bool,
