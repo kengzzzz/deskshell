@@ -563,6 +563,22 @@ where
     }
 }
 
+/// The keys whose repeats count in a secure field.
+fn goes_on(key: &keyboard::Key) -> bool {
+    use key::Named;
+    matches!(
+        key,
+        keyboard::Key::Named(
+            Named::Backspace
+                | Named::Delete
+                | Named::ArrowLeft
+                | Named::ArrowRight
+                | Named::ArrowUp
+                | Named::ArrowDown
+        )
+    )
+}
+
 /// A secure value keeps its grapheme count, so cursor indices need no masked copy.
 fn shown_text(value: &Value, is_secure: bool) -> String {
     if is_secure { "•".repeat(value.len()) } else { value.to_string() }
@@ -869,6 +885,12 @@ where
                 let state = state::<Renderer>(tree);
 
                 if state.is_focused.is_some() {
+                    // A stalled compositor lets a short press repeat, and a wrong PIN costs a try.
+                    if self.is_secure && *repeat && !goes_on(modified_key) {
+                        shell.capture_event();
+                        return;
+                    }
+
                     let modifiers = state.keyboard_modifiers;
 
                     if let Some(on_key) = &self.on_key
@@ -986,13 +1008,6 @@ where
                                 .next()
                                 .filter(|c| !c.is_control())
                         }) {
-                            // A stalled compositor lets a short press repeat, and a wrong PIN
-                            // costs a try.
-                            if self.is_secure && *repeat {
-                                shell.capture_event();
-                                return;
-                            }
-
                             let mut editor = Editor::new(&mut self.value, &mut state.cursor);
 
                             editor.insert(c);
@@ -1972,6 +1987,102 @@ mod tests {
             ["1"],
             "a held Backspace goes on"
         );
+    }
+
+    struct Copied;
+
+    impl Clipboard for Copied {
+        fn read(&self, _kind: clipboard::Kind) -> Option<String> {
+            Some(String::from("34"))
+        }
+
+        fn write(&mut self, _kind: clipboard::Kind, _contents: String) {}
+    }
+
+    #[test]
+    fn a_repeat_only_deletes_and_moves_in_a_secure_field() {
+        type Null = ();
+        let character = |c: &str| keyboard::Key::Character(c.into());
+        let named = keyboard::Key::Named;
+        // The caret stands behind the first of "12".
+        let outcome = |secure: bool, key: keyboard::Key, modifiers| {
+            let mut widget: TextInput<'_, String, Null> = TextInput::new("", "12")
+                .keep_focus(true)
+                .secure(secure)
+                .on_input(|value| value)
+                .on_submit(String::from("submit"));
+            let mut tree = Tree::new(&widget as &dyn Widget<String, Theme, Null>);
+            let limits = layout::Limits::new(Size::ZERO, Size::new(400.0, 40.0));
+            let node = widget.layout(&mut tree, &(), &limits);
+            tree.state
+                .downcast_mut::<State<<Null as text::Renderer>::Paragraph>>()
+                .move_cursor_to(1);
+            let mut messages = Vec::new();
+            let mut shell = Shell::new(&mut messages);
+            for event in [
+                keyboard::Event::ModifiersChanged(modifiers),
+                keyboard::Event::KeyPressed {
+                    modified_key: key.clone(),
+                    key,
+                    physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+                    location: keyboard::Location::Standard,
+                    modifiers,
+                    text: None,
+                    repeat: true,
+                },
+            ] {
+                widget.update(
+                    &mut tree,
+                    &Event::Keyboard(event),
+                    Layout::new(&node),
+                    mouse::Cursor::Unavailable,
+                    &(),
+                    &mut Copied,
+                    &mut shell,
+                    &Rectangle::with_size(Size::INFINITE),
+                );
+            }
+            let caret = tree
+                .state
+                .downcast_ref::<State<<Null as text::Renderer>::Paragraph>>()
+                .cursor()
+                .state(&Value::new("12"));
+            (messages, caret)
+        };
+        let none = keyboard::Modifiers::empty();
+        let command = keyboard::Modifiers::COMMAND;
+        let at = cursor::State::Index;
+        for (key, modifiers) in [
+            (character("v"), command),
+            (character("a"), command),
+            (named(key::Named::Enter), none),
+            (named(key::Named::Home), none),
+            (named(key::Named::End), none),
+        ] {
+            assert_eq!(
+                outcome(true, key.clone(), modifiers),
+                (Vec::new(), at(1)),
+                "{key:?}"
+            );
+        }
+        assert_eq!(
+            outcome(false, character("v"), command).0,
+            ["1342"],
+            "a plain field goes on"
+        );
+        let typed = |text: &str| vec![String::from(text)];
+        for (key, end) in [
+            (key::Named::Backspace, (typed("2"), at(0))),
+            (key::Named::Delete, (typed("1"), at(1))),
+            (key::Named::ArrowLeft, (Vec::new(), at(0))),
+            (key::Named::ArrowRight, (Vec::new(), at(2))),
+        ] {
+            assert_eq!(
+                outcome(true, named(key), none),
+                end,
+                "{key:?} goes on"
+            );
+        }
     }
 
     #[test]

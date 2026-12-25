@@ -1,7 +1,8 @@
-//! When an auth prompt asks for the keyboard, and when it leaves it to others.
+//! When an auth prompt asks for the keyboard, leaves it to others, or says that it is without it.
 
 use std::time::{Duration, Instant};
 
+use deskshell_ui::anim::clock;
 use tracing::info;
 
 /// How often a prompt that should have the keyboard asks for it, and how many times.
@@ -13,6 +14,9 @@ pub(super) const KEPT: Duration = Duration::from_secs(1);
 /// A layer that closed this close to the loss of the keyboard caused it. The two come over two
 /// sockets, so either can be read first. Measured up to 7 ms apart, and 25 ms under full load.
 pub(super) const SAME_MOMENT: Duration = Duration::from_millis(100);
+/// How long a prompt is without the keyboard before it says so. A toast that closes and an unlock
+/// take it for up to 110 ms.
+pub(super) const AWAY: Duration = Duration::from_millis(300);
 /// The names of the shell's own layers. No panel opens over a prompt, so they are no launchers.
 /// One that was open under it can still take the keyboard on a click, and its close asks nothing.
 const OWN: &str = "deskshell-";
@@ -31,6 +35,10 @@ pub(super) struct Claim {
     /// Layers of other programs that opened over the prompt. One of them can have the keyboard, and
     /// Hyprland does not tell which.
     over: Vec<String>,
+    has: bool,
+    /// Before its first frame a prompt cannot have the keyboard yet.
+    drawn: bool,
+    away: Option<Instant>,
 }
 
 impl Claim {
@@ -44,6 +52,9 @@ impl Claim {
             robbed: false,
             closed: None,
             over: Vec::new(),
+            has: false,
+            drawn: false,
+            away: None,
         }
     }
 
@@ -61,6 +72,33 @@ impl Claim {
         self.tries = TRIES;
         self.loss_ends();
         self.over.clear();
+        self.has = false;
+        self.drawn = false;
+        self.away = None;
+    }
+
+    pub(super) fn prompt_drawn(&mut self) {
+        self.drawn = true;
+        self.watch();
+    }
+
+    /// Since when the prompt on the screen is without the keyboard. Nothing asks for the keyboard
+    /// because of it, since that would close the menu that has it.
+    pub(super) fn away_since(&self) -> Option<Instant> {
+        self.away
+    }
+
+    pub(super) fn is_away(&self) -> bool {
+        self.away
+            .is_some_and(|since| clock::now() >= since + AWAY)
+    }
+
+    fn watch(&mut self) {
+        if self.has || self.locked || !self.drawn {
+            self.away = None;
+        } else {
+            self.away.get_or_insert_with(clock::now);
+        }
     }
 
     pub(super) fn lock_changed(&mut self, locked: bool) {
@@ -68,9 +106,13 @@ impl Claim {
         self.asking = !locked;
         self.lost = None;
         self.tries = TRIES;
+        self.away = None;
+        self.watch();
     }
 
     pub(super) fn keyboard_moved(&mut self, has: bool, at: Instant) {
+        self.has = has;
+        self.watch();
         if has {
             self.loss_ends();
             self.since = Some(at);
@@ -406,6 +448,55 @@ mod tests {
             claim.asking(),
             "a new prompt waits only for what opened over it"
         );
+    }
+
+    #[test]
+    fn a_prompt_is_away_only_after_a_while_without_the_keyboard() {
+        let start = Instant::now();
+        let away = |claim: &Claim, at| clock::at(start + ms(at), || claim.is_away());
+        let does = |claim: &mut Claim, at, act: fn(&mut Claim)| {
+            clock::at(start + ms(at), || act(claim));
+        };
+        let moved = |claim: &mut Claim, at, has| {
+            clock::at(start + ms(at), || {
+                claim.keyboard_moved(has, clock::now());
+            });
+        };
+
+        let mut claim = Claim::new();
+        claim.prompt_opens();
+        assert!(!away(&claim, 5000), "not on the screen yet");
+        does(&mut claim, 5000, Claim::prompt_drawn);
+        assert!(
+            !away(&claim, 5299),
+            "it may still get the keyboard"
+        );
+        assert!(away(&claim, 5300), "it never got it");
+        does(&mut claim, 5400, Claim::prompt_drawn);
+        assert!(away(&claim, 5400));
+        moved(&mut claim, 6000, true);
+        assert!(!away(&claim, 9000));
+
+        moved(&mut claim, 10_000, false);
+        moved(&mut claim, 10_110, true);
+        assert!(!away(&claim, 10_300), "a toast that closed");
+
+        moved(&mut claim, 11_000, false);
+        assert!(!away(&claim, 11_299));
+        assert!(away(&claim, 11_300), "a menu");
+
+        does(&mut claim, 12_000, |claim| {
+            claim.lock_changed(true)
+        });
+        assert!(!away(&claim, 20_000), "nobody types into it now");
+        does(&mut claim, 20_000, |claim| {
+            claim.lock_changed(false)
+        });
+        assert!(!away(&claim, 20_299), "the unlock gives it back");
+        assert!(away(&claim, 20_300));
+
+        does(&mut claim, 21_000, Claim::prompt_opens);
+        assert!(!away(&claim, 30_000), "that was the last prompt");
     }
 
     #[test]

@@ -4,13 +4,14 @@ use std::borrow::Cow;
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant, SystemTime};
 
-use deskshell::auth::faillock::Faillock;
+use deskshell::auth::faillock::{Faillock, Read};
 use deskshell::auth::keyring::service::{Kind, Prompt, State as KeyringState, Token};
 use deskshell::auth::keyring::view::{Message as KeyringMessage, PASSWORD_ID};
 use deskshell::auth::sheet::Message as SheetMessage;
 use deskshell::auth::{
     Auth, Event, FAILLOCK_POLL, Message, Request, Secret, SheetKind, Surface, TAKEOVER_GRACE,
 };
+use deskshell_auth::faillock::{Config, Tally};
 use deskshell_auth::touch::TouchState;
 use deskshell_polkit::{Command, Flow, Identity, Stage as FlowStage};
 use deskshell_system::install::{self, Job, PamStage, Phase};
@@ -150,12 +151,14 @@ impl Rig {
         }
     }
 
-    /// A polkit sheet at rest that asks for a PIN.
+    /// A polkit sheet at rest that asks for a PIN and takes every key and press from 0 on.
     fn polkit() -> Self {
         let mut rig = Self::new(POLKIT, POLKIT_PIN);
+        rig.start -= TAKEOVER_GRACE;
         rig.event(0, Event::Touch(IDLE));
         rig.event(0, Event::Flow(Some(flow("a", 1, prompt()))));
         rig.shoot(0);
+        rig.start += TAKEOVER_GRACE;
         rig
     }
 
@@ -188,9 +191,13 @@ impl Rig {
     }
 
     fn type_pin(&mut self, ms: u32, pin: &str) {
+        let request = self
+            .auth
+            .sheet(SheetKind::Polkit)
+            .request();
         self.message(
             ms,
-            Message::Sheet(SheetMessage::Input(Secret::new(pin))),
+            Message::Sheet(SheetMessage::Input(request, Secret::new(pin))),
         );
     }
 
@@ -361,6 +368,55 @@ impl Rig {
 
     fn fresh(&mut self, ms: u32) -> Vec<u8> {
         self.mounted(ms, ms)
+    }
+
+    /// What the view of now makes of `events`, before anybody acts on it.
+    fn read(&mut self, ms: u32, events: &[IcedEvent]) -> Vec<Message> {
+        let size = Size::new(
+            self.surface.width() as f32,
+            self.auth.height(self.surface) as f32,
+        );
+        let cache = std::mem::take(&mut self.cache);
+        let mut messages = Vec::new();
+        clock::at(self.at(ms), || {
+            let mut ui = UserInterface::build(
+                self.auth
+                    .view(self.surface, &self.theme, self.scale),
+                size,
+                cache,
+                &mut self.renderer,
+            );
+            let _ = ui.update(
+                events,
+                self.cursor,
+                &mut self.renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+            self.cache = ui.into_cache();
+        });
+        messages
+    }
+
+    /// As the shell does when a keyring prompt opens.
+    fn focus(&mut self) {
+        let size = Size::new(
+            self.surface.width() as f32,
+            self.auth.height(self.surface) as f32,
+        );
+        let cache = std::mem::take(&mut self.cache);
+        let mut ui = UserInterface::build(
+            self.auth
+                .view(self.surface, &self.theme, self.scale),
+            size,
+            cache,
+            &mut self.renderer,
+        );
+        ui.operate(
+            &self.renderer,
+            &mut operation::focusable::focus::<()>(self.input.clone()),
+        );
+        self.cache = ui.into_cache();
     }
 
     /// The rebuild a message brings, on a surface that gets no frame.
@@ -877,6 +933,82 @@ fn a_press_held_over_a_new_request_does_not_cancel_it() {
 }
 
 #[test]
+fn a_press_on_a_freshly_opened_prompt_does_nothing_for_the_grace() {
+    let _motion = isolate(State::DEFAULT);
+    let open = || {
+        let mut rig = Rig::new(POLKIT, POLKIT_PIN);
+        rig.event(0, Event::Touch(IDLE));
+        rig.event(0, Event::Flow(Some(flow("a", 1, prompt()))));
+        rig.shoot(0);
+        rig.type_pin(10, "123456");
+        rig.shoot(10);
+        rig
+    };
+    let left = mouse::Button::Left;
+    let press = IcedEvent::Mouse(mouse::Event::ButtonPressed(left));
+    let release = IcedEvent::Mouse(mouse::Event::ButtonReleased(left));
+    let grace = TAKEOVER_GRACE.as_millis() as u32;
+    for at in [FORM_CANCEL, ARROW] {
+        for released in [grace - 1, LATER] {
+            let mut rig = open();
+            rig.cursor = mouse::Cursor::Available(at);
+            rig.send(grace - 1, std::slice::from_ref(&press));
+            rig.send(released, std::slice::from_ref(&release));
+            assert!(
+                rig.requests
+                    .iter()
+                    .all(|request| !matches!(request, Request::Polkit(_))),
+                "{at} released at {released} ms"
+            );
+        }
+    }
+    let mut rig = open();
+    rig.click(grace, FORM_CANCEL);
+    assert!(rig.cancelled());
+    let mut rig = open();
+    rig.click(grace, ARROW);
+    assert_eq!(rig.sent().as_deref(), Some("123456"));
+}
+
+// The toolkit hands a service's news to the shell before the messages of the keys it read in the
+// same turn.
+#[test]
+fn a_digit_read_with_the_next_request_stays_out_of_its_field() {
+    let _motion = isolate(State::DEFAULT);
+    let polkit = |rig: &mut Rig| {
+        let next = Event::Flow(Some(flow("b", 1, prompt())));
+        rig.event(LATER + 1, next);
+    };
+    let updates = |rig: &mut Rig| {
+        let mut next = install(PamStage::Pin, 1);
+        next.run_id = String::from("2");
+        next.job.id = Some(String::from("2"));
+        rig.auth.updates.set_job(&next);
+        rig.event(LATER + 1, Event::Updates);
+    };
+    let next: [(_, _, fn(&mut Rig)); 2] = [
+        (SheetKind::Polkit, Rig::polkit(), polkit),
+        (SheetKind::Updates, updates_sheet(), updates),
+    ];
+    for (kind, mut rig, next) in next {
+        rig.send(LATER, &[digit("1")]);
+        rig.send(LATER, &[digit("2")]);
+        let late = rig.read(LATER + 1, &[digit("3")]);
+        next(&mut rig);
+        for message in late {
+            rig.message(LATER + 1, message);
+        }
+        assert_eq!(rig.auth.sheet(kind).pin(), "", "{kind:?}");
+        rig.send(LATER + 2, &[digit("4")]);
+        assert_eq!(
+            rig.auth.sheet(kind).pin(),
+            "4",
+            "{kind:?} takes a digit with its first frame"
+        );
+    }
+}
+
+#[test]
 fn a_new_request_drops_the_shake_of_the_last_one() {
     let _motion = isolate(State::DEFAULT);
     let mut rig = Rig::refused(LATER);
@@ -1313,4 +1445,185 @@ fn a_refused_keyring_password_shakes_at_once() {
         (Some(0.0), Some(0.0)),
         "another client's warning is not about this password"
     );
+}
+
+/// The rows where two pictures of one surface differ.
+fn changed_rows(a: &Shot, b: &Shot) -> Option<(usize, usize)> {
+    assert_eq!(a.pixels.len(), b.pixels.len(), "the height stays");
+    let row = a.pixels.len() / a.height as usize;
+    let mut rows = a
+        .pixels
+        .chunks(row)
+        .zip(b.pixels.chunks(row))
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(y, _)| y);
+    let first = rows.next()?;
+    Some((first, rows.next_back().unwrap_or(first)))
+}
+
+fn new_password() -> Event {
+    let Event::Keyring(KeyringState { prompt: Some(prompt), .. }) = password_prompt(":1.7", 1, "")
+    else {
+        unreachable!()
+    };
+    let prompt = Prompt { password_new: true, ..Prompt::clone(&prompt) };
+    Event::Keyring(KeyringState { prompt: Some(Arc::new(prompt)), pending: false })
+}
+
+#[test]
+fn only_the_field_says_that_the_keyboard_is_gone() {
+    let _motion = isolate(State::DEFAULT);
+    let keyring = |event: Event| {
+        let mut rig = Rig::new(Surface::Keyring, PASSWORD_ID);
+        rig.event(0, event);
+        rig.shoot(0);
+        rig
+    };
+    let password = |rig: &mut Rig, text: &str| {
+        let text = Secret::new(text);
+        rig.message(
+            LATER,
+            Message::Keyring(KeyringMessage::Password(1, text)),
+        );
+    };
+    let mut typed = Rig::polkit();
+    typed.type_pin(LATER, "1234");
+    let mut failed = Rig::refused(LATER);
+    failed.shoot(LATER);
+    let mut mismatch = keyring(new_password());
+    password(&mut mismatch, "one");
+    mismatch.message(
+        LATER,
+        Message::Keyring(KeyringMessage::Confirm(1, Secret::new("two"))),
+    );
+    let mut long = keyring(password_prompt(":1.7", 1, ""));
+    password(&mut long, &"x".repeat(200));
+    let warned = keyring(password_prompt(
+        ":1.7",
+        1,
+        "The password was incorrect",
+    ));
+    let cases = [
+        ("polkit", Rig::polkit(), 1),
+        ("polkit, typed", typed, 1),
+        ("polkit, refused", failed, 1),
+        ("updates", updates_sheet(), 1),
+        (
+            "keyring",
+            keyring(password_prompt(":1.7", 1, "")),
+            1,
+        ),
+        ("keyring, long", long, 1),
+        ("keyring, warning", warned, 1),
+        ("keyring, two fields", mismatch, 2),
+    ];
+    for (name, mut rig, fields) in cases {
+        rig.shoot(2 * LATER);
+        let with = rig.shoot(2 * LATER);
+        let height = rig.auth.height(rig.surface);
+        assert!(rig.auth.set_away(true));
+        assert!(
+            !rig.auth.set_away(true),
+            "it says so once: {name}"
+        );
+        rig.shoot(2 * LATER);
+        let without = rig.shoot(2 * LATER);
+        let (first, last) = changed_rows(&with, &without).expect(name);
+        let most = 56 * fields + 14 * (fields - 1);
+        assert!(
+            last - first <= most,
+            "{name}: rows {first} to {last} are more than the fields"
+        );
+        assert_eq!(rig.auth.height(rig.surface), height, "{name}");
+        assert!(rig.auth.set_away(false));
+        rig.shoot(2 * LATER);
+        assert!(
+            rig.shoot(2 * LATER).pixels == with.pixels,
+            "{name}: it looks as before when the keyboard is back"
+        );
+    }
+}
+
+#[test]
+fn a_prompt_that_takes_no_text_says_nothing_about_the_keyboard() {
+    let _motion = isolate(State::DEFAULT);
+    let sent = |touch| {
+        let mut rig = Rig::polkit();
+        rig.type_pin(100, "123456");
+        rig.submit(100);
+        rig.wait_for_touch(110, 1);
+        rig.event(120, Event::Touch(touch));
+        rig
+    };
+    let mut starting = Rig::new(POLKIT, POLKIT_PIN);
+    starting.start -= TAKEOVER_GRACE;
+    starting.event(
+        0,
+        Event::Flow(Some(flow("a", 1, FlowStage::Starting))),
+    );
+    starting.shoot(0);
+    starting.start += TAKEOVER_GRACE;
+    starting.type_pin(100, "123456");
+    starting.submit(100);
+    let mut locked = Rig::polkit();
+    let tally = Tally::Known(vec![36_000, 36_010, 36_020]);
+    locked.event(
+        0,
+        Event::Faillock(Read { config: Config::default(), tally }, 36_030),
+    );
+    let mut pending = Rig::new(Surface::Keyring, PASSWORD_ID);
+    let Event::Keyring(asked) = password_prompt(":1.7", 1, "") else { unreachable!() };
+    pending.event(
+        0,
+        Event::Keyring(KeyringState { pending: true, ..asked }),
+    );
+    for (name, mut rig) in [
+        ("touch", sent(WAITING)),
+        ("check", sent(IDLE)),
+        ("start", starting),
+        ("lockout", locked),
+        ("keyring check", pending),
+    ] {
+        rig.shoot(LATER);
+        let with = rig.shoot(LATER);
+        rig.auth.set_away(true);
+        rig.shoot(LATER);
+        assert!(rig.shoot(LATER).pixels == with.pixels, "{name}");
+    }
+}
+
+#[test]
+fn the_caret_outlives_a_while_without_the_keyboard() {
+    let _motion = isolate(State::DEFAULT);
+    let left = Key::Named(key::Named::ArrowLeft);
+    let left = IcedEvent::Keyboard(keyboard::Event::KeyPressed {
+        key: left.clone(),
+        modified_key: left,
+        physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::empty(),
+        text: None,
+        repeat: false,
+    });
+    let mut keyring = Rig::new(Surface::Keyring, PASSWORD_ID);
+    keyring.event(0, password_prompt(":1.7", 1, ""));
+    keyring.shoot(0);
+    keyring.focus();
+    for mut rig in [Rig::polkit(), keyring] {
+        for text in ["1", "3"] {
+            rig.send(LATER, &[digit(text)]);
+        }
+        rig.send(LATER, std::slice::from_ref(&left));
+        rig.auth.set_away(true);
+        rig.shoot(LATER + 1000);
+        rig.auth.set_away(false);
+        rig.shoot(LATER + 2000);
+        rig.send(LATER + 2001, &[digit("2")]);
+        let text = match rig.surface {
+            Surface::Sheet(kind) => rig.auth.sheet(kind).pin(),
+            _ => rig.auth.keyring().password(),
+        };
+        assert_eq!(text, "123", "{:?}", rig.surface);
+    }
 }

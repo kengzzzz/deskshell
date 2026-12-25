@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use deskshell_ui::anim::clock;
 use deskshell_ui::fade_through::{self, fade_through};
 use deskshell_ui::shake::Failure;
+use deskshell_ui::theme::dim;
 use deskshell_ui::{Theme, clip_x, pill_button, shake, touch_indicator};
 use iced::font::Weight;
 use iced::widget::text::{LineHeight, Wrapping};
@@ -13,7 +14,7 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use super::faillock::Lockout;
 use super::secret::Secret;
-use super::style::{self, LINE, MARGIN, SIDE, body, frame, label, mixed_label};
+use super::style::{self, AWAY, AWAY_OPACITY, LINE, MARGIN, SIDE, body, frame, label, mixed_label};
 use crate::toasts::measure::Measure;
 
 pub const MIN_HEIGHT: f32 = 208.0;
@@ -139,7 +140,8 @@ pub enum Focus {
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    Input(Secret),
+    /// Holds the whole field, so it names the request whose field it was.
+    Input(u64, Secret),
     Submit,
     Enter,
     Cancel,
@@ -182,6 +184,7 @@ pub struct Sheet {
     form_height: Option<f32>,
     details_height: Option<f32>,
     returned: Option<Returned>,
+    away: bool,
 }
 
 impl Sheet {
@@ -198,7 +201,12 @@ impl Sheet {
             form_height: None,
             details_height: None,
             returned: None,
+            away: false,
         }
+    }
+
+    pub fn set_away(&mut self, away: bool) {
+        self.away = away;
     }
 
     pub fn kind(&self) -> SheetKind {
@@ -209,6 +217,11 @@ impl Sheet {
         self.pin.as_str()
     }
 
+    /// Grows with every reset.
+    pub fn request(&self) -> u64 {
+        self.request
+    }
+
     pub fn touched(&self) -> bool {
         self.touched
     }
@@ -216,8 +229,8 @@ impl Sheet {
     pub fn update(&mut self, message: Message, source: &Source, locked: bool) -> Option<Outcome> {
         self.observe(*source);
         match message {
-            Message::Input(pin) => {
-                if self.focus(source, locked) == Focus::Input {
+            Message::Input(request, pin) => {
+                if request == self.request && self.focus(source, locked) == Focus::Input {
                     self.pin = pin;
                 }
                 None
@@ -458,17 +471,24 @@ impl Sheet {
         let colors = theme.colors;
         let alert = locked.is_some() || source.failed;
         let enabled = !leaves && self.focus(&source, locked.is_some()) == Focus::Input;
+        // Only a field that takes text can say that no text comes.
+        let away = self.away && enabled;
+        let shows = if away { AWAY_OPACITY } else { 1.0 };
         let placeholder = match locked {
             _ if leaves => "",
             Some(lockout) => lockout.placeholder.as_str(),
             None if source.waiting() => "Starting…",
+            None if away => AWAY,
             None => "YubiKey PIN",
         };
+        let request = self.request;
         let input = deskshell_ui::text_input("", self.pin.as_str())
             .id(self.kind.input_id())
             .secure(true)
             .keep_focus(true)
-            .on_input_maybe(enabled.then_some(|pin: String| Message::Input(Secret::new(pin))))
+            .on_input_maybe(
+                enabled.then_some(move |pin: String| Message::Input(request, Secret::new(pin))),
+            )
             .on_submit(Message::Enter)
             .submit_once(true)
             .digit_keys(true)
@@ -480,7 +500,7 @@ impl Sheet {
                 background: Background::Color(Color::TRANSPARENT),
                 border: Border::default(),
                 placeholder: colors.text_muted,
-                value: colors.text_primary,
+                value: dim(colors.text_primary, shows),
                 selection: colors.accent,
                 // The rest shows only with a PIN, which ends the fade.
                 caret: fade_through::ink(colors.tint),
@@ -492,7 +512,7 @@ impl Sheet {
                     placeholder,
                     14.0,
                     Weight::Normal,
-                    colors.text_muted
+                    if away { colors.text_secondary } else { colors.text_muted }
                 ))
                 .padding(Padding { left: 6.0, ..Padding::ZERO })
                 .center_y(INPUT_HEIGHT),
@@ -507,15 +527,12 @@ impl Sheet {
                 .into()
         };
         let can_submit = enabled && !self.pin.is_empty();
-        let opacity = if can_submit { 1.0 } else { 0.4 };
+        let opacity = if can_submit && !away { 1.0 } else { 0.4 };
         let arrow = button(
             container(
                 deskshell_ui::icon("arrow_forward")
                     .fill(true)
-                    .color(deskshell_ui::theme::dim(
-                        colors.accent_text,
-                        opacity,
-                    )),
+                    .color(dim(colors.accent_text, opacity)),
             )
             .center(40.0),
         )
@@ -524,18 +541,37 @@ impl Sheet {
         .height(40.0)
         .on_press_maybe(can_submit.then_some(Message::Submit))
         .style(move |_, _| button::Style {
-            background: Some(Background::Color(fade_through::ink(
-                deskshell_ui::theme::dim(colors.accent, opacity),
-            ))),
+            background: Some(Background::Color(fade_through::ink(dim(
+                colors.accent,
+                opacity,
+            )))),
             border: Border { radius: 20.0.into(), ..Border::default() },
             ..button::Style::default()
         });
+        // Beside the arrow, so the input keeps its place in the tree and its caret.
+        let end: Element<'a, Message> = if away && !self.pin.is_empty() {
+            row![
+                label(
+                    theme,
+                    AWAY,
+                    14.0,
+                    Weight::Normal,
+                    colors.text_secondary
+                ),
+                arrow
+            ]
+            .spacing(SPACING)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            arrow.into()
+        };
         let content = row![
             deskshell_ui::icon("passkey")
                 .size(22.0)
-                .color(colors.text_muted),
+                .color(dim(colors.text_muted, shows)),
             field,
-            arrow,
+            end,
         ]
         .spacing(SPACING)
         .align_y(Alignment::Center);
@@ -545,9 +581,10 @@ impl Sheet {
             .width(Length::Fill)
             .center_y(INPUT_HEIGHT)
             .style(move |_| container::Style {
-                background: Some(Background::Color(fade_through::ink(
+                background: Some(Background::Color(fade_through::ink(dim(
                     colors.container_high,
-                ))),
+                    shows,
+                )))),
                 border: Border {
                     color: if alert {
                         fade_through::ink(colors.danger)
@@ -764,7 +801,11 @@ mod tests {
     }
 
     fn typed(sheet: &mut Sheet, source: &Source, pin: &str) {
-        sheet.update(Message::Input(Secret::new(pin)), source, false);
+        sheet.update(
+            Message::Input(sheet.request, Secret::new(pin)),
+            source,
+            false,
+        );
     }
 
     #[test]
@@ -883,7 +924,11 @@ mod tests {
         typed(&mut sheet, &pin, "12");
         assert_eq!(sheet.update(Message::Submit, &pin, true), None);
         assert_eq!(sheet.focus(&pin, true), Focus::Sheet);
-        sheet.update(Message::Input(Secret::new("123")), &pin, true);
+        sheet.update(
+            Message::Input(sheet.request, Secret::new("123")),
+            &pin,
+            true,
+        );
         assert_eq!(
             sheet.pin(),
             "12",

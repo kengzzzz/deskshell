@@ -15,6 +15,11 @@ pub const INDICATOR_CORE: f32 = 24.0;
 pub const INDICATOR: f32 = INDICATOR_CORE * 2.5;
 pub const LINE: f32 = 1.3;
 const BORDER: f32 = 1.0;
+/// What a field says while its prompt is without the keyboard. Hyprland gives it back when the
+/// pointer comes, but while a window's menu is open only a click does.
+pub const AWAY: &str = "Click here to type";
+/// How much of a field shows then.
+pub const AWAY_OPACITY: f32 = 0.4;
 
 pub fn label<'a>(
     theme: &Theme,

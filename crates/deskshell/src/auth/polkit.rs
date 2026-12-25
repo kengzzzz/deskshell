@@ -158,10 +158,6 @@ impl Polkit {
         self.request
     }
 
-    pub fn has_flow(&self) -> bool {
-        self.flow.is_some()
-    }
-
     pub fn stage(&self, touch: &TouchState) -> Stage {
         let Some(flow) = &self.flow else {
             return Stage::Idle;
