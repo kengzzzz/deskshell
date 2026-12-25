@@ -501,82 +501,169 @@ fn a_second_esc_never_cancels_a_request_that_was_not_drawn() {
     );
 }
 
-// The user may be typing in a window when a prompt nobody asked for opens under the keys.
-#[test]
-fn a_freshly_opened_prompt_waits_with_esc_and_enter_but_takes_text() {
-    let (commands, _sent) = tokio::sync::mpsc::unbounded_channel();
-    let open = |surface| {
-        let mut auth = auth();
-        let mut requests = Vec::new();
-        let event = match surface {
-            POLKIT => Event::Flow(Some(flow("a", prompt()))),
-            UPDATES => {
-                auth.updates.connect(commands.clone());
-                auth.updates
-                    .set_job(&install_prompt("1", 1));
-                Event::Updates
-            }
-            _ => keyring_prompt(1),
-        };
-        auth.event(event, &mut requests);
-        auth
+fn open_prompt(
+    surface: Surface,
+    updates: &tokio::sync::mpsc::UnboundedSender<deskshell_system::install::Command>,
+) -> Auth {
+    let mut auth = auth();
+    let event = match surface {
+        POLKIT => Event::Flow(Some(flow("a", prompt()))),
+        UPDATES => {
+            auth.updates.connect(updates.clone());
+            auth.updates
+                .set_job(&install_prompt("1", 1));
+            Event::Updates
+        }
+        _ => keyring_prompt(1),
     };
-    let enter = |surface| match surface {
+    auth.event(event, &mut Vec::new());
+    auth
+}
+
+/// Esc and Enter do nothing for the grace after `at`, the text stays, and then Enter sends it.
+fn waits_from(auth: &mut Auth, surface: Surface, at: Instant) {
+    let enter = || match surface {
         Surface::Sheet(_) => sheet(sheet::Message::Enter),
         _ => Message::Keyring(keyring::view::Message::PasswordEnter),
     };
-    let text = |auth: &Auth, surface| match surface {
+    let text = |auth: &Auth| match surface {
         Surface::Sheet(kind) => auth.sheet(kind).pin().to_owned(),
         _ => auth.keyring().password().to_owned(),
     };
-    let type_in = |auth: &mut Auth, surface| match surface {
-        Surface::Sheet(_) => typed(auth, surface, "123456"),
-        _ => {
-            let input = keyring::view::Message::Password(1, Secret::new("123456"));
-            auth.message(surface, Message::Keyring(input), &mut Vec::new());
+    let mut requests = Vec::new();
+    for ms in [0, 100, 399] {
+        let soon = at + Duration::from_millis(ms);
+        match surface {
+            Surface::Sheet(_) => typed(auth, surface, "123456"),
+            _ => {
+                let input = keyring::view::Message::Password(1, Secret::new("123456"));
+                auth.message(surface, Message::Keyring(input), &mut Vec::new());
+            }
         }
-    };
-    let at = Instant::now();
-    for surface in [POLKIT, UPDATES, Surface::Keyring] {
-        let mut auth = open(surface);
-        shown_at(&mut auth, surface, 1, at);
-        let mut requests = Vec::new();
-        for ms in [0, 100, 399] {
-            let soon = at + Duration::from_millis(ms);
-            type_in(&mut auth, surface);
-            tap_at(
-                &mut auth,
-                surface,
-                Key::Escape,
-                soon,
-                &mut requests,
-            );
-            auth.message_at(surface, enter(surface), soon, &mut requests);
-            auth.message_at(
-                surface,
-                Message::Released(Key::Enter),
-                soon,
-                &mut requests,
-            );
-            assert!(auth.visible(surface), "{surface:?} {ms} ms");
-            assert_eq!(
-                text(&auth, surface),
-                "123456",
-                "{surface:?} {ms} ms: the text stays and waits"
-            );
-        }
+        tap_at(auth, surface, Key::Escape, soon, &mut requests);
+        auth.message_at(surface, enter(), soon, &mut requests);
         auth.message_at(
             surface,
-            enter(surface),
-            at + TAKEOVER_GRACE,
+            Message::Released(Key::Enter),
+            soon,
             &mut requests,
         );
-        assert_ne!(
-            text(&auth, surface),
+        assert!(auth.visible(surface), "{surface:?} {ms} ms");
+        assert_eq!(
+            text(auth),
             "123456",
-            "{surface:?}: then Enter sends it"
+            "{surface:?} {ms} ms: the text stays and waits"
         );
     }
+    auth.message_at(
+        surface,
+        enter(),
+        at + TAKEOVER_GRACE,
+        &mut requests,
+    );
+    assert_ne!(
+        text(auth),
+        "123456",
+        "{surface:?}: then Enter sends it"
+    );
+}
+
+// The user may be typing in a window when a prompt nobody asked for opens under the keys.
+#[test]
+fn a_freshly_opened_prompt_waits_with_esc_and_enter_but_takes_text() {
+    let (updates, _sent) = tokio::sync::mpsc::unbounded_channel();
+    let at = Instant::now();
+    for surface in [POLKIT, UPDATES, Surface::Keyring] {
+        let mut auth = open_prompt(surface, &updates);
+        shown_at(&mut auth, surface, 1, at);
+        waits_from(&mut auth, surface, at);
+    }
+}
+
+#[test]
+fn a_prompt_drawn_before_the_unlock_waits_again_after_it() {
+    let (updates, _sent) = tokio::sync::mpsc::unbounded_channel();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    for surface in [POLKIT, UPDATES, Surface::Keyring] {
+        for (locks, drawn) in [(0, 1000), (1000, 0), (0, 5000)] {
+            let mut auth = open_prompt(surface, &updates);
+            if drawn < locks {
+                shown_at(&mut auth, surface, 1, at(drawn));
+                auth.lock_changed(true, at(locks));
+            } else {
+                auth.lock_changed(true, at(locks));
+                shown_at(&mut auth, surface, 1, at(drawn));
+            }
+            auth.lock_changed(false, at(5000));
+            waits_from(&mut auth, surface, at(5000));
+        }
+        let mut auth = open_prompt(surface, &updates);
+        auth.lock_changed(true, start);
+        auth.lock_changed(false, at(5000));
+        shown_at(&mut auth, surface, 1, at(5001));
+        waits_from(&mut auth, surface, at(5001));
+    }
+}
+
+// The notice of the unlock can be read after a key that came with the keyboard.
+#[test]
+fn nothing_acts_on_a_prompt_under_the_lock() {
+    let mut auth = auth();
+    let mut requests = Vec::new();
+    let start = Instant::now();
+    auth.lock_changed(true, start);
+    let confirm = kstate(test_prompt(Kind::Confirm, 0), 1);
+    auth.event(Event::Keyring(confirm), &mut requests);
+    shown_at(&mut auth, Surface::Keyring, 1, start);
+    requests.clear();
+    let later = start + TAKEOVER_GRACE * 10;
+    for key in [Key::Enter, Key::Escape] {
+        tap_at(
+            &mut auth,
+            Surface::Keyring,
+            key,
+            later,
+            &mut requests,
+        );
+    }
+    assert!(requests.is_empty(), "{requests:?}");
+    auth.lock_changed(false, later);
+    tap_at(
+        &mut auth,
+        Surface::Keyring,
+        Key::Enter,
+        later + TAKEOVER_GRACE,
+        &mut requests,
+    );
+    assert_matches!(
+        requests.as_slice(),
+        [Request::Keyring(KeyringCommand::Submit { .. })]
+    );
+}
+
+// The next request is another one, so only its own first frame counts.
+#[test]
+fn an_unlock_without_a_prompt_draws_none() {
+    let mut auth = auth();
+    let mut requests = Vec::new();
+    let start = Instant::now();
+    auth.lock_changed(true, start);
+    auth.lock_changed(false, start);
+    auth.event(
+        Event::Flow(Some(flow("a", prompt()))),
+        &mut requests,
+    );
+    requests.clear();
+    let later = start + TAKEOVER_GRACE * 10;
+    tap_at(
+        &mut auth,
+        POLKIT,
+        Key::Escape,
+        later,
+        &mut requests,
+    );
+    assert!(requests.is_empty(), "not drawn yet: {requests:?}");
 }
 
 #[test]

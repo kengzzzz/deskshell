@@ -970,6 +970,35 @@ fn a_press_on_a_freshly_opened_prompt_does_nothing_for_the_grace() {
     assert_eq!(rig.sent().as_deref(), Some("123456"));
 }
 
+#[test]
+fn a_press_right_after_the_unlock_does_nothing_for_the_grace() {
+    let _motion = isolate(State::DEFAULT);
+    let grace = TAKEOVER_GRACE.as_millis() as u32;
+    for at in [FORM_CANCEL, ARROW] {
+        let mut rig = Rig::polkit();
+        rig.type_pin(LATER, "123456");
+        rig.auth
+            .lock_changed(true, rig.at(LATER));
+        rig.click(LATER + 1000, at);
+        let unlock = LATER + 2000;
+        rig.auth
+            .lock_changed(false, rig.at(unlock));
+        rig.click(unlock + grace - 1, at);
+        assert!(
+            rig.requests
+                .iter()
+                .all(|request| !matches!(request, Request::Polkit(_))),
+            "{at}"
+        );
+        rig.click(unlock + grace, at);
+        if at == ARROW {
+            assert_eq!(rig.sent().as_deref(), Some("123456"));
+        } else {
+            assert!(rig.cancelled());
+        }
+    }
+}
+
 // The toolkit hands a service's news to the shell before the messages of the keys it read in the
 // same turn.
 #[test]

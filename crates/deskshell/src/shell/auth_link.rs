@@ -424,6 +424,9 @@ impl Shell {
 
     pub(super) fn auth_lock_changed(&mut self, locked: bool) -> Task<Message> {
         self.auth.claim.lock_changed(locked);
+        self.auth
+            .state
+            .lock_changed(locked, clock::now());
         Task::batch([self.auth_ask_keyboard(), self.auth_tell_away()])
     }
 
@@ -1190,6 +1193,40 @@ pub(super) mod tests {
         );
         let id = polkit_id(&shell);
         assert_eq!(lock_changed(&mut shell, false), taken(id));
+    }
+
+    #[test]
+    fn a_sheet_drawn_under_the_lock_waits_again_at_the_unlock() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let (commands, mut sent) = mpsc::unbounded_channel();
+        let mut shell = shell();
+        shell.auth.polkit = Some(commands);
+        assert_eq!(lock_changed(&mut shell, true), []);
+        tell(
+            &mut shell,
+            polkit_flow("a", 1, "Authentication is needed"),
+        );
+        let id = polkit_id(&shell);
+        let token = shell.auth.state.polkit().request();
+        let mut message = |ms, message| {
+            clock::at(at(ms), || {
+                let _ = shell.update(message);
+            });
+        };
+        message(0, Message::Auth(id, auth::Message::Shown(token)));
+        message(
+            2000,
+            Message::Grab(focus_grab::Event::LockChanged(false)),
+        );
+        for (ms, cancels) in [(2100, false), (2399, false), (2400, true)] {
+            message(ms, Message::Auth(id, auth::Message::Escape));
+            message(
+                ms,
+                Message::Auth(id, auth::Message::Released(auth::Key::Escape)),
+            );
+            assert_eq!(sent.try_recv().is_ok(), cancels, "{ms} ms");
+        }
     }
 
     #[test]
