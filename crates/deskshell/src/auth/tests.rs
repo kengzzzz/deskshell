@@ -37,16 +37,13 @@ fn auth() -> Auth {
 
 const POLKIT: Surface = Surface::Sheet(SheetKind::Polkit);
 
+/// Drawn long enough ago that the prompts take every key.
 fn drawn(auth: &mut Auth) {
-    let mut requests = Vec::new();
+    let at = Instant::now() - TAKEOVER_GRACE * 2;
     let polkit = auth.polkit().request();
-    auth.message(POLKIT, Message::Shown(polkit), &mut requests);
+    shown_at(auth, POLKIT, polkit, at);
     let keyring = auth.keyring_state().serial();
-    auth.message(
-        Surface::Keyring,
-        Message::Shown(keyring),
-        &mut requests,
-    );
+    shown_at(auth, Surface::Keyring, keyring, at);
 }
 
 fn tap(auth: &mut Auth, surface: Surface, key: Key, requests: &mut Vec<Request>) {
@@ -504,29 +501,82 @@ fn a_second_esc_never_cancels_a_request_that_was_not_drawn() {
     );
 }
 
+// The user may be typing in a window when a prompt nobody asked for opens under the keys.
 #[test]
-fn a_request_on_a_freshly_opened_sheet_takes_esc_at_once() {
-    let mut auth = auth();
-    let mut requests = Vec::new();
-    auth.event(
-        Event::Flow(Some(flow("a", prompt()))),
-        &mut requests,
-    );
-    auth.event(Event::Flow(None), &mut requests);
-    auth.event(
-        Event::Flow(Some(flow("b", prompt()))),
-        &mut requests,
-    );
-    let now = Instant::now();
-    let token = auth.polkit().request();
-    auth.message_at(POLKIT, Message::Shown(token), now, &mut requests);
-    requests.clear();
-    tap_at(&mut auth, POLKIT, Key::Escape, now, &mut requests);
-    assert_matches!(
-        requests.as_slice(),
-        [Request::Polkit(PolkitCommand::Cancel { .. })],
-        "the sheet closed in between, so B took nothing over: {requests:?}"
-    );
+fn a_freshly_opened_prompt_waits_with_esc_and_enter_but_takes_text() {
+    let (commands, _sent) = tokio::sync::mpsc::unbounded_channel();
+    let open = |surface| {
+        let mut auth = auth();
+        let mut requests = Vec::new();
+        let event = match surface {
+            POLKIT => Event::Flow(Some(flow("a", prompt()))),
+            UPDATES => {
+                auth.updates.connect(commands.clone());
+                auth.updates
+                    .set_job(&install_prompt("1", 1));
+                Event::Updates
+            }
+            _ => keyring_prompt(1),
+        };
+        auth.event(event, &mut requests);
+        auth
+    };
+    let enter = |surface| match surface {
+        Surface::Sheet(_) => sheet(sheet::Message::Enter),
+        _ => Message::Keyring(keyring::view::Message::PasswordEnter),
+    };
+    let text = |auth: &Auth, surface| match surface {
+        Surface::Sheet(kind) => auth.sheet(kind).pin().to_owned(),
+        _ => auth.keyring().password().to_owned(),
+    };
+    let type_in = |auth: &mut Auth, surface| match surface {
+        Surface::Sheet(_) => typed(auth, surface, "123456"),
+        _ => {
+            let input = keyring::view::Message::Password(1, Secret::new("123456"));
+            auth.message(surface, Message::Keyring(input), &mut Vec::new());
+        }
+    };
+    let at = Instant::now();
+    for surface in [POLKIT, UPDATES, Surface::Keyring] {
+        let mut auth = open(surface);
+        shown_at(&mut auth, surface, 1, at);
+        let mut requests = Vec::new();
+        for ms in [0, 100, 399] {
+            let soon = at + Duration::from_millis(ms);
+            type_in(&mut auth, surface);
+            tap_at(
+                &mut auth,
+                surface,
+                Key::Escape,
+                soon,
+                &mut requests,
+            );
+            auth.message_at(surface, enter(surface), soon, &mut requests);
+            auth.message_at(
+                surface,
+                Message::Released(Key::Enter),
+                soon,
+                &mut requests,
+            );
+            assert!(auth.visible(surface), "{surface:?} {ms} ms");
+            assert_eq!(
+                text(&auth, surface),
+                "123456",
+                "{surface:?} {ms} ms: the text stays and waits"
+            );
+        }
+        auth.message_at(
+            surface,
+            enter(surface),
+            at + TAKEOVER_GRACE,
+            &mut requests,
+        );
+        assert_ne!(
+            text(&auth, surface),
+            "123456",
+            "{surface:?}: then Enter sends it"
+        );
+    }
 }
 
 #[test]
@@ -890,12 +940,9 @@ fn the_updates_sheet_acts_only_on_a_drawn_run_and_cancels_once() {
 }
 
 fn drawn_updates(auth: &mut Auth) {
-    let mut requests = Vec::new();
-    // The run took the sheet over in the second half of the test, so the input comes after
-    // the grace.
     let at = Instant::now() - TAKEOVER_GRACE * 2;
     let token = auth.updates_request;
-    auth.message_at(UPDATES, Message::Shown(token), at, &mut requests);
+    shown_at(auth, UPDATES, token, at);
 }
 
 fn install_prompt(run: &str, attempt: i64) -> deskshell_system::install::State {

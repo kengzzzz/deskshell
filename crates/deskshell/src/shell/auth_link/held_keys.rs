@@ -21,7 +21,7 @@ use crate::auth::keyring::service::{
     Command as KeyringCommand, Kind, Prompt, State as KeyringState, test_prompt, test_state,
 };
 use crate::auth::keyring::view::{self as form, CONFIRM_ID, PASSWORD_ID};
-use crate::auth::{Auth, Event, Message, Request, Surface};
+use crate::auth::{Auth, Event, Message, Request, Surface, TAKEOVER_GRACE};
 use crate::shell::Message as ShellMessage;
 
 struct KeyringSurface {
@@ -82,6 +82,13 @@ impl KeyringSurface {
         self.auth
             .event(Event::Keyring(state), &mut requests);
         self.requests(requests);
+    }
+
+    /// The first frame, long enough before 0 that the prompt takes every key and press.
+    fn rest(&mut self) {
+        self.start -= TAKEOVER_GRACE;
+        self.batch(&[], 0);
+        self.start += TAKEOVER_GRACE;
     }
 
     // With the redraw iced_exwlshell adds to every batch.
@@ -236,7 +243,7 @@ fn a_held_enter_crosses_from_the_password_field_into_no_submit() {
     let mut surface = KeyringSurface::new();
     surface.prompt(new_password(), 1);
     assert_eq!(surface.focus, Some(PASSWORD_ID));
-    surface.batch(&[], 0);
+    surface.rest();
     surface.batch(&[enter(true)], 100);
     assert_eq!(
         surface.focus,
@@ -269,7 +276,7 @@ fn a_held_enter_crosses_from_the_password_field_into_no_submit() {
 fn a_held_enter_answers_nothing_on_the_prompt_that_replaces_its_own() {
     let mut surface = KeyringSurface::new();
     surface.prompt(test_prompt(Kind::Confirm, 0), 1);
-    surface.batch(&[], 0);
+    surface.rest();
     surface.batch(&[enter(true)], 100);
     assert_matches!(
         surface.sent.as_slice(),
@@ -303,7 +310,7 @@ fn typing_reaches_the_field_after_a_press_beside_it() {
     for (index, at) in BESIDE.into_iter().enumerate() {
         let mut surface = KeyringSurface::new();
         surface.prompt(test_prompt(Kind::Password, 0), 1);
-        surface.batch(&[], 0);
+        surface.rest();
         surface.batch(&[letter("a"), letter("c")], 100);
         surface.batch(&[named(key::Named::ArrowLeft, true)], 150);
         surface.click(at, 200);
@@ -320,7 +327,7 @@ fn typing_reaches_the_field_after_a_press_beside_it() {
 fn a_press_beside_the_two_fields_leaves_the_focus_where_it_was() {
     let mut surface = KeyringSurface::new();
     surface.prompt(new_password(), 1);
-    surface.batch(&[], 0);
+    surface.rest();
     surface.click(BESIDE[1], 100);
     surface.batch(&[letter("a")], 200);
     surface.batch(&[enter(true), enter(false)], 300);
@@ -351,7 +358,7 @@ fn a_press_beside_the_two_fields_leaves_the_caret_and_the_selection() {
     for (index, at) in BESIDE.into_iter().enumerate() {
         let mut surface = KeyringSurface::new();
         surface.prompt(new_password(), 1);
-        surface.batch(&[], 0);
+        surface.rest();
         type_ac(&mut surface, 100);
         surface.click(at, 200);
         surface.batch(&[letter("b")], 300);
@@ -377,7 +384,7 @@ fn an_escape_that_did_not_cancel_leaves_the_caret() {
     for prompt in [test_prompt(Kind::Password, 0), new_password()] {
         let mut surface = KeyringSurface::new();
         surface.prompt(test_prompt(Kind::Confirm, 0), 1);
-        surface.batch(&[], 0);
+        surface.rest();
         surface.prompt(prompt, 2);
         surface.batch(&[], 100);
         type_ac(&mut surface, 150);
@@ -393,7 +400,7 @@ fn an_escape_that_did_not_cancel_leaves_the_caret() {
 fn a_right_press_in_a_field_leaves_the_focus() {
     let mut surface = KeyringSurface::new();
     surface.prompt(new_password(), 1);
-    surface.batch(&[], 0);
+    surface.rest();
     type_ac(&mut surface, 100);
     for (ms, at) in [(200, PASSWORD_FIELD), (300, CONFIRM_FIELD)] {
         surface.cursor = mouse::Cursor::Available(at);
@@ -414,7 +421,7 @@ fn a_right_press_in_a_field_leaves_the_focus() {
 fn a_press_in_a_field_takes_the_focus_off_the_other_one() {
     let mut surface = KeyringSurface::new();
     surface.prompt(new_password(), 1);
-    surface.batch(&[], 0);
+    surface.rest();
     // Each at its own place, since two presses in one place select the text.
     for (index, (field, text)) in
         [(CONFIRM_FIELD, "a"), (PASSWORD_FIELD, "b"), (CONFIRM_FIELD, "c"), (CONFIRM_FIELD, "d")]
@@ -434,7 +441,7 @@ fn typing_reaches_the_field_after_an_escape_that_did_not_cancel() {
     for prompt in [test_prompt(Kind::Password, 0), new_password()] {
         let mut surface = KeyringSurface::new();
         surface.prompt(test_prompt(Kind::Confirm, 0), 1);
-        surface.batch(&[], 0);
+        surface.rest();
         surface.prompt(prompt, 2);
         surface.batch(&[], 100);
         let escape = |pressed| named(key::Named::Escape, pressed);
@@ -450,14 +457,14 @@ fn tab_stays_on_the_fields() {
     let tab = |pressed| named(key::Named::Tab, pressed);
     let mut surface = KeyringSurface::new();
     surface.prompt(test_prompt(Kind::Password, 0), 1);
-    surface.batch(&[], 0);
+    surface.rest();
     surface.batch(&[tab(true), tab(false)], 100);
     surface.batch(&[letter("a")], 200);
     assert_eq!(surface.typed(), ["a", ""], "one field keeps it");
 
     let mut surface = KeyringSurface::new();
     surface.prompt(new_password(), 1);
-    surface.batch(&[], 0);
+    surface.rest();
     for (ms, text) in [(100, "a"), (200, "b"), (300, "c"), (400, "d")] {
         surface.batch(&[letter(text)], ms);
         surface.batch(&[tab(true), tab(false)], ms + 50);
@@ -500,11 +507,11 @@ fn a_press_held_over_a_new_prompt_answers_nothing() {
         let [first, second] = pair else { unreachable!() };
         let mut surface = KeyringSurface::new();
         surface.prompt(first.clone(), 1);
-        surface.batch(&[], 0);
+        surface.rest();
         for at in footer(&surface) {
             let mut surface = KeyringSurface::new();
             surface.prompt(first.clone(), 1);
-            surface.batch(&[], 0);
+            surface.rest();
             surface.button(true, at, 1000);
             surface.prompt(second.clone(), 2);
             surface.batch(&[], 1100);
@@ -523,7 +530,7 @@ fn a_press_on_a_prompt_that_is_too_new_answers_nothing() {
     let [first, second, ..] = neighbours();
     let mut surface = KeyringSurface::new();
     surface.prompt(first, 1);
-    surface.batch(&[], 0);
+    surface.rest();
     surface.prompt(second, 2);
     surface.batch(&[], 1000);
     let mut sent = 0;
@@ -555,7 +562,7 @@ fn moved(event: window::Event) -> IcedEvent {
 fn an_enter_released_while_a_window_has_the_keyboard_is_no_repeat_later() {
     let mut surface = KeyringSurface::new();
     surface.prompt(new_password(), 1);
-    surface.batch(&[], 0);
+    surface.rest();
     surface.batch(&[enter(true)], 100);
     assert_eq!(surface.focus, Some(CONFIRM_ID));
     surface.batch(&[moved(window::Event::Unfocused)], 150);
@@ -570,7 +577,7 @@ fn a_key_still_down_when_the_keyboard_comes_back_acts_once() {
     for (key, answers) in [(key::Named::Enter, "submit"), (key::Named::Escape, "cancel")] {
         let mut surface = KeyringSurface::new();
         surface.prompt(test_prompt(Kind::Confirm, 0), 1);
-        surface.batch(&[], 0);
+        surface.rest();
         surface.batch(&[named(key, true)], 100);
         assert_eq!(surface.sent.len(), 1, "{answers}");
         surface.batch(

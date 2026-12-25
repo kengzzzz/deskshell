@@ -150,12 +150,14 @@ impl Rig {
         }
     }
 
-    /// A polkit sheet at rest that asks for a PIN.
+    /// A polkit sheet at rest that asks for a PIN and takes every key and press from 0 on.
     fn polkit() -> Self {
         let mut rig = Self::new(POLKIT, POLKIT_PIN);
+        rig.start -= TAKEOVER_GRACE;
         rig.event(0, Event::Touch(IDLE));
         rig.event(0, Event::Flow(Some(flow("a", 1, prompt()))));
         rig.shoot(0);
+        rig.start += TAKEOVER_GRACE;
         rig
     }
 
@@ -906,6 +908,44 @@ fn a_press_held_over_a_new_request_does_not_cancel_it() {
     assert!(!rig.cancelled(), "the press was for the last one");
     rig.click(LATER + 1001, FORM_CANCEL);
     assert!(rig.cancelled(), "a press of its own cancels it");
+}
+
+#[test]
+fn a_press_on_a_freshly_opened_prompt_does_nothing_for_the_grace() {
+    let _motion = isolate(State::DEFAULT);
+    let open = || {
+        let mut rig = Rig::new(POLKIT, POLKIT_PIN);
+        rig.event(0, Event::Touch(IDLE));
+        rig.event(0, Event::Flow(Some(flow("a", 1, prompt()))));
+        rig.shoot(0);
+        rig.type_pin(10, "123456");
+        rig.shoot(10);
+        rig
+    };
+    let left = mouse::Button::Left;
+    let press = IcedEvent::Mouse(mouse::Event::ButtonPressed(left));
+    let release = IcedEvent::Mouse(mouse::Event::ButtonReleased(left));
+    let grace = TAKEOVER_GRACE.as_millis() as u32;
+    for at in [FORM_CANCEL, ARROW] {
+        for released in [grace - 1, LATER] {
+            let mut rig = open();
+            rig.cursor = mouse::Cursor::Available(at);
+            rig.send(grace - 1, std::slice::from_ref(&press));
+            rig.send(released, std::slice::from_ref(&release));
+            assert!(
+                rig.requests
+                    .iter()
+                    .all(|request| !matches!(request, Request::Polkit(_))),
+                "{at} released at {released} ms"
+            );
+        }
+    }
+    let mut rig = open();
+    rig.click(grace, FORM_CANCEL);
+    assert!(rig.cancelled());
+    let mut rig = open();
+    rig.click(grace, ARROW);
+    assert_eq!(rig.sent().as_deref(), Some("123456"));
 }
 
 // The toolkit hands a service's news to the shell before the messages of the keys it read in the

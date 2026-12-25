@@ -11,7 +11,9 @@ use deskshell::auth::faillock::{Faillock, Read};
 use deskshell::auth::keyring::service::{Kind, Prompt, State as KeyringState, Token};
 use deskshell::auth::keyring::view::{Message as KeyringMessage, PASSWORD_ID};
 use deskshell::auth::sheet::Message as SheetMessage;
-use deskshell::auth::{Auth, Event, Message, Request, Secret, SheetKind, Stage, Surface};
+use deskshell::auth::{
+    Auth, Event, Message, Request, Secret, SheetKind, Stage, Surface, TAKEOVER_GRACE,
+};
 use deskshell_auth::faillock::{Config, Tally};
 use deskshell_auth::touch::TouchState;
 use deskshell_polkit::{Flow, Identity, Stage as FlowStage};
@@ -154,7 +156,12 @@ fn polkit(dir: &Path, theme: &Theme, renderer: &mut iced::Renderer) {
         Event::Flow(Some(flow(FlowStage::Starting))),
     );
     let drawn = starting.polkit().request();
-    message(&mut starting, POLKIT, Message::Shown(drawn));
+    starting.message_at(
+        POLKIT,
+        Message::Shown(drawn),
+        Instant::now() - TAKEOVER_GRACE,
+        &mut Vec::new(),
+    );
     message(
         &mut starting,
         POLKIT,

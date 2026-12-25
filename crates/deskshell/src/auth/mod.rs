@@ -214,15 +214,14 @@ pub struct Auth {
     pub updates: UpdatesLink,
 }
 
-/// A request that took over an open surface ignores keys and buttons this long once drawn, so a
-/// second press meant for the old request never acts on one nobody had time to read.
+/// A request ignores buttons, Esc and Enter this long once drawn, so a press meant for the last
+/// request or for a window never acts on one nobody had time to read.
 pub const TAKEOVER_GRACE: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Drawn {
     token: Option<u64>,
     at: Option<Instant>,
-    took_over: bool,
 }
 
 impl Drawn {
@@ -233,21 +232,16 @@ impl Drawn {
         }
     }
 
-    fn replaced(&mut self, took_over: bool) {
-        self.took_over = took_over;
-    }
-
     /// From when a press may begin. None while the request is not drawn.
     fn ready_from(&self, token: u64) -> Option<Instant> {
-        let at = self
-            .at
-            .filter(|_| self.token == Some(token))?;
-        Some(if self.took_over { at + TAKEOVER_GRACE } else { at })
+        self.at
+            .filter(|_| self.token == Some(token))
+            .map(|at| at + TAKEOVER_GRACE)
     }
 
     fn ready(&self, token: u64, now: Instant) -> bool {
         self.ready_from(token)
-            .is_some_and(|from| !self.took_over || now >= from)
+            .is_some_and(|from| now >= from)
     }
 }
 
@@ -417,11 +411,9 @@ impl Auth {
                 changed
             }
             Event::Flow(flow) => {
-                let open = self.polkit.has_flow();
                 let synced = self.polkit.sync(flow.as_ref());
                 if synced.new_flow {
                     self.sheets[SheetKind::Polkit as usize].reset();
-                    self.polkit_drawn.replaced(open);
                 }
                 if let Some(command) = synced.respond {
                     requests.push(Request::Polkit(command));
@@ -451,10 +443,6 @@ impl Auth {
             }
             Event::Keyring(state) => {
                 let changed = self.keyring_state != state;
-                if state.serial() != self.keyring_state.serial() {
-                    self.keyring_drawn
-                        .replaced(self.keyring_state.active() && state.active());
-                }
                 self.keyring_state = state;
                 changed
             }
@@ -726,8 +714,6 @@ impl Auth {
         }
         if run.is_some() {
             self.updates_request += 1;
-            self.updates_drawn
-                .replaced(self.updates_run.is_some());
             self.sheets[SheetKind::Updates as usize].reset();
         }
         self.updates_run = run.map(str::to_owned);
