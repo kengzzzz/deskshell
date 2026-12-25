@@ -36,7 +36,7 @@ After an update, check the held frame by hand. No test in the gate fails when it
 
 ## exwlshellev 0.21.4
 
-A copy of the crates.io release with four changes, kept in `exwlshellev.patch`. The root `Cargo.toml` swaps it in through `[patch.crates-io]`, so iced_exwlshell builds against it.
+A copy of the crates.io release with five changes, kept in `exwlshellev.patch`. The root `Cargo.toml` swaps it in through `[patch.crates-io]`, so iced_exwlshell builds against it.
 
 ### Unmap before the close
 
@@ -107,6 +107,18 @@ The change: exwlshellev keeps no handle of the callback, and only `done` destroy
 The cost: if the compositor drops the surface without a `done`, the client's side of the callback stays until the process ends. That is about 270 bytes for each close (measured), so 500 closes a day keep at most 135 kB.
 
 Drop this change when wayland-backend looks whether the object is alive before it destroys it after an event.
+
+### A key repeat is marked and comes after the release
+
+Why: exwlshellev typed a held key again as soon as its timer ran out, before it handled the events of the same read. When the program was busy for longer than the repeat delay, the release waited in the socket and the key was typed twice. A digit of the PIN could double that way. The repeat also looked like a new press, so nothing could drop it.
+
+The change: the timer only notes the key in `repeat_due`. `repeat_key` in `src/lib.rs` queues it after the events of the read, when the timer still holds its token. A release, a new press and a new focus take the token. The repeat goes out with `repeat` set. xkb then leaves it out of a compose sequence, as winit does.
+
+`src/layout_tests.rs` stalls the loop past the delay with a release, or a release and a new press, in the socket. One read takes everything that waits (84 kB in the test, libwayland 1.26).
+
+Not covered: when the compositor stalls between the press and the release, the key repeats, because nothing says yet that it is up. Who must not type twice has to drop the marked repeats, as the lock and the greeter do.
+
+Drop this change when exwlshellev marks repeats and looks at the release first.
 
 Drop the copy when none of the changes is needed.
 

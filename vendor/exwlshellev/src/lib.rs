@@ -1500,6 +1500,8 @@ pub struct ExWlGlobalShellState<T = ()> {
 
     // settings
     repeat_delay: Option<KeyboardTokenState>,
+    /// The key whose repeat timer ran out in this turn of the loop.
+    repeat_due: Option<KeyboardTokenState>,
     to_remove_tokens: Vec<RegistrationToken>,
     closed_ids: Vec<id::Id>,
 
@@ -1752,6 +1754,29 @@ impl<T: 'static> ExWlGlobalShellState<T> {
             }
         }
         min
+    }
+
+    /// Queues the key whose repeat timer ran out. A release, a new press and a new focus take the
+    /// timer's token, so nothing repeats when one of them came first.
+    fn repeat_key(&mut self) {
+        let Some(due) = self.repeat_due.take() else {
+            return;
+        };
+        let Some(keyboard_state) = self.get_keyboard_state_by_id(due.object_id) else {
+            return;
+        };
+        if keyboard_state.repeat_token.is_none() {
+            return;
+        }
+        if let Some(mut key_context) = keyboard_state.xkb_context.key_context() {
+            let event = key_context.process_key_event(due.key, due.pressed_state, true);
+            let event = DispatchMessage::KeyboardInput {
+                event,
+                is_synthetic: false,
+            };
+            self.messages
+                .push(QueuedMessage::Targeted(due.surface_id, event));
+        }
     }
 
     /// Whether [`Self::remove_shell`] would actually remove unit
@@ -2259,6 +2284,7 @@ impl<T: 'static> ExWlGlobalShellState<T> {
                 start_mode,
 
                 repeat_delay: None,
+                repeat_due: None,
                 to_remove_tokens: Vec::new(),
                 to_be_released_key: None,
                 closed_ids: Vec::new(),
@@ -3739,6 +3765,7 @@ impl<T: 'static, W: ExWlShellHandler<T>> ExWlEventLoop<T, W> {
             force_first_tick = false;
 
             event_queue_origin.dispatch_pending(&mut self.state)?;
+            self.state.repeat_key();
             if process_window_state(&mut self) {
                 break;
             }
@@ -3796,25 +3823,14 @@ impl<T: 'static, W: ExWlShellHandler<T>> ExWlEventLoop<T, W> {
                             if repeat_keycode != key {
                                 return TimeoutAction::Drop;
                             }
-                            if let Some(mut key_context) = keyboard_state.xkb_context.key_context()
-                            {
-                                let event = key_context.process_key_event(
-                                    repeat_keycode,
-                                    pressed_state,
-                                    false,
-                                );
-                                let event = DispatchMessage::KeyboardInput {
-                                    event,
-                                    is_synthetic: false,
-                                };
-                                state
-                                    .messages
-                                    .push(QueuedMessage::Targeted(surface_id, event));
-                            }
                             let repeat_info = keyboard_state.repeat_info;
-
-                            let _ = keyboard_state;
-                            r_window_state.call_normal_dispatch();
+                            state.repeat_due = Some(KeyboardTokenState {
+                                delay,
+                                key,
+                                surface_id,
+                                pressed_state,
+                                object_id: object_id.clone(),
+                            });
                             match repeat_info {
                                 RepeatInfo::Repeat { gap, .. } => TimeoutAction::ToDuration(gap),
                                 RepeatInfo::Disable => TimeoutAction::Drop,

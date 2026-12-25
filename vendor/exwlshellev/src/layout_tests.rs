@@ -719,11 +719,12 @@ fn answer_requests(stream: &mut UnixStream) -> std::io::Result<Objects> {
     }
 }
 
-/// The input events the loop hands out, and a `|` for each dispatch after the first of them.
-/// A key press shows as its text.
+/// The input events the loop hands out, and a `|` for each dispatch that follows one.
+/// A key press shows as its text, with an `r` when it is a repeat.
 struct Log {
     seen: String,
-    inputs: usize,
+    /// Gets the log after each dispatch with input. The loop ends with true.
+    play: Box<dyn FnMut(&str) -> bool>,
 }
 
 impl ExWlShellHandler for Log {
@@ -738,12 +739,14 @@ impl ExWlShellHandler for Log {
             ExWlShellEvent::MouseEnter { .. } => self.seen.push('e'),
             ExWlShellEvent::MouseButton { .. } => self.seen.push('b'),
             ExWlShellEvent::MouseMotion { .. } => self.seen.push('m'),
-            ExWlShellEvent::KeyboardInput { event, .. } => {
+            ExWlShellEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 self.seen.push_str(event.text.as_deref().unwrap());
+                if event.repeat {
+                    self.seen.push('r');
+                }
             }
-            _ => return,
+            _ => {}
         }
-        self.inputs -= 1;
     }
 
     fn on_broadcast(&mut self, _: NoIdEventContext<Self>, _: ExWlShellBroadcast) {}
@@ -751,12 +754,13 @@ impl ExWlShellHandler for Log {
     fn on_refresh(&mut self, _: RefreshEventContext<Self>) {}
 
     fn on_normal_dispatch(&mut self, mut context: NoIdEventContext<Self>) {
-        if !self.seen.is_empty() {
-            self.seen.push('|');
+        if self.seen.is_empty() || self.seen.ends_with('|') {
+            return;
         }
-        if self.inputs == 0 {
+        if (self.play)(&self.seen) {
             context.global_state_mut().exit();
         }
+        self.seen.push('|');
     }
 }
 
@@ -768,7 +772,7 @@ const KEYMAP: &str = r#"xkb_keymap {
 };"#;
 
 /// A loop with two layers, a pointer and a keyboard, and the compositor's end of its socket.
-fn attach(inputs: usize) -> (ExWlEventLoop<(), Log>, UnixStream, Objects) {
+fn attach() -> (ExWlEventLoop<(), Log>, UnixStream, Objects) {
     let (client, server) = UnixStream::pair().unwrap();
     // A loop that gets no input ends with the socket.
     server
@@ -782,7 +786,7 @@ fn attach(inputs: usize) -> (ExWlEventLoop<(), Log>, UnixStream, Objects) {
         ))
         .attach::<(), Log>(Log {
             seen: String::new(),
-            inputs,
+            play: Box::new(|_| true),
         })
         .unwrap();
     let state = &mut event_loop.state;
@@ -819,8 +823,10 @@ fn attach(inputs: usize) -> (ExWlEventLoop<(), Log>, UnixStream, Objects) {
 /// Runs the loop with `inputs` events that come in one write, as a client that was busy reads
 /// them.
 fn run(inputs: usize, write: impl Fn(&Objects) -> Vec<Vec<u8>>) -> String {
-    let (event_loop, mut server, objects) = attach(inputs);
+    let (mut event_loop, mut server, objects) = attach();
     server.write_all(&write(&objects).concat()).unwrap();
+    event_loop.window_context.play =
+        Box::new(move |seen| seen.chars().filter(|input| *input != '|').count() >= inputs);
     event_loop.run().unwrap().unwrap()
 }
 
@@ -863,6 +869,16 @@ fn key(objects: &Objects, digit: u32) -> Vec<u8> {
     message(objects.keyboard.unwrap(), 3, &[1, 0, digit + 1, 1])
 }
 
+fn key_release(objects: &Objects, digit: u32) -> Vec<u8> {
+    message(objects.keyboard.unwrap(), 3, &[1, 0, digit + 1, 0])
+}
+
+/// The keyboard enters, and a held key repeats 50 times a second after `delay` ms.
+fn repeating_keyboard(objects: &Objects, delay: u32) -> Vec<u8> {
+    let repeat_info = message(objects.keyboard.unwrap(), 5, &[50, delay]);
+    [repeat_info, keyboard_enters(objects, 0)].concat()
+}
+
 #[test]
 fn the_loop_dispatches_a_release_before_the_motion_of_the_same_read() {
     let log = run(3, |on| vec![pointer_enters(on), button(on, 0), motion(on)]);
@@ -901,6 +917,69 @@ fn the_loop_keeps_the_order_of_keys_for_two_windows_in_one_read() {
     assert_eq!(log, "12|34|");
 }
 
+#[test]
+fn a_key_released_while_the_loop_was_stalled_does_not_repeat() {
+    let (mut event_loop, mut server, on) = attach();
+    server
+        .write_all(&[repeating_keyboard(&on, 200), key(&on, 1)].concat())
+        .unwrap();
+    event_loop.window_context.play = Box::new(move |seen| {
+        match seen {
+            "1" => server.write_all(&pointer_enters(&on)).unwrap(),
+            "1|e" => {
+                std::thread::sleep(Duration::from_millis(300));
+                let mut waiting = motion(&on).repeat(3000);
+                waiting.extend([key_release(&on, 1), key(&on, 2)].concat());
+                server.write_all(&waiting).unwrap();
+            }
+            _ => {}
+        }
+        seen.contains('2')
+    });
+    let mut log = event_loop.run().unwrap().unwrap();
+    log.retain(|input| !matches!(input, 'm' | '|'));
+    assert_eq!(log, "1e2");
+}
+
+#[test]
+fn a_key_pressed_again_while_the_loop_was_stalled_counts_once_more() {
+    let (mut event_loop, mut server, on) = attach();
+    server
+        .write_all(&[repeating_keyboard(&on, 200), key(&on, 1)].concat())
+        .unwrap();
+    event_loop.window_context.play = Box::new(move |seen| {
+        match seen {
+            "1" => server.write_all(&pointer_enters(&on)).unwrap(),
+            "1|e" => {
+                std::thread::sleep(Duration::from_millis(300));
+                server
+                    .write_all(&[key_release(&on, 1), key(&on, 1)].concat())
+                    .unwrap();
+            }
+            _ => {}
+        }
+        seen.contains('r') || seen.len() > 12
+    });
+    let log = event_loop.run().unwrap().unwrap();
+    assert_eq!(log, "1|e|1|1r|", "the new press waits its own delay");
+}
+
+#[test]
+fn a_held_key_repeats_and_says_so_while_the_pointer_moves() {
+    let (mut event_loop, mut server, on) = attach();
+    server
+        .write_all(&[repeating_keyboard(&on, 20), pointer_enters(&on), key(&on, 1)].concat())
+        .unwrap();
+    event_loop.window_context.play = Box::new(move |seen| {
+        // Every turn of the loop finds new input in the socket.
+        server.write_all(&motion(&on)).unwrap();
+        seen.matches('1').count() == 4
+    });
+    let mut log = event_loop.run().unwrap().unwrap();
+    log.retain(|input| !matches!(input, 'm' | '|'));
+    assert_eq!(log, "e11r1r1r");
+}
+
 /// Closes a window while the backend is in the middle of an event, as a second thread that reads
 /// the connection lets it happen.
 struct CloseMeanwhile(Mutex<Option<ExWlShellState<()>>>);
@@ -913,7 +992,7 @@ impl std::task::Wake for CloseMeanwhile {
 
 #[test]
 fn a_window_can_close_while_its_frame_callback_is_read() {
-    let (mut event_loop, mut server, objects) = attach(0);
+    let (mut event_loop, mut server, objects) = attach();
     let state = &mut event_loop.state;
     let mut queue = state.event_queue.take().unwrap();
     let mut window = state.shells.pop().unwrap();
