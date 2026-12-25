@@ -671,11 +671,11 @@ async fn fails_at(locked: bool, change: impl FnOnce(&mut World), reason: &str) -
         .iter()
         .position(|call| call == "stop:deskshell-hyprland.service")
         .unwrap_or_else(|| panic!("no stop: {calls:?}"));
-    assert_eq!(
-        calls[stop + 1..],
-        ["wait:deskshell-hyprland.service", CLEANUP_UNSET, CLEANUP_SET],
-        "{calls:?}"
-    );
+    let mut after = vec!["wait:deskshell-hyprland.service", CLEANUP_UNSET, CLEANUP_SET];
+    if locked {
+        after.insert(1, "stop:deskshell-lock.service");
+    }
+    assert_eq!(calls[stop + 1..], after, "{calls:?}");
     assert_eq!(fake.env(), AFTER);
     assert_eq!(temp.files().read(), Ok(None));
     assert_eq!(fake.state(HYPRLAND), ActiveState::Inactive);

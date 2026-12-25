@@ -496,6 +496,18 @@ async fn run<B: Bus>(
     };
     let (waited, manager) = wait(bus, manager, limits, stop, started.is_err()).await;
     if let Some(manager) = manager {
+        // No session target pulled it in, so none takes it down. A lock that keeps restarting
+        // would lock the next session.
+        if locked && started.is_err() {
+            let stopped = bounded(
+                limits.call,
+                "cannot stop the lock",
+                manager.stop(LOCK),
+            );
+            if let Err(reason) = stopped.await {
+                complain("deskshell session", &reason);
+            }
+        }
         finish(bus, manager, files, login.pid, limits).await;
     }
     match (started, waited) {

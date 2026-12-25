@@ -211,7 +211,8 @@ async fn a_locked_start_needs_a_locked_hyprland() {
             assert!(
                 !calls
                     .iter()
-                    .any(|call| call.contains(SESSION_TARGET) || call.contains("deskshell-lock")),
+                    .any(|call| call.contains(SESSION_TARGET)
+                        || call.starts_with("start:deskshell-lock")),
                 "{calls:?}"
             );
         }
