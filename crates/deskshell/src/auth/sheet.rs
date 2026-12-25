@@ -548,24 +548,18 @@ impl Sheet {
             border: Border { radius: 20.0.into(), ..Border::default() },
             ..button::Style::default()
         });
-        // Beside the arrow, so the input keeps its place in the tree and its caret.
-        let end: Element<'a, Message> = if away && !self.pin.is_empty() {
-            row![
-                label(
-                    theme,
-                    AWAY,
-                    14.0,
-                    Weight::Normal,
-                    colors.text_secondary
-                ),
-                arrow
-            ]
-            .spacing(SPACING)
-            .align_y(Alignment::Center)
-            .into()
-        } else {
-            arrow.into()
-        };
+        // Beside the arrow, so the input keeps its place in the tree and its caret. At rest it is
+        // empty and not left out, so a press on the arrow outlives the line.
+        let (line, gap) = if away && !self.pin.is_empty() { (AWAY, SPACING) } else { ("", 0.0) };
+        let line = container(label(
+            theme,
+            line,
+            14.0,
+            Weight::Normal,
+            colors.text_secondary,
+        ))
+        .padding(Padding { right: gap, ..Padding::ZERO });
+        let end = row![line, arrow].align_y(Alignment::Center);
         let content = row![
             deskshell_ui::icon("passkey")
                 .size(22.0)

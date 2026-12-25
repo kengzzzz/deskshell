@@ -41,6 +41,8 @@ const IDLE: TouchState = TouchState { gpg: None, u2f: Some(false) };
 const ARROW: Point = Point::new(644.0, 114.0);
 /// The polkit form's own Cancel.
 const FORM_CANCEL: Point = Point::new(645.0, 176.0);
+const UPDATES_ARROW: Point = Point::new(644.0, 295.0);
+const KEYRING_CONTINUE: Point = Point::new(620.0, 165.0);
 /// Past every grace, fade and shake.
 const LATER: u32 = 2000;
 
@@ -1655,4 +1657,56 @@ fn the_caret_outlives_a_while_without_the_keyboard() {
         };
         assert_eq!(text, "123", "{:?}", rig.surface);
     }
+}
+
+// The press itself can bring the keyboard back, and the line then goes before the release.
+#[test]
+fn a_click_acts_when_the_line_about_the_keyboard_changes_in_it() {
+    let _motion = isolate(State::DEFAULT);
+    let mut polkit = Rig::polkit();
+    polkit.type_pin(LATER, "123456");
+    let mut updates = updates_sheet();
+    let (commands, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    updates.auth.updates.connect(commands);
+    let request = updates
+        .auth
+        .sheet(SheetKind::Updates)
+        .request();
+    updates.message(
+        LATER,
+        Message::Sheet(SheetMessage::Input(
+            request,
+            Secret::new("123456"),
+        )),
+    );
+    let mut keyring = Rig::new(Surface::Keyring, PASSWORD_ID);
+    keyring.event(0, password_prompt(":1.7", 1, ""));
+    keyring.shoot(0);
+    keyring.message(
+        LATER,
+        Message::Keyring(KeyringMessage::Password(1, Secret::new("pw"))),
+    );
+    let button = mouse::Button::Left;
+    let press = IcedEvent::Mouse(mouse::Event::ButtonPressed(button));
+    let release = IcedEvent::Mouse(mouse::Event::ButtonReleased(button));
+    for (mut rig, at) in [(polkit, ARROW), (updates, UPDATES_ARROW), (keyring, KEYRING_CONTINUE)] {
+        rig.requests.clear();
+        rig.auth.set_away(true);
+        rig.shoot(LATER);
+        rig.cursor = mouse::Cursor::Available(at);
+        rig.send(LATER + 10, std::slice::from_ref(&press));
+        rig.auth.set_away(false);
+        rig.shoot(LATER + 20);
+        rig.send(LATER + 60, std::slice::from_ref(&release));
+        let secret = match rig.surface {
+            Surface::Sheet(kind) => rig.auth.sheet(kind).pin(),
+            _ => rig.auth.keyring().password(),
+        };
+        assert_eq!(
+            secret, "",
+            "{:?}: one click sends it",
+            rig.surface
+        );
+    }
+    assert!(sent.try_recv().is_ok());
 }
