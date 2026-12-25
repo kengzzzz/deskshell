@@ -673,6 +673,33 @@ fn the_steps_and_the_shake_go_on_with_no_rebuild_between_frames() {
 }
 
 #[test]
+fn a_press_on_the_field_in_the_step_change_keeps_the_next_digits() {
+    let _motion = isolate(State::DEFAULT);
+    for ms in [0, 1, 45, 89, 90, 200] {
+        let mut rig = Rig::refused(LATER);
+        rig.shoot(LATER);
+        let field = rig.shoot(LATER + ms).field.unwrap();
+        rig.cursor = mouse::Cursor::Available(Point::new(field + 60.0, ARROW.y));
+        let left = mouse::Button::Left;
+        // One batch, since a rebuild between the events gives the field its focus back.
+        rig.send(
+            LATER + ms,
+            &[
+                IcedEvent::Mouse(mouse::Event::ButtonPressed(left)),
+                IcedEvent::Mouse(mouse::Event::ButtonReleased(left)),
+                digit("7"),
+            ],
+        );
+        rig.send(LATER + ms + 1, &[digit("8")]);
+        assert_eq!(
+            rig.auth.sheet(SheetKind::Polkit).pin(),
+            "78",
+            "{ms} ms"
+        );
+    }
+}
+
+#[test]
 fn a_double_click_on_the_arrow_does_not_cancel_the_request() {
     let long = State { scale: 3.0, on: true };
     let zero = State { scale: 0.0, on: true };
