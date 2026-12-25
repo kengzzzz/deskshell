@@ -19,6 +19,7 @@ pub enum Event {
     KeyChecked(bool),
     Faillock(Status),
     Touch(TouchState),
+    Display(bool),
     Worker { attempt: u64, message: ToParent },
     WorkerGone { attempt: u64 },
     Timeout { attempt: u64 },
@@ -64,6 +65,8 @@ pub struct LockFlow {
     key_present: bool,
     faillock: Status,
     touch: TouchState,
+    /// `None` until the first `Event::Display`. It counts as on.
+    display_on: Option<bool>,
 }
 
 impl Default for LockFlow {
@@ -83,6 +86,7 @@ impl LockFlow {
             key_present: true,
             faillock: Status::default(),
             touch: TouchState::default(),
+            display_on: None,
         }
     }
 
@@ -144,7 +148,7 @@ impl LockFlow {
     pub fn handle(&mut self, event: Event) -> Vec<Action> {
         match event {
             Event::Type(c) => {
-                if self.can_type() && !c.is_control() {
+                if self.can_type() && !c.is_control() && !self.only_wakes(c) {
                     self.pin.push(c);
                 }
             }
@@ -168,6 +172,12 @@ impl LockFlow {
             Event::KeyChecked(present) => return self.key_checked(present),
             Event::Faillock(status) => self.faillock = status,
             Event::Touch(touch) => self.touch = touch,
+            Event::Display(on) => {
+                if self.display_on == Some(true) && !on {
+                    self.pin.clear();
+                }
+                self.display_on = Some(on);
+            }
             Event::Worker { attempt, message } => return self.worker(attempt, message),
             Event::WorkerGone { attempt } | Event::Timeout { attempt } => {
                 if self.live_attempt() == Some(attempt) {
@@ -176,6 +186,11 @@ impl LockFlow {
             }
         }
         Vec::new()
+    }
+
+    /// On a dark display a digit starts a PIN typed blind. Any other key there is meant to wake it.
+    fn only_wakes(&self, c: char) -> bool {
+        self.display_on == Some(false) && self.pin.is_empty() && !c.is_ascii_digit()
     }
 
     fn key_checked(&mut self, present: bool) -> Vec<Action> {

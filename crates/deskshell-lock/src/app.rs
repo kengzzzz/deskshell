@@ -29,7 +29,7 @@ use crate::attempt::{Attempts, Report};
 use crate::clock::{self, Clock};
 use crate::driver::{Driver, Effect, Input, UnlockToken};
 use crate::polls::{self, Feed};
-use crate::{exit, layout, notify, view, wallpaper};
+use crate::{display, exit, layout, notify, view, wallpaper};
 
 /// Set right before the unlock, so `main` exits 0 only after it.
 pub static UNLOCKED: AtomicBool = AtomicBool::new(false);
@@ -73,6 +73,7 @@ pub enum Message {
     KeyChecked(bool),
     Faillock(Status),
     Touch(TouchState),
+    Display(bool),
     Layout(String),
     Report(Report),
     Minute,
@@ -204,6 +205,10 @@ impl Lock {
                 self.input(Input::Flow(FlowEvent::Faillock(status)))
             }
             Message::Touch(touch) => self.input(Input::Flow(FlowEvent::Touch(touch))),
+            Message::Display(on) => {
+                info!(on, "display");
+                self.input(Input::Flow(FlowEvent::Display(on)))
+            }
             Message::Layout(layout) => {
                 info!(%layout, "keyboard layout");
                 self.input(Input::Layout(layout))
@@ -479,6 +484,7 @@ impl Lock {
             Subscription::run_with(self.reports.clone(), polls::reports).map(Message::Report),
             Subscription::run_with(self.faillock.clone(), polls::faillock).map(Message::Faillock),
             Subscription::run_with(self.touch.clone(), polls::touch).map(Message::Touch),
+            Subscription::run_with((), display::on).map(Message::Display),
             Subscription::run_with((), polls::notification_count).map(Message::Notifications),
             Subscription::run(clock::minutes).map(|()| Message::Minute),
         ];

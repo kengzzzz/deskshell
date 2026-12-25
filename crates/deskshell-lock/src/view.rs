@@ -860,6 +860,45 @@ mod tests {
         assert_eq!(screen.lock.driver.flow().pin_len(), 0);
     }
 
+    /// The waking key and the PIN after it, and the PIN typed into the dark, both reach PAM whole.
+    #[test]
+    fn the_key_that_wakes_the_display_stays_out_of_the_pin() {
+        let nowhere = Point::new(-1.0, -1.0);
+        for waking in [
+            pressed(Key::Named(Named::Space), Some(" ")),
+            pressed(Key::Character("a".into()), Some("a")),
+            pressed(Key::Named(Named::Enter), None),
+            pressed(Key::Character("1".into()), Some("1")),
+        ] {
+            let mut screen = Screen::new();
+            let _ = screen
+                .lock
+                .update(Message::Display(true));
+            screen.dispatch(&typed("99"), nowhere);
+            let _ = screen
+                .lock
+                .update(Message::Display(false));
+            let digit = waking == pressed(Key::Character("1".into()), Some("1"));
+            screen.dispatch(std::slice::from_ref(&waking), nowhere);
+            let _ = screen
+                .lock
+                .update(Message::Display(true));
+            screen.dispatch(
+                &typed(if digit { "23456" } else { "123456" }),
+                nowhere,
+            );
+            screen.dispatch(
+                &[pressed(Key::Named(Named::Enter), None)],
+                nowhere,
+            );
+            assert_eq!(
+                screen.sent().as_deref(),
+                Some("123456"),
+                "{waking:?}"
+            );
+        }
+    }
+
     /// `event::listen_with` beside `on_input` would type each digit twice.
     #[test]
     fn no_subscription_takes_input_a_second_time() {
