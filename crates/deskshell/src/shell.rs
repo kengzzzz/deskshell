@@ -550,7 +550,7 @@ pub enum Message {
     Auth(window::Id, crate::auth::Message),
     AuthEvent(crate::auth::Event),
     AuthTakeKeyboard,
-    LayerClosed(String),
+    Layer(Notice),
     Clipboard(clipboard_link::Change),
     ShareHangup(u64),
     Pick(pick_link::Event),
@@ -926,8 +926,8 @@ impl Shell {
             Message::Auth(id, message) => self.auth_message(id, message),
             Message::AuthEvent(event) => self.updates_auth_event(event),
             Message::AuthTakeKeyboard => self.auth_take_keyboard(),
-            Message::LayerClosed(namespace) => {
-                self.auth_layer_closed(&namespace);
+            Message::Layer(notice) => {
+                self.auth_layer(notice);
                 Task::none()
             }
             Message::Clipboard(change) => self.clipboard_change(change),
@@ -1473,8 +1473,7 @@ impl Shell {
                 clearance_link::reload_notices,
             )
             .map(|()| Message::ConfigReloaded),
-            Subscription::run_with(self.layer_feed.clone(), auth_link::closed_layers)
-                .map(Message::LayerClosed),
+            Subscription::run_with(self.layer_feed.clone(), auth_link::layers).map(Message::Layer),
         ]);
         if self.notify.is_some() {
             subscriptions.extend([

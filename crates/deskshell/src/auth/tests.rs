@@ -790,6 +790,7 @@ fn messages_that_redraw() {
     assert!(Message::Redraw.redraws());
     assert!(Message::Escape.redraws());
     assert!(!Message::Sheet(sheet::Message::FormHeight(1.0)).redraws());
+    assert!(!Message::KeyboardLeft.redraws());
     assert!(!Message::Keyring(keyring::view::Message::FormHeight(1.0)).redraws());
     assert!(Message::Sheet(sheet::Message::Submit).redraws());
 }

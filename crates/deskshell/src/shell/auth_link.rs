@@ -1,7 +1,6 @@
 //! The shell's side of the auth surfaces: their layer surfaces, service feeds and requests.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use deskshell_auth::touch::TouchState;
 use deskshell_hypr::Notice;
@@ -20,6 +19,8 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
+use claim::Claim;
+
 use super::popover::{Hang, Room};
 use super::{LOCK_UNIT, Message, Shell, changes, session_locked};
 use crate::auth::keyring::service::{self as keyring, Command as KeyringCommand};
@@ -31,15 +32,7 @@ use crate::panels::{self, Op, Panel};
 use crate::{pickers, screenshot};
 use deskshell_polkit::{Command as PolkitCommand, Event as PolkitEvent, Flow};
 
-/// How often a prompt that should have the keyboard asks for it, and how many times.
-const TAKE_KEYBOARD_EVERY: Duration = Duration::from_millis(50);
-const TAKE_KEYBOARD_TRIES: u8 = 10;
-/// How long it must keep the keyboard to get its tries back. Without this a prompt and another
-/// client could take it from each other without end.
-const KEYBOARD_KEPT: Duration = Duration::from_secs(1);
-/// A layer that closed this close to the loss of the keyboard caused it. The two come over two
-/// sockets, so either can be read first. Measured up to 7 ms apart, and 25 ms under full load.
-const SAME_MOMENT: Duration = Duration::from_millis(100);
+mod claim;
 
 #[derive(Debug, Clone, Copy)]
 struct Open {
@@ -62,13 +55,7 @@ pub struct AuthLink {
     faillock: Option<Arc<faillock::Source>>,
     requests: Vec<Request>,
     focus: Option<&'static str>,
-    locked: bool,
-    taking_keyboard: bool,
-    keyboard_tries: u8,
-    keyboard_since: Option<Instant>,
-    /// Stays while the clock runs because of this loss, and not because of an unlock.
-    keyboard_lost: Option<Instant>,
-    layer_closed: Option<Instant>,
+    claim: Claim,
 }
 
 impl AuthLink {
@@ -97,12 +84,7 @@ impl AuthLink {
             faillock: boot.faillock.map(Arc::new),
             requests: Vec::with_capacity(4),
             focus: None,
-            locked: false,
-            taking_keyboard: false,
-            keyboard_tries: TAKE_KEYBOARD_TRIES,
-            keyboard_since: None,
-            keyboard_lost: None,
-            layer_closed: None,
+            claim: Claim::new(),
         }
     }
 
@@ -274,8 +256,7 @@ impl Shell {
                 let room = self.bar_room(output);
                 self.auth.surfaces[slot] = Some(Open { id, output, height, top, room });
                 let shot = if surface.keyboard() {
-                    self.auth.keyboard_tries = TAKE_KEYBOARD_TRIES;
-                    self.auth.keyboard_lost = None;
+                    self.auth.claim.prompt_opens();
                     self.screenshot_yield()
                 } else {
                     Task::none()
@@ -436,60 +417,33 @@ impl Shell {
     }
 
     pub(super) fn auth_lock_changed(&mut self, locked: bool) -> Task<Message> {
-        self.auth.locked = locked;
-        self.auth.taking_keyboard = !locked;
-        self.auth.keyboard_lost = None;
-        self.auth.keyboard_tries = TAKE_KEYBOARD_TRIES;
+        self.auth.claim.lock_changed(locked);
         self.auth_ask_keyboard()
     }
 
     pub(super) fn auth_keyboard_moved(&mut self, id: window::Id, had: bool, has: bool) {
-        if self.auth.keyboard_surface() != Some(id) || had == has {
-            return;
-        }
-        if has {
-            if self.auth.keyboard_lost.take().is_some() {
-                self.auth.taking_keyboard = false;
-            }
-            self.auth.keyboard_since = Some(clock::now());
-        } else if !self.auth.locked {
-            let since = self.auth.keyboard_since.take();
-            if since.is_some_and(|since| clock::now() - since >= KEYBOARD_KEPT) {
-                self.auth.keyboard_tries = TAKE_KEYBOARD_TRIES;
-            }
-            if !self.auth.taking_keyboard {
-                self.auth.keyboard_lost = Some(clock::now());
-                self.auth_blame_layer();
-            }
+        if self.auth.keyboard_surface() == Some(id) && had != has {
+            self.auth
+                .claim
+                .keyboard_moved(has, clock::now());
         }
     }
 
-    pub(super) fn auth_layer_closed(&mut self, namespace: &str) {
-        let own = self
+    pub(super) fn auth_layer(&mut self, notice: Notice) {
+        let open = self
             .auth
             .keyboard_surface()
             .and_then(|id| self.auth.surface_of(id));
-        if own.is_some_and(|surface| surface.namespace() != namespace) {
-            self.auth.layer_closed = Some(clock::now());
-            self.auth_blame_layer();
-        }
-    }
-
-    /// Hyprland 0.57.2 gives the keyboard to the last focused window when a layer closes under the
-    /// pointer, also while a prompt has it. Only that starts the clock, so a menu or a launcher
-    /// that takes the keyboard on purpose keeps it.
-    fn auth_blame_layer(&mut self) {
-        let (Some(lost), Some(closed)) = (self.auth.keyboard_lost, self.auth.layer_closed) else {
+        let Some(open) = open else {
             return;
         };
-        let apart = lost.max(closed) - lost.min(closed);
-        if apart <= SAME_MOMENT {
-            info!(
-                ?apart,
-                "a closed layer took the keyboard of an auth surface"
-            );
-            self.auth.layer_closed = None;
-            self.auth.taking_keyboard = true;
+        match notice {
+            Notice::OpenLayer(namespace) => self.auth.claim.layer_opened(namespace),
+            Notice::CloseLayer(namespace) if namespace != open.namespace() => self
+                .auth
+                .claim
+                .layer_closed(&namespace, clock::now()),
+            _ => {}
         }
     }
 
@@ -505,20 +459,19 @@ impl Shell {
     /// Hyprland applies everything that waits behind a held frame of a surface at once, and there
     /// the two requests merge. So they go out again while the surface is without the keyboard.
     fn auth_ask_keyboard(&mut self) -> Task<Message> {
-        let open = self
-            .auth
-            .keyboard_surface()
-            .filter(|_| self.auth.taking_keyboard);
-        let left = self.auth.keyboard_tries.checked_sub(1);
-        let (Some(id), Some(left)) = (open, left) else {
-            self.auth.taking_keyboard = false;
+        let Some(id) = self.auth.keyboard_surface() else {
+            self.auth.claim.stop();
             return Task::none();
         };
-        self.auth.keyboard_tries = left;
-        if self.keyboard_focus.contains(&id) {
-            return Task::none();
+        if self
+            .auth
+            .claim
+            .step(self.keyboard_focus.contains(&id))
+        {
+            self.margins.take_keyboard(id)
+        } else {
+            Task::none()
         }
-        self.margins.take_keyboard(id)
     }
 
     pub(super) fn auth_output_removed(&mut self, output: u32) -> Task<Message> {
@@ -562,9 +515,8 @@ impl Shell {
         if self.auth_has_keyboard() {
             subscriptions.push(event::listen_with(auth_key));
         }
-        if self.auth.taking_keyboard {
-            subscriptions
-                .push(iced::time::every(TAKE_KEYBOARD_EVERY).map(|_| Message::AuthTakeKeyboard));
+        if self.auth.claim.asking() {
+            subscriptions.push(iced::time::every(claim::EVERY).map(|_| Message::AuthTakeKeyboard));
         }
         subscriptions
     }
@@ -599,6 +551,8 @@ fn auth_key(event: IcedEvent, status: event::Status, window: window::Id) -> Opti
             keyboard::Key::Named(key::Named::Enter) => auth::Message::Released(auth::Key::Enter),
             _ => return None,
         },
+        // In here and not with the other focus messages, so it stays behind the keys before it.
+        IcedEvent::Window(window::Event::Unfocused) => auth::Message::KeyboardLeft,
         _ => return None,
     };
     Some(Message::Auth(window, message))
@@ -667,14 +621,16 @@ fn auth_settings(
     }
 }
 
-pub(super) fn closed_layers(
+pub(super) fn layers(
     feed: &Feed<broadcast::Receiver<Notice>>,
-) -> impl Stream<Item = String> + use<> {
+) -> impl Stream<Item = Notice> + use<> {
     stream::iter(feed.take()).flat_map(|receiver| {
         stream::unfold(receiver, |mut receiver| async move {
             loop {
                 match receiver.recv().await {
-                    Ok(Notice::CloseLayer(namespace)) => return Some((namespace, receiver)),
+                    Ok(notice @ (Notice::OpenLayer(_) | Notice::CloseLayer(_))) => {
+                        return Some((notice, receiver));
+                    }
                     Ok(_) | Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => return None,
                 }
@@ -703,7 +659,9 @@ mod held_keys;
 #[cfg(test)]
 pub(super) mod tests {
     use std::assert_matches;
+    use std::hash::Hasher as _;
     use std::path::Path;
+    use std::time::{Duration, Instant};
 
     use deskshell_ui::{focus_grab, theme};
     use iced::advanced::subscription;
@@ -1262,7 +1220,7 @@ pub(super) mod tests {
             .filter(|_| !take_keyboard(&mut shell).is_empty())
             .count();
         assert_eq!(asked, 9, "it gives up");
-        assert!(!shell.auth.taking_keyboard, "and the clock stops");
+        assert!(!shell.auth.claim.asking(), "and the clock stops");
     }
 
     #[test]
@@ -1289,7 +1247,7 @@ pub(super) mod tests {
     fn an_unlock_without_a_sheet_starts_no_clock() {
         let mut shell = shell();
         assert_eq!(lock_changed(&mut shell, false), []);
-        assert!(!shell.auth.taking_keyboard);
+        assert!(!shell.auth.claim.asking());
     }
 
     /// A shell with a sheet that has the keyboard since `at`.
@@ -1316,13 +1274,20 @@ pub(super) mod tests {
     }
 
     fn layer_closed(shell: &mut Shell, namespace: &str, at: Instant) {
-        let closed = Message::LayerClosed(namespace.to_owned());
+        let closed = Message::Layer(Notice::CloseLayer(namespace.to_owned()));
         let task = clock::at(at, || shell.update(closed));
         assert_eq!(
             deliver(shell, task),
             [],
             "nothing goes out at once"
         );
+    }
+
+    fn layer_opened(shell: &mut Shell, namespace: &str) {
+        let task = shell.update(Message::Layer(Notice::OpenLayer(
+            namespace.to_owned(),
+        )));
+        assert_eq!(deliver(shell, task), []);
     }
 
     /// A toast closes and the sheet loses the keyboard.
@@ -1337,15 +1302,15 @@ pub(super) mod tests {
         let (mut shell, id) = asking(start);
         layer_closed(&mut shell, "example", start);
         assert!(
-            !shell.auth.taking_keyboard,
+            !shell.auth.claim.asking(),
             "it still has the keyboard"
         );
-        focused(&mut shell, id, false, start + SAME_MOMENT);
-        assert!(shell.auth.taking_keyboard);
+        focused(&mut shell, id, false, start + claim::SAME_MOMENT);
+        assert!(shell.auth.claim.asking());
         assert_eq!(take_keyboard(&mut shell), taken(id));
         assert_eq!(take_keyboard(&mut shell), taken(id));
         focused(&mut shell, id, true, start);
-        assert!(!shell.auth.taking_keyboard);
+        assert!(!shell.auth.claim.asking());
         assert_eq!(take_keyboard(&mut shell), []);
     }
 
@@ -1354,31 +1319,28 @@ pub(super) mod tests {
         let start = Instant::now();
         let (mut shell, id) = asking(start);
         layer_closed(&mut shell, "example", start);
-        let later = start + SAME_MOMENT * 10;
+        let later = start + claim::SAME_MOMENT * 10;
         focused(&mut shell, id, false, later);
         assert!(
-            !shell.auth.taking_keyboard,
+            !shell.auth.claim.asking(),
             "the first layer is long gone"
         );
-        layer_closed(&mut shell, "example", later + SAME_MOMENT);
-        assert!(shell.auth.taking_keyboard);
+        layer_closed(&mut shell, "example", later + claim::SAME_MOMENT);
+        assert!(shell.auth.claim.asking());
         assert_eq!(take_keyboard(&mut shell), taken(id));
     }
 
     #[test]
     fn a_keyboard_that_no_closed_layer_took_is_left_alone() {
         let start = Instant::now();
-        let far = start + SAME_MOMENT + Duration::from_millis(1);
+        let far = start + claim::SAME_MOMENT + Duration::from_millis(1);
 
         let (mut shell, id) = asking(start);
         focused(&mut shell, id, false, start);
+        assert!(!shell.auth.claim.asking(), "a menu or a launcher");
+        layer_closed(&mut shell, crate::toasts::NAMESPACE, far);
         assert!(
-            !shell.auth.taking_keyboard,
-            "a menu or a launcher"
-        );
-        layer_closed(&mut shell, "example", far);
-        assert!(
-            !shell.auth.taking_keyboard,
+            !shell.auth.claim.asking(),
             "a toast under the menu"
         );
 
@@ -1386,10 +1348,73 @@ pub(super) mod tests {
         layer_closed(&mut shell, "example", start);
         focused(&mut shell, id, false, far);
         assert!(
-            !shell.auth.taking_keyboard,
+            !shell.auth.claim.asking(),
             "a menu after the toast"
         );
         assert_eq!(take_keyboard(&mut shell), []);
+    }
+
+    #[test]
+    fn a_sheet_takes_the_keyboard_back_when_the_launcher_over_it_closes() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let (mut shell, id) = asking(start);
+        layer_opened(&mut shell, "launcher");
+        focused(&mut shell, id, false, at(1));
+        layer_closed(&mut shell, "wallpaper", at(3000));
+        assert_eq!(take_keyboard(&mut shell), [], "it is open");
+        layer_closed(&mut shell, "launcher", at(5000));
+        assert!(shell.auth.claim.asking());
+        assert_eq!(take_keyboard(&mut shell), taken(id));
+        focused(&mut shell, id, true, at(5060));
+        assert!(!shell.auth.claim.asking());
+
+        layer_opened(&mut shell, "launcher");
+        focused(&mut shell, id, false, at(9000));
+        tell(&mut shell, Event::Flow(None));
+        tell(
+            &mut shell,
+            polkit_flow("b", 1, "Authentication is needed"),
+        );
+        let next = polkit_id(&shell);
+        focused(&mut shell, next, true, at(9100));
+        focused(&mut shell, next, false, at(9500));
+        layer_closed(&mut shell, "launcher", at(12000));
+        assert_eq!(
+            take_keyboard(&mut shell),
+            taken(next),
+            "it was open before this sheet"
+        );
+    }
+
+    #[test]
+    fn a_sheet_that_replaces_one_without_the_keyboard_starts_no_clock() {
+        let start = Instant::now();
+        let (mut shell, id) = asking(start);
+        robbed(&mut shell, id, start);
+        tell(&mut shell, Event::Flow(None));
+        tell(
+            &mut shell,
+            polkit_flow("b", 1, "Authentication is needed"),
+        );
+        assert!(!shell.auth.claim.asking());
+        assert_eq!(take_keyboard(&mut shell), []);
+        assert_eq!(shell.auth.claim.tries(), claim::TRIES);
+    }
+
+    #[test]
+    fn a_toast_that_closes_after_the_clock_of_an_unlock_is_blamed() {
+        let start = Instant::now();
+        let (mut shell, id) = asking(start);
+        assert_eq!(lock_changed(&mut shell, true), []);
+        focused(&mut shell, id, false, start);
+        assert_eq!(lock_changed(&mut shell, false), taken(id));
+        focused(&mut shell, id, true, start);
+        while shell.auth.claim.asking() {
+            assert_eq!(take_keyboard(&mut shell), []);
+        }
+        robbed(&mut shell, id, start + Duration::from_millis(700));
+        assert_eq!(take_keyboard(&mut shell), taken(id));
     }
 
     #[test]
@@ -1400,7 +1425,7 @@ pub(super) mod tests {
         layer_closed(&mut shell, own, start);
         focused(&mut shell, id, false, start);
         layer_closed(&mut shell, own, start);
-        assert!(!shell.auth.taking_keyboard);
+        assert!(!shell.auth.claim.asking());
     }
 
     #[test]
@@ -1411,7 +1436,7 @@ pub(super) mod tests {
         focused(&mut shell, id, true, start);
         focused(&mut shell, id, false, start);
         assert!(
-            !shell.auth.taking_keyboard,
+            !shell.auth.claim.asking(),
             "a menu right after it"
         );
     }
@@ -1423,7 +1448,7 @@ pub(super) mod tests {
         robbed(&mut shell, id, start);
         focused(&mut shell, id, true, start);
         assert_eq!(take_keyboard(&mut shell), []);
-        assert_eq!(shell.auth.keyboard_tries, TAKE_KEYBOARD_TRIES);
+        assert_eq!(shell.auth.claim.tries(), claim::TRIES);
     }
 
     #[test]
@@ -1437,14 +1462,14 @@ pub(super) mod tests {
             if !take_keyboard(&mut shell).is_empty() {
                 asked += 1;
                 focused(&mut shell, id, true, now);
-                now += KEYBOARD_KEPT / 2;
+                now += claim::KEPT / 2;
             }
         }
-        assert_eq!(asked, TAKE_KEYBOARD_TRIES);
-        assert!(!shell.auth.taking_keyboard, "the clock stops");
+        assert_eq!(asked, claim::TRIES);
+        assert!(!shell.auth.claim.asking(), "the clock stops");
 
         focused(&mut shell, id, true, now);
-        robbed(&mut shell, id, now + KEYBOARD_KEPT);
+        robbed(&mut shell, id, now + claim::KEPT);
         assert_eq!(
             take_keyboard(&mut shell),
             taken(id),
@@ -1481,7 +1506,7 @@ pub(super) mod tests {
             polkit_flow("b", 1, "Authentication is needed"),
         );
         layer_closed(&mut shell, "example", start);
-        assert!(!shell.auth.taking_keyboard);
+        assert!(!shell.auth.claim.asking());
     }
 
     #[test]
@@ -1497,25 +1522,25 @@ pub(super) mod tests {
         assert_eq!(take_keyboard(&mut shell), []);
         layer_closed(&mut shell, "example", now);
         assert!(
-            !shell.auth.taking_keyboard,
+            !shell.auth.claim.asking(),
             "a layer that closes under the lock"
         );
 
         let (mut shell, id) = asking(now);
         assert_eq!(lock_changed(&mut shell, true), []);
         robbed(&mut shell, id, now);
-        assert!(!shell.auth.taking_keyboard, "or after it");
+        assert!(!shell.auth.claim.asking(), "or after it");
 
         let (mut shell, id) = asking(now);
         tell(&mut shell, Event::Flow(None));
         robbed(&mut shell, id, now);
-        assert!(!shell.auth.taking_keyboard);
+        assert!(!shell.auth.claim.asking());
 
         let (mut shell, id) = asking(now);
         robbed(&mut shell, id, now);
         tell(&mut shell, Event::Flow(None));
         assert_eq!(take_keyboard(&mut shell), []);
-        assert!(!shell.auth.taking_keyboard);
+        assert!(!shell.auth.claim.asking());
 
         let mut shell = self::shell();
         tell(
@@ -1525,24 +1550,64 @@ pub(super) mod tests {
         let id = polkit_id(&shell);
         robbed(&mut shell, id, now);
         assert!(
-            !shell.auth.taking_keyboard,
+            !shell.auth.claim.asking(),
             "a sheet that never had it lost nothing"
         );
     }
 
     #[test]
-    fn the_shell_hears_only_of_closed_layers() {
+    fn the_shell_hears_only_of_layers() {
         let (sender, receiver) = broadcast::channel(8);
-        for notice in [
-            Notice::OpenLayer(String::from("opened")),
-            Notice::CloseLayer(String::from("closed")),
-            Notice::Focus,
-        ] {
-            sender.send(notice).unwrap();
+        let layers =
+            [Notice::OpenLayer(String::from("opened")), Notice::CloseLayer(String::from("closed"))];
+        for notice in [Notice::Focus]
+            .iter()
+            .chain(&layers)
+            .chain(&[Notice::Synced])
+        {
+            sender.send(notice.clone()).unwrap();
         }
         drop(sender);
-        let heard: Vec<_> = block_on(closed_layers(&Feed::new(Some(receiver))).collect());
-        assert_eq!(heard, ["closed"]);
+        let heard: Vec<_> = block_on(super::layers(&Feed::new(Some(receiver))).collect());
+        assert_eq!(heard, layers);
+    }
+
+    #[tokio::test]
+    async fn the_shell_follows_the_layers_of_its_store() {
+        let mut boot = known_output();
+        let nowhere = deskshell_hypr::Paths::in_dir(Path::new("/nonexistent"));
+        boot.store = Some(deskshell_hypr::Store::spawn(deskshell_hypr::Client::new(nowhere)).0);
+        assert!(
+            Shell::new(boot)
+                .layer_feed
+                .take()
+                .is_some(),
+            "fed by the store"
+        );
+
+        let hashed = |recipe: &dyn subscription::Recipe<Output = Message>| {
+            let mut hasher = subscription::Hasher::default();
+            recipe.hash(&mut hasher);
+            hasher.finish()
+        };
+        let (sender, receiver) = broadcast::channel(8);
+        let (mut shell, id) = asking(Instant::now());
+        shell.layer_feed = Feed::new(Some(receiver));
+        let layers = Subscription::run_with(shell.layer_feed.clone(), layers).map(Message::Layer);
+        let layers = hashed(&*subscription::into_recipes(layers)[0]);
+        // Only this one runs, because others reach for the compositor.
+        let recipe = subscription::into_recipes(shell.subscription())
+            .into_iter()
+            .find(|recipe| hashed(&**recipe) == layers)
+            .expect("the shell listens");
+        let mut messages = recipe.stream(stream::pending().boxed());
+        layer_opened(&mut shell, "launcher");
+        focused(&mut shell, id, false, Instant::now());
+        sender
+            .send(Notice::CloseLayer(String::from("launcher")))
+            .unwrap();
+        let _ = shell.update(messages.next().await.unwrap());
+        assert!(shell.auth.claim.asking());
     }
 
     #[test]
@@ -1551,11 +1616,11 @@ pub(super) mod tests {
         assert_eq!(lock_changed(&mut shell, true), []);
         let _ = shell.update(Message::KeyboardFocus(id, false));
         let first = shell.grab_event(focus_grab::Event::LockChanged(false));
-        let left = shell.auth.keyboard_tries;
-        for _ in 0..TAKE_KEYBOARD_TRIES {
+        let left = shell.auth.claim.tries();
+        for _ in 0..claim::TRIES {
             assert_eq!(take_keyboard(&mut shell), []);
         }
-        assert_eq!(shell.auth.keyboard_tries, left);
+        assert_eq!(shell.auth.claim.tries(), left);
         assert_eq!(
             deliver(&mut shell, first),
             taken(id),
@@ -1582,7 +1647,7 @@ pub(super) mod tests {
                     }
                     std::future::pending().await
                 };
-                tokio::time::timeout(TAKE_KEYBOARD_EVERY * 2, tick)
+                tokio::time::timeout(claim::EVERY * 2, tick)
                     .await
                     .is_ok()
             }
