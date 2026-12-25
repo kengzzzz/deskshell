@@ -83,6 +83,10 @@ impl Claim {
     /// pointer, also while a prompt has it. Only that starts the clock, so a menu or a launcher
     /// that takes the keyboard on purpose keeps it.
     fn blame(&mut self) {
+        // This loss has its cause. A layer that closes now can be the cause of the next one.
+        if self.asking {
+            return;
+        }
         let (Some(lost), Some(closed)) = (self.lost, self.closed) else {
             return;
         };
@@ -201,6 +205,25 @@ mod tests {
         claim.keyboard_moved(true, start);
         assert!(!claim.step(true));
         assert_eq!(claim.tries(), TRIES - 1);
+    }
+
+    #[test]
+    fn a_layer_that_closes_while_the_prompt_asks_counts_for_the_next_loss() {
+        let start = Instant::now();
+        let mut claim = held(start);
+        claim.layer_closed(start);
+        claim.keyboard_moved(false, start);
+        assert!(claim.step(false));
+        // Hyprland sent the enter before this close, but the close is read first.
+        claim.layer_closed(start + ms(52));
+        claim.keyboard_moved(true, start + ms(53));
+        assert!(!claim.asking());
+        claim.keyboard_moved(false, start + ms(54));
+        assert!(claim.asking());
+
+        claim.keyboard_moved(true, start + ms(55));
+        claim.keyboard_moved(false, start + ms(56));
+        assert!(!claim.asking(), "and for that one only");
     }
 
     #[test]
