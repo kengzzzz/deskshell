@@ -445,8 +445,8 @@ impl Shell {
         self.auth_tell_away()
     }
 
-    /// Hyprland gives the keyboard back on the press, but not with `follow_mouse = 3`. The press has
-    /// closed any menu, so unlike a clock this closes none.
+    /// On a press Hyprland gives the keyboard back only if another window than the last focused one
+    /// lies below, and never with `follow_mouse = 3`. The press ends any menu, so this closes none.
     fn auth_clicked(&mut self, id: window::Id) -> Task<Message> {
         if self.auth.keyboard_surface() != Some(id) || self.keyboard_focus.contains(&id) {
             return Task::none();
