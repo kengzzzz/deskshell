@@ -139,7 +139,8 @@ pub enum Focus {
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    Input(Secret),
+    /// Holds the whole field, so it names the request whose field it was.
+    Input(u64, Secret),
     Submit,
     Enter,
     Cancel,
@@ -209,6 +210,11 @@ impl Sheet {
         self.pin.as_str()
     }
 
+    /// Grows with every reset.
+    pub fn request(&self) -> u64 {
+        self.request
+    }
+
     pub fn touched(&self) -> bool {
         self.touched
     }
@@ -216,8 +222,8 @@ impl Sheet {
     pub fn update(&mut self, message: Message, source: &Source, locked: bool) -> Option<Outcome> {
         self.observe(*source);
         match message {
-            Message::Input(pin) => {
-                if self.focus(source, locked) == Focus::Input {
+            Message::Input(request, pin) => {
+                if request == self.request && self.focus(source, locked) == Focus::Input {
                     self.pin = pin;
                 }
                 None
@@ -464,11 +470,14 @@ impl Sheet {
             None if source.waiting() => "Starting…",
             None => "YubiKey PIN",
         };
+        let request = self.request;
         let input = deskshell_ui::text_input("", self.pin.as_str())
             .id(self.kind.input_id())
             .secure(true)
             .keep_focus(true)
-            .on_input_maybe(enabled.then_some(|pin: String| Message::Input(Secret::new(pin))))
+            .on_input_maybe(
+                enabled.then_some(move |pin: String| Message::Input(request, Secret::new(pin))),
+            )
             .on_submit(Message::Enter)
             .submit_once(true)
             .digit_keys(true)
@@ -764,7 +773,11 @@ mod tests {
     }
 
     fn typed(sheet: &mut Sheet, source: &Source, pin: &str) {
-        sheet.update(Message::Input(Secret::new(pin)), source, false);
+        sheet.update(
+            Message::Input(sheet.request, Secret::new(pin)),
+            source,
+            false,
+        );
     }
 
     #[test]
@@ -883,7 +896,11 @@ mod tests {
         typed(&mut sheet, &pin, "12");
         assert_eq!(sheet.update(Message::Submit, &pin, true), None);
         assert_eq!(sheet.focus(&pin, true), Focus::Sheet);
-        sheet.update(Message::Input(Secret::new("123")), &pin, true);
+        sheet.update(
+            Message::Input(sheet.request, Secret::new("123")),
+            &pin,
+            true,
+        );
         assert_eq!(
             sheet.pin(),
             "12",

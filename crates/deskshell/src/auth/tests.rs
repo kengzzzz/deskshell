@@ -66,6 +66,13 @@ fn sheet(message: sheet::Message) -> Message {
     Message::Sheet(message)
 }
 
+fn typed(auth: &mut Auth, surface: Surface, pin: &str) {
+    let Surface::Sheet(kind) = surface else { panic!("{surface:?} has no PIN") };
+    let request = auth.sheet(kind).request();
+    let input = sheet::Message::Input(request, Secret::new(pin));
+    auth.message(surface, sheet(input), &mut Vec::new());
+}
+
 fn lock_reads(requests: &[Request]) -> Vec<u64> {
     requests
         .iter()
@@ -145,11 +152,7 @@ fn a_pin_typed_before_the_prompt_goes_out_with_it() {
     );
     drawn(&mut auth);
     requests.clear();
-    auth.message(
-        POLKIT,
-        sheet(sheet::Message::Input(Secret::new("123456"))),
-        &mut requests,
-    );
+    typed(&mut auth, POLKIT, "123456");
     auth.message(
         POLKIT,
         sheet(sheet::Message::Submit),
@@ -390,21 +393,13 @@ fn a_queued_request_replacing_the_open_one_starts_fresh() {
         &mut requests,
     );
     drawn(&mut auth);
-    auth.message(
-        POLKIT,
-        sheet(sheet::Message::Input(Secret::new("111"))),
-        &mut requests,
-    );
+    typed(&mut auth, POLKIT, "111");
     auth.message(
         POLKIT,
         sheet(sheet::Message::Submit),
         &mut requests,
     );
-    auth.message(
-        POLKIT,
-        sheet(sheet::Message::Input(Secret::new("22"))),
-        &mut requests,
-    );
+    typed(&mut auth, POLKIT, "22");
     assert!(auth.source(SheetKind::Polkit).queued);
     let checking = Flow { submitted: true, ..flow("b", FlowStage::Checking) };
     let waiting = TouchState { u2f: Some(true), ..TouchState::default() };
@@ -421,11 +416,7 @@ fn a_queued_request_replacing_the_open_one_starts_fresh() {
         responses(&requests).is_empty(),
         "and never reaches the new one"
     );
-    auth.message(
-        POLKIT,
-        sheet(sheet::Message::Input(Secret::new("333"))),
-        &mut requests,
-    );
+    typed(&mut auth, POLKIT, "333");
     auth.event(Event::Flow(Some(checking)), &mut requests);
     assert!(auth.sheet(SheetKind::Polkit).touched());
     auth.event(
@@ -601,11 +592,7 @@ fn escape_cancels_the_flow_and_drops_the_queue() {
         &mut requests,
     );
     drawn(&mut auth);
-    auth.message(
-        POLKIT,
-        sheet(sheet::Message::Input(Secret::new("1"))),
-        &mut requests,
-    );
+    typed(&mut auth, POLKIT, "1");
     auth.message(
         POLKIT,
         sheet(sheet::Message::Submit),
@@ -638,11 +625,7 @@ fn faillock_locks_the_sheet() {
         "nothing new, no redraw"
     );
     requests.clear();
-    auth.message(
-        POLKIT,
-        sheet(sheet::Message::Input(Secret::new("123456"))),
-        &mut requests,
-    );
+    typed(&mut auth, POLKIT, "123456");
     auth.message(
         POLKIT,
         sheet(sheet::Message::Submit),
@@ -720,11 +703,7 @@ fn the_link_carries_flows_commands_and_events() {
         &mut requests,
     );
     drawn(&mut auth);
-    auth.message(
-        POLKIT,
-        sheet(sheet::Message::Input(Secret::new("2468"))),
-        &mut requests,
-    );
+    typed(&mut auth, POLKIT, "2468");
     auth.message(
         POLKIT,
         sheet(sheet::Message::Submit),
@@ -952,11 +931,7 @@ fn a_refused_submit_keeps_the_pin_in_the_field() {
     let drawn_at = Instant::now();
     let token = auth.polkit().request();
     shown_at(&mut auth, POLKIT, token, drawn_at);
-    auth.message(
-        POLKIT,
-        sheet(sheet::Message::Input(Secret::new("123456"))),
-        &mut requests,
-    );
+    typed(&mut auth, POLKIT, "123456");
     requests.clear();
     let soon = drawn_at + TAKEOVER_GRACE / 4;
     auth.message_at(
@@ -998,11 +973,7 @@ fn a_refused_submit_keeps_the_pin_in_the_field() {
     let drawn_at = Instant::now();
     let token = auth.updates_request;
     shown_at(&mut auth, UPDATES, token, drawn_at);
-    auth.message(
-        UPDATES,
-        sheet(sheet::Message::Input(Secret::new("2468"))),
-        &mut requests,
-    );
+    typed(&mut auth, UPDATES, "2468");
     let soon = drawn_at + TAKEOVER_GRACE / 4;
     auth.message_at(
         UPDATES,
@@ -1151,11 +1122,7 @@ fn a_new_run_clears_the_pin_typed_for_the_last_one() {
         .set_job(&install_prompt("1", 1));
     auth.event(Event::Updates, &mut requests);
     drawn_updates(&mut auth);
-    auth.message(
-        UPDATES,
-        sheet(sheet::Message::Input(Secret::new("1111"))),
-        &mut requests,
-    );
+    typed(&mut auth, UPDATES, "1111");
     assert_eq!(auth.sheet(SheetKind::Updates).pin(), "1111");
     auth.updates
         .set_job(&install_prompt("2", 1));
@@ -1340,14 +1307,7 @@ fn a_sheet_field_enter_acts_once_until_its_release() {
         &mut requests,
     );
     drawn(&mut auth);
-    let typed = |auth: &mut Auth, pin: &str| {
-        auth.message(
-            POLKIT,
-            sheet(sheet::Message::Input(Secret::new(pin))),
-            &mut Vec::new(),
-        );
-    };
-    typed(&mut auth, "1111");
+    typed(&mut auth, POLKIT, "1111");
     requests.clear();
     auth.message(
         POLKIT,
@@ -1357,7 +1317,7 @@ fn a_sheet_field_enter_acts_once_until_its_release() {
     assert_eq!(responses(&requests), ["1111"]);
     let retry = Flow { conversation: 2, prompt: 2, failed: true, ..flow("a", prompt()) };
     auth.event(Event::Flow(Some(retry)), &mut requests);
-    typed(&mut auth, "2222");
+    typed(&mut auth, POLKIT, "2222");
     requests.clear();
     auth.message(
         POLKIT,

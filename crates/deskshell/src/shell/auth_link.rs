@@ -1981,6 +1981,7 @@ pub(super) mod tests {
         assert_eq!(scope(auth::Message::Redraw), Scope::Window(id));
         assert_eq!(
             scope(auth::Message::Sheet(sheet::Message::Input(
+                1,
                 Secret::new("1")
             ))),
             Scope::Window(id)

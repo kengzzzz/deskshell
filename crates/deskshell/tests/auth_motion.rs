@@ -188,9 +188,13 @@ impl Rig {
     }
 
     fn type_pin(&mut self, ms: u32, pin: &str) {
+        let request = self
+            .auth
+            .sheet(SheetKind::Polkit)
+            .request();
         self.message(
             ms,
-            Message::Sheet(SheetMessage::Input(Secret::new(pin))),
+            Message::Sheet(SheetMessage::Input(request, Secret::new(pin))),
         );
     }
 
@@ -361,6 +365,34 @@ impl Rig {
 
     fn fresh(&mut self, ms: u32) -> Vec<u8> {
         self.mounted(ms, ms)
+    }
+
+    /// What the view of now makes of `events`, before anybody acts on it.
+    fn read(&mut self, ms: u32, events: &[IcedEvent]) -> Vec<Message> {
+        let size = Size::new(
+            self.surface.width() as f32,
+            self.auth.height(self.surface) as f32,
+        );
+        let cache = std::mem::take(&mut self.cache);
+        let mut messages = Vec::new();
+        clock::at(self.at(ms), || {
+            let mut ui = UserInterface::build(
+                self.auth
+                    .view(self.surface, &self.theme, self.scale),
+                size,
+                cache,
+                &mut self.renderer,
+            );
+            let _ = ui.update(
+                events,
+                self.cursor,
+                &mut self.renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+            self.cache = ui.into_cache();
+        });
+        messages
     }
 
     /// The rebuild a message brings, on a surface that gets no frame.
@@ -874,6 +906,44 @@ fn a_press_held_over_a_new_request_does_not_cancel_it() {
     assert!(!rig.cancelled(), "the press was for the last one");
     rig.click(LATER + 1001, FORM_CANCEL);
     assert!(rig.cancelled(), "a press of its own cancels it");
+}
+
+// The toolkit hands a service's news to the shell before the messages of the keys it read in the
+// same turn.
+#[test]
+fn a_digit_read_with_the_next_request_stays_out_of_its_field() {
+    let _motion = isolate(State::DEFAULT);
+    let polkit = |rig: &mut Rig| {
+        let next = Event::Flow(Some(flow("b", 1, prompt())));
+        rig.event(LATER + 1, next);
+    };
+    let updates = |rig: &mut Rig| {
+        let mut next = install(PamStage::Pin, 1);
+        next.run_id = String::from("2");
+        next.job.id = Some(String::from("2"));
+        rig.auth.updates.set_job(&next);
+        rig.event(LATER + 1, Event::Updates);
+    };
+    let next: [(_, _, fn(&mut Rig)); 2] = [
+        (SheetKind::Polkit, Rig::polkit(), polkit),
+        (SheetKind::Updates, updates_sheet(), updates),
+    ];
+    for (kind, mut rig, next) in next {
+        rig.send(LATER, &[digit("1")]);
+        rig.send(LATER, &[digit("2")]);
+        let late = rig.read(LATER + 1, &[digit("3")]);
+        next(&mut rig);
+        for message in late {
+            rig.message(LATER + 1, message);
+        }
+        assert_eq!(rig.auth.sheet(kind).pin(), "", "{kind:?}");
+        rig.send(LATER + 2, &[digit("4")]);
+        assert_eq!(
+            rig.auth.sheet(kind).pin(),
+            "4",
+            "{kind:?} takes a digit with its first frame"
+        );
+    }
 }
 
 #[test]

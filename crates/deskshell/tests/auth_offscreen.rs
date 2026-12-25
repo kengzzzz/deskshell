@@ -123,7 +123,7 @@ fn polkit(dir: &Path, theme: &Theme, renderer: &mut iced::Renderer) {
     message(
         &mut sheet,
         POLKIT,
-        Message::Sheet(SheetMessage::Input(Secret::new("123456"))),
+        Message::Sheet(SheetMessage::Input(1, Secret::new("123456"))),
     );
     render(
         dir,
@@ -158,7 +158,7 @@ fn polkit(dir: &Path, theme: &Theme, renderer: &mut iced::Renderer) {
     message(
         &mut starting,
         POLKIT,
-        Message::Sheet(SheetMessage::Input(Secret::new("123456"))),
+        Message::Sheet(SheetMessage::Input(1, Secret::new("123456"))),
     );
     message(
         &mut starting,
