@@ -150,6 +150,21 @@ fn polkit(dir: &Path, theme: &Theme, renderer: &mut iced::Renderer) {
         renderer,
     );
 
+    sheet.set_away(true);
+    failed.set_away(true);
+    let mut empty = auth();
+    event(&mut empty, Event::Flow(Some(flow(prompt()))));
+    empty.set_away(true);
+    for (name, auth) in [
+        ("polkit-away", &mut empty),
+        ("polkit-away-typed", &mut sheet),
+        ("polkit-away-failed", &mut failed),
+    ] {
+        let height = auth.height(POLKIT);
+        render(dir, name, auth, POLKIT, theme, renderer);
+        assert_eq!(auth.height(POLKIT), height, "{name}");
+    }
+
     let mut starting = auth();
     event(
         &mut starting,
@@ -374,6 +389,27 @@ fn keyring(dir: &Path, theme: &Theme, renderer: &mut iced::Renderer) {
         focus,
     );
 
+    prompt.set_away(true);
+    render(
+        dir,
+        "keyring-away-typed",
+        &mut prompt,
+        Surface::Keyring,
+        theme,
+        renderer,
+    );
+    let mut empty = auth();
+    event(&mut empty, keyring_state(unlock.clone(), false));
+    empty.set_away(true);
+    render(
+        dir,
+        "keyring-away",
+        &mut empty,
+        Surface::Keyring,
+        theme,
+        renderer,
+    );
+
     let mut pending = auth();
     event(&mut pending, keyring_state(unlock, true));
     render(
@@ -406,6 +442,16 @@ fn keyring(dir: &Path, theme: &Theme, renderer: &mut iced::Renderer) {
     render(
         dir,
         "keyring-new-mismatch",
+        &mut new,
+        Surface::Keyring,
+        theme,
+        renderer,
+    );
+
+    new.set_away(true);
+    render(
+        dir,
+        "keyring-away-new-mismatch",
         &mut new,
         Surface::Keyring,
         theme,

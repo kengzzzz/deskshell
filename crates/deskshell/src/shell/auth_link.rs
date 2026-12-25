@@ -1,6 +1,7 @@
 //! The shell's side of the auth surfaces: their layer surfaces, service feeds and requests.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use deskshell_auth::touch::TouchState;
 use deskshell_hypr::Notice;
@@ -10,7 +11,7 @@ use deskshell_ui::anim::clock;
 use iced::futures::{Stream, StreamExt, stream};
 use iced::keyboard::{self, key};
 use iced::widget::{Id, container, operation};
-use iced::{Element, Event as IcedEvent, Subscription, Task, event, padding, window};
+use iced::{Element, Event as IcedEvent, Subscription, Task, event, mouse, padding, touch, window};
 use iced_exwlshell::reexport::{
     Anchor, BlurOption, KeyboardInteractivity, Layer, LayerSize, Margin, NewLayerShellSettings,
     OutputOption,
@@ -108,8 +109,12 @@ impl Shell {
         let Some(surface) = self.auth.surface_of(id) else {
             return Task::none();
         };
-        if matches!(message, auth::Message::Redraw) {
-            return Task::none();
+        match message {
+            auth::Message::Redraw => return Task::none(),
+            auth::Message::Away => return self.auth_tell_away(),
+            auth::Message::Clicked => return self.auth_clicked(id),
+            auth::Message::Shown(_) if surface.keyboard() => self.auth.claim.prompt_drawn(),
+            _ => {}
         }
         let mut requests = std::mem::take(&mut self.auth.requests);
         self.auth
@@ -257,6 +262,7 @@ impl Shell {
                 self.auth.surfaces[slot] = Some(Open { id, output, height, top, room });
                 let shot = if surface.keyboard() {
                     self.auth.claim.prompt_opens();
+                    self.auth.state.set_away(false);
                     self.screenshot_yield()
                 } else {
                     Task::none()
@@ -418,14 +424,44 @@ impl Shell {
 
     pub(super) fn auth_lock_changed(&mut self, locked: bool) -> Task<Message> {
         self.auth.claim.lock_changed(locked);
-        self.auth_ask_keyboard()
+        Task::batch([self.auth_ask_keyboard(), self.auth_tell_away()])
     }
 
-    pub(super) fn auth_keyboard_moved(&mut self, id: window::Id, had: bool, has: bool) {
-        if self.auth.keyboard_surface() == Some(id) && had != has {
-            self.auth
-                .claim
-                .keyboard_moved(has, clock::now());
+    pub(super) fn auth_keyboard_moved(
+        &mut self,
+        id: window::Id,
+        had: bool,
+        has: bool,
+    ) -> Task<Message> {
+        if self.auth.keyboard_surface() != Some(id) || had == has {
+            return Task::none();
+        }
+        self.auth
+            .claim
+            .keyboard_moved(has, clock::now());
+        self.auth_tell_away()
+    }
+
+    /// Hyprland gives the keyboard back on the press, but not with `follow_mouse = 3`. The press has
+    /// closed any menu, so unlike a clock this closes none.
+    fn auth_clicked(&mut self, id: window::Id) -> Task<Message> {
+        if self.auth.keyboard_surface() != Some(id) || self.keyboard_focus.contains(&id) {
+            return Task::none();
+        }
+        self.margins.take_keyboard(id)
+    }
+
+    fn auth_tell_away(&mut self) -> Task<Message> {
+        let away = self.auth.claim.is_away();
+        match self.auth.keyboard_surface() {
+            Some(id) if self.auth.state.set_away(away) => {
+                info!(
+                    away,
+                    "the auth prompt's line about the keyboard changes"
+                );
+                Task::done(Message::Auth(id, auth::Message::Redraw))
+            }
+            _ => Task::none(),
         }
     }
 
@@ -515,11 +551,25 @@ impl Shell {
         if self.auth_has_keyboard() {
             subscriptions.push(event::listen_with(auth_key));
         }
+        if let (Some(id), Some(since)) = (
+            self.auth.keyboard_surface(),
+            self.auth.claim.away_since(),
+        ) {
+            subscriptions.push(Subscription::run_with((id, since), away));
+        }
         if self.auth.claim.asking() {
             subscriptions.push(iced::time::every(claim::EVERY).map(|_| Message::AuthTakeKeyboard));
         }
         subscriptions
     }
+}
+
+/// One message, when the prompt has been without the keyboard for long enough to say so.
+fn away(&(id, since): &(window::Id, Instant)) -> impl Stream<Item = Message> + use<> {
+    stream::once(async move {
+        tokio::time::sleep_until((since + claim::AWAY).into()).await;
+        Message::Auth(id, auth::Message::Away)
+    })
 }
 
 // iced's own next and previous leave the last field with no focus, and count the fields of every
@@ -552,6 +602,8 @@ fn auth_key(event: IcedEvent, status: event::Status, window: window::Id) -> Opti
         },
         // In here and not with the other focus messages, so it stays behind the keys before it.
         IcedEvent::Window(window::Event::Unfocused) => auth::Message::KeyboardLeft,
+        IcedEvent::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+        | IcedEvent::Touch(touch::Event::FingerLifted { .. }) => auth::Message::Clicked,
         _ => return None,
     };
     Some(Message::Auth(window, message))
@@ -665,13 +717,14 @@ pub(super) mod tests {
     use deskshell_ui::{focus_grab, theme};
     use iced::advanced::subscription;
     use iced::futures::executor::block_on;
+    use iced_exwlshell::redraw::Scope;
 
     use super::*;
     use crate::auth::SheetKind;
     use crate::auth::keyring::service::{Kind, State as KeyringState, test_prompt, test_state};
     use crate::screenshot::flow::Mode;
-    use crate::shell::screenshot_link;
     use crate::shell::tests::{Change, deliver, holds, known_output};
+    use crate::shell::{redraw_scope, screenshot_link};
 
     fn shell() -> Shell {
         Shell::new(known_output())
@@ -1033,7 +1086,7 @@ pub(super) mod tests {
         )
         .update(
             &[IcedEvent::Window(window::Event::RedrawRequested(Instant::now()))],
-            iced::mouse::Cursor::Unavailable,
+            mouse::Cursor::Unavailable,
             &mut renderer,
             &mut iced::advanced::clipboard::Null,
             &mut messages,
@@ -1477,6 +1530,37 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_click_on_a_sheet_without_the_keyboard_asks_for_it() {
+        let start = Instant::now();
+        let (mut shell, id) = asking(start);
+        let release = || {
+            let left = mouse::Event::ButtonReleased(mouse::Button::Left);
+            auth_key(
+                IcedEvent::Mouse(left),
+                event::Status::Captured,
+                id,
+            )
+            .expect("a message")
+        };
+        let click = |shell: &mut Shell| {
+            let task = shell.update(release());
+            deliver(shell, task)
+        };
+        assert_eq!(click(&mut shell), [], "it has the keyboard");
+        focused(&mut shell, id, false, start);
+        assert_eq!(click(&mut shell), taken(id));
+        assert!(!shell.auth.claim.asking(), "once, with no clock");
+
+        let touch = place(&mut shell, Surface::Touch);
+        let task = shell.update(Message::Auth(touch, auth::Message::Clicked));
+        assert_eq!(
+            deliver(&mut shell, task),
+            [],
+            "the touch prompt takes no keys"
+        );
+    }
+
+    #[test]
     fn a_new_sheet_has_all_its_tries() {
         let start = Instant::now();
         let (mut shell, id) = asking(start);
@@ -1656,6 +1740,58 @@ pub(super) mod tests {
         assert!(!ticks(&shell).await, "not at rest");
         robbed(&mut shell, id, now);
         assert!(ticks(&shell).await);
+    }
+
+    /// What the shell's own clocks say about the open prompt within 400 ms.
+    async fn told(shell: &Shell) -> Vec<Message> {
+        let streams = subscription::into_recipes(Subscription::batch(shell.auth_subscriptions()))
+            .into_iter()
+            .map(|recipe| recipe.stream(stream::pending().boxed()));
+        let messages = stream::select_all(streams)
+            .filter(|message| std::future::ready(matches!(message, Message::Auth(..))));
+        messages
+            .take_until(tokio::time::sleep(Duration::from_millis(400)))
+            .collect()
+            .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_prompt_that_stays_without_the_keyboard_draws_again() {
+        let long_ago = Instant::now() - Duration::from_secs(1);
+        let (mut shell, id) = asking(long_ago);
+        let token = shell.auth.state.polkit().request();
+        let _ = clock::at(long_ago, || {
+            shell.update(Message::Auth(id, auth::Message::Shown(token)))
+        });
+        assert_eq!(
+            told(&shell).await.len(),
+            0,
+            "not while it has the keyboard"
+        );
+        focused(&mut shell, id, false, long_ago);
+        let told = told(&shell).await;
+        assert_eq!(told.len(), 1, "{told:?}");
+        let task = shell.update(told.into_iter().next().unwrap());
+        assert_eq!(redrawn(task), [id]);
+        let task = shell.update(Message::KeyboardFocus(id, true));
+        assert_eq!(redrawn(task), [id], "and when it is back");
+    }
+
+    /// The auth surfaces that a task draws again.
+    fn redrawn(task: Task<Message>) -> Vec<window::Id> {
+        let Some(actions) = iced_test::runtime::task::into_stream(task) else {
+            return Vec::new();
+        };
+        block_on(actions.collect::<Vec<_>>())
+            .into_iter()
+            .filter_map(|action| match action {
+                iced_test::runtime::Action::Output(message) => match redraw_scope(&message) {
+                    Scope::Window(id) => Some(id),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]
@@ -1971,10 +2107,7 @@ pub(super) mod tests {
 
     #[test]
     fn auth_messages_redraw_only_their_surface() {
-        use iced_exwlshell::redraw::Scope;
-
         use crate::auth::{Secret, sheet};
-        use crate::shell::redraw_scope;
 
         let id = window::Id::unique();
         let scope = |message| redraw_scope(&Message::Auth(id, message));

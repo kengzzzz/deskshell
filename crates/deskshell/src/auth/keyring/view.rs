@@ -3,6 +3,7 @@
 use deskshell_auth::touch::TouchState;
 use deskshell_ui::shake::Failure;
 use deskshell_ui::text_input::{self, Status};
+use deskshell_ui::theme::dim;
 use deskshell_ui::{Theme, pill_button, shake, switch, touch_indicator};
 use iced::font::Weight;
 use iced::widget::text::LineHeight;
@@ -13,7 +14,8 @@ use tracing::debug;
 use super::service::{Command, Kind, Prompt, State, Token};
 use crate::auth::secret::Secret;
 use crate::auth::style::{
-    INDICATOR, INDICATOR_CORE, LINE, MARGIN, SIDE, body, frame, label, mixed_label,
+    AWAY, AWAY_OPACITY, INDICATOR, INDICATOR_CORE, LINE, MARGIN, SIDE, body, frame, label,
+    mixed_label,
 };
 use crate::toasts::measure::Measure;
 
@@ -77,9 +79,15 @@ pub struct KeyringPrompt {
     texts_height: Option<f32>,
     submitted: Option<Token>,
     failure: Failure,
+    away: bool,
 }
 
 impl KeyringPrompt {
+    /// True when that changed.
+    pub fn set_away(&mut self, away: bool) -> bool {
+        std::mem::replace(&mut self.away, away) != away
+    }
+
     pub fn sync(&mut self, state: &State) -> Option<Field> {
         let shown = state
             .prompt
@@ -309,6 +317,11 @@ impl KeyringPrompt {
             .spacing(14)
             .width(Length::Fill)
             .push(header);
+        let typing = match (state.pending, self.away) {
+            (true, _) => Typing::Off,
+            (false, true) => Typing::Away,
+            (false, false) => Typing::On,
+        };
         if password {
             let field = field(
                 theme,
@@ -317,13 +330,15 @@ impl KeyringPrompt {
                 &self.password,
                 if state.pending {
                     "Checking…"
+                } else if self.away {
+                    AWAY
                 } else if prompt.password_new {
                     "New password"
                 } else {
                     "Password"
                 },
                 !warning.is_empty(),
-                !state.pending,
+                typing,
             );
             form = form.push(shake(field, self.failure.at()).scale_factor(scale_factor));
         }
@@ -335,7 +350,7 @@ impl KeyringPrompt {
                 &self.confirm,
                 if state.pending { "Checking…" } else { "Confirm password" },
                 self.mismatch(prompt),
-                !state.pending,
+                typing,
             ));
         }
         if !prompt.choice_label.is_empty() {
@@ -504,6 +519,14 @@ fn entity(name: &str) -> Option<char> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Typing {
+    Off,
+    On,
+    /// The prompt is without the keyboard.
+    Away,
+}
+
 fn field<'a>(
     theme: &'a Theme,
     which: Field,
@@ -511,11 +534,19 @@ fn field<'a>(
     value: &'a Secret,
     placeholder: &'a str,
     alert: bool,
-    enabled: bool,
+    typing: Typing,
 ) -> Element<'a, Message> {
     let colors = theme.colors;
     let serial = prompt.token.serial;
     const TEXT_START: f32 = 14.0 + 20.0 + 10.0;
+    const TEXT_END: f32 = 14.0;
+    /// Of the line beside the dots, with a gap.
+    const AWAY_WIDTH: f32 = 160.0;
+    let away = typing == Typing::Away;
+    let shows = if away { AWAY_OPACITY } else { 1.0 };
+    // Of two fields only the first one says it.
+    let line = away && which == Field::Password;
+    let end = if line { AWAY_WIDTH } else { TEXT_END };
     let vertical = (FIELD - 18.0 * LINE) / 2.0;
     let (icon, on_input, on_submit): (_, fn(u64, Secret) -> Message, _) = match which {
         Field::Password => (
@@ -535,35 +566,38 @@ fn field<'a>(
         // Of two fields only one can have it.
         .keep_focus(!prompt.password_new)
         .hold_focus(prompt.password_new)
-        .on_input_maybe(enabled.then_some(move |text: String| on_input(serial, Secret::new(text))))
+        .on_input_maybe(
+            (typing != Typing::Off)
+                .then_some(move |text: String| on_input(serial, Secret::new(text))),
+        )
         .on_submit(on_submit)
         .submit_once(true)
         .font(theme.font(Weight::Normal))
         .size(18)
         .line_height(LineHeight::Relative(LINE))
-        .padding(Padding { top: vertical, bottom: vertical, left: TEXT_START, right: 14.0 })
+        .padding(Padding { top: vertical, bottom: vertical, left: TEXT_START, right: end })
         .width(Length::Fill)
         .style(move |_, status| {
             let focused = matches!(status, Status::Focused { .. });
             let border = if alert {
                 colors.danger
-            } else if focused {
+            } else if focused && !away {
                 Color { a: colors.tint.a * 0.6, ..colors.tint }
             } else {
                 Color::TRANSPARENT
             };
             text_input::Style {
-                background: Background::Color(colors.container_high),
+                background: Background::Color(dim(colors.container_high, shows)),
                 border: Border { color: border, width: 1.0, radius: (FIELD / 2.0).into() },
                 placeholder: colors.text_muted,
-                value: colors.text_primary,
+                value: dim(colors.text_primary, shows),
                 selection: colors.accent,
                 caret: colors.tint,
             }
         });
     let mut layers = stack![
         input,
-        container(deskshell_ui::icon(icon).color(colors.text_muted))
+        container(deskshell_ui::icon(icon).color(dim(colors.text_muted, shows)))
             .padding(Padding { left: 14.0, ..Padding::ZERO })
             .center_y(FIELD),
     ]
@@ -576,9 +610,22 @@ fn field<'a>(
                 placeholder,
                 14.0,
                 Weight::Normal,
-                colors.text_muted,
+                if line { colors.text_secondary } else { colors.text_muted },
             ))
             .padding(Padding { left: TEXT_START + 6.0, ..Padding::ZERO })
+            .center_y(FIELD),
+        );
+    } else if line {
+        layers = layers.push(
+            container(label(
+                theme,
+                AWAY,
+                14.0,
+                Weight::Normal,
+                colors.text_secondary,
+            ))
+            .padding(Padding { right: 18.0, ..Padding::ZERO })
+            .align_right(Length::Fill)
             .center_y(FIELD),
         );
     }

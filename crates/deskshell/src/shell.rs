@@ -802,8 +802,7 @@ impl Shell {
             Message::KeyboardFocus(id, focused) => {
                 let had = self.keyboard_focus.contains(&id);
                 self.keyboard_focus(id, focused);
-                self.auth_keyboard_moved(id, had, focused);
-                Task::none()
+                self.auth_keyboard_moved(id, had, focused)
             }
             Message::Shell(event) => {
                 let screens = self.track_screens(&event);

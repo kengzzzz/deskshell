@@ -92,6 +92,10 @@ pub enum Message {
     Shown(u64),
     Released(Key),
     KeyboardLeft,
+    /// The open prompt is without the keyboard for long enough to say so.
+    Away,
+    /// A press on the prompt ended.
+    Clicked,
 }
 
 impl Message {
@@ -99,7 +103,11 @@ impl Message {
         !self.is_height()
             && !matches!(
                 self,
-                Self::Shown(_) | Self::Released(_) | Self::KeyboardLeft
+                Self::Shown(_)
+                    | Self::Released(_)
+                    | Self::KeyboardLeft
+                    | Self::Away
+                    | Self::Clicked
             )
     }
 
@@ -279,6 +287,14 @@ impl Auth {
 
     pub fn touch(&self) -> &TouchState {
         &self.touch
+    }
+
+    /// Whether the open prompt says that it is without the keyboard. True when that changed.
+    pub fn set_away(&mut self, away: bool) -> bool {
+        for sheet in &mut self.sheets {
+            sheet.set_away(away);
+        }
+        self.keyring.set_away(away)
     }
 
     pub fn sheet(&self, kind: SheetKind) -> &Sheet {
