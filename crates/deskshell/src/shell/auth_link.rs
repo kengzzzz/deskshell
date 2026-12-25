@@ -429,15 +429,21 @@ impl Shell {
         }
     }
 
-    pub(super) fn auth_layer_closed(&mut self, namespace: &str) {
-        let own = self
+    pub(super) fn auth_layer(&mut self, notice: Notice) {
+        let open = self
             .auth
             .keyboard_surface()
             .and_then(|id| self.auth.surface_of(id));
-        if own.is_some_and(|surface| surface.namespace() != namespace) {
-            self.auth
+        let Some(open) = open else {
+            return;
+        };
+        match notice {
+            Notice::OpenLayer(namespace) => self.auth.claim.layer_opened(namespace),
+            Notice::CloseLayer(namespace) if namespace != open.namespace() => self
+                .auth
                 .claim
-                .layer_closed(clock::now());
+                .layer_closed(&namespace, clock::now()),
+            _ => {}
         }
     }
 
@@ -615,14 +621,16 @@ fn auth_settings(
     }
 }
 
-pub(super) fn closed_layers(
+pub(super) fn layers(
     feed: &Feed<broadcast::Receiver<Notice>>,
-) -> impl Stream<Item = String> + use<> {
+) -> impl Stream<Item = Notice> + use<> {
     stream::iter(feed.take()).flat_map(|receiver| {
         stream::unfold(receiver, |mut receiver| async move {
             loop {
                 match receiver.recv().await {
-                    Ok(Notice::CloseLayer(namespace)) => return Some((namespace, receiver)),
+                    Ok(notice @ (Notice::OpenLayer(_) | Notice::CloseLayer(_))) => {
+                        return Some((notice, receiver));
+                    }
                     Ok(_) | Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => return None,
                 }
@@ -1265,13 +1273,20 @@ pub(super) mod tests {
     }
 
     fn layer_closed(shell: &mut Shell, namespace: &str, at: Instant) {
-        let closed = Message::LayerClosed(namespace.to_owned());
+        let closed = Message::Layer(Notice::CloseLayer(namespace.to_owned()));
         let task = clock::at(at, || shell.update(closed));
         assert_eq!(
             deliver(shell, task),
             [],
             "nothing goes out at once"
         );
+    }
+
+    fn layer_opened(shell: &mut Shell, namespace: &str) {
+        let task = shell.update(Message::Layer(Notice::OpenLayer(
+            namespace.to_owned(),
+        )));
+        assert_eq!(deliver(shell, task), []);
     }
 
     /// A toast closes and the sheet loses the keyboard.
@@ -1322,7 +1337,7 @@ pub(super) mod tests {
         let (mut shell, id) = asking(start);
         focused(&mut shell, id, false, start);
         assert!(!shell.auth.claim.asking(), "a menu or a launcher");
-        layer_closed(&mut shell, "example", far);
+        layer_closed(&mut shell, crate::toasts::NAMESPACE, far);
         assert!(
             !shell.auth.claim.asking(),
             "a toast under the menu"
@@ -1336,6 +1351,39 @@ pub(super) mod tests {
             "a menu after the toast"
         );
         assert_eq!(take_keyboard(&mut shell), []);
+    }
+
+    #[test]
+    fn a_sheet_takes_the_keyboard_back_when_the_launcher_over_it_closes() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let (mut shell, id) = asking(start);
+        layer_opened(&mut shell, "launcher");
+        focused(&mut shell, id, false, at(1));
+        layer_closed(&mut shell, "wallpaper", at(3000));
+        assert_eq!(take_keyboard(&mut shell), [], "it is open");
+        layer_closed(&mut shell, "launcher", at(5000));
+        assert!(shell.auth.claim.asking());
+        assert_eq!(take_keyboard(&mut shell), taken(id));
+        focused(&mut shell, id, true, at(5060));
+        assert!(!shell.auth.claim.asking());
+
+        layer_opened(&mut shell, "launcher");
+        focused(&mut shell, id, false, at(9000));
+        tell(&mut shell, Event::Flow(None));
+        tell(
+            &mut shell,
+            polkit_flow("b", 1, "Authentication is needed"),
+        );
+        let next = polkit_id(&shell);
+        focused(&mut shell, next, true, at(9100));
+        focused(&mut shell, next, false, at(9500));
+        layer_closed(&mut shell, "launcher", at(12000));
+        assert_eq!(
+            take_keyboard(&mut shell),
+            taken(next),
+            "it was open before this sheet"
+        );
     }
 
     #[test]
@@ -1477,18 +1525,20 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_shell_hears_only_of_closed_layers() {
+    fn the_shell_hears_only_of_layers() {
         let (sender, receiver) = broadcast::channel(8);
-        for notice in [
-            Notice::OpenLayer(String::from("opened")),
-            Notice::CloseLayer(String::from("closed")),
-            Notice::Focus,
-        ] {
-            sender.send(notice).unwrap();
+        let layers =
+            [Notice::OpenLayer(String::from("opened")), Notice::CloseLayer(String::from("closed"))];
+        for notice in [Notice::Focus]
+            .iter()
+            .chain(&layers)
+            .chain(&[Notice::Synced])
+        {
+            sender.send(notice.clone()).unwrap();
         }
         drop(sender);
-        let heard: Vec<_> = block_on(closed_layers(&Feed::new(Some(receiver))).collect());
-        assert_eq!(heard, ["closed"]);
+        let heard: Vec<_> = block_on(super::layers(&Feed::new(Some(receiver))).collect());
+        assert_eq!(heard, layers);
     }
 
     #[test]
