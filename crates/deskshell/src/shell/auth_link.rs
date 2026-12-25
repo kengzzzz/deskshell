@@ -494,6 +494,11 @@ impl Shell {
     }
 
     pub(super) fn auth_take_keyboard(&mut self) -> Task<Message> {
+        let open = self.auth.keyboard_surface();
+        // Ticks pile up while the loop is busy, and one behind another adds nothing.
+        if open.is_some_and(|id| self.margins.holds(id)) {
+            return Task::none();
+        }
         self.auth_ask_keyboard()
     }
 
@@ -1538,6 +1543,26 @@ pub(super) mod tests {
         drop(sender);
         let heard: Vec<_> = block_on(closed_layers(&Feed::new(Some(receiver))).collect());
         assert_eq!(heard, ["closed"]);
+    }
+
+    #[test]
+    fn ticks_behind_a_request_on_its_way_spend_no_try() {
+        let (mut shell, id) = asking(Instant::now());
+        assert_eq!(lock_changed(&mut shell, true), []);
+        let _ = shell.update(Message::KeyboardFocus(id, false));
+        let first = shell.grab_event(focus_grab::Event::LockChanged(false));
+        let left = shell.auth.keyboard_tries;
+        for _ in 0..TAKE_KEYBOARD_TRIES {
+            assert_eq!(take_keyboard(&mut shell), []);
+        }
+        assert_eq!(shell.auth.keyboard_tries, left);
+        assert_eq!(
+            deliver(&mut shell, first),
+            taken(id),
+            "and add no second pair behind it"
+        );
+        let _ = shell.update(Message::KeyboardFocus(id, true));
+        assert_eq!(take_keyboard(&mut shell), []);
     }
 
     #[tokio::test(start_paused = true)]

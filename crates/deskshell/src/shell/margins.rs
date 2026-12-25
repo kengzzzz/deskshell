@@ -74,6 +74,10 @@ impl Margins {
         )
     }
 
+    pub(super) fn holds(&self, id: window::Id) -> bool {
+        self.0.iter().any(|held| held.id == id)
+    }
+
     fn change(&mut self, id: window::Id, change: Pending) -> Task<Message> {
         match self
             .0
@@ -175,6 +179,7 @@ mod tests {
     enum Out {
         Margin(window::Id, i32),
         Height(window::Id, u32),
+        Keyboard(window::Id, KeyboardInteractivity),
         Sent(window::Id),
         Removed(window::Id),
     }
@@ -192,6 +197,10 @@ mod tests {
                 Action::Output(Message::LayoutChange { id, size, .. }) => {
                     Some(Out::Height(id, size.to_set().1))
                 }
+                Action::Output(Message::KeyboardInteractivityChange {
+                    id,
+                    keyboard_interactivity,
+                }) => Some(Out::Keyboard(id, keyboard_interactivity)),
                 Action::Output(Message::MarginSent(id)) => Some(Out::Sent(id)),
                 Action::Output(Message::RemoveWindow(id)) => Some(Out::Removed(id)),
                 _ => None,
@@ -291,6 +300,50 @@ mod tests {
             [Out::Margin(id, 10), Out::Height(id, 456), Out::Sent(id)],
             "a size and margin placed together go out together"
         );
+    }
+
+    #[test]
+    fn a_surface_takes_the_keyboard_in_two_requests() {
+        let mut margins = Margins::default();
+        let id = window::Id::unique();
+        let pair = [
+            Out::Keyboard(id, KeyboardInteractivity::OnDemand),
+            Out::Keyboard(id, KeyboardInteractivity::Exclusive),
+            Out::Sent(id),
+        ];
+        assert!(!margins.holds(id));
+        assert_eq!(outputs(margins.take_keyboard(id)), pair);
+        assert!(margins.holds(id));
+        assert_eq!(outputs(margins.take_keyboard(id)), []);
+        assert_eq!(outputs(margins.take_keyboard(id)), []);
+        assert_eq!(
+            outputs(margins.sent(id)),
+            pair,
+            "requests that waited go out as one"
+        );
+        assert_eq!(outputs(margins.sent(id)), []);
+        assert!(!margins.holds(id));
+    }
+
+    #[test]
+    fn a_surface_takes_the_keyboard_after_its_size_and_not_once_it_closes() {
+        let mut margins = Margins::default();
+        let id = window::Id::unique();
+        let _ = margins.margin(id, right(18));
+        assert_eq!(outputs(margins.take_keyboard(id)), []);
+        assert_eq!(outputs(height(&mut margins, id, 456)), []);
+        assert_eq!(
+            outputs(margins.sent(id)),
+            [
+                Out::Height(id, 456),
+                Out::Keyboard(id, KeyboardInteractivity::OnDemand),
+                Out::Keyboard(id, KeyboardInteractivity::Exclusive),
+                Out::Sent(id),
+            ]
+        );
+        assert_eq!(outputs(margins.take_keyboard(id)), []);
+        assert_eq!(outputs(margins.close(id)), []);
+        assert_eq!(outputs(margins.sent(id)), [Out::Removed(id)]);
     }
 
     #[test]
