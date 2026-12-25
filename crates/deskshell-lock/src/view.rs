@@ -341,6 +341,7 @@ mod motion;
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Instant;
 
     use deskshell_auth::flow::Event as FlowEvent;
@@ -348,10 +349,12 @@ mod tests {
     use deskshell_auth::worker::{Outcome, ToParent};
     use deskshell_ui::lock::size;
     use iced::advanced::renderer::Headless;
+    use iced::advanced::subscription::{self, into_recipes};
     use iced::advanced::widget::Tree;
     use iced::advanced::{Layout, Shell, clipboard, layout, mouse};
+    use iced::futures::{FutureExt, StreamExt, stream};
     use iced::keyboard::{self, Key, key::Named};
-    use iced::{Pixels, Point, Rectangle, Size};
+    use iced::{Pixels, Point, Rectangle, Size, event, window};
     use tokio::sync::{mpsc, watch};
 
     use super::*;
@@ -825,7 +828,21 @@ mod tests {
         let arrow = screen.arrow();
         let mut batch = vec![press(), release()];
         batch.extend(typed("23"));
-        screen.dispatch(&batch, arrow);
+        let messages = screen.feed(&batch, arrow);
+        assert!(
+            matches!(
+                messages[..],
+                [
+                    Message::Submit(_),
+                    Message::Key(KeyInput::Char('2')),
+                    Message::Key(KeyInput::Char('3'))
+                ]
+            ),
+            "{messages:?}"
+        );
+        for message in messages {
+            let _ = screen.lock.update(message);
+        }
         assert_eq!(screen.sent().as_deref(), Some("1"));
     }
 
@@ -841,5 +858,60 @@ mod tests {
         screen.dispatch(&typed("23456"), nowhere);
         screen.dispatch(&held(Key::Named(Named::Backspace), None), nowhere);
         assert_eq!(screen.lock.driver.flow().pin_len(), 0);
+    }
+
+    /// `event::listen_with` beside `on_input` would type each digit twice.
+    #[test]
+    fn no_subscription_takes_input_a_second_time() {
+        let screen = Screen::new();
+        for recipe in into_recipes(screen.lock.subscription()) {
+            let events: Vec<_> = [pressed(Key::Character("1".into()), Some("1")), press()]
+                .into_iter()
+                .map(|event| subscription::Event::Interaction {
+                    window: window::Id::unique(),
+                    event,
+                    status: event::Status::Ignored,
+                })
+                .collect();
+            let listening = Arc::new(());
+            let held = Arc::clone(&listening);
+            let mut messages = recipe.stream(
+                stream::iter(events)
+                    .inspect(move |_| _ = &held)
+                    .boxed(),
+            );
+            // The other streams drop the events at once. They ask the system, so they never run.
+            if Arc::strong_count(&listening) == 2 {
+                assert!(matches!(
+                    messages.next().now_or_never(),
+                    Some(None)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_batch_of_keys_arrives_whole_and_in_order() {
+        let mut screen = Screen::new();
+        let typed_text = "1234567890".repeat(20);
+        let mut batch = typed(&typed_text);
+        batch.push(pressed(Key::Named(Named::Backspace), None));
+        batch.push(pressed(Key::Named(Named::Enter), None));
+        let nowhere = Point::new(-1.0, -1.0);
+        let keys: Vec<KeyInput> = screen
+            .feed(&batch, nowhere)
+            .into_iter()
+            .map(|message| match message {
+                Message::Key(key) => key,
+                other => panic!("expected a key, got {other:?}"),
+            })
+            .collect();
+        let expected: Vec<KeyInput> = typed_text
+            .chars()
+            .map(KeyInput::Char)
+            .chain([KeyInput::Backspace, KeyInput::Submit])
+            .collect();
+        assert_eq!(keys.len(), expected.len());
+        assert!(keys == expected, "the keys changed their order");
     }
 }

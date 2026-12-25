@@ -9,7 +9,9 @@ use deskshell_ui::anim::motion::{State, isolate};
 use deskshell_ui::lock::size;
 use iced::advanced::graphics::text::font_system;
 use iced::advanced::renderer::{self, Headless};
+use iced::advanced::subscription::{self, into_recipes};
 use iced::advanced::{clipboard, mouse};
+use iced::futures::FutureExt;
 use iced::futures::executor::block_on;
 use iced::window::RedrawRequest;
 use iced::{Color, Pixels, Point, Size};
@@ -711,6 +713,48 @@ fn a_key_held_to_wake_the_screen_types_nothing() {
     assert_eq!(rig.pin_len(), 0);
     rig.dispatch(1000, &digit);
     assert_eq!(rig.pin_len(), 1, "the next press counts");
+}
+
+/// `event::listen_with` beside `on_input` would type each digit twice.
+#[test]
+fn no_subscription_takes_input_a_second_time() {
+    let _motion = isolate(State::DEFAULT);
+    let rig = Rig::new();
+    // iced's timers need one.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let _runtime = runtime.enter();
+    for recipe in into_recipes(rig.greeter.subscription()) {
+        let mut events = typed("1");
+        events.extend(CLICK);
+        events.push(iced::Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::ORIGIN,
+        }));
+        let events: Vec<_> = events
+            .into_iter()
+            .map(|event| subscription::Event::Interaction {
+                window: rig.surface,
+                event,
+                status: iced::event::Status::Ignored,
+            })
+            .collect();
+        let listening = Arc::new(());
+        let held = Arc::clone(&listening);
+        let mut messages = recipe.stream(
+            stream::iter(events)
+                .inspect(move |_| _ = &held)
+                .boxed(),
+        );
+        // The other streams drop the events at once. They ask the system, so they never run.
+        if Arc::strong_count(&listening) == 2 {
+            assert!(matches!(
+                messages.next().now_or_never(),
+                Some(None)
+            ));
+        }
+    }
 }
 
 /// A greeter whose screen went dark.
