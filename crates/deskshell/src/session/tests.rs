@@ -838,6 +838,29 @@ async fn a_locked_start_without_a_confirmed_lock_ends_the_session() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_locked_start_waits_for_the_render_node() {
+    let temp = Temp::new();
+    let dri = temp.0.join("dri");
+    let started = Instant::now();
+    render_node(&dri, GPU_WAIT).await;
+    assert_eq!(started.elapsed(), GPU_WAIT, "no folder yet");
+
+    fs::create_dir(&dri).unwrap();
+    fs::write(dri.join("card1"), "").unwrap();
+    let started = Instant::now();
+    let appears = async {
+        tokio::time::sleep(Duration::from_millis(730)).await;
+        fs::write(dri.join("renderD128"), "").unwrap();
+    };
+    tokio::join!(render_node(&dri, GPU_WAIT), appears);
+    assert_eq!(started.elapsed(), Duration::from_millis(750));
+
+    let started = Instant::now();
+    render_node(&dri, GPU_WAIT).await;
+    assert_eq!(started.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
 async fn first_lock_pushes_hyprlands_variables_before_the_lock() {
     let own = |name: &str| match name {
         "WAYLAND_DISPLAY" => Some(String::from("wayland-1")),

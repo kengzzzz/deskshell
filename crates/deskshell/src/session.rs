@@ -41,6 +41,9 @@ const LOCKED_ARGS: &str =
 const READY: [&str; 2] = ["WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"];
 const RECONNECT_PAUSE: Duration = Duration::from_millis(200);
 const LOCK_POLL: Duration = Duration::from_millis(50);
+const DRI: &str = "/dev/dri";
+const GPU_WAIT: Duration = Duration::from_secs(10);
+const GPU_POLL: Duration = Duration::from_millis(50);
 /// The VT shows until Hyprland draws, so it takes the greeter's colour with no cursor, as
 /// `deskshell-greeter.sh` does.
 const BLANK_VT: &[u8] = b"\x1b]P00d0e14\x1b[?25l\x1b[2J\x1b[H";
@@ -264,6 +267,9 @@ pub fn main(args: &[OsString]) -> ExitCode {
             Command::Start { locked } => {
                 let signals = Signals::new()?;
                 write_vt(BLANK_VT);
+                if locked {
+                    render_node(Path::new(DRI), GPU_WAIT).await;
+                }
                 let login: Vec<(OsString, OsString)> = std::env::vars_os().collect();
                 let pid = std::process::id();
                 let start = process_start(pid)
@@ -600,6 +606,25 @@ async fn start<B: Bus>(
         confirm_lock(bus, manager, &signature, limits).await?;
     }
     start_unit(manager, SESSION_TARGET, limits.target).await
+}
+
+// A GPU driver that loads from udev can lose the race with greetd at boot. The greeter's script
+// waits the same way.
+async fn render_node(dir: &Path, limit: Duration) {
+    let deadline = Instant::now() + limit;
+    let found = || {
+        std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry
+                    .file_name()
+                    .as_encoded_bytes()
+                    .starts_with(b"renderD")
+            })
+        })
+    };
+    while !found() && Instant::now() < deadline {
+        tokio::time::sleep(GPU_POLL).await;
+    }
 }
 
 // Nobody has logged in yet, so any doubt here must end the session and bring the greeter.
