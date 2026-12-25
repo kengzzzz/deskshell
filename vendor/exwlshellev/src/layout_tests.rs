@@ -622,7 +622,16 @@ fn a_batch_splits_where_iced_would_mix_its_inputs_up() {
         ("bB", "b|B"),
         ("bmB", "b|mB"),
         ("mlEMLem", "mlEMLem"),
-        ("klEMLek", "klEMLek"),
+        ("klEMLek", "kl|EMLek"),
+        ("MMkk", "MM|kk"),
+        ("kkMM", "kk|MM"),
+        ("kMkM", "k|M|k|M"),
+        ("mMK", "mMK"),
+        ("Mmk", "Mmk"),
+        ("mMk", "mM|k"),
+        ("kmM", "km|M"),
+        ("eMLlk", "eMLlk"),
+        ("kflFEMK", "kflF|EMK"),
         ("blEM", "b|lEM"),
     ] {
         let mut split_at = events::Batch::default();
@@ -917,6 +926,20 @@ fn the_loop_keeps_the_order_of_keys_for_two_windows_in_one_read() {
     assert_eq!(log, "12|34|");
 }
 
+/// The greeter swallows a key that wakes the screen, but not the one after a motion.
+#[test]
+fn the_loop_keeps_the_order_of_a_motion_and_a_key_for_two_windows_in_one_read() {
+    let log = run(3, |on| {
+        vec![
+            pointer_enters(on),
+            keyboard_enters(on, 1),
+            motion(on),
+            key(on, 1),
+        ]
+    });
+    assert_eq!(log, "em|1|");
+}
+
 #[test]
 fn a_key_released_while_the_loop_was_stalled_does_not_repeat() {
     let (mut event_loop, mut server, on) = attach();
@@ -968,7 +991,14 @@ fn a_key_pressed_again_while_the_loop_was_stalled_counts_once_more() {
 fn a_held_key_repeats_and_says_so_while_the_pointer_moves() {
     let (mut event_loop, mut server, on) = attach();
     server
-        .write_all(&[repeating_keyboard(&on, 20), pointer_enters(&on), key(&on, 1)].concat())
+        .write_all(
+            &[
+                repeating_keyboard(&on, 20),
+                pointer_enters(&on),
+                key(&on, 1),
+            ]
+            .concat(),
+        )
         .unwrap();
     event_loop.window_context.play = Box::new(move |seen| {
         // Every turn of the loop finds new input in the socket.

@@ -508,6 +508,8 @@ pub(crate) struct Batch {
     pressed: bool,
     /// The window of the last input, and whether it was a key.
     source: Option<(Id, bool)>,
+    /// The window of the last motion.
+    moved: Option<Id>,
 }
 
 impl Batch {
@@ -532,12 +534,15 @@ impl Batch {
         let key = matches!(message, KeyboardInput { .. });
         let source = (presses || key).then_some((window, key));
         let changes = source.is_some() && self.source.is_some() && source != self.source;
-        let splits = changes || moves && self.pressed;
+        let other = |last: Option<Id>| last.is_some_and(|last| last != window);
+        let apart = key && other(self.moved) || moves && other(self.source.map(|(last, _)| last));
+        let splits = changes || apart || moves && self.pressed;
         if splits {
             *self = Self::default();
         }
         self.pressed |= presses;
         self.source = source.or(self.source);
+        self.moved = moves.then_some(window).or(self.moved);
         splits
     }
 }
