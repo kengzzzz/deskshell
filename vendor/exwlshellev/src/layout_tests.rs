@@ -1,6 +1,7 @@
 //! The requests a layer resize sends, read back from the other end of the socket, and where a batch of input splits.
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
+use std::sync::Mutex;
 
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 
@@ -645,6 +646,20 @@ fn message(object: u32, opcode: u32, args: &[u32]) -> Vec<u8> {
         .collect()
 }
 
+/// The object, the opcode and the arguments of the next request.
+fn request(stream: &mut UnixStream) -> std::io::Result<(u32, u32, Vec<u32>)> {
+    let mut head = [0; 8];
+    stream.read_exact(&mut head)?;
+    let [object, size] = [0, 4].map(|at| u32::from_ne_bytes(head[at..at + 4].try_into().unwrap()));
+    let mut args = vec![0; (size >> 16) as usize - 8];
+    stream.read_exact(&mut args)?;
+    let args = args
+        .chunks_exact(4)
+        .map(|word| u32::from_ne_bytes(word.try_into().unwrap()))
+        .collect();
+    Ok((object, size & 0xffff, args))
+}
+
 /// The ids the client gave its objects.
 #[derive(Default)]
 struct Objects {
@@ -666,17 +681,8 @@ fn answer_requests(stream: &mut UnixStream) -> std::io::Result<Objects> {
     let mut registry = 0;
     let mut objects = Objects::default();
     loop {
-        let mut head = [0; 8];
-        stream.read_exact(&mut head)?;
-        let [object, size] =
-            [0, 4].map(|at| u32::from_ne_bytes(head[at..at + 4].try_into().unwrap()));
-        let mut args = vec![0; (size >> 16) as usize - 8];
-        stream.read_exact(&mut args)?;
-        let args: Vec<u32> = args
-            .chunks_exact(4)
-            .map(|word| u32::from_ne_bytes(word.try_into().unwrap()))
-            .collect();
-        match (object, size & 0xffff) {
+        let (object, opcode, args) = request(stream)?;
+        match (object, opcode) {
             (1, 0) => stream.write_all(&message(args[0], 0, &[0]))?,
             (1, 1) => {
                 registry = args[0];
@@ -761,19 +767,15 @@ const KEYMAP: &str = r#"xkb_keymap {
     xkb_symbols { key <1> { [1] }; key <2> { [2] }; key <3> { [3] }; key <4> { [4] }; };
 };"#;
 
-/// Runs the loop for two layers whose `inputs` events come in one write, as a client that was
-/// busy reads them.
-fn run(inputs: usize, write: impl Fn(&Objects) -> Vec<Vec<u8>>) -> String {
-    let (client, mut server) = UnixStream::pair().unwrap();
+/// A loop with two layers, a pointer and a keyboard, and the compositor's end of its socket.
+fn attach(inputs: usize) -> (ExWlEventLoop<(), Log>, UnixStream, Objects) {
+    let (client, server) = UnixStream::pair().unwrap();
     // A loop that gets no input ends with the socket.
     server
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    let (send, objects) = std::sync::mpsc::channel();
     let mut answers = server.try_clone().unwrap();
-    let compositor = std::thread::spawn(move || {
-        send.send(answer_requests(&mut answers).unwrap()).unwrap();
-    });
+    let compositor = std::thread::spawn(move || answer_requests(&mut answers).unwrap());
     let mut event_loop = ExWlEventLoopBuilder::new("test")
         .with_connection(WithConnection::from(
             Connection::from_socket(client).unwrap(),
@@ -804,10 +806,21 @@ fn run(inputs: usize, write: impl Fn(&Objects) -> Vec<Vec<u8>>) -> String {
         .create_layershell(NewLayerShellSettings::default(), None)
         .unwrap();
     state.connection.flush().unwrap();
+    let objects = compositor.join().unwrap();
+    // Nothing older than a test's own events may wait in the socket.
+    if let Some(guard) = queue.prepare_read() {
+        let _ = guard.read();
+    }
+    queue.dispatch_pending(state).unwrap();
     state.event_queue = Some(queue);
-    compositor.join().unwrap();
-    let input = write(&objects.recv().unwrap()).concat();
-    server.write_all(&input).unwrap();
+    (event_loop, server, objects)
+}
+
+/// Runs the loop with `inputs` events that come in one write, as a client that was busy reads
+/// them.
+fn run(inputs: usize, write: impl Fn(&Objects) -> Vec<Vec<u8>>) -> String {
+    let (event_loop, mut server, objects) = attach(inputs);
+    server.write_all(&write(&objects).concat()).unwrap();
     event_loop.run().unwrap().unwrap()
 }
 
@@ -886,4 +899,54 @@ fn the_loop_keeps_the_order_of_keys_for_two_windows_in_one_read() {
         ]
     });
     assert_eq!(log, "12|34|");
+}
+
+/// Closes a window while the backend is in the middle of an event, as a second thread that reads
+/// the connection lets it happen.
+struct CloseMeanwhile(Mutex<Option<ExWlShellState<()>>>);
+
+impl std::task::Wake for CloseMeanwhile {
+    fn wake(self: Arc<Self>) {
+        self.0.lock().unwrap().take();
+    }
+}
+
+#[test]
+fn a_window_can_close_while_its_frame_callback_is_read() {
+    let (mut event_loop, mut server, objects) = attach(0);
+    let state = &mut event_loop.state;
+    let mut queue = state.event_queue.take().unwrap();
+    let mut window = state.shells.pop().unwrap();
+    let id = window.id;
+    window.present_available_state = PresentAvailableState::Taken;
+    window.request_next_present();
+    state.connection.flush().unwrap();
+    let callback = loop {
+        let (object, opcode, args) = request(&mut server).unwrap();
+        if (object, opcode) == (objects.surfaces[1], 3) {
+            break args[0];
+        }
+    };
+    // The queue wakes its waker from inside the backend's handler, before the handler destroys
+    // the callback.
+    let closing = Arc::new(CloseMeanwhile(Mutex::new(Some(window))));
+    let waker = std::task::Waker::from(closing.clone());
+    let mut context = std::task::Context::from_waker(&waker);
+    assert!(
+        queue
+            .poll_dispatch_pending(&mut context, state)
+            .is_pending()
+    );
+    server
+        .write_all(&[message(callback, 0, &[0]), message(1, 1, &[callback])].concat())
+        .unwrap();
+    queue.prepare_read().unwrap().read().unwrap();
+    assert!(closing.0.lock().unwrap().is_none(), "the window closed");
+    queue.dispatch_pending(state).unwrap();
+    assert!(
+        !state
+            .messages
+            .iter()
+            .any(|message| matches!(message, QueuedMessage::Targeted(to, _) if *to == id))
+    );
 }

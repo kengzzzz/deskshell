@@ -537,7 +537,6 @@ impl<T> ExWlShellStateBuilder<T> {
                 scale: 120,
                 request_flag: Default::default(),
                 present_available_state: Default::default(),
-                frame_callback: None,
                 presented: 0,
             },
         }
@@ -677,7 +676,6 @@ pub struct ExWlShellState<T> {
     scale: u32,
     request_flag: WindowStateUnitRequestFlag,
     present_available_state: PresentAvailableState,
-    frame_callback: Option<WlCallback>,
     /// How many frames were presented.
     presented: u32,
 }
@@ -705,13 +703,6 @@ const SHRINK_RETRIES: u8 = 2;
 /// A destructor request has to be issued, so every object the unit owns is released.
 impl<T> Drop for ExWlShellState<T> {
     fn drop(&mut self) {
-        // wl_callback has no destructor request, so something like
-        // this needs to be done
-        if let Some(callback) = self.frame_callback.take()
-            && let Some(backend) = callback.backend().upgrade()
-        {
-            let _ = backend.destroy_object(&callback.id());
-        }
         if let Some(imported) = self.foreign_parent.take() {
             imported.destroy();
         }
@@ -1038,7 +1029,6 @@ impl<T> ExWlShellState<T> {
     }
 
     fn frame_done(&mut self, state: PresentAvailableState) {
-        self.frame_callback = None;
         self.present_available_state = state;
         self.shrink_presented();
     }
@@ -1347,11 +1337,11 @@ impl<T: 'static> ExWlShellState<T> {
 
     fn request_frame(&mut self) {
         self.present_available_state = PresentAvailableState::Requested;
-        self.frame_callback = Some(
-            self.window
-                .wl_surface
-                .frame(&self.qh, (self.id, PresentAvailableState::Available)),
-        );
+        // Nothing may destroy the callback but its `done`. Another thread can read that event from
+        // this connection at any time, and wayland-backend panics when an object goes twice.
+        self.window
+            .wl_surface
+            .frame(&self.qh, (self.id, PresentAvailableState::Available));
     }
 
     pub fn request_next_present(&mut self) {

@@ -36,7 +36,7 @@ After an update, check the held frame by hand. No test in the gate fails when it
 
 ## exwlshellev 0.21.4
 
-A copy of the crates.io release with three changes, kept in `exwlshellev.patch`. The root `Cargo.toml` swaps it in through `[patch.crates-io]`, so iced_exwlshell builds against it.
+A copy of the crates.io release with four changes, kept in `exwlshellev.patch`. The root `Cargo.toml` swaps it in through `[patch.crates-io]`, so iced_exwlshell builds against it.
 
 ### Unmap before the close
 
@@ -97,6 +97,16 @@ The change: iced_exwlshell acts on what came before first when, in the same read
 The cost: each split is one more dispatch, which a program that is not busy does for every read anyway. A motion alone never splits, also when it crosses windows. The last two rules add nothing for the pointer on its own, because it cannot press in another window without entering it, and that splits by the first rule. They only add a dispatch where keys and the pointer, or keys for two windows, meet in one read.
 
 Drop this change when iced_exwlshell keeps the order, the pointer position and the view of each event.
+
+### A frame callback ends with its `done`
+
+Why: when a window closed, exwlshellev destroyed the frame callback that was still out. The focus grab of the shell reads the same connection on a thread of its own, so that thread can be handling the callback's `done` at that moment. wayland-backend 0.3.17 destroys the object after a `done` without a second look, and panics with "NULL user data on object" when it is already gone. The shell aborted on that once in a guest on 2026-12-25.
+
+The change: exwlshellev keeps no handle of the callback, and only `done` destroys it. A `done` for a window that is gone does nothing, because window ids are never used twice. `src/layout_tests.rs` closes a window from inside the handler of the `done`, which aborts without the change.
+
+The cost: if the compositor drops the surface without a `done`, the client's side of the callback stays until the process ends. That is about 270 bytes for each close (measured), so 500 closes a day keep at most 135 kB.
+
+Drop this change when wayland-backend looks whether the object is alive before it destroys it after an event.
 
 Drop the copy when none of the changes is needed.
 
