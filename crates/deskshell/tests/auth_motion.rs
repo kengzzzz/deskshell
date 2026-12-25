@@ -697,6 +697,25 @@ fn a_double_click_on_the_arrow_does_not_cancel_the_request() {
 }
 
 #[test]
+fn a_double_click_on_the_arrow_does_not_cancel_the_second_try_either() {
+    let _motion = isolate(State::DEFAULT);
+    const AGAIN: u32 = 2 * LATER;
+    for ms in [0, 90, 399] {
+        let mut rig = Rig::refused(LATER);
+        assert_eq!(rig.sent().as_deref(), Some("123456"));
+        rig.type_pin(AGAIN, "654321");
+        rig.shoot(AGAIN);
+        rig.click(AGAIN, ARROW);
+        assert_eq!(rig.sent().as_deref(), Some("654321"));
+        rig.wait_for_touch(AGAIN, 2);
+        rig.click(AGAIN + ms, ARROW);
+        assert!(!rig.cancelled(), "{ms} ms");
+        rig.click(AGAIN + 400, ARROW);
+        assert!(rig.cancelled(), "now Cancel works");
+    }
+}
+
+#[test]
 fn a_press_in_the_wait_does_not_cancel_on_its_release() {
     let _motion = isolate(State::DEFAULT);
     let mut rig = Rig::polkit();

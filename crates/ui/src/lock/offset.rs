@@ -324,16 +324,26 @@ mod tests {
 
     #[test]
     fn a_tall_surface_keeps_the_full_layout() {
-        for (step, from) in [(198.0, 982), (248.6, 1042)] {
+        let full = |height: f32| Fit {
+            top: (height * TOP).round(),
+            clock: Clock { size: CLOCK, line: LINE },
+            gap: STEP_GAP,
+        };
+        for (step, from) in [(198.0, 977), (248.6, 1042)] {
             for height in from..2200 {
                 let height = height as f32;
-                let full = Fit {
-                    top: (height * TOP).round(),
-                    clock: Clock { size: CLOCK, line: LINE },
-                    gap: STEP_GAP,
-                };
-                assert_eq!(Fit::new(height, DATE, step), full, "{height}");
+                assert_eq!(
+                    Fit::new(height, DATE, step),
+                    full(height),
+                    "{height}"
+                );
             }
+            let below = (from - 1) as f32;
+            assert_ne!(
+                Fit::new(below, DATE, step),
+                full(below),
+                "the first height is {from}"
+            );
         }
     }
 }
