@@ -346,7 +346,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use deskshell_auth::flow::Event as FlowEvent;
+    use deskshell_auth::flow::{Event as FlowEvent, Light};
     use deskshell_auth::touch::TouchState;
     use deskshell_auth::worker::{Outcome, ToParent};
     use deskshell_ui::lock::size;
@@ -876,16 +876,16 @@ mod tests {
             let mut screen = Screen::new();
             let _ = screen
                 .lock
-                .update(Message::Display(true));
+                .update(Message::Display(Light::On));
             screen.dispatch(&typed("99"), nowhere);
             let _ = screen
                 .lock
-                .update(Message::Display(false));
+                .update(Message::Display(Light::Off));
             let digit = waking == pressed(Key::Character("1".into()), Some("1"));
             screen.dispatch(std::slice::from_ref(&waking), nowhere);
             let _ = screen
                 .lock
-                .update(Message::Display(true));
+                .update(Message::Display(Light::On));
             screen.dispatch(
                 &typed(if digit { "23456" } else { "123456" }),
                 nowhere,

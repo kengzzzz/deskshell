@@ -10,6 +10,15 @@ use crate::worker::{Outcome, Secret, ToParent};
 pub const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(45);
 pub const PIN_MAX_CHARS: usize = 63;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Light {
+    /// Also right after the display was told to be on, when the key that woke it may still come.
+    Off,
+    /// On, but the panel may still be black.
+    Waking,
+    On,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Type(char),
@@ -19,7 +28,7 @@ pub enum Event {
     KeyChecked(bool),
     Faillock(Status),
     Touch(TouchState),
-    Display(bool),
+    Display(Light),
     Worker { attempt: u64, message: ToParent },
     WorkerGone { attempt: u64 },
     Timeout { attempt: u64 },
@@ -66,7 +75,7 @@ pub struct LockFlow {
     faillock: Status,
     touch: TouchState,
     /// `None` until the first `Event::Display`. It counts as on.
-    display_on: Option<bool>,
+    display: Option<Light>,
 }
 
 impl Default for LockFlow {
@@ -86,7 +95,7 @@ impl LockFlow {
             key_present: true,
             faillock: Status::default(),
             touch: TouchState::default(),
-            display_on: None,
+            display: None,
         }
     }
 
@@ -178,11 +187,15 @@ impl LockFlow {
                 self.faillock = status;
             }
             Event::Touch(touch) => self.touch = touch,
-            Event::Display(on) => {
-                if self.display_on == Some(true) && !on {
+            Event::Display(light) => {
+                if light == Light::Off
+                    && self
+                        .display
+                        .is_some_and(|last| last != Light::Off)
+                {
                     self.pin.clear();
                 }
-                self.display_on = Some(on);
+                self.display = Some(light);
             }
             Event::Worker { attempt, message } => return self.worker(attempt, message),
             Event::WorkerGone { attempt } | Event::Timeout { attempt } => {
@@ -195,8 +208,14 @@ impl LockFlow {
     }
 
     /// On a dark display a digit starts a PIN typed blind. Any other key there is meant to wake it.
+    /// While the panel is still black that is a second Space. A letter can be the PIN by then.
     fn only_wakes(&self, c: char) -> bool {
-        self.display_on == Some(false) && self.pin.is_empty() && !c.is_ascii_digit()
+        self.pin.is_empty()
+            && match self.display {
+                Some(Light::Off) => !c.is_ascii_digit(),
+                Some(Light::Waking) => c == ' ',
+                Some(Light::On) | None => false,
+            }
     }
 
     fn key_checked(&mut self, present: bool) -> Vec<Action> {

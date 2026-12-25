@@ -4,6 +4,7 @@ use std::convert::Infallible;
 use std::thread;
 use std::time::Duration;
 
+use deskshell_auth::flow::Light;
 use iced::futures::{Stream, StreamExt, stream};
 use tokio::sync::watch;
 use tokio::time::timeout;
@@ -17,35 +18,45 @@ use wayland_protocols_wlr::output_power_management::v1::client::zwlr_output_powe
     self, Mode, ZwlrOutputPowerV1,
 };
 
-/// Hyprland says "on" right behind the key that asked for it, on another socket, and the panel
-/// lights up later. The display counts as dark for this long after it.
-const LIGHT_UP: Duration = Duration::from_millis(500);
+/// Hyprland says "on" right behind the key that asked for it, on another socket. The display
+/// counts as dark for this long after it.
+const KEY_BEHIND: Duration = Duration::from_millis(500);
+/// A monitor can stay black for up to 3 s after "on". This is the rest of them.
+const LIGHT_UP: Duration = Duration::from_millis(2500);
 /// Hyprland makes this output up while no monitor is left.
 const NO_MONITOR: &str = "FALLBACK";
 
-/// Yields the first state and then only changes. It ends with "on" when Hyprland stops telling.
-pub fn on(_: &()) -> impl Stream<Item = bool> + use<> {
+/// Yields the first state and then only changes. It ends with `On` when Hyprland stops telling.
+pub fn light(_: &()) -> impl Stream<Item = Light> + use<> {
     // The thread starts with the first poll, when the lock has its own connection: the first
     // one takes `WAYLAND_SOCKET`.
-    stream::once(async { follow(watch(), LIGHT_UP) }).flatten()
+    stream::once(async { follow(watch()) }).flatten()
 }
 
-fn follow(receiver: watch::Receiver<Option<bool>>, light_up: Duration) -> impl Stream<Item = bool> {
+/// Goes one state on after its wait, and any news starts the wait again.
+fn follow(receiver: watch::Receiver<Option<bool>>) -> impl Stream<Item = Light> {
     stream::unfold(
         (receiver, None),
-        move |(mut receiver, last)| async move {
+        |(mut receiver, last)| async move {
             loop {
                 let on = *receiver.borrow_and_update();
-                if on == last {
+                let (light, wait) = match (on, last) {
+                    (Some(false), _) => (Some(Light::Off), None),
+                    (Some(true), Some(Light::Off)) => (Some(Light::Waking), Some(KEY_BEHIND)),
+                    (Some(true), Some(Light::Waking)) => (Some(Light::On), Some(LIGHT_UP)),
+                    (Some(true), _) => (Some(Light::On), None),
+                    (None, _) => (None, None),
+                };
+                if light == last {
                     receiver.changed().await.ok()?;
                     continue;
                 }
-                if last == Some(false)
-                    && let Ok(Ok(())) = timeout(light_up, receiver.changed()).await
+                if let Some(wait) = wait
+                    && let Ok(Ok(())) = timeout(wait, receiver.changed()).await
                 {
                     continue;
                 }
-                return on.map(|state| (state, (receiver, on)));
+                return light.map(|state| (state, (receiver, light)));
             }
         },
     )
@@ -215,6 +226,8 @@ delegate_noop!(State: ZwlrOutputPowerManagerV1);
 
 #[cfg(test)]
 mod tests {
+    use deskshell_auth::flow::{Action, Event, LockFlow};
+    use deskshell_auth::worker::ToParent;
     use iced::futures::FutureExt;
     use tokio::time::{advance, sleep};
 
@@ -228,37 +241,101 @@ mod tests {
         assert!(!any_on([].into_iter()), "no monitor is dark");
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn off_comes_at_once_and_on_only_when_the_panel_can_be_lit() {
+    #[derive(Clone)]
+    enum Step {
+        Outputs(&'static [Option<bool>]),
+        Wait(u64),
+        Keys(&'static str),
+    }
+    use Step::{Keys, Outputs, Wait};
+
+    const ON: Step = Outputs(&[Some(true)]);
+    const OFF: Step = Outputs(&[Some(false)]);
+
+    /// What PAM gets after these steps on a lock whose display was on.
+    async fn sent(steps: &[Step]) -> String {
         let (sender, receiver) = watch::channel(None);
-        let mut states = std::pin::pin!(follow(receiver, LIGHT_UP));
+        let mut states = std::pin::pin!(follow(receiver));
+        let mut flow = LockFlow::new();
+        for step in [ON].iter().chain(steps) {
+            let mut wait = 1;
+            match step {
+                Outputs(on) => drop(sender.send_replace(Some(any_on(on.iter().copied())))),
+                Wait(ms) => wait = *ms,
+                Keys(keys) => keys
+                    .chars()
+                    .for_each(|key| drop(flow.handle(Event::Type(key)))),
+            }
+            let told = async {
+                while let Some(state) = states.next().await {
+                    flow.handle(Event::Display(state));
+                }
+            };
+            let _ = timeout(Duration::from_millis(wait), told).await;
+        }
+        flow.handle(Event::Submit);
+        flow.handle(Event::KeyChecked(true));
+        let message = ToParent::Prompt { echo: false, text: String::new() };
+        match &flow.handle(Event::Worker { attempt: 1, message })[..] {
+            [Action::Answer { secret, .. }] => String::from_utf8_lossy(secret.as_bytes()).into(),
+            _ => String::new(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_space_types_only_once_the_panel_had_the_time_to_light_up() {
+        let mut got = Vec::new();
+        for steps in [
+            &[Keys(" "), ON, Wait(1500), Keys(" "), Wait(500), Keys("123456")][..],
+            &[Keys(" "), ON, Wait(300), Keys("a"), Wait(2600), Keys("  123456")],
+            &[Keys(" "), ON, Wait(600), Keys("a b")],
+            &[Keys("12"), ON, Wait(1500), Keys(" 3")],
+            &[Keys(" "), ON, Wait(3100), Keys(" 123")],
+        ] {
+            got.push(sent(&[&[OFF], steps].concat()).await);
+        }
+        assert_eq!(got, ["123456", "123456", "a b", "12 3", " 123"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn off_comes_at_once_and_on_in_two_steps() {
+        let (sender, receiver) = watch::channel(None);
+        let mut states = std::pin::pin!(follow(receiver));
         assert_eq!(
             states.next().now_or_never(),
             None,
             "nothing known yet"
         );
         sender.send_replace(Some(true));
-        assert_eq!(states.next().now_or_never(), Some(Some(true)));
-        sender.send_replace(Some(false));
-        assert_eq!(states.next().now_or_never(), Some(Some(false)));
-        sender.send_replace(Some(true));
         assert_eq!(
             states.next().now_or_never(),
-            None,
-            "the waking key may still come"
+            Some(Some(Light::On))
         );
-        advance(LIGHT_UP).await;
-        assert_eq!(states.next().now_or_never(), Some(Some(true)));
+        sender.send_replace(Some(false));
+        assert_eq!(
+            states.next().now_or_never(),
+            Some(Some(Light::Off))
+        );
+        sender.send_replace(Some(true));
+        for (wait, state) in [(KEY_BEHIND, Light::Waking), (LIGHT_UP, Light::On)] {
+            assert_eq!(
+                states.next().now_or_never(),
+                None,
+                "{state:?} came early"
+            );
+            advance(wait).await;
+            assert_eq!(states.next().now_or_never(), Some(Some(state)));
+        }
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_display_that_goes_dark_again_stays_dark() {
         let (sender, receiver) = watch::channel(Some(false));
-        let mut states = std::pin::pin!(follow(receiver, LIGHT_UP));
-        assert_eq!(states.next().await, Some(false));
+        let mut states = std::pin::pin!(follow(receiver));
+        assert_eq!(states.next().await, Some(Light::Off));
         let flicker = async {
             sender.send_replace(Some(true));
-            sleep(LIGHT_UP / 2).await;
+            sleep(KEY_BEHIND / 2).await;
             sender.send_replace(Some(false));
             sleep(LIGHT_UP * 2).await;
         };
@@ -267,8 +344,9 @@ mod tests {
             () = flicker => {}
         }
         sender.send_replace(Some(true));
-        assert_eq!(states.next().await, Some(true));
+        assert_eq!(states.next().await, Some(Light::Waking));
         drop(sender);
+        assert_eq!(states.next().await, Some(Light::On));
         assert_eq!(states.next().await, None);
     }
 }

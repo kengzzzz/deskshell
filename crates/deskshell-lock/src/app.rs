@@ -11,7 +11,7 @@ use std::time::Instant;
 use std::{env, fs, path::PathBuf, time::Duration};
 
 use deskshell_auth::faillock::{Locked, Status};
-use deskshell_auth::flow::{Event as FlowEvent, View};
+use deskshell_auth::flow::{Event as FlowEvent, Light, View};
 use deskshell_auth::key;
 use deskshell_auth::touch::TouchState;
 use deskshell_hypr::{Client, Store};
@@ -75,7 +75,7 @@ pub enum Message {
     KeyChecked(bool),
     Faillock(Status),
     Touch(TouchState),
-    Display(bool),
+    Display(Light),
     Layout(String),
     Report(Report),
     Minute,
@@ -210,9 +210,9 @@ impl Lock {
                 self.input(Input::Flow(FlowEvent::Faillock(status)))
             }
             Message::Touch(touch) => self.input(Input::Flow(FlowEvent::Touch(touch))),
-            Message::Display(on) => {
-                info!(on, "display");
-                self.input(Input::Flow(FlowEvent::Display(on)))
+            Message::Display(light) => {
+                info!(?light, "display");
+                self.input(Input::Flow(FlowEvent::Display(light)))
             }
             Message::Layout(layout) => {
                 info!(%layout, "keyboard layout");
@@ -489,7 +489,7 @@ impl Lock {
             Subscription::run_with(self.reports.clone(), polls::reports).map(Message::Report),
             Subscription::run_with(self.faillock.clone(), polls::faillock).map(Message::Faillock),
             Subscription::run_with(self.touch.clone(), polls::touch).map(Message::Touch),
-            Subscription::run_with((), display::on).map(Message::Display),
+            Subscription::run_with((), display::light).map(Message::Display),
             Subscription::run_with((), polls::notification_count).map(Message::Notifications),
             Subscription::run(clock::minutes).map(|()| Message::Minute),
         ];
