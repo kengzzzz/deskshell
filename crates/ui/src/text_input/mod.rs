@@ -8,6 +8,7 @@
 //! - The caret is a 2 px bar that slides to a new x over 90 ms.
 //! - [`TextInput::on_key`] sees every key press first and may take it.
 //! - [`TextInput::keep_focus`] starts focused and stays focused.
+//! - [`TextInput::hold_focus`] stays focused until another widget gets it.
 //! - [`TextInput::submit_once`] submits once per Enter press.
 //! - [`TextInput::digit_keys`] makes the digit row type digits in every layout.
 //! - [`TextInput::thai_font`] gives Thai runs of the value their own font.
@@ -75,6 +76,7 @@ where
     alignment: alignment::Horizontal,
     placeholder_indent: f32,
     keep_focus: bool,
+    hold_focus: bool,
     submit_once: bool,
     digit_keys: bool,
     on_input: Option<Box<dyn Fn(String) -> Message + 'a>>,
@@ -112,6 +114,7 @@ where
             alignment: alignment::Horizontal::Left,
             placeholder_indent: 0.0,
             keep_focus: false,
+            hold_focus: false,
             submit_once: false,
             digit_keys: false,
             on_input: None,
@@ -166,6 +169,13 @@ where
     /// Starts focused and never gives up focus while the widget lives.
     pub fn keep_focus(mut self, keep: bool) -> Self {
         self.keep_focus = keep;
+        self
+    }
+
+    /// Once focused, neither Esc nor a press beside it takes the focus. For one of several fields:
+    /// the owner unfocuses it for a press in another one.
+    pub fn hold_focus(mut self, hold: bool) -> Self {
+        self.hold_focus = hold;
         self
     }
 
@@ -690,11 +700,11 @@ where
 
                 let click_position = cursor.position_over(layout.bounds());
 
-                state.is_focused = if click_position.is_some() {
-                    Some(Focus { is_window_focused: true })
-                } else {
-                    self.focus_now()
-                };
+                if click_position.is_some() {
+                    state.is_focused = Some(Focus { is_window_focused: true });
+                } else if !self.hold_focus {
+                    state.is_focused = self.focus_now();
+                }
 
                 if let Some(cursor_position) = click_position {
                     let text_layout = layout.children().next().unwrap();
@@ -1156,7 +1166,9 @@ where
 
                             shell.capture_event();
                         }
-                        keyboard::Key::Named(key::Named::Escape) if !self.keep_focus => {
+                        keyboard::Key::Named(key::Named::Escape)
+                            if !self.keep_focus && !self.hold_focus =>
+                        {
                             state.is_focused = None;
                             state.is_dragging = None;
                             state.is_pasting = None;

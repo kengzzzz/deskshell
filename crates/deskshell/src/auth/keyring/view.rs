@@ -534,6 +534,7 @@ fn field<'a>(
         .secure(true)
         // Of two fields only one can have it.
         .keep_focus(!prompt.password_new)
+        .hold_focus(prompt.password_new)
         .on_input_maybe(enabled.then_some(move |text: String| on_input(serial, Secret::new(text))))
         .on_submit(on_submit)
         .submit_once(true)
