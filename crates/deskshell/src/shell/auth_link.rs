@@ -1,6 +1,7 @@
 //! The shell's side of the auth surfaces: their layer surfaces, service feeds and requests.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use deskshell_auth::touch::TouchState;
 use deskshell_ipc::{self as ipc, Request as IpcRequest};
@@ -27,6 +28,10 @@ use crate::panels::{self, Op, Panel};
 use crate::{pickers, screenshot};
 use deskshell_polkit::{Command as PolkitCommand, Event as PolkitEvent, Flow};
 
+/// How often a prompt without the keyboard asks for it after an unlock, and how many times.
+const TAKE_KEYBOARD_EVERY: Duration = Duration::from_millis(50);
+const TAKE_KEYBOARD_TRIES: u8 = 10;
+
 #[derive(Debug, Clone, Copy)]
 struct Open {
     id: window::Id,
@@ -48,7 +53,7 @@ pub struct AuthLink {
     faillock: Option<Arc<faillock::Source>>,
     requests: Vec<Request>,
     focus: Option<&'static str>,
-    session_locked: bool,
+    keyboard_tries: u8,
 }
 
 impl AuthLink {
@@ -77,7 +82,7 @@ impl AuthLink {
             faillock: boot.faillock.map(Arc::new),
             requests: Vec::with_capacity(4),
             focus: None,
-            session_locked: false,
+            keyboard_tries: 0,
         }
     }
 
@@ -241,8 +246,7 @@ impl Shell {
                 let room = self.bar_room(output);
                 self.auth.surfaces[slot] = Some(Open { id, output, height, top, room });
                 let shot = if surface.keyboard() { self.screenshot_yield() } else { Task::none() };
-                let locked = self.auth.session_locked;
-                let settings = auth_settings(surface, output, height, room, top, locked);
+                let settings = auth_settings(surface, output, height, room, top);
                 Some(Task::batch([
                     shot,
                     self.margins.hold(
@@ -398,16 +402,27 @@ impl Shell {
     }
 
     pub(super) fn auth_lock_changed(&mut self, locked: bool) -> Task<Message> {
-        self.auth.session_locked = locked;
-        let tasks = Surface::ALL
+        self.auth.keyboard_tries = if locked { 0 } else { TAKE_KEYBOARD_TRIES };
+        self.auth_take_keyboard()
+    }
+
+    /// Hyprland applies everything that waits behind a held frame of a surface at once, and there
+    /// the two requests merge. So they go out again while the surface is without the keyboard.
+    pub(super) fn auth_take_keyboard(&mut self) -> Task<Message> {
+        let open = Surface::ALL
             .into_iter()
             .filter(|surface| surface.keyboard())
-            .filter_map(|surface| self.auth.surfaces[surface.index()])
-            .map(|open| {
-                self.margins
-                    .keyboard(open.id, keyboard_mode(locked))
-            });
-        Task::batch(tasks)
+            .find_map(|surface| self.auth.surfaces[surface.index()]);
+        let left = self.auth.keyboard_tries.checked_sub(1);
+        let (Some(open), Some(left)) = (open, left) else {
+            self.auth.keyboard_tries = 0;
+            return Task::none();
+        };
+        self.auth.keyboard_tries = left;
+        if self.keyboard_focus.contains(&open.id) {
+            return Task::none();
+        }
+        self.margins.take_keyboard(open.id)
     }
 
     pub(super) fn auth_output_removed(&mut self, output: u32) -> Task<Message> {
@@ -450,6 +465,10 @@ impl Shell {
         }
         if self.auth_has_keyboard() {
             subscriptions.push(event::listen_with(auth_key));
+        }
+        if self.auth.keyboard_tries > 0 {
+            subscriptions
+                .push(iced::time::every(TAKE_KEYBOARD_EVERY).map(|_| Message::AuthTakeKeyboard));
         }
         subscriptions
     }
@@ -527,19 +546,12 @@ pub(super) fn sheet_size(surface: Surface, height: u32, room: Room) -> LayerSize
     )
 }
 
-/// Hyprland 0.57.2 gives the keyboard to a layer surface when it maps and when it turns exclusive,
-/// and a lock takes it away for good. So a surface turns exclusive again when the lock ends.
-fn keyboard_mode(locked: bool) -> KeyboardInteractivity {
-    if locked { KeyboardInteractivity::OnDemand } else { KeyboardInteractivity::Exclusive }
-}
-
 fn auth_settings(
     surface: Surface,
     output: Option<u32>,
     height: u32,
     room: Room,
     top: i32,
-    locked: bool,
 ) -> NewLayerShellSettings {
     NewLayerShellSettings {
         size: sheet_size(surface, height, room),
@@ -548,7 +560,7 @@ fn auth_settings(
         exclusive_zone: Some(-1),
         margin: Some(below_bar(room.hang(top))),
         keyboard_interactivity: if surface.keyboard() {
-            keyboard_mode(locked)
+            KeyboardInteractivity::Exclusive
         } else {
             KeyboardInteractivity::None
         },
@@ -580,7 +592,6 @@ mod held_keys;
 pub(super) mod tests {
     use std::assert_matches;
     use std::path::Path;
-    use std::time::Duration;
 
     use deskshell_ui::{focus_grab, theme};
     use iced::futures::executor::block_on;
@@ -1015,9 +1026,22 @@ pub(super) mod tests {
         deliver(shell, task)
     }
 
+    /// What the surface asks for when the lock ends, as two requests.
+    fn taken(id: window::Id) -> [Change; 2] {
+        [
+            Change::Keyboard(id, KeyboardInteractivity::OnDemand),
+            Change::Keyboard(id, KeyboardInteractivity::Exclusive),
+        ]
+    }
+
+    fn polkit_id(shell: &Shell) -> window::Id {
+        shell.auth.surfaces[Surface::Sheet(SheetKind::Polkit).index()]
+            .expect("the sheet is open")
+            .id
+    }
+
     #[test]
-    fn a_sheet_asks_for_the_keyboard_again_after_a_lock() {
-        const POLKIT: Surface = Surface::Sheet(SheetKind::Polkit);
+    fn a_sheet_takes_the_keyboard_again_after_a_lock() {
         let mut shell = shell();
         let task = shell.auth_event(polkit_flow("a", 1, "Authentication is needed"));
         assert_eq!(
@@ -1025,36 +1049,151 @@ pub(super) mod tests {
             Some(KeyboardInteractivity::Exclusive)
         );
         place(&mut shell, Surface::Touch);
-        let id = shell.auth.surfaces[POLKIT.index()]
-            .unwrap()
-            .id;
+        let id = polkit_id(&shell);
         assert_eq!(
             lock_changed(&mut shell, true),
-            [Change::Keyboard(id, KeyboardInteractivity::OnDemand)]
+            [],
+            "exclusive under the lock, so no window gets the keyboard first"
         );
-        assert_eq!(
-            lock_changed(&mut shell, false),
-            [Change::Keyboard(id, KeyboardInteractivity::Exclusive)]
-        );
+        assert_eq!(lock_changed(&mut shell, false), taken(id));
     }
 
     #[test]
-    fn a_sheet_that_opens_under_the_lock_gets_the_keyboard_after_it() {
-        const POLKIT: Surface = Surface::Sheet(SheetKind::Polkit);
+    fn a_sheet_that_opens_under_the_lock_takes_the_keyboard_after_it() {
         let mut shell = shell();
         assert_eq!(lock_changed(&mut shell, true), []);
         let task = shell.auth_event(polkit_flow("a", 1, "Authentication is needed"));
         assert_eq!(
             opened(&mut shell, task),
-            Some(KeyboardInteractivity::OnDemand)
+            Some(KeyboardInteractivity::Exclusive)
         );
-        let id = shell.auth.surfaces[POLKIT.index()]
-            .unwrap()
-            .id;
+        let id = polkit_id(&shell);
+        assert_eq!(lock_changed(&mut shell, false), taken(id));
+    }
+
+    #[test]
+    fn a_sheet_still_being_created_at_the_unlock_takes_the_keyboard_once_it_exists() {
+        let mut shell = shell();
+        let created = shell.auth_event(polkit_flow("a", 1, "Authentication is needed"));
+        let id = polkit_id(&shell);
+        assert_eq!(lock_changed(&mut shell, true), []);
+        assert_eq!(lock_changed(&mut shell, false), []);
+        assert_eq!(deliver(&mut shell, created), taken(id));
+    }
+
+    #[test]
+    fn a_sheet_that_resizes_at_the_unlock_takes_the_keyboard_after_it() {
+        let mut shell = shell();
+        tell(
+            &mut shell,
+            polkit_flow("a", 1, "Authentication is needed"),
+        );
+        let id = polkit_id(&shell);
+        assert_eq!(lock_changed(&mut shell, true), []);
+        let size = LayerSize::px(700, 300);
+        let resize = shell
+            .margins
+            .layout(id, Anchor::Top, size);
+        assert_eq!(lock_changed(&mut shell, false), []);
+        let [on_demand, exclusive] = taken(id);
         assert_eq!(
-            lock_changed(&mut shell, false),
-            [Change::Keyboard(id, KeyboardInteractivity::Exclusive)]
+            deliver(&mut shell, resize),
+            [Change::Size(id, size), on_demand, exclusive]
         );
+    }
+
+    #[test]
+    fn every_unlock_makes_the_sheet_take_the_keyboard() {
+        let mut shell = shell();
+        tell(
+            &mut shell,
+            polkit_flow("a", 1, "Authentication is needed"),
+        );
+        let id = polkit_id(&shell);
+        assert_eq!(lock_changed(&mut shell, true), []);
+        let first = shell.grab_event(focus_grab::Event::LockChanged(false));
+        assert_eq!(lock_changed(&mut shell, true), []);
+        assert_eq!(lock_changed(&mut shell, false), []);
+        assert_eq!(
+            deliver(&mut shell, first),
+            taken(id)
+                .into_iter()
+                .chain(taken(id))
+                .collect::<Vec<_>>(),
+            "the second unlock counts while the first one's requests are on their way"
+        );
+    }
+
+    fn take_keyboard(shell: &mut Shell) -> Vec<Change> {
+        let task = shell.update(Message::AuthTakeKeyboard);
+        deliver(shell, task)
+    }
+
+    #[test]
+    fn a_sheet_asks_until_it_has_the_keyboard() {
+        let mut shell = shell();
+        tell(
+            &mut shell,
+            polkit_flow("a", 1, "Authentication is needed"),
+        );
+        let id = polkit_id(&shell);
+        assert_eq!(lock_changed(&mut shell, false), taken(id));
+        assert_eq!(take_keyboard(&mut shell), taken(id));
+        let _ = shell.update(Message::KeyboardFocus(id, true));
+        assert_eq!(take_keyboard(&mut shell), []);
+
+        assert_eq!(lock_changed(&mut shell, true), []);
+        let _ = shell.update(Message::KeyboardFocus(id, false));
+        assert_eq!(take_keyboard(&mut shell), [], "not under a lock");
+
+        assert_eq!(lock_changed(&mut shell, false), taken(id));
+        let asked = (0..100)
+            .filter(|_| !take_keyboard(&mut shell).is_empty())
+            .count();
+        assert_eq!(asked, 9, "it gives up");
+        assert_eq!(
+            shell.auth.keyboard_tries, 0,
+            "and the clock stops"
+        );
+    }
+
+    #[test]
+    fn a_sheet_that_has_the_keyboard_at_the_unlock_is_left_alone() {
+        let mut shell = shell();
+        assert_eq!(lock_changed(&mut shell, true), []);
+        tell(
+            &mut shell,
+            polkit_flow("a", 1, "Authentication is needed"),
+        );
+        let id = polkit_id(&shell);
+        let _ = shell.update(Message::KeyboardFocus(id, true));
+        assert_eq!(lock_changed(&mut shell, false), []);
+        assert_eq!(take_keyboard(&mut shell), []);
+        let _ = shell.update(Message::KeyboardFocus(id, false));
+        assert_eq!(
+            take_keyboard(&mut shell),
+            taken(id),
+            "the leave of the lock can be read late"
+        );
+    }
+
+    #[test]
+    fn an_unlock_without_a_sheet_starts_no_clock() {
+        let mut shell = shell();
+        assert_eq!(lock_changed(&mut shell, false), []);
+        assert_eq!(shell.auth.keyboard_tries, 0);
+    }
+
+    #[test]
+    fn a_sheet_that_closes_at_the_unlock_only_goes_away() {
+        let mut shell = shell();
+        let created = shell.auth_event(polkit_flow("a", 1, "Authentication is needed"));
+        let id = polkit_id(&shell);
+        assert_eq!(lock_changed(&mut shell, true), []);
+        assert_eq!(lock_changed(&mut shell, false), []);
+        tell(&mut shell, Event::Flow(None));
+        assert_eq!(lock_changed(&mut shell, false), []);
+        assert_eq!(deliver(&mut shell, created), [Change::Remove(id)]);
     }
 
     #[test]
@@ -1119,6 +1258,49 @@ pub(super) mod tests {
                 first_frame(&mut shell, Surface::Keyring),
                 [],
                 "prompt {serial}"
+            );
+            tell(
+                &mut shell,
+                Event::Keyring(KeyringState::default()),
+            );
+        }
+    }
+
+    #[test]
+    fn a_keyring_prompt_opens_at_its_own_height_after_one_with_another_header() {
+        let prompt = |serial, description: &str, warning: &str| auth::keyring::service::Prompt {
+            message: String::from("Authentication required"),
+            description: description.to_owned(),
+            warning: warning.to_owned(),
+            ..test_prompt(Kind::Password, serial)
+        };
+        let long = "An application wants access to the keyring, but it is locked. ".repeat(3);
+        let mut shell = shell();
+        for (serial, description, warning) in [
+            (
+                1,
+                long.as_str(),
+                "The unlock password was incorrect",
+            ),
+            (2, "An application wants access", ""),
+            (
+                3,
+                long.as_str(),
+                "The unlock password was incorrect",
+            ),
+        ] {
+            tell(
+                &mut shell,
+                Event::Keyring(test_state(prompt(serial, description, warning))),
+            );
+            let opened = shell
+                .auth
+                .state
+                .height(Surface::Keyring);
+            assert_eq!(
+                first_frame(&mut shell, Surface::Keyring),
+                [],
+                "prompt {serial} opened at {opened} px"
             );
             tell(
                 &mut shell,
@@ -1275,7 +1457,6 @@ pub(super) mod tests {
             220,
             room,
             top,
-            false,
         );
         assert_eq!(
             sheet.namespace.as_deref(),
@@ -1299,14 +1480,14 @@ pub(super) mod tests {
             "the card, the room above it and a clear row below"
         );
         assert_eq!(sheet.output_option, OutputOption::GlobalName(3));
-        let touch = auth_settings(Surface::Touch, None, 108, room, top, false);
+        let touch = auth_settings(Surface::Touch, None, 108, room, top);
         assert_eq!(
             touch.keyboard_interactivity,
             KeyboardInteractivity::None
         );
         assert_eq!(touch.size, LayerSize::px(480, 115));
         assert_eq!(touch.output_option, OutputOption::Active);
-        let keyring = auth_settings(Surface::Keyring, None, 0, room, top, false);
+        let keyring = auth_settings(Surface::Keyring, None, 0, room, top);
         assert_eq!(keyring.size, LayerSize::px(700, 8), "never 0");
         assert_eq!(
             keyring.keyboard_interactivity,

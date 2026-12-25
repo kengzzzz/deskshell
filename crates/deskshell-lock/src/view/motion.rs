@@ -672,3 +672,26 @@ fn every_piece_is_whole_on_a_short_output() {
         }
     }
 }
+
+/// The height of a 1080p output at scale 1.25.
+#[test]
+fn only_the_empty_top_shrinks_at_864_px() {
+    let _motion = isolate(State::DEFAULT);
+    for touch in [false, true] {
+        let tall = places(Size::new(1920.0, 1080.0), 1.0, touch);
+        let short = places(Size::new(1536.0, 864.0), 1.0, touch);
+        let at = format!("touch {touch}: {tall:?} to {short:?}");
+        assert_eq!(short.len(), tall.len(), "{at}");
+        let up = tall[0].start - short[0].start;
+        assert!(up > 0.0 && short[0].start >= 48.0, "{at}");
+        let (chips, rest) = short.split_last().expect("the chips");
+        for (short, tall) in rest.iter().zip(&tall) {
+            let moved = tall.start - up..tall.end - up;
+            assert_eq!(*short, moved, "{at}");
+        }
+        assert!(
+            chips.start - rest[rest.len() - 1].end >= 8.0,
+            "{at}"
+        );
+    }
+}

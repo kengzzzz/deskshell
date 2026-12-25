@@ -215,6 +215,11 @@ impl KeyringPrompt {
         Some(Command::Submit { token, password: self.password.take(), choice: self.choice })
     }
 
+    /// The form is laid out around the header's last height, which was another prompt's.
+    pub fn forget_header(&mut self) {
+        self.texts_height = None;
+    }
+
     pub fn surface_height(&self) -> u32 {
         (self.form_height.unwrap_or(FORM_GUESS) + 2.0 * MARGIN).ceil() as u32
     }
@@ -529,6 +534,7 @@ fn field<'a>(
         .secure(true)
         // Of two fields only one can have it.
         .keep_focus(!prompt.password_new)
+        .hold_focus(prompt.password_new)
         .on_input_maybe(enabled.then_some(move |text: String| on_input(serial, Secret::new(text))))
         .on_submit(on_submit)
         .submit_once(true)

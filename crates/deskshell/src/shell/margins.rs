@@ -10,7 +10,7 @@ use super::Message;
 struct Pending {
     margin: Option<Margin>,
     layout: Option<(Anchor, LayerSize)>,
-    keyboard: Option<KeyboardInteractivity>,
+    take_keyboard: bool,
 }
 
 #[derive(Debug)]
@@ -65,14 +65,12 @@ impl Margins {
         )
     }
 
-    pub(super) fn keyboard(
-        &mut self,
-        id: window::Id,
-        keyboard: KeyboardInteractivity,
-    ) -> Task<Message> {
+    /// Hyprland 0.57.2 gives the keyboard to a mapped layer only when it turns exclusive. So an
+    /// exclusive one turns on demand and exclusive again, each in its own commit.
+    pub(super) fn take_keyboard(&mut self, id: window::Id) -> Task<Message> {
         self.change(
             id,
-            Pending { keyboard: Some(keyboard), ..Pending::default() },
+            Pending { take_keyboard: true, ..Pending::default() },
         )
     }
 
@@ -86,7 +84,7 @@ impl Margins {
             Some(Held { pending, .. }) => {
                 pending.margin = change.margin.or(pending.margin);
                 pending.layout = change.layout.or(pending.layout);
-                pending.keyboard = change.keyboard.or(pending.keyboard);
+                pending.take_keyboard |= change.take_keyboard;
                 Task::none()
             }
             None => {
@@ -96,8 +94,9 @@ impl Margins {
                 let layout = change
                     .layout
                     .map(|(anchor, size)| Task::done(Message::LayoutChange { id, anchor, size }));
-                let keyboard = change
-                    .keyboard
+                let keyboard = [KeyboardInteractivity::OnDemand, KeyboardInteractivity::Exclusive]
+                    .into_iter()
+                    .filter(|_| change.take_keyboard)
                     .map(|keyboard_interactivity| {
                         Task::done(Message::KeyboardInteractivityChange {
                             id,
@@ -134,11 +133,9 @@ impl Margins {
             layout: pending
                 .layout
                 .filter(|layout| in_flight.layout != Some(*layout)),
-            keyboard: pending
-                .keyboard
-                .filter(|keyboard| in_flight.keyboard != Some(*keyboard)),
+            take_keyboard: pending.take_keyboard,
         };
-        if next.margin.is_none() && next.layout.is_none() && next.keyboard.is_none() {
+        if next.margin.is_none() && next.layout.is_none() && !next.take_keyboard {
             return Task::none();
         }
         self.change(id, next)

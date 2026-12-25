@@ -1,16 +1,14 @@
 //! Tells the owner which request a surface has drawn, so keys and presses act only on what was on
-//! screen, and keeps the keyboard on a field.
+//! screen, and moves the focus to the field that is pressed.
 
 use std::time::Instant;
 
 use deskshell_ui::anim::clock;
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::widget::operation::{self, Outcome, focusable};
+use iced::advanced::widget::operation::{Focusable, focusable};
 use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay, renderer};
-use iced::{
-    Element, Event, Length, Point, Rectangle, Size, Vector, keyboard, mouse, touch, window,
-};
+use iced::{Element, Event, Length, Point, Rectangle, Size, Vector, mouse, touch, window};
 
 pub struct Shown<'a, Message, Theme, Renderer> {
     content: Element<'a, Message, Theme, Renderer>,
@@ -31,22 +29,18 @@ pub fn shown<'a, Message, Theme, Renderer>(
     Shown { content: content.into(), token, presses_from, on_shown }
 }
 
-impl<Message, Theme, Renderer> Shown<'_, Message, Theme, Renderer>
-where
-    Renderer: renderer::Renderer,
-{
-    fn focused(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer) -> Option<Id> {
-        let mut find = focusable::find_focused();
-        self.content.as_widget_mut().operate(
-            tree,
-            layout,
-            renderer,
-            &mut operation::black_box(&mut find),
-        );
-        match find.finish() {
-            Outcome::Some(id) => Some(id),
-            _ => None,
-        }
+struct FieldAt {
+    cursor: mouse::Cursor,
+    found: bool,
+}
+
+impl Operation for FieldAt {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, _id: Option<&Id>, bounds: Rectangle, _state: &mut dyn Focusable) {
+        self.found |= self.cursor.is_over(bounds);
     }
 }
 
@@ -58,13 +52,13 @@ fn is_press(event: &Event) -> bool {
     )
 }
 
-// A text input gives up the focus on a press outside it and on Esc.
-fn may_unfocus(event: &Event) -> bool {
-    is_press(event)
-        || matches!(
-            event,
-            Event::Keyboard(keyboard::Event::KeyPressed { .. })
-        )
+// The presses a text input takes the focus on.
+fn may_focus(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerPressed { .. })
+    )
 }
 
 // Every button lets go of its press on this one, also of a mouse press.
@@ -147,22 +141,23 @@ where
                 tree, &LET_GO, layout, cursor, renderer, clipboard, shell, viewport,
             );
         }
-        let focused = if may_unfocus(event) { self.focused(tree, layout, renderer) } else { None };
+        // A field holds the focus, so the one that has it lets go before the press focuses another.
+        if may_focus(event) {
+            let mut field = FieldAt { cursor, found: false };
+            let content = self.content.as_widget_mut();
+            content.operate(tree, layout, renderer, &mut field);
+            if field.found {
+                content.operate(
+                    tree,
+                    layout,
+                    renderer,
+                    &mut focusable::unfocus::<()>(),
+                );
+            }
+        }
         self.content.as_widget_mut().update(
             tree, event, layout, cursor, renderer, clipboard, shell, viewport,
         );
-        if let Some(field) = focused
-            && self
-                .focused(tree, layout, renderer)
-                .is_none()
-        {
-            self.content.as_widget_mut().operate(
-                tree,
-                layout,
-                renderer,
-                &mut focusable::focus::<()>(field),
-            );
-        }
     }
 
     fn draw(

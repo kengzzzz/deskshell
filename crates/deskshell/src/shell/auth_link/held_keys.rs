@@ -225,6 +225,7 @@ fn named(named: key::Named, pressed: bool) -> IcedEvent {
 }
 
 const PASSWORD_FIELD: Point = Point::new(300.0, 110.0);
+const CONFIRM_FIELD: Point = Point::new(300.0, 172.0);
 
 fn new_password() -> Prompt {
     Prompt { password_new: true, ..test_prompt(Kind::Password, 0) }
@@ -334,6 +335,98 @@ fn a_press_beside_the_two_fields_leaves_the_focus_where_it_was() {
         ["ad", "bc"],
         "a press in a field moves the focus"
     );
+}
+
+/// Types "ac" and puts the caret between the two.
+fn type_ac(surface: &mut KeyringSurface, ms: u64) {
+    surface.batch(&[letter("a"), letter("c")], ms);
+    surface.batch(
+        &[named(key::Named::ArrowLeft, true), named(key::Named::ArrowLeft, false)],
+        ms + 10,
+    );
+}
+
+#[test]
+fn a_press_beside_the_two_fields_leaves_the_caret_and_the_selection() {
+    for (index, at) in BESIDE.into_iter().enumerate() {
+        let mut surface = KeyringSurface::new();
+        surface.prompt(new_password(), 1);
+        surface.batch(&[], 0);
+        type_ac(&mut surface, 100);
+        surface.click(at, 200);
+        surface.batch(&[letter("b")], 300);
+        assert_eq!(
+            surface.typed(),
+            ["abc", ""],
+            "press {index} and the caret"
+        );
+        surface.click(PASSWORD_FIELD, 1000);
+        surface.click(PASSWORD_FIELD, 1100);
+        surface.click(at, 1200);
+        surface.batch(&[letter("x")], 1300);
+        assert_eq!(
+            surface.typed(),
+            ["x", ""],
+            "press {index} and the selection"
+        );
+    }
+}
+
+#[test]
+fn an_escape_that_did_not_cancel_leaves_the_caret() {
+    for prompt in [test_prompt(Kind::Password, 0), new_password()] {
+        let mut surface = KeyringSurface::new();
+        surface.prompt(test_prompt(Kind::Confirm, 0), 1);
+        surface.batch(&[], 0);
+        surface.prompt(prompt, 2);
+        surface.batch(&[], 100);
+        type_ac(&mut surface, 150);
+        let escape = |pressed| named(key::Named::Escape, pressed);
+        surface.batch(&[escape(true), escape(false)], 200);
+        assert!(surface.sent.is_empty(), "too new for a cancel");
+        surface.batch(&[letter("b")], 300);
+        assert_eq!(surface.typed(), ["abc", ""]);
+    }
+}
+
+#[test]
+fn a_right_press_in_a_field_leaves_the_focus() {
+    let mut surface = KeyringSurface::new();
+    surface.prompt(new_password(), 1);
+    surface.batch(&[], 0);
+    type_ac(&mut surface, 100);
+    for (ms, at) in [(200, PASSWORD_FIELD), (300, CONFIRM_FIELD)] {
+        surface.cursor = mouse::Cursor::Available(at);
+        let right = iced::mouse::Button::Right;
+        surface.batch(
+            &[
+                IcedEvent::Mouse(iced::mouse::Event::ButtonPressed(right)),
+                IcedEvent::Mouse(iced::mouse::Event::ButtonReleased(right)),
+            ],
+            ms,
+        );
+    }
+    surface.batch(&[letter("b")], 400);
+    assert_eq!(surface.typed(), ["abc", ""]);
+}
+
+#[test]
+fn a_press_in_a_field_takes_the_focus_off_the_other_one() {
+    let mut surface = KeyringSurface::new();
+    surface.prompt(new_password(), 1);
+    surface.batch(&[], 0);
+    // Each at its own place, since two presses in one place select the text.
+    for (index, (field, text)) in
+        [(CONFIRM_FIELD, "a"), (PASSWORD_FIELD, "b"), (CONFIRM_FIELD, "c"), (CONFIRM_FIELD, "d")]
+            .into_iter()
+            .enumerate()
+    {
+        let ms = 1000 * index as u64 + 1000;
+        let at = Point::new(field.x + 50.0 * index as f32, field.y);
+        surface.click(at, ms);
+        surface.batch(&[letter(text)], ms + 100);
+    }
+    assert_eq!(surface.typed(), ["b", "acd"]);
 }
 
 #[test]

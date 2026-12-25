@@ -246,3 +246,46 @@ fn keep_focus_survives_outside_clicks_and_leaves_escape() {
         "without keep_focus the input starts unfocused"
     );
 }
+
+#[test]
+fn hold_focus_waits_for_the_focus_and_then_leaves_the_caret_alone() {
+    let held = |value: &str| {
+        TextInput::<Message, Renderer>::new("", value)
+            .on_input(Message::Input)
+            .hold_focus(true)
+    };
+    let left = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let outside = mouse::Cursor::Available(Point::new(10.0, 300.0));
+    let mut harness = Harness::new(held("ac"));
+    let _ = harness.send(&left, outside);
+    let state = |harness: &mut Harness<_>| {
+        let state = harness
+            .tree
+            .state
+            .downcast_mut::<State<()>>();
+        (state.is_focused(), state.cursor())
+    };
+    assert!(
+        !state(&mut harness).0,
+        "it takes no focus by itself"
+    );
+
+    harness
+        .tree
+        .state
+        .downcast_mut::<State<()>>()
+        .focus();
+    let _ = harness.send(
+        &press(Key::Named(key::Named::ArrowLeft), None),
+        mouse::Cursor::Unavailable,
+    );
+    let before = state(&mut harness);
+    let _ = harness.send(&left, outside);
+    let escape = harness.send(
+        &press(Key::Named(key::Named::Escape), None),
+        mouse::Cursor::Unavailable,
+    );
+    assert!(!escape.captured, "Esc is the shell's");
+    assert_eq!(state(&mut harness), before);
+    assert!(before.0);
+}
