@@ -634,6 +634,18 @@ mod tests {
         })
     }
 
+    /// A press and the repeats of a key that stays down.
+    fn held(key: Key, text: Option<&str>) -> Vec<iced::Event> {
+        let mut events = vec![pressed(key, text); 10];
+        for event in &mut events[1..] {
+            let iced::Event::Keyboard(keyboard::Event::KeyPressed { repeat, .. }) = event else {
+                unreachable!()
+            };
+            *repeat = true;
+        }
+        events
+    }
+
     fn typed(text: &str) -> Vec<iced::Event> {
         text.chars()
             .map(|c| c.to_string())
@@ -818,27 +830,16 @@ mod tests {
     }
 
     #[test]
-    fn a_long_batch_of_keys_arrives_whole_and_in_order() {
-        let mut screen = Screen::new();
-        let typed_text = "1234567890".repeat(20);
-        let mut batch = typed(&typed_text);
-        batch.push(pressed(Key::Named(Named::Backspace), None));
-        batch.push(pressed(Key::Named(Named::Enter), None));
+    fn a_held_key_types_one_digit_and_only_backspace_repeats() {
         let nowhere = Point::new(-1.0, -1.0);
-        let keys: Vec<KeyInput> = screen
-            .feed(&batch, nowhere)
-            .into_iter()
-            .map(|message| match message {
-                Message::Key(key) => key,
-                other => panic!("expected a key, got {other:?}"),
-            })
-            .collect();
-        let expected: Vec<KeyInput> = typed_text
-            .chars()
-            .map(KeyInput::Char)
-            .chain([KeyInput::Backspace, KeyInput::Submit])
-            .collect();
-        assert_eq!(keys.len(), expected.len());
-        assert!(keys == expected, "the keys changed their order");
+        let mut screen = Screen::new();
+        screen.dispatch(
+            &held(Key::Character("1".into()), Some("1")),
+            nowhere,
+        );
+        assert_eq!(screen.lock.driver.flow().pin_len(), 1);
+        screen.dispatch(&typed("23456"), nowhere);
+        screen.dispatch(&held(Key::Named(Named::Backspace), None), nowhere);
+        assert_eq!(screen.lock.driver.flow().pin_len(), 0);
     }
 }

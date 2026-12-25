@@ -3,10 +3,13 @@
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay, renderer};
+use iced::keyboard::{self, Key, key::Named};
 use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, mouse};
 
 /// Publishes what `read` makes of each event, also when a child captures it. Keep it outermost.
 /// `event::listen_with` loses events past 100 in one batch, and a click overtakes earlier keys.
+/// A held key counts once, because a stall of the compositor lets a short press repeat. Only
+/// Backspace repeats.
 pub fn on_input<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     read: fn(&Event) -> Option<Message>,
@@ -78,7 +81,12 @@ impl<Message> Widget<Message, Theme, Renderer> for OnInput<'_, Message> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        if let Some(message) = (self.read)(event) {
+        let repeats = matches!(
+            event,
+            Event::Keyboard(keyboard::Event::KeyPressed { key, repeat: true, .. })
+                if *key != Key::Named(Named::Backspace)
+        );
+        if !repeats && let Some(message) = (self.read)(event) {
             shell.publish(message);
         }
         self.content.as_widget_mut().update(

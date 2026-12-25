@@ -181,8 +181,7 @@ where
         self
     }
 
-    /// Submits once per Enter press. iced_exwlshell sends a held key's repeats as plain
-    /// presses, so presses before the release count as one.
+    /// Submits once per Enter press. A marked repeat and a press before the release do not count.
     pub fn submit_once(mut self, once: bool) -> Self {
         self.submit_once = once;
         self
@@ -1928,8 +1927,8 @@ mod tests {
             let limits = layout::Limits::new(Size::ZERO, Size::new(400.0, 40.0));
             let node = widget.layout(&mut tree, &(), &limits);
             let mut messages = Vec::new();
-            // Held: the first press and two repeats, one of them unmarked as iced_exwlshell
-            // sends it. Then a release and a new press.
+            // Held: the first press and two repeats, one of them unmarked. Then a release and a new
+            // press.
             for event in [press(false), press(false), press(true), release.clone(), press(false)] {
                 let mut shell = Shell::new(&mut messages);
                 widget.update(

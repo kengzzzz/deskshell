@@ -353,6 +353,28 @@ fn typed(text: &str) -> Vec<iced::Event> {
         .collect()
 }
 
+/// The repeats of a key that stays down.
+fn repeats(press: &iced::Event) -> Vec<iced::Event> {
+    let mut press = press.clone();
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed { repeat, .. }) = &mut press else {
+        unreachable!()
+    };
+    *repeat = true;
+    vec![press; 9]
+}
+
+fn backspace() -> iced::Event {
+    let mut event = typed("1").remove(0);
+    if let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modified_key, text, .. }) =
+        &mut event
+    {
+        *key = Key::Named(Named::Backspace);
+        modified_key.clone_from(key);
+        *text = None;
+    }
+    event
+}
+
 const CLICK: [iced::Event; 2] = [
     iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
     iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
@@ -666,16 +688,44 @@ fn a_long_batch_of_keys_arrives_whole_and_in_order() {
 }
 
 #[test]
+fn a_held_key_types_one_digit_and_only_backspace_repeats() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = Rig::new();
+    let digit = typed("1");
+    rig.dispatch(1000, &digit);
+    rig.dispatch(1000, &repeats(&digit[0]));
+    assert_eq!(rig.pin_len(), 1);
+    rig.dispatch(1000, &typed("23456"));
+    rig.dispatch(1000, &[backspace()]);
+    rig.dispatch(1000, &repeats(&backspace()));
+    assert_eq!(rig.pin_len(), 0);
+}
+
+#[test]
+fn a_key_held_to_wake_the_screen_types_nothing() {
+    let _motion = isolate(State::DEFAULT);
+    let mut rig = blanked();
+    let digit = typed("1");
+    rig.dispatch(1000, &digit);
+    rig.dispatch(1000, &repeats(&digit[0]));
+    assert_eq!(rig.pin_len(), 0);
+    rig.dispatch(1000, &digit);
+    assert_eq!(rig.pin_len(), 1, "the next press counts");
+}
+
+/// A greeter whose screen went dark.
+fn blanked() -> Rig {
+    let mut rig = Rig::new();
+    rig.greeter.idle = Idle::new(Duration::ZERO, rig.start, true);
+    rig.update(1000, Message::IdleFire);
+    rig.update(1000, Message::BlankDone(true));
+    assert_eq!(rig.greeter.idle.screen(), idle::Screen::Off);
+    rig
+}
+
+#[test]
 fn what_wakes_the_screen_first_decides_about_the_next_key() {
     let _motion = isolate(State::DEFAULT);
-    let blanked = || {
-        let mut rig = Rig::new();
-        rig.greeter.idle = Idle::new(Duration::ZERO, rig.start, true);
-        rig.update(1000, Message::IdleFire);
-        rig.update(1000, Message::BlankDone(true));
-        assert_eq!(rig.greeter.idle.screen(), idle::Screen::Off);
-        rig
-    };
     let mut rig = blanked();
     rig.dispatch(1000, &typed("12"));
     assert_eq!(rig.pin_len(), 1, "the first key only wakes");
