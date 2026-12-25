@@ -368,7 +368,8 @@ mod tests {
     use super::*;
     use crate::app::{Boot, KeyInput};
     use crate::attempt::Attempts;
-    use crate::driver::{Effect, Input};
+    use crate::curtain::Curtain;
+    use crate::driver::{Effect, Input, UnlockToken};
     use crate::polls::Feed;
 
     fn faillock_status(attempts_left: Option<u32>, locked: Option<Locked>) -> Status {
@@ -779,6 +780,76 @@ mod tests {
         assert!(
             submits(&screen.feed(&[press(), release()], arrow)),
             "a fresh click still submits"
+        );
+    }
+
+    /// The unlock's proof, through a whole attempt that PAM accepts.
+    fn accepted(screen: &mut Screen) -> UnlockToken {
+        screen.flow(FlowEvent::Type('1'));
+        screen.flow(FlowEvent::Submit);
+        let effects = screen.flow(FlowEvent::KeyChecked(true));
+        let [Effect::StartPam { attempt }] = effects[..] else {
+            panic!("expected StartPam, got {effects:?}");
+        };
+        screen.flow(FlowEvent::Worker { attempt, message: ToParent::Done(Outcome::Success) });
+        let effects = screen
+            .lock
+            .handle(Input::Finished { attempt, outcome: Outcome::Success });
+        match effects.into_iter().next() {
+            Some(Effect::Unlock { token, .. }) => token,
+            other => panic!("expected Unlock, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_end_of_the_wait_for_a_curtain_unlocks_once_and_only_with_a_proof() {
+        let mut screen = Screen::new();
+        assert_eq!(
+            screen
+                .lock
+                .update(Message::Leave)
+                .units(),
+            0
+        );
+        assert_eq!(
+            screen
+                .lock
+                .update(Message::Pictures(Vec::new()))
+                .units(),
+            0
+        );
+
+        let token = accepted(&mut screen);
+        screen.lock.curtain = Some(Curtain::stuck());
+        // No window has a picture, so what is left is the clock.
+        assert!(screen.lock.leave(token).units() > 0);
+        assert_eq!(
+            screen
+                .lock
+                .update(Message::Leave)
+                .units(),
+            1
+        );
+        assert_eq!(
+            screen
+                .lock
+                .update(Message::Leave)
+                .units(),
+            0
+        );
+    }
+
+    #[test]
+    fn an_unlock_with_no_curtain_waits_for_nothing() {
+        let mut screen = Screen::new();
+        let token = accepted(&mut screen);
+        assert_eq!(screen.lock.leave(token).units(), 1);
+        assert_eq!(
+            screen
+                .lock
+                .update(Message::Leave)
+                .units(),
+            0
         );
     }
 

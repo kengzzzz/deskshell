@@ -27,6 +27,7 @@ use tracing::{error, info, warn};
 
 use crate::attempt::{Attempts, Report};
 use crate::clock::{self, Clock};
+use crate::curtain::{self, Curtain};
 use crate::driver::{Driver, Effect, Input, UnlockToken};
 use crate::polls::{self, Feed};
 use crate::{display, exit, layout, notify, view, wallpaper};
@@ -85,6 +86,10 @@ pub enum Message {
     Wallpaper(Option<Handle>),
     Avatar(Option<Handle>),
     Power(Power),
+    /// The lock's last frames, for the curtain.
+    Pictures(Vec<window::Screenshot>),
+    /// The curtain is up, or the unlock no longer waits for it.
+    Leave,
     Unlocked(UnlockToken),
     #[cfg(debug_assertions)]
     TestPanic,
@@ -129,6 +134,10 @@ pub struct Lock {
     status: Status,
     locked: bool,
     first_frame: bool,
+    windows: Vec<window::Id>,
+    pub(crate) curtain: Option<Curtain>,
+    /// An unlock that waits for its curtain.
+    leaving: Option<UnlockToken>,
     started: Instant,
 }
 
@@ -166,6 +175,9 @@ impl Lock {
             status,
             locked: false,
             first_frame: false,
+            windows: Vec::new(),
+            curtain: None,
+            leaving: None,
             started: boot.started,
         }
     }
@@ -178,6 +190,7 @@ impl Lock {
         match message {
             Message::Shell(event) => self.shell_event(event),
             Message::Opened(id) => {
+                self.windows.push(id);
                 if !self.first_frame {
                     self.first_frame = true;
                     info!(
@@ -256,6 +269,14 @@ impl Lock {
                 power_action(power);
                 Task::none()
             }
+            Message::Pictures(pictures) => match &self.curtain {
+                Some(curtain) => Task::perform(curtain.cover(pictures), |_| Message::Leave),
+                None => Task::none(),
+            },
+            Message::Leave => match self.leaving.take() {
+                Some(token) => Task::done(Message::Unlocked(token)),
+                None => Task::none(),
+            },
             Message::Unlocked(_token) => {
                 info!(
                     ms = self.millis(),
@@ -276,6 +297,9 @@ impl Lock {
                 }
                 UNLOCKED.store(true, Ordering::SeqCst);
                 info!(ms = self.millis(), "unlocking");
+                if let Some(curtain) = self.curtain.take() {
+                    curtain.lift();
+                }
                 // The only `iced::exit()`. While locked it sends `unlock_and_destroy`, so it is
                 // the unlock. Every other way out leaves the session locked.
                 iced::exit()
@@ -304,6 +328,7 @@ impl Lock {
         // A live attempt goes back to idle only when it fails.
         if live && flow.idle() {
             self.failure.strike();
+            self.curtain = None;
         }
         effects
     }
@@ -316,7 +341,10 @@ impl Lock {
                     async { key::key_present(Path::new(key::HIDRAW_CLASS)) },
                     Message::KeyChecked,
                 )),
-                Effect::StartPam { attempt } => self.attempts.start(attempt),
+                Effect::StartPam { attempt } => {
+                    self.attempts.start(attempt);
+                    self.curtain = Curtain::hang();
+                }
                 Effect::Answer { attempt, secret } => self.attempts.answer(attempt, secret),
                 Effect::Kill { attempt } => self.attempts.kill(attempt),
                 Effect::Finish { attempt } => self.attempts.finish(attempt),
@@ -347,7 +375,7 @@ impl Lock {
                     // `main` restores the layout after the unlock, so a slow or failed
                     // restore never holds the session.
                     RESTORE_LAYOUT.store(restore_layout, Ordering::SeqCst);
-                    tasks.push(Task::done(Message::Unlocked(token)));
+                    tasks.push(self.leave(token));
                 }
                 Effect::Fatal(reason) => {
                     error!(reason, "leaving the session locked and exiting");
@@ -356,6 +384,32 @@ impl Lock {
             }
         }
         Task::batch(tasks)
+    }
+
+    /// Puts the curtain up before the unlock, which goes on without it after a moment.
+    pub(crate) fn leave(&mut self, token: UnlockToken) -> Task<Message> {
+        if self.curtain.is_none() {
+            return Task::done(Message::Unlocked(token));
+        }
+        self.leaving = Some(token);
+        info!(
+            ms = self.millis(),
+            "PAM success, the curtain goes up first"
+        );
+        let pictures = self
+            .windows
+            .iter()
+            .map(|id| window::screenshot(*id));
+        Task::batch([
+            Task::batch(pictures)
+                .collect()
+                .map(Message::Pictures),
+            // Built inside, since outside of the runtime it panics.
+            Task::perform(
+                async { tokio::time::sleep(curtain::PATIENCE).await },
+                |()| Message::Leave,
+            ),
+        ])
     }
 
     fn refresh_texts(&mut self) {

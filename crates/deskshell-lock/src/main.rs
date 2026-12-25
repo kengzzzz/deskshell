@@ -3,6 +3,7 @@
 mod app;
 mod attempt;
 mod clock;
+mod curtain;
 mod display;
 mod driver;
 mod layout;
@@ -204,6 +205,7 @@ fn main() -> ExitCode {
                     None => warn!("no Hyprland to restore the layout with"),
                 }
             }
+            curtain::wait();
             ExitCode::SUCCESS
         }
         Ok(()) => {
