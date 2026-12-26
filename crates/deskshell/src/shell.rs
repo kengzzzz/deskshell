@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::env;
+use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -85,7 +86,7 @@ const AUTH_SHUTDOWN: Duration = Duration::from_secs(3);
 
 pub fn run() -> ExitCode {
     // SAFETY: the shell path calls this first, before anything has started a thread.
-    let forced_env = unsafe { force_vulkan() };
+    let forced_env = unsafe { prepare_vulkan() };
     // SAFETY: as above.
     let watchdog = unsafe { Watchdog::take() };
     panic::install();
@@ -286,21 +287,37 @@ pub fn run() -> ExitCode {
     }
 }
 
-/// Returns the variables it set, which programs the shell starts must not inherit.
-///
+/// A variable the shell changed for itself, with the value for the programs it starts.
+pub(crate) type EnvChange = (&'static str, Option<OsString>);
+
+pub(crate) fn restore_env(command: &mut tokio::process::Command, changes: &[EnvChange]) {
+    for (key, value) in changes {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+}
+
 /// # Safety
 ///
 /// No other thread may exist yet, because it writes the environment.
-unsafe fn force_vulkan() -> Vec<&'static str> {
-    let mut set = Vec::with_capacity(2);
+unsafe fn prepare_vulkan() -> Vec<EnvChange> {
+    let mut changes = Vec::with_capacity(3);
     for (key, value) in [("WGPU_BACKEND", "vulkan"), ("ICED_BACKEND", "wgpu")] {
         if env::var_os(key).is_none() {
             // SAFETY: the caller guarantees that no other thread runs yet.
             unsafe { env::set_var(key, value) };
-            set.push(key);
+            changes.push((key, None));
         }
     }
-    set
+    // NVIDIA's Vulkan driver opens the X display and waits forever when Xwayland is dead.
+    if let Some(display) = env::var_os("DISPLAY") {
+        // SAFETY: as above.
+        unsafe { env::remove_var("DISPLAY") };
+        changes.push(("DISPLAY", Some(display)));
+    }
+    changes
 }
 
 fn remember_binary() {
@@ -459,7 +476,7 @@ struct Boot {
     hypr_state: Option<watch::Receiver<State>>,
     hypr_client: Option<Client>,
     layouts: Option<keyboard_layout::Link>,
-    forced_env: Vec<&'static str>,
+    forced_env: Vec<EnvChange>,
     apps: Option<deskshell_apps::Service>,
     launcher: LauncherBoot,
     notify: Option<NotifyLink>,
@@ -625,7 +642,7 @@ struct Shell {
     requests: Feed<mpsc::Receiver<Request>>,
     store: Option<Store>,
     hypr_client: Option<Client>,
-    forced_env: Vec<&'static str>,
+    forced_env: Vec<EnvChange>,
     contents: Contents,
     effects: Vec<Effect>,
     grabber: Option<Grabber>,
@@ -2462,8 +2479,8 @@ impl Shell {
     }
 }
 
-// Detached in its own process group, without the variables the shell forced for itself.
-fn spawn(argv: &[String], cwd: Option<&Path>, forced_env: &[&str]) {
+// Detached in its own process group.
+fn spawn(argv: &[String], cwd: Option<&Path>, forced_env: &[EnvChange]) {
     let Some((program, args)) = argv.split_first() else {
         return;
     };
@@ -2485,9 +2502,7 @@ fn spawn(argv: &[String], cwd: Option<&Path>, forced_env: &[&str]) {
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    for key in forced_env {
-        command.env_remove(key);
-    }
+    restore_env(&mut command, forced_env);
     match command.spawn() {
         Ok(mut child) => {
             info!(program, "spawned");
@@ -2504,7 +2519,7 @@ fn pipe(
     argv: &[String],
     input: Vec<u8>,
     then: Option<panel::Then>,
-    forced_env: &[&str],
+    forced_env: &[EnvChange],
 ) -> Task<Message> {
     use tokio::io::AsyncWriteExt as _;
 
@@ -2518,9 +2533,7 @@ fn pipe(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
-    for key in forced_env {
-        command.env_remove(key);
-    }
+    restore_env(&mut command, forced_env);
     let program = program.clone();
     let run = async move {
         let mut child = match command.spawn() {
@@ -2855,6 +2868,30 @@ mod tests {
     use super::*;
 
     const HANG: Hang = Hang { top: 54, room: 6 };
+
+    #[test]
+    fn a_child_gets_the_values_from_before_the_shell_changed_them() {
+        let mut command = tokio::process::Command::new("env");
+        command
+            .env("WGPU_BACKEND", "vulkan")
+            .env_remove("DISPLAY");
+        restore_env(
+            &mut command,
+            &[("WGPU_BACKEND", None), ("DISPLAY", Some(OsString::from(":7")))],
+        );
+        let output = command.as_std_mut().output().unwrap();
+        let output = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            output
+                .lines()
+                .any(|line| line == "DISPLAY=:7")
+        );
+        assert!(
+            !output
+                .lines()
+                .any(|line| line.starts_with("WGPU_BACKEND="))
+        );
+    }
 
     #[test]
     fn toast_ticks_redraw_nothing() {

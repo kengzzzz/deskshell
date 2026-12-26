@@ -147,8 +147,11 @@ async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    for key in &yubikey.remove_env {
-        command.env_remove(key);
+    for (key, value) in &yubikey.env {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
     }
     let mut child = command
         .spawn()

@@ -33,6 +33,8 @@ pub use secret::Secret;
 pub use sheet::{Outcome, Sheet, SheetKind, Source, Stage, Text};
 use touch::{TouchPrompt, WaitLock};
 
+use crate::shell::EnvChange;
+
 pub const FAILLOCK_POLL: Duration = Duration::from_secs(2);
 pub const FAILLOCK_CLOCK: Duration = Duration::from_secs(1);
 pub const POLKIT_START: Duration = Duration::from_secs(5);
@@ -875,8 +877,8 @@ impl Services {
     }
 }
 
-/// `remove_env` lists what the shell set for itself, which the prompter's `gpg` must not inherit.
-pub fn start(remove_env: &[&'static str], runtime: &tokio::runtime::Runtime) -> (Boot, Services) {
+/// `forced_env` lists what the shell changed for itself, for the prompter's `gpg`.
+pub fn start(forced_env: &[EnvChange], runtime: &tokio::runtime::Runtime) -> (Boot, Services) {
     let user = std::env::var("USER")
         .ok()
         .filter(|user| !user.is_empty());
@@ -909,7 +911,7 @@ pub fn start(remove_env: &[&'static str], runtime: &tokio::runtime::Runtime) -> 
             gpg_socket,
         },
     ));
-    let (keyring, keyring_stop) = keyring_service::spawn(keyring_service::config(remove_env));
+    let (keyring, keyring_stop) = keyring_service::spawn(keyring_service::config(forced_env));
     let faillock = user.map(faillock::Source::new);
     (
         Boot { touch, polkit: link, keyring: Some(keyring), faillock },

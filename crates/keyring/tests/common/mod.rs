@@ -528,7 +528,7 @@ impl Card {
             }),
             card_timeout: Duration::from_secs(5),
             decrypt_timeout,
-            remove_env: vec![String::from("DESKSHELL_TEST_UNSET")],
+            env: vec![(String::from("DESKSHELL_TEST_UNSET"), None)],
         }
     }
 

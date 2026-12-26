@@ -13,6 +13,7 @@ pub use deskshell_keyring::{Kind, Prompt, Token};
 
 use super::view::unescape_markup;
 use crate::auth::secret::Secret;
+use crate::shell::EnvChange;
 
 pub const GPG: &str = "/usr/bin/gpg";
 /// The YubiKey path's directory under the data home, shared with its setup script.
@@ -219,17 +220,17 @@ async fn run(
     }
 }
 
-/// `remove_env` lists what the shell set for itself, which `gpg` must not inherit.
-pub fn config(remove_env: &[&'static str]) -> Config {
+/// `forced_env` lists what the shell changed for itself, for `gpg`.
+pub fn config(forced_env: &[EnvChange]) -> Config {
     let yubikey = data_home().map(|data| YubiKey {
         dir: data.join(YUBIKEY_DIR),
         gpg: PathBuf::from(GPG),
         settings: Arc::new(read_settings),
         card_timeout: deskshell_keyring::CARD_TIMEOUT,
         decrypt_timeout: deskshell_keyring::DECRYPT_TIMEOUT,
-        remove_env: remove_env
+        env: forced_env
             .iter()
-            .map(|key| (*key).to_owned())
+            .map(|(key, value)| ((*key).to_owned(), value.clone()))
             .collect(),
     });
     if yubikey.is_none() {

@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
-use super::{Message, Shell, pick_link};
+use super::{EnvChange, Message, Shell, pick_link};
 use crate::clipboard_cmd;
 use crate::feed::Feed;
 use crate::panel::clipboard::{self, Request, StoreHandle};
@@ -306,7 +306,7 @@ async fn moved_past(cancel: &mut watch::Receiver<u64>, started: u64) -> Result<(
 pub(super) async fn copy(
     argv: &[&str],
     offers: Vec<Offer>,
-    forced_env: &[&str],
+    forced_env: &[EnvChange],
     started: u64,
     cancel: watch::Receiver<u64>,
 ) -> Result<u32, CopyError> {
@@ -326,7 +326,7 @@ pub(super) async fn copy(
 pub(super) async fn copy_until(
     argv: &[&str],
     mut offers: Vec<Offer>,
-    forced_env: &[&str],
+    forced_env: &[EnvChange],
     started: u64,
     mut cancel: watch::Receiver<u64>,
     abort: impl Future<Output = ()>,
@@ -344,9 +344,7 @@ pub(super) async fn copy_until(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0);
-    for key in forced_env {
-        command.env_remove(key);
-    }
+    super::restore_env(&mut command, forced_env);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(_) if *cancel.borrow() > started => return Err(CopyError::Cancelled),

@@ -89,7 +89,7 @@ fn main() -> ExitCode {
 
     let hardened = harden();
     // SAFETY: nothing has started a thread yet.
-    unsafe { force_vulkan() };
+    unsafe { prepare_vulkan() };
     install_panic_hook();
     init_logging();
     if let Err(err) = hardened {
@@ -244,13 +244,16 @@ fn install_panic_hook() {
 
 /// # Safety
 /// No other thread may exist yet, because it writes the environment.
-unsafe fn force_vulkan() {
+unsafe fn prepare_vulkan() {
     for (key, value) in [("WGPU_BACKEND", "vulkan"), ("ICED_BACKEND", "wgpu")] {
         if env::var_os(key).is_none() {
             // SAFETY: the caller guarantees that no other thread runs yet.
             unsafe { env::set_var(key, value) };
         }
     }
+    // NVIDIA's Vulkan driver opens the X display and waits forever when Xwayland is dead.
+    // SAFETY: as above.
+    unsafe { env::remove_var("DISPLAY") };
 }
 
 /// Nothing bridges the `log` crate, so iced_wgpu does not enumerate every adapter at start.

@@ -5,6 +5,7 @@ mod prompter;
 mod service;
 mod yubikey;
 
+use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,7 +41,8 @@ pub struct YubiKey {
     pub settings: ReadSettings,
     pub card_timeout: Duration,
     pub decrypt_timeout: Duration,
-    pub remove_env: Vec<String>,
+    /// Changes to the environment `gpg` inherits. `None` removes the variable.
+    pub env: Vec<(String, Option<OsString>)>,
 }
 
 impl fmt::Debug for YubiKey {
