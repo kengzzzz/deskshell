@@ -662,16 +662,19 @@ async fn confirm_lock<B: Bus>(
 }
 
 // Hyprland runs it at a locked start, and again when it restarts after a crash. Hyprland's own
-// import comes later, and the lock needs these variables.
+// import comes with its first frame, which is after the shell's start when no monitor is connected.
 async fn first_lock<M: Manager>(
     manager: &M,
     own: impl Fn(&str) -> Option<String>,
     limits: &Limits,
 ) -> Result<(), String> {
-    let mut assignments = Vec::with_capacity(READY.len());
-    for name in READY {
-        let value = own(name).ok_or_else(|| format!("{name} is not set"))?;
-        assignments.push(format!("{name}={value}"));
+    let mut assignments = Vec::with_capacity(env::IMPORTED.len());
+    for name in env::IMPORTED {
+        match own(name) {
+            Some(value) => assignments.push(format!("{name}={value}")),
+            None if READY.contains(&name) => return Err(format!("{name} is not set")),
+            None => {}
+        }
     }
     let assignments: Vec<&str> = assignments
         .iter()

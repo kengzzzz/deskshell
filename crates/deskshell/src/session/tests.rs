@@ -863,6 +863,7 @@ async fn a_locked_start_waits_for_the_render_node() {
 #[tokio::test(start_paused = true)]
 async fn first_lock_pushes_hyprlands_variables_before_the_lock() {
     let own = |name: &str| match name {
+        "DISPLAY" => Some(String::from(":0")),
         "WAYLAND_DISPLAY" => Some(String::from("wayland-1")),
         "HYPRLAND_INSTANCE_SIGNATURE" => Some(String::from("abc")),
         _ => None,
@@ -875,7 +876,7 @@ async fn first_lock_pushes_hyprlands_variables_before_the_lock() {
     assert_eq!(
         fake.calls(),
         [
-            "set:WAYLAND_DISPLAY=wayland-1,HYPRLAND_INSTANCE_SIGNATURE=abc",
+            "set:DISPLAY=:0,WAYLAND_DISPLAY=wayland-1,HYPRLAND_INSTANCE_SIGNATURE=abc",
             "start:deskshell-lock.service"
         ]
     );
