@@ -28,7 +28,7 @@ MSG
 }
 
 post_upgrade() {
-    echo "==> deskshell: run 'systemctl --user restart deskshell.service' to use the new version"
+    echo "==> deskshell: run 'systemctl --user try-restart deskshell{,-gpg,-idle,-wallpaper}.service' to use the new version"
     if (( $(vercmp "$2" 0.2.14) < 0 )); then
         _daemons
     fi
