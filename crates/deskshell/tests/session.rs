@@ -224,6 +224,7 @@ async fn a_locked_start_needs_a_locked_hyprland() {
 async fn first_lock_starts_the_lock_with_hyprlands_variables() {
     let fake = Session::start(Config::default()).await;
     let child = session(&fake, fake.address(), &["first-lock"])
+        .env("DISPLAY", ":0")
         .env("WAYLAND_DISPLAY", "wayland-1")
         .env("HYPRLAND_INSTANCE_SIGNATURE", "abc_1")
         .spawn()
@@ -233,7 +234,8 @@ async fn first_lock_starts_the_lock_with_hyprlands_variables() {
     assert_eq!(
         fake.calls(),
         [
-            "set:WAYLAND_DISPLAY=wayland-1,HYPRLAND_INSTANCE_SIGNATURE=abc_1",
+            "set:DISPLAY=:0,WAYLAND_DISPLAY=wayland-1,HYPRLAND_INSTANCE_SIGNATURE=abc_1,\
+             XDG_CURRENT_DESKTOP=Hyprland,PATH=/usr/local/bin:/usr/bin",
             "start:deskshell-lock.service:fail"
         ]
     );
