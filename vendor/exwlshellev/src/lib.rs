@@ -1240,10 +1240,10 @@ impl<T> ExWlShellState<T> {
     }
     /// Returns the duration until this unit needs its next refresh,
     /// or `None` if no refresh is pending, the surface has not received
-    /// its initial configure, or the present slot is unavailable (waiting
-    /// for a compositor frame callback).
+    /// its initial configure or has no size, or the present slot is
+    /// unavailable (waiting for a compositor frame callback).
     fn refresh_timeout(&self) -> Option<Duration> {
-        if !self.configured {
+        if !self.configured || self.physical_size.contains_zero() {
             return None;
         }
 

@@ -36,7 +36,7 @@ After an update, check the held frame by hand. No test in the gate fails when it
 
 ## exwlshellev 0.21.4
 
-A copy of the crates.io release with five changes, kept in `exwlshellev.patch`. The root `Cargo.toml` swaps it in through `[patch.crates-io]`, so iced_exwlshell builds against it.
+A copy of the crates.io release with six changes, kept in `exwlshellev.patch`. The root `Cargo.toml` swaps it in through `[patch.crates-io]`, so iced_exwlshell builds against it.
 
 ### Unmap before the close
 
@@ -121,6 +121,14 @@ The change: the timer only notes the key in `repeat_due`. `repeat_key` in `src/l
 Not covered: when the compositor stalls between the press and the release, the key repeats, because nothing says yet that it is up. Who must not type twice has to drop the marked repeats, as the lock and the greeter do.
 
 Drop this change when exwlshellev marks repeats and looks at the release first.
+
+### No refresh without a size
+
+Why: the loop skips a surface that is 0 x 0, but its pending refresh still asked for a timeout of zero, so the loop never slept. On 2026-12-27 the lock used a full core on an output that Hyprland had left without a mode.
+
+The change: a surface without a size asks for no timeout. The configure that brings a size asks for a refresh itself.
+
+Drop this change when `refresh_timeout` upstream checks the size.
 
 Drop the copy when none of the changes is needed.
 

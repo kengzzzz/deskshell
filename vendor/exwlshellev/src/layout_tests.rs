@@ -152,6 +152,20 @@ fn px(height: u32) -> LayerSize {
 }
 
 #[test]
+fn a_surface_without_a_size_does_not_keep_the_loop_awake() {
+    let mut fixture = Fixture::new();
+    fixture.unit.request_refresh(RefreshRequest::NextFrame);
+    assert_eq!(fixture.unit.refresh_timeout(), Some(Duration::ZERO));
+    fixture.unit.physical_size = PhysicalSize {
+        width: 0,
+        height: 0,
+    };
+    assert_eq!(fixture.unit.refresh_timeout(), None);
+    fixture.unit.physical_size = SHOWN;
+    assert_eq!(fixture.unit.refresh_timeout(), Some(Duration::ZERO));
+}
+
+#[test]
 fn a_shrink_waits_until_the_last_frame_was_presented() {
     let mut f = Fixture::new();
     f.unit.set_size(px(179));

@@ -74,7 +74,7 @@
                  if let Some(i) = unit_index {
 --- /dev/null
 +++ b/src/layout_tests.rs
-@@ -0,0 +1,1061 @@
+@@ -0,0 +1,1075 @@
 +//! The requests a layer resize sends, read back from the other end of the socket, and where a batch of input splits.
 +use std::io::{Read, Write};
 +use std::os::unix::net::UnixStream;
@@ -226,6 +226,20 @@
 +
 +fn px(height: u32) -> LayerSize {
 +    LayerSize::px(SHOWN.width, height)
++}
++
++#[test]
++fn a_surface_without_a_size_does_not_keep_the_loop_awake() {
++    let mut fixture = Fixture::new();
++    fixture.unit.request_refresh(RefreshRequest::NextFrame);
++    assert_eq!(fixture.unit.refresh_timeout(), Some(Duration::ZERO));
++    fixture.unit.physical_size = PhysicalSize {
++        width: 0,
++        height: 0,
++    };
++    assert_eq!(fixture.unit.refresh_timeout(), None);
++    fixture.unit.physical_size = SHOWN;
++    assert_eq!(fixture.unit.refresh_timeout(), Some(Duration::ZERO));
 +}
 +
 +#[test]
@@ -1364,6 +1378,20 @@
 +            self.commit_layer();
          }
      }
+ 
+@@ -1143,10 +1240,10 @@
+     }
+     /// Returns the duration until this unit needs its next refresh,
+     /// or `None` if no refresh is pending, the surface has not received
+-    /// its initial configure, or the present slot is unavailable (waiting
+-    /// for a compositor frame callback).
++    /// its initial configure or has no size, or the present slot is
++    /// unavailable (waiting for a compositor frame callback).
+     fn refresh_timeout(&self) -> Option<Duration> {
+-        if !self.configured {
++        if !self.configured || self.physical_size.contains_zero() {
+             return None;
+         }
  
 @@ -1179,6 +1276,24 @@
          }
