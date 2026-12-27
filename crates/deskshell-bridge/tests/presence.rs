@@ -472,6 +472,44 @@ fn a_refused_game_does_not_hold_back_another() {
 }
 
 #[test]
+fn a_refused_older_game_does_not_hold_back_a_newer_one() {
+    let dir = TestDir::new();
+    let proc = Proc::new(&dir);
+    let discord = FakeDiscord::start(dir.path(), 0, Mode::RefuseGameA);
+    let (fetch, _lists) = fetch(LIST);
+    let retry = Duration::from_secs(2);
+    let mut presence = Presence::new(Config { retry, ..config(&dir, &proc, fetch) });
+    proc.game(50, GAME, 100);
+    proc.game(51, OTHER, 200);
+    settle(&mut presence);
+    assert!(matches!(discord.next(), Event::Frame(0, 0, _)));
+    assert_eq!(discord.next(), Event::Closed(0));
+
+    presence.step();
+    let (hello, _) = discord.session(1);
+    assert_eq!(hello["client_id"], OTHER_CLIENT);
+    assert_eq!(presence.showing(), Some(OTHER));
+
+    std::thread::sleep(retry);
+    presence.step();
+    discord.quiet();
+    assert_eq!(
+        presence.showing(),
+        Some(OTHER),
+        "a working session is not closed to try the refused game again"
+    );
+
+    proc.exit(51);
+    presence.step();
+    assert!(
+        (0..3).any(
+            |_| matches!(discord.next(), Event::Frame(2, 0, hello) if hello["client_id"] == CLIENT)
+        ),
+        "the refused game is tried again once the other one ends"
+    );
+}
+
+#[test]
 fn a_relaunched_game_starts_a_fresh_drop_count() {
     let dir = TestDir::new();
     let proc = Proc::new(&dir);

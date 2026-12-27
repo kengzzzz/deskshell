@@ -619,33 +619,39 @@ impl Presence {
                 Err(e) => debug!("no cached game list: {e}"),
             }
         }
-        let wanted = self.map.as_ref().and_then(|(map, _)| {
-            games
-                .iter()
-                .find_map(|g| map.get(&g.app_id).map(|&c| (*g, c)))
-        });
-        if wanted.is_none() && self.may_fetch() {
-            self.start_fetch(&games);
-        }
-        let Some((game, client)) = wanted else {
+        let known: Vec<(Game, u64)> = self
+            .map
+            .iter()
+            .flat_map(|(map, _)| {
+                games
+                    .iter()
+                    .filter_map(|g| Some((*g, *map.get(&g.app_id)?)))
+            })
+            .collect();
+        if known.is_empty() {
+            if self.may_fetch() {
+                self.start_fetch(&games);
+            }
             self.close("no game Discord knows is running");
             return;
-        };
-        if self
-            .session
-            .as_ref()
-            .is_some_and(|s| s.game.process() == game.process())
-        {
+        }
+        // A running game keeps its session, also when an older refused game may be tried again.
+        if self.session.as_ref().is_some_and(|s| {
+            known
+                .iter()
+                .any(|(g, _)| g.process() == s.game.process())
+        }) {
             return;
         }
         self.close("the game changed");
-        if self
-            .backoff
-            .get(&game.app_id)
-            .is_some_and(|&until| Instant::now() < until)
-        {
+        let now = Instant::now();
+        let Some(&(game, client)) = known.iter().find(|(g, _)| {
+            self.backoff
+                .get(&g.app_id)
+                .is_none_or(|&until| until <= now)
+        }) else {
             return;
-        }
+        };
         self.nonce += 1;
         match open(
             &self.config.ipc_dir,
@@ -937,7 +943,25 @@ mod tests {
             read_frame(&mut out.as_slice()).unwrap(),
             (FRAME, b"{}".to_vec())
         );
-        let huge = [1, 0, 0, 0, 0, 0, 1, 0];
-        assert!(read_frame(&mut huge.as_slice()).is_err());
+    }
+
+    #[test]
+    fn a_frame_over_the_cap_is_refused_by_its_header() {
+        let head = |len: u32| [FRAME.to_le_bytes(), len.to_le_bytes()].concat();
+        assert_eq!(
+            read_frame(&mut head(FRAME_CAP + 1).as_slice())
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Other
+        );
+        let mut full = head(FRAME_CAP);
+        full.resize(8 + FRAME_CAP as usize, b'x');
+        assert_eq!(
+            read_frame(&mut full.as_slice())
+                .unwrap()
+                .1
+                .len(),
+            FRAME_CAP as usize
+        );
     }
 }
