@@ -83,7 +83,8 @@ pub enum Message {
     Minute,
     LockoutTick,
     Notifications(Option<u32>),
-    Wallpaper(Option<Handle>),
+    /// The output size it was asked for, and the picture.
+    Wallpaper((u32, u32), Option<Handle>),
     Avatar(Option<Handle>),
     Power(Power),
     /// The lock's last frames, for the curtain.
@@ -117,6 +118,8 @@ pub struct Lock {
     pub(crate) clock: Clock,
     pub(crate) texts: view::Texts,
     pub(crate) wallpaper: Option<Handle>,
+    /// The output size of the last wallpaper asked for.
+    wallpaper_size: Option<(u32, u32)>,
     pub(crate) avatar: Option<Handle>,
     pub(crate) initial: Option<char>,
     pub(crate) notifications: Option<String>,
@@ -132,7 +135,7 @@ pub struct Lock {
     reports: Feed<mpsc::UnboundedReceiver<Report>>,
     outputs: Vec<Output>,
     status: Status,
-    locked: bool,
+    pub(crate) locked: bool,
     first_frame: bool,
     windows: Vec<window::Id>,
     pub(crate) curtain: Option<Curtain>,
@@ -158,6 +161,7 @@ impl Lock {
             driver: Driver::new(restore_layout),
             clock: Clock::now(),
             wallpaper: None,
+            wallpaper_size: None,
             avatar: None,
             initial: boot.user.chars().next(),
             notifications: None,
@@ -257,8 +261,10 @@ impl Lock {
                 self.notifications = count.map(|count| count.to_string());
                 Task::none()
             }
-            Message::Wallpaper(handle) => {
-                self.wallpaper = handle;
+            Message::Wallpaper(size, handle) => {
+                if self.wallpaper_size == Some(size) {
+                    self.wallpaper = handle;
+                }
                 Task::none()
             }
             Message::Avatar(handle) => {
@@ -449,6 +455,7 @@ impl Lock {
             ShellEvent::OutputAdded(output) | ShellEvent::OutputUpdated(output) => {
                 info!(name = ?output.name, id = output.id, "output");
                 self.output_changed(Output::from(&output));
+                return self.load_wallpaper();
             }
             ShellEvent::OutputRemoved(output) => {
                 info!(name = ?output.name, id = output.id, "output removed");
@@ -487,15 +494,27 @@ impl Lock {
         self.scale_factor = shake::common_scale(&scales);
     }
 
-    fn load_wallpaper(&self) -> Task<Message> {
-        let Some((width, height)) = self
+    /// The size to load the wallpaper for, once per size. A lock without a monitor gets its first
+    /// output long after it locked.
+    pub(crate) fn wallpaper_due(&mut self) -> Option<(u32, u32)> {
+        if !self.locked {
+            return None;
+        }
+        let size = self
             .outputs
             .iter()
             .map(|output| output.size)
             .filter(|(width, height)| *width > 0 && *height > 0)
-            .max_by_key(|(width, height)| u64::from(*width) * u64::from(*height))
-        else {
-            warn!("no output size known, no wallpaper");
+            .max_by_key(|(width, height)| u64::from(*width) * u64::from(*height))?;
+        if self.wallpaper_size == Some(size) {
+            return None;
+        }
+        self.wallpaper_size = Some(size);
+        Some(size)
+    }
+
+    fn load_wallpaper(&mut self) -> Task<Message> {
+        let Some((width, height)) = self.wallpaper_due() else {
             return Task::none();
         };
         let (Some(source), Some(dir)) = (wallpaper::source_path(), wallpaper::cache_dir()) else {
@@ -519,16 +538,13 @@ impl Lock {
                         ms = started.elapsed().as_millis(),
                         "wallpaper ready"
                     );
-                    let (width, height) = image.dimensions();
-                    Message::Wallpaper(Some(Handle::from_rgba(
-                        width,
-                        height,
-                        image.into_raw(),
-                    )))
+                    let (image_width, image_height) = image.dimensions();
+                    let handle = Handle::from_rgba(image_width, image_height, image.into_raw());
+                    Message::Wallpaper((width, height), Some(handle))
                 }
                 Err(err) => {
                     info!(%err, "no wallpaper");
-                    Message::Wallpaper(None)
+                    Message::Wallpaper((width, height), None)
                 }
             },
         )

@@ -16,6 +16,7 @@ use iced::advanced::graphics::text::font_system;
 use iced::advanced::renderer::{self, Headless, Renderer as _};
 use iced::advanced::widget::Tree;
 use iced::advanced::{Layout, Shell, clipboard, layout, mouse};
+use iced::widget::image::Handle;
 use iced::window::{self, RedrawRequest};
 use iced::{Event, Pixels, Rectangle, Size};
 use tokio::sync::{mpsc, watch};
@@ -516,6 +517,43 @@ fn motion_off_changes_the_view_in_one_frame() {
             );
         }
     }
+}
+
+#[test]
+fn the_wallpaper_loads_when_an_output_comes_after_the_lock() {
+    let mut rig = Rig::new();
+    let output = |id, size| Output::new(id, 1, Some(size), Some(size));
+    let picture = || Some(Handle::from_rgba(1, 1, vec![0; 4]));
+
+    rig.lock
+        .output_changed(output(1, (1920, 1080)));
+    assert_eq!(rig.lock.wallpaper_due(), None, "not locked yet");
+    rig.lock.output_removed(1);
+    rig.lock.locked = true;
+    assert_eq!(rig.lock.wallpaper_due(), None, "no output");
+    rig.lock
+        .output_changed(output(1, (0, 0)));
+    assert_eq!(rig.lock.wallpaper_due(), None, "no size");
+
+    rig.lock
+        .output_changed(output(1, (1920, 1080)));
+    assert_eq!(rig.lock.wallpaper_due(), Some((1920, 1080)));
+    assert_eq!(rig.lock.wallpaper_due(), None, "asked already");
+    rig.lock
+        .output_changed(output(2, (3440, 1440)));
+    assert_eq!(rig.lock.wallpaper_due(), Some((3440, 1440)));
+
+    let _ = rig
+        .lock
+        .update(Message::Wallpaper((1920, 1080), picture()));
+    assert!(
+        rig.lock.wallpaper.is_none(),
+        "a late picture for the old size"
+    );
+    let _ = rig
+        .lock
+        .update(Message::Wallpaper((3440, 1440), picture()));
+    assert!(rig.lock.wallpaper.is_some());
 }
 
 #[test]
