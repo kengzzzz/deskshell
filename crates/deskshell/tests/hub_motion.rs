@@ -21,7 +21,7 @@ use deskshell_ui::anim::motion::{self, ENTER, EXIT, QUICK, SHORT, State};
 use deskshell_ui::presence::HOLD;
 use deskshell_ui::{Theme, fonts};
 use hub_common::{entry, full, now, wifi};
-use iced::advanced::graphics::text::font_system;
+use iced::advanced::graphics::text::{Text, font_system};
 use iced::advanced::renderer::{self, Headless};
 use iced::advanced::widget::operation::{Outcome, Scrollable};
 use iced::advanced::widget::{Id, Operation};
@@ -366,6 +366,31 @@ impl Rig {
             let rgba = renderer.screenshot(Size::new(width, height), 1.0, back);
             RgbaImage::from_raw(width, height, rgba).expect("a full image")
         })
+    }
+
+    /// How often the last look drew `wanted`, in any color. The pixels do not tell, because
+    /// wgpu shows an emoji in a clear color and tiny-skia does not.
+    fn drawn(&mut self, wanted: &str) -> usize {
+        let iced::Renderer::Secondary(renderer) = &mut self.renderer else {
+            panic!("a tiny-skia renderer");
+        };
+        renderer
+            .layers()
+            .iter()
+            .flat_map(|layer| &layer.text)
+            .flat_map(|item| item.as_slice())
+            .filter_map(|text| match text {
+                Text::Paragraph { paragraph, .. } => paragraph.upgrade(),
+                _ => None,
+            })
+            .filter(|paragraph| {
+                paragraph
+                    .buffer()
+                    .lines
+                    .iter()
+                    .any(|line| line.text() == wanted)
+            })
+            .count()
     }
 
     /// The same state in a view that never moved.
@@ -1302,9 +1327,15 @@ fn a_hover_changes_nothing_but_the_slot_of_the_time() {
             Point::new(pill.center_x() + 60.0, pill.y - 24.0),
         );
         let before = rig.look();
+        let labels = rig.drawn(label);
         deliver(&mut rig);
         rig.play(rig.now);
         let after = rig.look();
+        assert_eq!(
+            rig.drawn(label) + 1,
+            labels,
+            "{label}: the time is not drawn under the button"
+        );
         let close = rig
             .found()
             .texts

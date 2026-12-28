@@ -8,17 +8,24 @@ use iced::{Element, Event, Length, Rectangle, Size, Theme, Vector, mouse};
 pub struct ClipX<'a, Message> {
     content: Element<'a, Message>,
     keep_bottom: bool,
+    hidden: bool,
 }
 
 // `clip(true)` cuts all four sides, and Thai marks reach above and below a one-line box.
 pub fn clip_x<'a, Message>(content: impl Into<Element<'a, Message>>) -> ClipX<'a, Message> {
-    ClipX { content: content.into(), keep_bottom: false }
+    ClipX { content: content.into(), keep_bottom: false, hidden: false }
 }
 
 impl<Message> ClipX<'_, Message> {
     /// Cuts at the bottom too. The top stays open for the marks above the first line.
     pub fn keep_bottom(mut self) -> Self {
         self.keep_bottom = true;
+        self
+    }
+
+    /// Draws nothing while `hidden`. The content still takes its space.
+    pub fn hidden(mut self, hidden: bool) -> Self {
+        self.hidden = hidden;
         self
     }
 
@@ -126,6 +133,9 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for ClipX<'_, Message> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
+        if self.hidden {
+            return;
+        }
         let Some(clip) = self.clip(layout.bounds(), viewport) else {
             return;
         };

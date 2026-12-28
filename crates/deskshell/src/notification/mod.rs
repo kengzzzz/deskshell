@@ -318,8 +318,6 @@ pub fn view<'a>(
             ASCENT * (SUMMARY_SIZE - TIME_SIZE),
         ));
     let time = (!settings.time_inline && !settings.time_label.is_empty()).then(|| {
-        // Under the close button it only holds the width.
-        let color = if hover_close { Color::TRANSPARENT } else { ink(colors.text_muted) };
         clip_x(
             container(
                 mixed(
@@ -330,12 +328,13 @@ pub fn view<'a>(
                 )
                 .size(TIME_SIZE)
                 .line_height(LineHeight::Relative(LINE))
-                .color(color)
+                .color(ink(colors.text_muted))
                 .wrapping(Wrapping::None),
             )
             .max_width(140)
             .padding(Padding { top: 2.0, ..Padding::ZERO }),
         )
+        .hidden(hover_close)
     });
     if close_slot {
         let height = SUMMARY_SIZE * LINE;
