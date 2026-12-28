@@ -3,9 +3,11 @@
 mod model;
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinSet};
+use tokio::time::timeout;
 use tracing::{debug, info, warn};
 use zbus::{Connection, Message, ObjectPath, Variant};
 
@@ -16,6 +18,9 @@ use model::{IFACE_ADAPTER, IFACE_DEVICE, Interfaces, Model, settled};
 
 pub(crate) const NAME: &str = "org.bluez";
 const OBJECT_MANAGER_PATH: &str = "/";
+// Calls have no timeout. Past this wait an unanswered power command loses its turn, so the
+// switch keeps working.
+const POWER_TURN: Duration = Duration::from_secs(5);
 
 type Objects<'a> = HashMap<ObjectPath<'a>, Interfaces<'a>>;
 
@@ -42,6 +47,8 @@ pub(crate) struct Task {
     discovery_started: Option<String>,
     powered: Option<String>,
     rfkill: Option<Rfkill>,
+    // Resolves when the newest power command is done.
+    last_power: Option<oneshot::Receiver<()>>,
     calls: JoinSet<Done>,
 }
 
@@ -60,6 +67,7 @@ impl Task {
             discovery_started: None,
             powered: None,
             rfkill,
+            last_power: None,
             calls: JoinSet::new(),
         }
     }
@@ -265,7 +273,14 @@ impl Task {
         if !on {
             self.stop_discovery();
         }
+        // Off writes its block after BlueZ already reports the adapter off, so an On sent in
+        // between has to wait. Spawned tasks may start in any order, so the turn is taken here.
+        let (done, finished) = oneshot::channel::<()>();
+        let previous = self.last_power.replace(finished);
         self.calls.spawn(async move {
+            if let Some(previous) = previous {
+                let _ = timeout(POWER_TURN, previous).await;
+            }
             if on {
                 // BlueZ powers the adapter on itself when the block goes.
                 if set_blocked(rfkill.as_ref(), &path, false).await {
@@ -291,7 +306,8 @@ impl Task {
             match result {
                 Ok(()) => {
                     // BlueZ powers every adapter on at boot, but systemd-rfkill restores a block.
-                    if !on {
+                    // `done` is closed once a later command went ahead. The block would undo it.
+                    if !on && !done.is_closed() {
                         set_blocked(rfkill.as_ref(), &path, true).await;
                     }
                     Done::Nothing

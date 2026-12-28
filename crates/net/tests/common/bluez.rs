@@ -1,9 +1,10 @@
 //! A fake BlueZ on the private bus. Discovery sessions are per client, as in BlueZ.
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedMutexGuard, mpsc};
 use zbus::fdo::ObjectManager;
 use zbus::message::Header;
 use zbus::object_server::{Interface, InterfaceRef, SignalEmitter};
@@ -37,9 +38,10 @@ pub enum BluezError {
 pub struct Adapter {
     address: String,
     alias: String,
-    powered: bool,
+    powered: AtomicBool,
     discovering: bool,
-    power_state: String,
+    power_state: Mutex<String>,
+    power_replies: Arc<tokio::sync::Mutex<()>>,
     sessions: Vec<String>,
     path: String,
     calls: Calls,
@@ -70,16 +72,27 @@ impl Adapter {
 
     #[zbus(property)]
     fn powered(&self) -> bool {
-        self.powered
+        self.powered.load(Ordering::Relaxed)
     }
 
+    /// Reports the new state before it replies, as BlueZ does.
     #[zbus(property)]
-    fn set_powered(&mut self, value: bool) -> Result<(), BluezError> {
+    async fn set_powered(
+        &self,
+        value: bool,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), BluezError> {
         let _ = self
             .calls
             .send(Call::SetPowered { adapter: self.path.clone(), on: value });
-        self.powered = value;
-        self.power_state = power_state(value);
+        self.powered
+            .store(value, Ordering::Relaxed);
+        *self
+            .power_state
+            .lock()
+            .expect("power state") = power_state(value);
+        let _ = self.powered_changed(&emitter).await;
+        let _ = self.power_replies.lock().await;
         Ok(())
     }
 
@@ -90,7 +103,10 @@ impl Adapter {
 
     #[zbus(property)]
     fn power_state(&self) -> String {
-        self.power_state.clone()
+        self.power_state
+            .lock()
+            .expect("power state")
+            .clone()
     }
 
     async fn start_discovery(
@@ -102,7 +118,7 @@ impl Adapter {
         let _ = self
             .calls
             .send(Call::StartDiscovery { adapter: self.path.clone(), client: client.clone() });
-        if !self.powered {
+        if !self.powered() {
             return Err(BluezError::NotReady("Resource Not Ready".into()));
         }
         if !self.sessions.contains(&client) {
@@ -294,6 +310,7 @@ pub struct FakeBluez {
     pub conn: Connection,
     calls: mpsc::UnboundedReceiver<Call>,
     tx: Calls,
+    power_replies: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl FakeBluez {
@@ -307,7 +324,7 @@ impl FakeBluez {
         conn.request_name(NAME)
             .await
             .expect("take the BlueZ name");
-        Self { conn, calls, tx }
+        Self { conn, calls, tx, power_replies: Arc::default() }
     }
 
     pub async fn stop(self) {
@@ -335,9 +352,10 @@ impl FakeBluez {
         let adapter = Adapter {
             address: "00:00:00:00:00:01".into(),
             alias: format!("Adapter {name}"),
-            powered,
+            powered: AtomicBool::new(powered),
             discovering: false,
-            power_state: power_state.into(),
+            power_state: Mutex::new(power_state.into()),
+            power_replies: Arc::clone(&self.power_replies),
             sessions: Vec::new(),
             path: path.clone(),
             calls: self.tx.clone(),
@@ -362,8 +380,8 @@ impl FakeBluez {
         let iface = self.iface::<Adapter>(path).await;
         {
             let mut adapter = iface.get_mut().await;
-            adapter.powered = on;
-            adapter.power_state = power_state(on);
+            *adapter.powered.get_mut() = on;
+            adapter.power_state = Mutex::new(power_state(on));
         }
         let adapter = iface.get().await;
         adapter
@@ -374,6 +392,13 @@ impl FakeBluez {
             .power_state_changed(iface.signal_emitter())
             .await
             .expect("emit PowerState");
+    }
+
+    /// No `Powered` call is answered until the guard drops.
+    pub async fn hold_power_replies(&self) -> OwnedMutexGuard<()> {
+        Arc::clone(&self.power_replies)
+            .lock_owned()
+            .await
     }
 
     pub async fn set_discovering(&self, path: &str, on: bool) {

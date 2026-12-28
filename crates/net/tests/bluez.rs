@@ -235,6 +235,85 @@ async fn powering_off_also_blocks_the_adapter() {
 }
 
 #[tokio::test]
+async fn powering_on_waits_until_the_power_off_wrote_its_block() {
+    let bus = PrivateBus::start();
+    let rfkill = FakeRfkill::stalled();
+    let mut bluez = FakeBluez::start(&bus).await;
+    let adapter = bluez.add_adapter("hci0", true).await;
+    let mut net = Net::with_config(&bus, rfkill.config()).await;
+    net.wait("the adapter", |s| s.bluetooth.adapter.is_some())
+        .await;
+    net.send(Command::SetBluetoothPowered(false));
+    assert_eq!(
+        bluez.next_call().await,
+        Call::SetPowered { adapter: adapter.clone(), on: false }
+    );
+    net.wait("powered off", |s| {
+        s.bluetooth
+            .adapter
+            .as_ref()
+            .is_some_and(|a| !a.powered)
+    })
+    .await;
+
+    net.send(Command::SetBluetoothPowered(true));
+    let early = tokio::time::timeout(QUIET, bluez.next_call())
+        .await
+        .ok();
+    // Asserted after the read, because a stalled writer would keep the runtime from closing.
+    let written = rfkill.take_stalled().await;
+    assert_eq!(early, None);
+    let index = 3_u32.to_ne_bytes();
+    assert_eq!(written, [&index[..], &[2, 2, 1, 0]].concat());
+    assert_eq!(
+        bluez.next_call().await,
+        Call::SetPowered { adapter, on: true }
+    );
+}
+
+#[tokio::test]
+async fn an_unanswered_power_off_does_not_hold_the_switch() {
+    let bus = PrivateBus::start();
+    let rfkill = FakeRfkill::new(false);
+    let mut bluez = FakeBluez::start(&bus).await;
+    let adapter = bluez.add_adapter("hci0", true).await;
+    let mut net = Net::with_config(&bus, rfkill.config()).await;
+    net.wait("the adapter", |s| s.bluetooth.adapter.is_some())
+        .await;
+    let held = bluez.hold_power_replies().await;
+    net.send(Command::SetBluetoothPowered(false));
+    assert_eq!(
+        bluez.next_call().await,
+        Call::SetPowered { adapter: adapter.clone(), on: false }
+    );
+    net.wait("powered off", |s| {
+        s.bluetooth
+            .adapter
+            .as_ref()
+            .is_some_and(|a| !a.powered)
+    })
+    .await;
+
+    net.send(Command::SetBluetoothPowered(true));
+    bluez.no_call_within(QUIET).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(5)).await;
+    tokio::time::resume();
+    assert_eq!(
+        bluez.next_call().await,
+        Call::SetPowered { adapter, on: true }
+    );
+
+    drop(held);
+    net.stays("no error", |s| s.bluetooth.error.is_none())
+        .await;
+    assert!(
+        rfkill.written().is_empty(),
+        "the late answer must not block the adapter again"
+    );
+}
+
+#[tokio::test]
 async fn powering_on_a_soft_blocked_adapter_only_unblocks_it() {
     let bus = PrivateBus::start();
     let rfkill = FakeRfkill::new(true);

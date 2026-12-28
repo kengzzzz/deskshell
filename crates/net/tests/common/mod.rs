@@ -166,6 +166,29 @@ impl FakeRfkill {
         Self { dir }
     }
 
+    /// The device is a FIFO, so a write waits until `take_stalled` reads it.
+    pub fn stalled() -> Self {
+        let rfkill = Self::new(false);
+        let device = rfkill.dir.join("device");
+        std::fs::remove_file(&device).expect("remove the plain device");
+        let made = Command::new("mkfifo")
+            .arg(&device)
+            .status()
+            .expect("run mkfifo");
+        assert!(made.success());
+        rfkill
+    }
+
+    pub async fn take_stalled(&self) -> Vec<u8> {
+        let device = self.dir.join("device");
+        within(tokio::task::spawn_blocking(move || {
+            std::fs::read(device)
+        }))
+        .await
+        .expect("join the reader")
+        .expect("read the device")
+    }
+
     pub fn config(&self) -> Config {
         let rfkill =
             Rfkill { device: self.dir.join("device"), adapters: self.dir.join("adapters") };
