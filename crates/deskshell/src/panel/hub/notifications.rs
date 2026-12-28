@@ -9,7 +9,8 @@ use deskshell_apps::{IconTheme, Index, Snapshot};
 use deskshell_notify::{Command, Entry, Image, group_by_app, relative_time};
 use deskshell_ui::anim::clock;
 use deskshell_ui::image::{self as ui_image, Cache};
-use deskshell_ui::{Leaving, Picture, Theme, icon, presence_column, scroll, uncover_y};
+use deskshell_ui::theme::lift;
+use deskshell_ui::{Leaving, Picture, Theme, icon, presence_column, pressable, scroll, uncover_y};
 use iced::font::Weight;
 use iced::widget::image::Handle;
 use iced::widget::{Row, Space, column, container, image, mouse_area, row, stack};
@@ -21,7 +22,7 @@ use tracing::debug;
 use super::Effect;
 use super::widgets::{self, Round, card, label, module_radius, nested_radius, round_button, slot};
 use crate::bar::hold;
-use crate::notification::{self, Body, Content, Outcome, Settings, pixels};
+use crate::notification::{self, Body, Content, Outcome, REACH, Settings, pixels};
 use crate::panel::Effect as PanelEffect;
 
 pub const WIDTH: f32 = 480.0;
@@ -31,6 +32,7 @@ const CONTENT: f32 = CARD - 14.0 - 10.0;
 const BADGE: f32 = 40.0;
 pub const COLLAPSED_ENTRY: f32 = CONTENT - BADGE - 12.0;
 pub const EXPANDED_ENTRY: f32 = CONTENT - 12.0 - 8.0;
+const SIDE: f32 = 28.0 + 8.0;
 const THUMBNAIL: f32 = 64.0 + 8.0;
 const LABEL_MAX: f32 = 140.0;
 const COLLAPSED_LINES: u16 = 3;
@@ -44,6 +46,8 @@ const HEADER: u64 = 0;
 #[derive(Debug, Clone)]
 pub enum Message {
     Entry(u64, notification::Message),
+    /// The key of a closed group or of an entry in an open one.
+    Hover(u64, bool),
     ToggleGroup(u64),
     DismissGroup(u64),
     ToggleDnd,
@@ -93,6 +97,7 @@ struct Prepared {
     label: String,
     measured: Option<(f32, String)>,
     truncated: bool,
+    flat: bool,
     dismissal: Dismissal,
 }
 
@@ -119,6 +124,7 @@ impl Prepared {
             label: String::new(),
             measured: None,
             truncated: false,
+            flat: false,
             dismissal: Dismissal::None,
         };
         prepared.prepare();
@@ -248,6 +254,7 @@ pub struct Notifications {
     gone: Vec<Prepared>,
     group_keys: HashMap<String, u64>,
     next_key: u64,
+    hovered: Option<u64>,
     expanded_groups: HashSet<String>,
     expanded_entries: HashSet<String>,
     count: String,
@@ -270,6 +277,7 @@ impl Default for Notifications {
             gone: Vec::new(),
             group_keys: HashMap::new(),
             next_key: 0,
+            hovered: None,
             expanded_groups: HashSet::new(),
             expanded_entries: HashSet::new(),
             count: String::new(),
@@ -562,7 +570,7 @@ impl Notifications {
                         .as_deref()
                         .and_then(|source| handle(images, decoded, source, IMAGE_PX))
                         .is_some();
-                let text_width = width - if image { THUMBNAIL } else { 0.0 };
+                let text_width = width - SIDE - if image { THUMBNAIL } else { 0.0 };
                 if prepared.label != label {
                     prepared.label.clone_from(&label);
                 }
@@ -573,16 +581,20 @@ impl Notifications {
                 {
                     continue;
                 }
-                let slot = notification::label_width(theme, &label)
-                    .clamp(notification::HOVER_CLOSE, LABEL_MAX);
+                let reserve = match notification::label_width(theme, &label) {
+                    0.0 => 0.0,
+                    width => width.min(LABEL_MAX) + 8.0,
+                };
                 prepared.truncated = notification::truncated(
                     theme,
                     &prepared.entry,
                     &prepared.body,
-                    text_width - slot - 8.0,
+                    text_width - reserve,
                     text_width,
                     COLLAPSED_LINES,
                 );
+                prepared.flat = !image
+                    && notification::flat(theme, &prepared.entry, &prepared.body, text_width);
                 prepared.measured = Some((text_width, label.clone()));
             }
         }
@@ -681,14 +693,14 @@ impl Notifications {
     }
 
     /// A load still running would report to a surface that is gone and its asset would wait
-    /// forever. The pointer leaves with the surface, so no entry hears it leave.
+    /// forever. The pointer leaves with the surface, so no card hears it leave.
     pub fn release(&mut self) {
         let done = |_: &String, asset: &mut Asset| !matches!(asset, Asset::Pending);
         self.icons.retain(done);
         self.images.retain(done);
+        self.hovered = None;
         let mut hidden = false;
         for prepared in &mut self.entries {
-            prepared.state.hovered = false;
             hidden |= prepared.dismissal == Dismissal::Hidden;
             prepared.dismissal = Dismissal::None;
         }
@@ -735,6 +747,12 @@ impl Notifications {
         panel: &mut Vec<PanelEffect>,
     ) {
         match message {
+            Message::Hover(key, true) => self.hovered = Some(key),
+            // The next card can tell of its hover first.
+            Message::Hover(key, false) => {
+                self.hovered
+                    .take_if(|hovered| *hovered == key);
+            }
             Message::ToggleDnd => effects.push(Effect::Notify(Command::ToggleDnd)),
             Message::Clear => effects.push(Effect::Notify(Command::Clear)),
             Message::ToggleGroup(key) => {
@@ -986,6 +1004,7 @@ impl Notifications {
         theme: &'a Theme,
         prepared: &'a Prepared,
         group_count: usize,
+        hovered: bool,
     ) -> Element<'a, Message> {
         let image = prepared.pixels.as_ref().or_else(|| {
             prepared
@@ -999,7 +1018,8 @@ impl Notifications {
                 .expanded_entries
                 .contains(&prepared.entry.uid),
             group_count,
-            close_on_hover: true,
+            show_close: hovered,
+            flat: prepared.flat,
             ..Settings::default()
         };
         let key = prepared.key;
@@ -1063,24 +1083,33 @@ impl Notifications {
         };
         let nested = group.expanded || leaving;
         let count = if nested { 0 } else { group.entries.len() };
+        let hovered = self.hovered == Some(if nested { key } else { group.key });
+        // The reach of the buttons is inside of what is uncovered, so no motion cuts them.
+        let reach = if nested { REACH } else { 0.0 };
         // A press on the old face must not reach the one that takes its slot.
         let entry = presence_column()
             .cross(Length::Fill)
             .still(true)
+            .padding([reach, 0.0])
             .push(
                 key,
                 false,
-                self.entry_view(theme, prepared, count),
+                self.entry_view(theme, prepared, count, hovered),
             );
         if nested {
-            card(
-                uncover_y(entry),
-                theme.colors.container,
-                nested_radius(theme, 14.0),
-            )
-            .padding(Padding { top: 12.0, right: 8.0, bottom: 12.0, left: 12.0 })
-            .width(Length::Fill)
-            .into()
+            let color = theme.colors.container;
+            pressable(uncover_y(entry))
+                .padding(Padding {
+                    top: 12.0 - REACH,
+                    right: 8.0,
+                    bottom: 12.0 - REACH,
+                    left: 12.0,
+                })
+                .width(Length::Fill)
+                .fill(color, lift(color))
+                .radius(nested_radius(theme, 14.0))
+                .on_hover(move |hovered| Message::Hover(key, hovered))
+                .into()
         } else {
             row![container(self.badge_view(theme, group)).align_top(Length::Shrink), entry]
                 .spacing(12)
@@ -1110,6 +1139,7 @@ impl Notifications {
         let lines = presence_column()
             .cross(Length::Fill)
             .spacing(8)
+            .padding(Padding { top: REACH, ..Padding::ZERO })
             .extend(
                 group
                     .leaving
@@ -1122,13 +1152,15 @@ impl Notifications {
                         )
                     }),
             );
-        let group_card = card(
-            uncover_y(lines),
-            color,
-            nested_radius(theme, 18.0),
-        )
-        .padding(Padding { top: 16.0, right: 10.0, bottom: 16.0, left: 14.0 })
-        .width(Length::Fill);
+        // In an open group the rows light up instead.
+        let lit = if group.expanded { color } else { lift(color) };
+        let key = group.key;
+        let group_card = pressable(uncover_y(lines))
+            .padding(Padding { top: 16.0 - REACH, right: 10.0, bottom: 16.0, left: 14.0 })
+            .width(Length::Fill)
+            .fill(color, lit)
+            .radius(nested_radius(theme, 18.0))
+            .on_hover(move |hovered| Message::Hover(key, hovered));
         let shadow = card(
             Space::new(),
             if stacked { colors.container } else { Color::TRANSPARENT },
@@ -1268,17 +1300,17 @@ mod tests {
             &now,
             |_| (),
         );
-        let key = notes.entry_key("1-1").unwrap();
+        let key = notes.group_key("Chat").unwrap();
         let (mut effects, mut panel) = (Vec::new(), Vec::new());
         notes.update(
-            Message::Entry(key, notification::Message::Hover(true)),
+            Message::Hover(key, true),
             &theme,
             &mut effects,
             &mut panel,
         );
-        assert!(notes.entries[0].state.hovered);
+        assert_eq!(notes.hovered, Some(key));
         notes.release();
-        assert!(!notes.entries[0].state.hovered);
+        assert_eq!(notes.hovered, None);
     }
 
     #[test]

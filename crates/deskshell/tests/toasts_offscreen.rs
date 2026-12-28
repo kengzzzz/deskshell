@@ -111,10 +111,9 @@ fn main() {
     let body = Body::parse(&hub.body);
     // Images are square, because tiny-skia ignores the clip bounds that crop a covering image.
     let image = notification::pixels::handle(&checker(96, 96), 128).unwrap();
-    let state =
-        notification::State { hovered: true, reply: String::new(), show_all_actions: false };
+    let state = notification::State::default();
     let label = notification::time_label("Chat", "5m");
-    let settings = Settings { time_label: &label, close_on_hover: true, ..Settings::default() };
+    let settings = Settings { time_label: &label, ..Settings::default() };
     let truncated = notification::truncated(&theme, &hub, &body, 400.0, 480.0, 3);
     let entry = notification::view(
         &theme,

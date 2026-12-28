@@ -14,8 +14,7 @@ use iced::widget::image::Handle;
 use iced::widget::scrollable::Scrollbar;
 use iced::widget::text::{LineHeight, Span, Wrapping};
 use iced::widget::{
-    Column, Row, Space, button, column, container, image, mouse_area, rich_text, row, scrollable,
-    stack,
+    Column, Row, Space, button, column, container, image, rich_text, row, scrollable, stack,
 };
 use iced::{
     Background, Border, Color, ContentFit, Element, Font, Length, Padding, Pixels, Size, alignment,
@@ -37,8 +36,10 @@ const ACTION_LABEL: f32 = 150.0;
 const REPLY_HEIGHT: f32 = 38.0;
 const THUMBNAIL: f32 = 64.0;
 const SIDE: f32 = 28.0;
-/// The least width of the slot that the time and the close button share on hover.
-pub const HOVER_CLOSE: f32 = 22.0;
+const SIDE_GAP: f32 = 4.0;
+const PART_GAP: f32 = 5.0;
+/// How far a button that is centered on the summary line reaches over it, out of the entry.
+pub const REACH: f32 = (SIDE - SUMMARY_SIZE * LINE) / 2.0;
 
 type Paragraph = <iced::Renderer as iced::advanced::text::Renderer>::Paragraph;
 
@@ -48,8 +49,10 @@ pub struct Settings<'a> {
     pub expanded: bool,
     pub group_count: usize,
     pub group_expanded: bool,
+    /// Whether the close button shows. Its place stays.
     pub show_close: bool,
-    pub close_on_hover: bool,
+    /// The expand button is in the line of the summary, for an entry that is [`flat`].
+    pub flat: bool,
     pub time_inline: bool,
     pub primary_action: bool,
     pub collapsed_lines: u16,
@@ -66,7 +69,7 @@ impl Default for Settings<'_> {
             group_count: 0,
             group_expanded: false,
             show_close: true,
-            close_on_hover: false,
+            flat: false,
             time_inline: false,
             primary_action: false,
             collapsed_lines: 3,
@@ -74,12 +77,6 @@ impl Default for Settings<'_> {
             show_image: true,
             allow_reply: true,
         }
-    }
-}
-
-impl Settings<'_> {
-    pub fn side_column(&self, truncated: bool) -> bool {
-        (self.show_close && !self.close_on_hover) || truncated || self.expanded
     }
 }
 
@@ -102,7 +99,6 @@ pub struct Content<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
     pub show_all_actions: bool,
-    pub hovered: bool,
     pub reply: String,
 }
 
@@ -122,10 +118,6 @@ impl State {
                 .map(|action| Outcome::Invoke(action.identifier.clone())),
             Message::ShowAllActions => {
                 self.show_all_actions = true;
-                None
-            }
-            Message::Hover(hovered) => {
-                self.hovered = hovered;
                 None
             }
             Message::ReplyInput(text) => {
@@ -148,7 +140,6 @@ pub enum Message {
     ToggleGroup,
     Action(usize),
     ShowAllActions,
-    Hover(bool),
     ReplyInput(String),
     ReplySend,
     Link(usize),
@@ -211,13 +202,25 @@ pub fn truncated(
     {
         return true;
     }
+    body_height(theme, body, body_width) > f32::from(collapsed_lines) * BODY_SIZE * BODY_LINE + 0.5
+}
+
+/// Whether the texts leave no room for the expand button below the close button. It shapes the
+/// body, as [`truncated`] does.
+pub fn flat(theme: &Theme, entry: &Entry, body: &Body, body_width: f32) -> bool {
+    let buttons = entry.live && !(entry.actions.is_empty() && entry.inline_reply.is_none());
+    let room = SUMMARY_SIZE * LINE + PART_GAP + body_height(theme, body, body_width);
+    !buttons && REACH + room < 2.0 * (SIDE + SIDE_GAP)
+}
+
+fn body_height(theme: &Theme, body: &Body, width: f32) -> f32 {
     if body.is_empty() {
-        return false;
+        return 0.0;
     }
     let spans = body_spans(theme, body, Color::BLACK, Color::BLACK);
-    let paragraph = Paragraph::with_spans(iced::advanced::Text {
+    Paragraph::with_spans(iced::advanced::Text {
         content: spans.as_slice(),
-        bounds: Size::new(body_width.max(1.0), f32::INFINITY),
+        bounds: Size::new(width.max(1.0), f32::INFINITY),
         size: Pixels(BODY_SIZE),
         line_height: LineHeight::Relative(BODY_LINE),
         font: theme.font(Weight::Normal),
@@ -225,8 +228,8 @@ pub fn truncated(
         align_y: alignment::Vertical::Top,
         shaping: iced::advanced::text::Shaping::Advanced,
         wrapping: Wrapping::WordOrGlyph,
-    });
-    paragraph.min_height() > f32::from(collapsed_lines) * BODY_SIZE * BODY_LINE + 0.5
+    })
+    .min_height()
 }
 
 fn body_spans<'a>(
@@ -280,8 +283,6 @@ pub fn view<'a>(
     let colors = &theme.colors;
     let ink = |color: Color| dim(color, alpha);
     let entry = content.entry;
-    let close_slot = settings.close_on_hover && settings.show_close;
-    let hover_close = close_slot && state.hovered;
 
     let summary = mixed(
         theme,
@@ -309,6 +310,18 @@ pub fn view<'a>(
     });
     let summary_lines = if settings.expanded { 6.0 } else { 1.0 };
     let summary = if settings.expanded { clip_x(summary).keep_bottom() } else { clip_x(summary) };
+    let expand = (content.truncated || settings.expanded).then(|| {
+        round_button(
+            theme,
+            if settings.expanded { "expand_less" } else { "expand_more" },
+            SIDE,
+            20.0,
+            Some(colors.container_high),
+            alpha,
+            Message::ToggleExpand,
+        )
+    });
+    let (beside, below) = if settings.flat { (expand, None) } else { (None, expand) };
     let mut top = Row::with_capacity(3)
         .spacing(8)
         .push(InlineSummary::new(
@@ -317,8 +330,8 @@ pub fn view<'a>(
             summary_lines * SUMMARY_SIZE * LINE,
             ASCENT * (SUMMARY_SIZE - TIME_SIZE),
         ));
-    let time = (!settings.time_inline && !settings.time_label.is_empty()).then(|| {
-        clip_x(
+    if !settings.time_inline && !settings.time_label.is_empty() {
+        top = top.push(clip_x(
             container(
                 mixed(
                     theme,
@@ -333,31 +346,14 @@ pub fn view<'a>(
             )
             .max_width(140)
             .padding(Padding { top: 2.0, ..Padding::ZERO }),
-        )
-        .hidden(hover_close)
-    });
-    if close_slot {
-        let height = SUMMARY_SIZE * LINE;
-        let close = hover_close.then(|| {
-            // The button is higher than the line, so the negative padding centers it over the edges.
-            let over = (height - HOVER_CLOSE) / 2.0;
-            container(round_button(
-                theme,
-                "close",
-                HOVER_CLOSE,
-                17.0,
-                None,
-                alpha,
-                Message::Close,
-            ))
-            .padding(Padding { top: over, bottom: over, ..Padding::ZERO })
-            .align_right(Length::Fill)
-        });
-        let slot =
-            column![Space::new().width(HOVER_CLOSE), time].align_x(alignment::Horizontal::Right);
-        top = top.push(stack![slot, close].height(height));
-    } else if let Some(time) = time {
-        top = top.push(time);
+        ));
+    }
+    if let Some(expand) = beside {
+        top = top.push(container(expand).padding(Padding {
+            top: -REACH,
+            bottom: -REACH,
+            ..Padding::ZERO
+        }));
     }
 
     let body = (!content.body.is_empty()).then(|| body_view(theme, content, settings, alpha));
@@ -373,7 +369,7 @@ pub fn view<'a>(
         .into_iter()
         .fold(Element::from(top), |above, part| {
             column![above, part]
-                .spacing(5)
+                .spacing(PART_GAP)
                 .width(Length::Fill)
                 .into()
         });
@@ -405,49 +401,47 @@ pub fn view<'a>(
         );
     }
     // The same for the button beside a picture that comes late.
-    let mut root = row![root].spacing(8);
-    if settings.side_column(content.truncated) {
-        let mut side = Column::with_capacity(3)
-            .spacing(4)
-            .width(SIDE)
-            .height(Length::Fill);
-        if settings.show_close && !settings.close_on_hover {
-            side = side.push(round_button(
-                theme,
-                "close",
-                SIDE,
-                18.0,
-                None,
-                alpha,
-                Message::Close,
-            ));
-        }
-        side = side.push(Space::new().height(Length::Fill));
-        if content.truncated || settings.expanded {
-            side = side.push(round_button(
-                theme,
-                if settings.expanded { "expand_less" } else { "expand_more" },
-                SIDE,
-                20.0,
-                Some(colors.container_high),
-                alpha,
-                Message::ToggleExpand,
-            ));
-        }
-        root = root.push(side);
-    }
-    // The side column fills the entry's height, which comes from the content. Without
-    // this the row would take the fill on, and a parent row would cut it to its others.
-    let root = root.height(Length::Shrink);
-
-    if settings.close_on_hover {
-        mouse_area(root)
-            .on_enter(Message::Hover(true))
-            .on_exit(Message::Hover(false))
-            .into()
+    let root = row![root];
+    let close = if settings.show_close {
+        round_button(
+            theme,
+            "close",
+            SIDE,
+            18.0,
+            None,
+            alpha,
+            Message::Close,
+        )
     } else {
-        root.into()
+        Space::new()
+            .width(SIDE)
+            .height(SIDE)
+            .into()
+    };
+    // Beside a time the close button is centered on the same line.
+    let reach = match (settings.time_inline, &below) {
+        (true, _) => Padding::ZERO,
+        (false, Some(_)) => Padding { top: -REACH, ..Padding::ZERO },
+        (false, None) => Padding { top: -REACH, bottom: -REACH - SIDE_GAP, ..Padding::ZERO },
+    };
+    let mut side = Column::with_capacity(3)
+        .spacing(SIDE_GAP)
+        .height(Length::Fill)
+        .push(close)
+        .push(Space::new().height(Length::Fill));
+    if let Some(expand) = below {
+        side = side.push(expand);
     }
+    let side = container(side)
+        .padding(reach)
+        .width(SIDE)
+        .height(Length::Fill);
+    row![root, side]
+        .spacing(8)
+        // The side column fills the entry's height, which comes from the content. Without
+        // this the row would take the fill on, and a parent row would cut it to its others.
+        .height(Length::Shrink)
+        .into()
 }
 
 fn body_view<'a>(
@@ -684,19 +678,6 @@ mod tests {
     }
 
     #[test]
-    fn the_side_column() {
-        let toast = Settings { time_inline: true, primary_action: true, ..Settings::default() };
-        assert!(
-            toast.side_column(false),
-            "the close button always shows in a toast"
-        );
-        let hub = Settings { close_on_hover: true, ..Settings::default() };
-        assert!(!hub.side_column(false));
-        assert!(hub.side_column(true));
-        assert!(Settings { expanded: true, ..hub }.side_column(false));
-    }
-
-    #[test]
     fn messages_become_outcomes() {
         let entry = entry("Hello", true);
         let body = Body::parse(r#"<a href="https://example.org">x</a>"#);
@@ -746,10 +727,5 @@ mod tests {
             state.update(Message::ToggleExpand, &entry, &body),
             Some(Outcome::ToggleExpand)
         );
-        assert_eq!(
-            state.update(Message::Hover(true), &entry, &body),
-            None
-        );
-        assert!(state.hovered);
     }
 }

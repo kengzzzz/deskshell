@@ -138,6 +138,9 @@ table! {
     }
 }
 
+/// The step from `container_high` to `container_highest`.
+const LIFT: f32 = 0x08 as f32 / 255.0;
+
 const fn argb(value: u32) -> Color {
     let [a, r, g, b] = value.to_be_bytes();
     Color::from_rgba8(r, g, b, a as f32 / 255.0)
@@ -153,6 +156,12 @@ pub fn tint(base: Color, tint: Color) -> Color {
         b: tint.b * tint.a + base.b * keep,
         a: base.a,
     }
+}
+
+/// The hover color of a plate. `tint` keeps the alpha, which shows nothing on white glass.
+pub fn lift(base: Color) -> Color {
+    const HOVER: Color = argb(0x1fff_ffff);
+    Color { a: (base.a + LIFT).min(1.0), ..tint(base, HOVER) }
 }
 
 pub fn dim(color: Color, opacity: f32) -> Color {

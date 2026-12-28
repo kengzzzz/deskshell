@@ -125,7 +125,7 @@ fn render_with(
     let state = notification::State { reply: reply.to_owned(), ..notification::State::default() };
     let label = notification::time_label("Chat", "5m");
     let settings =
-        Settings { time_label: &label, close_on_hover: true, expanded, ..Settings::default() };
+        Settings { time_label: &label, show_close: false, expanded, ..Settings::default() };
     let view = notification::view(
         theme,
         Content { entry: &entry, body: &body, image: None, truncated: false },

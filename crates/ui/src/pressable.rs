@@ -173,11 +173,12 @@ enum OnPress<'a, Message> {
     With(Box<dyn Fn() -> Message + 'a>),
 }
 
-/// Fires when the press is released over it, as iced's `button` does. Without an `on_press` it
-/// is disabled and shows no tint.
+/// Fires when the press is released over it, as iced's `button` does. Without an `on_press` or an
+/// `on_hover` it is disabled and shows no tint.
 pub struct Pressable<'a, Message> {
     content: Element<'a, Message>,
     on_press: Option<OnPress<'a, Message>>,
+    on_hover: Option<Box<dyn Fn(bool) -> Message + 'a>>,
     width: Length,
     height: Length,
     padding: Padding,
@@ -194,6 +195,7 @@ pub fn pressable<'a, Message>(content: impl Into<Element<'a, Message>>) -> Press
     Pressable {
         content,
         on_press: None,
+        on_hover: None,
         width: size.width.fluid(),
         height: size.height.fluid(),
         padding: Padding::ZERO,
@@ -217,6 +219,12 @@ impl<'a, Message> Pressable<'a, Message> {
 
     pub fn on_press_with(mut self, message: impl Fn() -> Message + 'a) -> Self {
         self.on_press = Some(OnPress::With(Box::new(message)));
+        self
+    }
+
+    /// Shows the hover without an `on_press` too, and tells when the tint comes on and goes.
+    pub fn on_hover(mut self, on_hover: impl Fn(bool) -> Message + 'a) -> Self {
+        self.on_hover = Some(Box::new(on_hover));
         self
     }
 
@@ -298,6 +306,7 @@ enum Held {
 #[derive(Debug, Default)]
 struct State {
     held: Option<Held>,
+    hovered: bool,
     layer: StateLayer,
     tints: Option<Tints<5>>,
 }
@@ -395,7 +404,8 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pressable<'_, Message>
         }
         let state = tree.state.downcast_mut::<State>();
         let captured = shell.is_event_captured();
-        let over = self.on_press.is_some() && cursor.is_over(layout.bounds());
+        let inside = cursor.is_over(layout.bounds());
+        let over = self.on_press.is_some() && inside;
         let pressed = match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => Some(Held::Mouse),
             Event::Touch(touch::Event::FingerPressed { .. }) => Some(Held::Finger),
@@ -433,13 +443,21 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pressable<'_, Message>
             }
             _ => {}
         }
+        let enabled = self.on_press.is_some() || self.on_hover.is_some();
+        let hovered = inside && enabled && self.hover_shows();
         if state.layer.update(
             event,
-            over && self.hover_shows(),
+            hovered,
             over && state.held.is_some(),
-            self.fade_out && self.on_press.is_some(),
+            self.fade_out && enabled,
         ) {
             shell.request_redraw();
+        }
+        if let Some(on_hover) = &self.on_hover
+            && state.hovered != hovered
+        {
+            state.hovered = hovered;
+            shell.publish(on_hover(hovered));
         }
         if let Event::Window(window::Event::RedrawRequested(now)) = event
             && let Some(tints) = &mut state.tints
@@ -504,17 +522,29 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pressable<'_, Message>
 
     fn mouse_interaction(
         &self,
-        _tree: &Tree,
+        tree: &Tree,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
-        _viewport: &Rectangle,
-        _renderer: &Renderer,
+        viewport: &Rectangle,
+        renderer: &Renderer,
     ) -> mouse::Interaction {
         if self.on_press.is_some() && cursor.is_over(layout.bounds()) {
-            mouse::Interaction::Pointer
-        } else {
-            mouse::Interaction::default()
+            return mouse::Interaction::Pointer;
         }
+        layout
+            .children()
+            .next()
+            .map_or_else(mouse::Interaction::default, |child| {
+                self.content
+                    .as_widget()
+                    .mouse_interaction(
+                        &tree.children[0],
+                        child,
+                        cursor,
+                        viewport,
+                        renderer,
+                    )
+            })
     }
 
     fn overlay<'b>(

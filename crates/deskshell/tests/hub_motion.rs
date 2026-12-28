@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
-use deskshell::notification::{Message as EntryMessage, label_width};
+use deskshell::notification::Message as EntryMessage;
 use deskshell::panel;
 use deskshell::panel::hub::{
     CONTENT, ConnectionsMessage as Conn, ControlsMessage as Ctl, Hub, Message,
@@ -23,6 +23,7 @@ use deskshell_ui::{Theme, fonts};
 use hub_common::{entry, full, now, wifi};
 use iced::advanced::graphics::text::{Text, font_system};
 use iced::advanced::renderer::{self, Headless};
+use iced::advanced::text::Paragraph as _;
 use iced::advanced::widget::operation::{Outcome, Scrollable};
 use iced::advanced::widget::{Id, Operation};
 use iced::advanced::{InputMethod, clipboard, mouse};
@@ -30,7 +31,7 @@ use iced::futures::executor::block_on;
 use iced::futures::{FutureExt as _, StreamExt as _};
 use iced::keyboard::{self, Key};
 use iced::window::{self, RedrawRequest};
-use iced::{Color, Event, Pixels, Point, Rectangle, Size, Task, Vector};
+use iced::{Background, Color, Event, Pixels, Point, Rectangle, Size, Task, Vector};
 use iced_test::runtime::Action;
 use iced_test::runtime::task::into_stream;
 use iced_test::runtime::user_interface::{self, UserInterface};
@@ -99,6 +100,36 @@ impl Found {
     /// The height of what the network list scrolls.
     fn networks(&self) -> f32 {
         self.lists[1]
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Drawn {
+    texts: Vec<(String, Rectangle)>,
+    plates: Vec<(Rectangle, Background)>,
+}
+
+impl Drawn {
+    /// The one text that starts with `wanted` in `bounds`.
+    fn text(&self, wanted: &str, bounds: Rectangle) -> Option<Rectangle> {
+        let mut found = self
+            .texts
+            .iter()
+            .filter(|(text, place)| text.starts_with(wanted) && bounds.contains(place.center()))
+            .map(|(_, place)| *place);
+        let one = found.next();
+        assert_eq!(found.next(), None, "{wanted} twice");
+        one
+    }
+
+    /// The smallest plate around `point` that is as wide as a card or a row.
+    fn card(&self, point: Point) -> Rectangle {
+        self.plates
+            .iter()
+            .map(|(bounds, _)| *bounds)
+            .filter(|bounds| bounds.contains(point) && (420.0..450.0).contains(&bounds.width))
+            .min_by(|a, b| a.height.total_cmp(&b.height))
+            .expect("a card")
     }
 }
 
@@ -257,6 +288,42 @@ impl Rig {
         redraw
     }
 
+    /// The pointer's look, as the shell asks for it after an event.
+    fn pointer(&mut self) -> mouse::Interaction {
+        let cursor = self.cursor;
+        self.with_ui(|ui, renderer| {
+            let (state, _) = ui.update(
+                &[],
+                cursor,
+                renderer,
+                &mut clipboard::Null,
+                &mut Vec::new(),
+            );
+            match state {
+                user_interface::State::Updated { mouse_interaction, .. } => mouse_interaction,
+                user_interface::State::Outdated => panic!("outdated"),
+            }
+        })
+    }
+
+    /// Whether something in the view takes the event for itself.
+    fn takes(&mut self, event: &Event) -> bool {
+        let cursor = self.cursor;
+        let mut messages = Vec::new();
+        let status = self.with_ui(|ui, renderer| {
+            ui.update(
+                std::slice::from_ref(event),
+                cursor,
+                renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            )
+            .1[0]
+        });
+        self.messages.append(&mut messages);
+        status == iced::event::Status::Captured
+    }
+
     /// Whether something in the view takes text on the next frame.
     fn takes_text(&mut self) -> bool {
         self.caret(self.now + FRAME).is_some()
@@ -368,29 +435,50 @@ impl Rig {
         })
     }
 
-    /// How often the last look drew `wanted`, in any color. The pixels do not tell, because
-    /// wgpu shows an emoji in a clear color and tiny-skia does not.
-    fn drawn(&mut self, wanted: &str) -> usize {
+    /// The texts and the plates of the last look with their places. An operation finds no
+    /// summary, no time and no plate.
+    fn drawn(&mut self) -> Drawn {
         let iced::Renderer::Secondary(renderer) = &mut self.renderer else {
             panic!("a tiny-skia renderer");
         };
-        renderer
-            .layers()
-            .iter()
-            .flat_map(|layer| &layer.text)
-            .flat_map(|item| item.as_slice())
-            .filter_map(|text| match text {
-                Text::Paragraph { paragraph, .. } => paragraph.upgrade(),
-                _ => None,
-            })
-            .filter(|paragraph| {
-                paragraph
+        let mut drawn = Drawn::default();
+        for layer in renderer.layers() {
+            for (quad, color) in &layer.quads {
+                drawn.plates.push((quad.bounds, *color));
+            }
+            for text in layer
+                .text
+                .iter()
+                .flat_map(|item| item.as_slice())
+            {
+                let Text::Paragraph { paragraph, position, .. } = text else {
+                    continue;
+                };
+                let paragraph = paragraph.upgrade().unwrap();
+                let content = paragraph
                     .buffer()
                     .lines
                     .iter()
-                    .any(|line| line.text() == wanted)
-            })
-            .count()
+                    .map(|line| line.text())
+                    .collect();
+                // The bounds end where the text is cut off, the lines do not.
+                let lines: usize = paragraph
+                    .buffer()
+                    .lines
+                    .iter()
+                    .filter_map(|line| line.layout_opt())
+                    .map(|lines| lines.len())
+                    .sum();
+                let mut size = paragraph.min_bounds();
+                size.height = size
+                    .height
+                    .max(lines as f32 * paragraph.buffer().metrics().line_height);
+                drawn
+                    .texts
+                    .push((content, Rectangle::new(*position, size)));
+            }
+        }
+        drawn
     }
 
     /// The same state in a view that never moved.
@@ -1193,12 +1281,7 @@ fn over(rig: &mut Rig, point: Point) {
 fn clicks(rig: &mut Rig) -> Vec<Message> {
     std::mem::take(&mut rig.messages)
         .into_iter()
-        .filter(|message| {
-            !matches!(
-                message,
-                Message::Notifications(Note::Entry(_, EntryMessage::Hover(_)))
-            )
-        })
+        .filter(|message| !matches!(message, Message::Notifications(Note::Hover(..))))
         .collect()
 }
 
@@ -1292,79 +1375,417 @@ fn a_press_held_on_a_row_goes_to_no_neighbour() {
     }
 }
 
+const LONG: &str = "A summary that is much longer than the line it has in the card of the Hub";
+
+/// Cards of one app, open when there is more than one.
+fn chat(entries: Vec<Entry>) -> Rig {
+    let mut rig = Rig::new(full());
+    let open = entries.len() > 1;
+    rig.sources.notify.history = entries
+        .into_iter()
+        .map(Arc::new)
+        .collect();
+    rig.change(MS, |rig| {
+        rig.refresh();
+        if open {
+            rig.toggle("Chat");
+        }
+    });
+    rig.expire();
+    rig.play(rig.now);
+    rig
+}
+
+/// Moves the pointer, and draws once the hover it brings has rested.
+fn hover(rig: &mut Rig, point: Point) -> (RgbaImage, Drawn) {
+    over(rig, point);
+    deliver(rig);
+    rig.play(rig.now + FRAME);
+    (rig.look(), rig.drawn())
+}
+
 #[test]
-fn a_hover_changes_nothing_but_the_slot_of_the_time() {
+fn a_hover_lights_the_card_and_moves_nothing() {
     let _motion = motion::isolate(State::DEFAULT);
-    let long = "A summary that is much longer than the line it has in the card of the Hub";
-    let row = |uid: &str| {
-        let mut entry = entry(
-            uid,
-            "Chat",
-            long,
-            "Some text below the summary",
-            4,
-        );
+    let body = "A text that is long enough to take more than one line of the card. ";
+    let entry = |uid: &str, summary: &str, body: &str| {
+        let mut entry = entry(uid, "Chat", summary, body, 4);
         entry.actions = vec![hub_common::action("open", "Open")];
-        Arc::new(entry)
+        entry
     };
-    for (rows, label) in [(vec![row("1-1")], "Chat · 4m"), (vec![row("1-1"), row("2-2")], "4m")] {
-        let mut rig = Rig::new(full());
-        let open = rows.len() > 1;
-        rig.sources.notify.history = rows;
-        rig.change(MS, |rig| {
-            rig.refresh();
-            if open {
-                rig.toggle("Chat");
+    let bare = |uid: &str, summary: &str| hub_common::entry(uid, "Chat", summary, "", 4);
+    let group = |face| vec![face, entry("2-2", "Below", body)];
+    // The third is how far the arrow is below the close button, or none beside it.
+    let cases = [
+        (
+            "an arrow",
+            vec![entry("1-1", LONG, body)],
+            Some(true),
+        ),
+        (
+            "no arrow",
+            vec![entry("1-1", "Hello", "Text")],
+            None,
+        ),
+        ("a low card", vec![bare("1-1", LONG)], Some(false)),
+        (
+            "a row with an arrow",
+            group(entry("1-1", LONG, body)),
+            Some(true),
+        ),
+        (
+            "a row without one",
+            group(entry("1-1", "Hello", "Text")),
+            None,
+        ),
+        ("a low row", group(bare("1-1", LONG)), Some(false)),
+        (
+            "a low row without an arrow",
+            group(bare("1-1", "Hello")),
+            None,
+        ),
+    ];
+    for (name, entries, arrow) in cases {
+        let row = entries.len() > 1;
+        let mut rig = chat(entries);
+        let rest = rig.look();
+        let before = rig.drawn();
+        // The first card starts at 72, and its first row below the header.
+        let card = before.card(Point::new(100.0, if row { 150.0 } else { 90.0 }));
+        assert_eq!(card.width < 440.0, row, "{name}");
+        assert_eq!(before.text("close", card), None, "{name}");
+        let time = if row { "4m" } else { "Chat · 4m" };
+        assert!(before.text(time, card).is_some(), "{name}");
+
+        let edges = [
+            Point::new(card.x + 3.0, card.center_y()),
+            Point::new(card.center_x(), card.y + 3.0),
+            Point::new(card.center_x(), card.y + card.height - 3.0),
+            Point::new(card.x + 30.0, card.y + 25.0),
+        ];
+        for point in edges {
+            let (lit, mut after) = hover(&mut rig, point);
+            let close = after
+                .text("close", card)
+                .unwrap_or_else(|| panic!("{name}: no close button from {point:?}"))
+                .center();
+            after
+                .texts
+                .retain(|(text, place)| text != "close" || place.center() != close);
+            assert_eq!(after.texts, before.texts, "{name}: a text moved");
+            let place = |plates: &[(Rectangle, Background)]| -> Vec<Rectangle> {
+                plates
+                    .iter()
+                    .map(|(at, _)| *at)
+                    .collect()
+            };
+            assert_eq!(
+                place(&after.plates),
+                place(&before.plates),
+                "{name}: a plate moved"
+            );
+            let changed: Vec<_> = before
+                .plates
+                .iter()
+                .zip(&after.plates)
+                .filter(|(before, after)| before != after)
+                .map(|((at, _), _)| *at)
+                .collect();
+            assert_eq!(
+                changed,
+                [card],
+                "{name}: only the card gets lighter"
+            );
+            let probe = |look: &RgbaImage| {
+                look.get_pixel(card.center_x() as u32, card.y as u32 + 5)
+                    .0
+            };
+            let step = probe(&lit)[1].saturating_sub(probe(&rest)[1]);
+            assert!(
+                (4..=9).contains(&step),
+                "{name}: a step of {step}"
+            );
+
+            let right = card.x + card.width - close.x;
+            let top = close.y - card.y;
+            let inset = if row { 8.0 } else { 10.0 };
+            assert!(
+                (right - inset - 14.0).abs() < 0.1,
+                "{name}: {right} from the right"
+            );
+            assert!(
+                (top - right).abs() < 2.0,
+                "{name}: {top} from the top"
+            );
+            let found = after
+                .text("expand_more", card)
+                .map(|arrow| arrow.center() - close);
+            match (arrow, found) {
+                (Some(true), Some(at)) => {
+                    assert!(at.x.abs() < 0.1 && at.y >= 32.0, "{name}: {at:?}")
+                }
+                (Some(false), Some(at)) => {
+                    assert!(at.x < -32.0 && at.y.abs() < 0.1, "{name}: {at:?}")
+                }
+                (None, None) => {}
+                _ => panic!("{name}: {found:?}"),
             }
-        });
+
+            hover(&mut rig, close);
+            let held = rig.drawn();
+            assert_eq!(
+                held.text("close", card)
+                    .map(|close| close.center()),
+                Some(close),
+                "{name}: the button stays under the pointer"
+            );
+            assert_eq!(
+                probe(&rig.look()),
+                probe(&lit),
+                "{name}: and so does the tint"
+            );
+
+            // A leave fades from the real time.
+            rig.now = Instant::now();
+            over(&mut rig, Point::new(800.0, 5.0));
+            deliver(&mut rig);
+            let faded = rig.play(rig.now);
+            assert!(faded >= QUICK, "{name}: {faded:?}");
+            assert!(
+                faded < QUICK + Duration::from_millis(100),
+                "{name}: {faded:?}"
+            );
+            rig.at_rest(name);
+            assert!(rig.look() == rest, "{name}: the rest is back");
+        }
+    }
+}
+
+#[test]
+fn a_click_on_the_shown_close_button_closes_that_entry() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let line = |uid: &str| entry(uid, "Chat", "Hello", "", 4);
+    for uids in [&["1-1"][..], &["1-1", "2-2", "3-3"]] {
+        for (at, uid) in uids.iter().enumerate() {
+            let mut rig = chat(
+                uids.iter()
+                    .map(|uid| line(uid))
+                    .collect(),
+            );
+            rig.look();
+            let first = if uids.len() > 1 { 150.0 } else { 90.0 };
+            let mut card = rig
+                .drawn()
+                .card(Point::new(100.0, first));
+            card.y += at as f32 * (card.height + 8.0);
+            let (_, drawn) = hover(&mut rig, card.center());
+            let close = drawn
+                .text("close", card)
+                .unwrap()
+                .center();
+            over(&mut rig, close);
+            assert!(
+                rig.messages.is_empty(),
+                "{uid}: {:?}",
+                rig.messages
+            );
+            rig.events(&[press()]);
+            rig.events(&[release()]);
+            let key = rig
+                .hub
+                .notifications()
+                .entry_key(uid)
+                .unwrap();
+            let sent = std::mem::take(&mut rig.messages);
+            assert!(
+                matches!(
+                    sent.as_slice(),
+                    [Message::Notifications(Note::Entry(to, EntryMessage::Close))] if *to == key
+                ),
+                "{uid}: {sent:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn only_a_stack_takes_a_click() {
+    let _motion = motion::isolate(State::DEFAULT);
+    for (count, takes) in [(1, false), (2, true)] {
+        let mut rig = Rig::new(full());
+        rig.sources.notify.history = ["1-1", "2-2"][..count]
+            .iter()
+            .map(|uid| {
+                let mut entry = entry(uid, "Chat", "Hello", "Text", 4);
+                entry.actions = vec![hub_common::action("open", "Open")];
+                Arc::new(entry)
+            })
+            .collect();
+        rig.change(MS, Rig::refresh);
         rig.expire();
         rig.play(rig.now);
-        let found = rig.found();
-        let pill = found.text("Open").unwrap();
-        // On the body, above the first action.
-        over(
-            &mut rig,
-            Point::new(pill.center_x() + 60.0, pill.y - 24.0),
+        let bare = Point::new(300.0, 90.0);
+        hover(&mut rig, bare);
+        let hand = if takes { mouse::Interaction::Pointer } else { mouse::Interaction::None };
+        assert_eq!(rig.pointer(), hand);
+        assert_eq!(rig.takes(&press()), takes);
+        rig.events(&[release()]);
+        let sent = std::mem::take(&mut rig.messages);
+        assert_eq!(sent.len(), usize::from(takes), "{sent:?}");
+        assert!(
+            sent.iter()
+                .all(|sent| matches!(sent, Message::Notifications(Note::ToggleGroup(_)))),
+            "{sent:?}"
         );
-        let before = rig.look();
-        let labels = rig.drawn(label);
-        deliver(&mut rig);
-        rig.play(rig.now);
-        let after = rig.look();
-        assert_eq!(
-            rig.drawn(label) + 1,
-            labels,
-            "{label}: the time is not drawn under the button"
-        );
-        let close = rig
+        let open = rig
             .found()
+            .text("Open")
+            .unwrap()
+            .center();
+        over(&mut rig, open);
+        assert_eq!(rig.pointer(), mouse::Interaction::Pointer);
+        rig.events(&[press(), release()]);
+        let sent = std::mem::take(&mut rig.messages);
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [Message::Notifications(Note::Entry(_, EntryMessage::Action(0)))]
+            ),
+            "{sent:?}"
+        );
+    }
+}
+
+/// The close button goes when the pointer leaves the card, and comes back with it.
+#[test]
+fn a_press_on_the_arrow_outlives_the_close_button() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let body = "A text that is long enough to take more than one line of the card. ".repeat(3);
+    let mut rig = chat(vec![entry("1-1", "Chat", "Hello", &body, 4)]);
+    let arrow = rig
+        .found()
+        .text("expand_more")
+        .unwrap()
+        .center();
+    hover(&mut rig, arrow);
+    rig.events(&[press()]);
+    let (_, away) = hover(&mut rig, Point::new(800.0, 5.0));
+    assert!(
+        away.texts
+            .iter()
+            .all(|(text, at)| text != "close" || at.x > 480.0)
+    );
+    hover(&mut rig, arrow);
+    rig.events(&[release()]);
+    let sent = std::mem::take(&mut rig.messages);
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Message::Notifications(Note::Entry(_, EntryMessage::ToggleExpand))]
+        ),
+        "{sent:?}"
+    );
+}
+
+/// The pointer rests while the cards under it change.
+#[test]
+fn the_hover_follows_the_card_under_the_pointer() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let line = |uid: &str| Arc::new(entry(uid, "Chat", "Hello", "", 4));
+    let mut rig = Rig::new(full());
+    rig.sources.notify.history = vec![line("1-1"), line("2-2")];
+    rig.change(MS, Rig::refresh);
+    rig.expire();
+    rig.play(rig.now);
+    // A row that slides under the pointer tells of its hover in a frame.
+    let closes = |rig: &mut Rig| -> usize {
+        for _ in 0..80 {
+            rig.frame(rig.now + FRAME);
+            deliver(rig);
+        }
+        rig.expire();
+        rig.found()
             .texts
             .iter()
-            .filter(|(text, _)| text == "close")
-            .map(|(_, bounds)| bounds.center())
-            .find(|close| (close.y - pill.y).abs() < 70.0 && close.y < pill.y)
-            .expect("the close button shows");
-        let right = close.x + 11.0;
-        let width = label_width(&rig.theme, label).max(22.0);
-        let slot = Rectangle::new(
-            Point::new(right - width, close.y - 11.0),
-            Size::new(width, 22.0),
-        )
-        .expand(1.0);
-        let moved = before
-            .enumerate_pixels()
-            .filter(|(x, y, pixel)| *pixel != after.get_pixel(*x, *y))
-            .map(|(x, y, _)| Point::new(x as f32, y as f32))
-            .collect::<Vec<_>>();
-        assert!(
-            !moved.is_empty(),
-            "{label}: the button takes the place of the time"
-        );
-        let outside = moved
-            .iter()
-            .find(|point| !slot.contains(**point));
-        assert_eq!(outside, None, "{label}: changed outside {slot:?}");
+            .filter(|(text, place)| text == "close" && place.x < 480.0)
+            .count()
+    };
+    let rest = Point::new(60.0, 100.0);
+    hover(&mut rig, rest);
+    assert_eq!(closes(&mut rig), 1, "the stack");
+    rig.change(MS, |rig| {
+        rig.sources
+            .notify
+            .history
+            .insert(0, line("3-3"));
+        rig.refresh();
+    });
+    assert_eq!(closes(&mut rig), 1, "its new face");
+    rig.change(MS, |rig| rig.toggle("Chat"));
+    assert_eq!(
+        closes(&mut rig),
+        1,
+        "only the button of the header"
+    );
+    // An open group has no tint of its own, so its header asks for nothing.
+    over(&mut rig, rest + Vector::new(100.0, 0.0));
+    assert!(rig.messages.is_empty(), "{:?}", rig.messages);
+    assert_eq!(rig.frame(rig.now + FRAME), RedrawRequest::Wait);
+    hover(&mut rig, rest + Vector::new(0.0, 60.0));
+    assert_eq!(closes(&mut rig), 2, "and of the row");
+    hover(&mut rig, rest);
+    assert_eq!(closes(&mut rig), 1, "the row is left");
+    rig.change(MS, |rig| rig.toggle("Chat"));
+    assert_eq!(closes(&mut rig), 1, "the stack again");
+    hover(&mut rig, Point::new(800.0, 5.0));
+    assert_eq!(closes(&mut rig), 0, "nothing");
+}
+
+/// What the Hub measures decides about the expand button, and must be what the card shows.
+#[test]
+fn the_expand_button_comes_exactly_when_something_is_cut() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let words = "The words go on ".repeat(20);
+    let mut seen = [0; 2];
+    for (open, body) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut entries = vec![entry("1-1", "Chat", "Hello", "", 4)];
+        if open {
+            entries.push(entry("2-2", "Chat", "Below", "", 4));
+        }
+        let mut rig = chat(entries);
+        // Around the end of the line, and of the third line.
+        let lengths = if body { 130..200 } else { 24..60 };
+        for length in lengths {
+            let text = words[..length].trim_end();
+            replace(&mut rig, "1-1", |entry| {
+                let changed = if body { &mut entry.body } else { &mut entry.summary };
+                text.clone_into(changed);
+            });
+            rig.play(rig.now);
+            rig.look();
+            let drawn = rig.drawn();
+            let card = drawn.card(Point::new(100.0, if open { 150.0 } else { 90.0 }));
+            let arrow = drawn
+                .text("expand_more", card)
+                .is_some();
+            let cut = if body {
+                drawn.text(text, card).unwrap().height > 3.0 * 13.0 * 1.3 * 1.2 + 0.5
+            } else {
+                let title = drawn.text(text, card).unwrap();
+                let time = if open { "4m" } else { "Chat · 4m" };
+                let time = drawn.text(time, card).unwrap();
+                // The arrow of a low card takes its own place from the line.
+                let taken = if arrow { 28.0 + 8.0 } else { 0.0 };
+                title.width > time.x + taken - 8.0 - title.x + 0.5
+            };
+            assert_eq!(
+                arrow, cut,
+                "{length} characters, open {open}, body {body}"
+            );
+            seen[usize::from(cut)] += 1;
+        }
     }
+    assert!(seen[0] > 20 && seen[1] > 20, "{seen:?}");
 }
 
 /// Presses `target`, lets `change` happen under the press, and tells what the release sends.
