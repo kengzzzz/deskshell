@@ -33,12 +33,15 @@ pub fn main(args: &[OsString]) -> ExitCode {
     let code = match run("paru", &["-Syu"]) {
         Ok(status) => {
             let _ = writeln!(out, "\npacman and the AUR: {}", describe(status));
+            let mut done = status.success();
             if let Ok(status) = run("flatpak", &["update", "-y"]) {
                 let _ = writeln!(out, "\nFlatpak: {}", describe(status));
+                done &= status.success();
             }
             refresh();
-            let _ = writeln!(out, "\nUpdate complete. Press Enter to close.");
-            if status.success() { ExitCode::SUCCESS } else { ExitCode::from(EXIT_FAILED) }
+            let end = if done { "Update complete" } else { "The update did not finish" };
+            let _ = writeln!(out, "\n{end}. Press Enter to close.");
+            if done { ExitCode::SUCCESS } else { ExitCode::from(EXIT_FAILED) }
         }
         Err(err) => {
             let _ = writeln!(

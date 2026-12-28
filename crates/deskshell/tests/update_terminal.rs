@@ -194,11 +194,27 @@ fn flatpak_missing() {
         stdout(&output),
         format!(
             "{HEADER}\npacman and the AUR: failed with exit status 1\n\n\
-             Update complete. Press Enter to close.\n"
+             The update did not finish. Press Enter to close.\n"
         )
     );
     assert_eq!(output.status.code(), Some(1), "paru's failure");
     assert_eq!(dir.ran(), "paru -Syu\n");
+}
+
+#[test]
+fn a_failed_flatpak_is_no_complete_update() {
+    let dir = TestDir::new();
+    dir.fake("paru", 0);
+    dir.fake("flatpak", 1);
+    let output = dir.run("y\n\n");
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "{HEADER}\npacman and the AUR: done\n\nFlatpak: failed with exit status 1\n\n\
+             The update did not finish. Press Enter to close.\n"
+        )
+    );
+    assert_eq!(output.status.code(), Some(1));
 }
 
 #[test]
