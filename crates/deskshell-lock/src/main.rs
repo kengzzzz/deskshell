@@ -6,6 +6,7 @@ mod clock;
 mod curtain;
 mod display;
 mod driver;
+mod font_warmup;
 mod layout;
 mod notify;
 mod polls;
@@ -20,7 +21,6 @@ use std::panic;
 use std::path::Path;
 use std::process::{self, ExitCode};
 use std::sync::atomic::Ordering;
-use std::thread;
 use std::time::Instant;
 
 use deskshell_auth::faillock::{self, Config};
@@ -107,7 +107,7 @@ fn main() -> ExitCode {
             return ExitCode::from(exit::FAILED);
         }
     };
-    warm_up_fonts();
+    font_warmup::start();
 
     let user = user_name();
     let config = Config::load(Path::new(faillock::CONFIG_PATH));
@@ -273,21 +273,6 @@ fn has_wayland() -> bool {
     ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
         .iter()
         .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()))
-}
-
-/// cosmic-text scans the system fonts the first time text is shaped, which can take tens
-/// of milliseconds. A helper thread starts it now, while the lock request goes out.
-fn warm_up_fonts() {
-    let _ = thread::Builder::new()
-        .name(String::from("font-warmup"))
-        .spawn(|| {
-            let started = Instant::now();
-            let _ = iced::advanced::graphics::text::font_system();
-            info!(
-                ms = started.elapsed().as_millis(),
-                "font system ready"
-            );
-        });
 }
 
 fn user_name() -> String {
