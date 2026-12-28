@@ -34,7 +34,7 @@ impl Default for Status {
             volume: volume_icon(0.0, false),
             volume_muted: false,
             sink: false,
-            mic: mic_icon(false),
+            mic: mic_icon(true),
             mic_muted: false,
             source: false,
             dnd: false,
@@ -75,9 +75,9 @@ impl Status {
             .source
             .as_ref()
             .is_some_and(|source| source.muted);
-        let mic = mic_icon(mic_muted);
         let sink = audio.sink.is_some();
         let source = audio.source.is_some();
+        let mic = mic_icon(mic_muted || !source);
         let changed = (volume, volume_muted, mic, mic_muted, sink, source)
             != (
                 self.volume,
@@ -125,6 +125,7 @@ mod tests {
     fn audio_icons_and_their_changes() {
         let mut status = Status::default();
         assert_eq!(status.volume, "volume_off");
+        assert_eq!(status.mic, "mic_off");
         let mut audio = Audio {
             connected: true,
             sink: Some(Device { volume: 0.3, ..Device::default() }),
@@ -144,6 +145,13 @@ mod tests {
         assert!(status.sync_audio(&audio));
         assert_eq!(status.volume, "volume_off");
         assert!(status.volume_muted);
+        audio.source.as_mut().unwrap().muted = false;
+        assert!(status.sync_audio(&audio));
+        assert_eq!(status.mic, "mic");
+        audio.source = None;
+        assert!(status.sync_audio(&audio));
+        assert_eq!(status.mic, "mic_off", "no microphone");
+        assert!(!status.mic_muted);
     }
 
     #[test]

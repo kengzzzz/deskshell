@@ -984,11 +984,17 @@ fn a_width_that_changes_after_a_cover_eases() {
 fn the_bell_takes_presses_on_its_whole_plate() {
     let _motion = motion::isolate(motion::State::DEFAULT);
     let start = Instant::now();
-    for count in [0, 12] {
+    for (count, mic) in [(0, true), (12, true), (0, false)] {
         let mut rig = Rig::ready(start);
         rig.bars
             .status
             .sync_notify(false, count);
+        rig.bars
+            .status
+            .sync_audio(&deskshell_media::Audio {
+                source: mic.then(deskshell_media::Device::default),
+                ..deskshell_media::Audio::default()
+            });
         rig.play(start);
         let mut taken = Vec::new();
         for x in (0..BAR.width as u32).rev().take(400) {
@@ -1010,7 +1016,8 @@ fn the_bell_takes_presses_on_its_whole_plate() {
                 .filter(|(_, bells)| *bells == bell)
                 .count() as f32
         };
-        assert_eq!(width(false), 32.0, "the mic keeps its area");
+        let area = if mic { 32.0 } else { 0.0 };
+        assert_eq!(width(false), area, "the mic's area, mic {mic}");
         if count == 0 {
             assert_eq!(width(true), 26.0);
         } else {

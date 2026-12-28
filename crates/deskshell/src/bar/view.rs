@@ -398,6 +398,25 @@ fn cluster<'a>(bars: &'a Bars, theme: &'a Theme, hub: bool, still: bool) -> Elem
     let colors = &theme.colors;
     let status = &bars.status;
     let size = theme.sizes.icon_bar;
+    let mic_ink = match (status.source, status.mic_muted) {
+        (false, _) => colors.text_muted,
+        (true, true) => colors.danger,
+        (true, false) => colors.text_secondary,
+    };
+    let mut mic = spot(
+        icon(status.mic)
+            .size(size)
+            .fill(true)
+            .color(mic_ink),
+    )
+    .inset((size - PLATE) / 2.0, PLATE)
+    .radius(PLATE / 2.0)
+    .hit_margin(7.0);
+    if status.source {
+        mic = mic
+            .hover(colors.container_high)
+            .on_press(|button, _| (button == Button::Left).then_some(Message::Mic));
+    }
     let icons = presence_row()
         .spacing(12)
         .align(Alignment::Center)
@@ -425,21 +444,7 @@ fn cluster<'a>(bars: &'a Bars, theme: &'a Theme, hub: bool, still: bool) -> Elem
                 .fill(true)
                 .color(if status.volume_muted { colors.danger } else { colors.text_secondary }),
         )
-        .push(
-            Item::Mic,
-            false,
-            spot(
-                icon(status.mic)
-                    .size(size)
-                    .fill(true)
-                    .color(if status.mic_muted { colors.danger } else { colors.text_secondary }),
-            )
-            .hover(colors.container_high)
-            .inset((size - PLATE) / 2.0, PLATE)
-            .radius(PLATE / 2.0)
-            .hit_margin(7.0)
-            .on_press(|button, _| (button == Button::Left).then_some(Message::Mic)),
-        )
+        .push(Item::Mic, false, mic)
         .push(
             Item::KeepAwake,
             !bars.keep_awake,
