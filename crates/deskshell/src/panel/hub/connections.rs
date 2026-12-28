@@ -553,16 +553,7 @@ impl Connections {
             .merge(self.error.as_slice(), |_| &())
             .next()
         {
-            let error = container(
-                mixed(theme, error, Tone::Primary, Weight::Normal)
-                    .size(12)
-                    .line_height(LineHeight::Relative(LINE))
-                    .color(colors.danger)
-                    .wrapping(Wrapping::WordOrGlyph),
-            )
-            .padding(4)
-            .width(Length::Fill);
-            errors = errors.push((), leaving, uncover_y(error));
+            errors = errors.push((), leaving, uncover_y(failure(theme, error)));
         }
         column![
             list_view(column![list, errors].width(Length::Fill)),
@@ -744,6 +735,19 @@ fn note<'a>(theme: &Theme, text: &'a str, color: Color) -> Element<'a, Message> 
         .into()
 }
 
+fn failure<'a>(theme: &Theme, text: &'a str) -> Element<'a, Message> {
+    container(
+        mixed(theme, text, Tone::Primary, Weight::Normal)
+            .size(12)
+            .line_height(LineHeight::Relative(LINE))
+            .color(theme.colors.danger)
+            .wrapping(Wrapping::WordOrGlyph),
+    )
+    .padding(4)
+    .width(Length::Fill)
+    .into()
+}
+
 fn dot<'a>(color: Color) -> Element<'a, Message> {
     card(Space::new(), color, 4.0)
         .width(8)
@@ -923,9 +927,15 @@ fn bluetooth_page<'a>(
             }
         }
     }
+    let mut errors = presence_column()
+        .cross(Length::Fill)
+        .padding(Padding { top: 4.0, ..Padding::ZERO });
+    if let Some(error) = &derived.bluetooth_error {
+        errors = errors.push((), false, uncover_y(failure(theme, error)));
+    }
     column![
         container(header).padding(Padding { left: 4.0, ..Padding::ZERO }),
-        list_view(list),
+        list_view(column![list, errors].width(Length::Fill)),
         pill_button(theme, "open_in_new", "Blueman").on_press(Message::Blueman),
     ]
     .spacing(8)
@@ -1097,7 +1107,8 @@ fn ups_row<'a>(theme: &'a Theme, ups: Ups, derived: &'a Derived) -> Element<'a, 
     let colors = &theme.colors;
     let ready = matches!(ups, Ups::Ready(_));
     let on_battery = matches!(ups, Ups::Ready(status) if status.on_battery);
-    let glyph = if on_battery {
+    let failed = matches!(ups, Ups::Ready(status) if status.failed);
+    let glyph = if on_battery || failed {
         colors.danger
     } else if ready {
         colors.accent
@@ -1140,7 +1151,13 @@ fn ups_row<'a>(theme: &'a Theme, ups: Ups, derived: &'a Derived) -> Element<'a, 
             color,
         ));
     }
-    let background = if ready { colors.accent_container } else { Color::TRANSPARENT };
+    let background = if failed {
+        colors.danger_container
+    } else if ready {
+        colors.accent_container
+    } else {
+        Color::TRANSPARENT
+    };
     card(content, background, nested_radius(theme, 14.0))
         .padding(Padding { left: 12.0, right: 12.0, ..Padding::ZERO })
         .width(Length::Fill)

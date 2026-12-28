@@ -164,6 +164,27 @@ fn main() {
         full.inputs(),
         surface().width,
     );
+    let mut refused = full.clone();
+    refused.net.bluetooth.error = Some(deskshell_net::BtError {
+        path: "/org/bluez/hci0/dev_2".into(),
+        call: deskshell_net::BtCall::Connect,
+        message: "br-connection-page-timeout".into(),
+    });
+    let _ = hub.refresh(
+        &theme,
+        &panel_sources.apps,
+        refused.inputs(),
+        &now,
+    );
+    render(
+        &dir,
+        "bluetooth-error",
+        &hub,
+        &env,
+        refused.inputs(),
+        surface().width,
+    );
+    let _ = hub.refresh(&theme, &panel_sources.apps, full.inputs(), &now);
     let messages = clicks(&hub, &env, full.inputs(), "close");
     assert!(
         messages.iter().any(|message| matches!(
@@ -230,6 +251,20 @@ fn main() {
         &hub,
         &env,
         ups.inputs(),
+        surface().width,
+    );
+    let mut fault = devices.clone();
+    if let deskshell_system::Ups::Ready(mut status) = hub_common::ups(false) {
+        status.failed = true;
+        fault.system.ups = Some(deskshell_system::Ups::Ready(status));
+    }
+    let _ = hub.refresh(&theme, &panel_sources.apps, fault.inputs(), &now);
+    render(
+        &dir,
+        "devices-ups-fault",
+        &hub,
+        &env,
+        fault.inputs(),
         surface().width,
     );
     let mut battery = full.clone();

@@ -3,8 +3,8 @@
 use std::cmp::Ordering;
 
 use crate::model::{
-    Bluetooth, BtDevice, ConnState, FailReason, NetErrorReason, Network, Security, WifiDevice,
-    WifiNetwork, WiredDevice,
+    Bluetooth, BtCall, BtDevice, ConnState, FailReason, NetErrorReason, Network, Security,
+    WifiDevice, WifiNetwork, WiredDevice,
 };
 
 pub const UNSUPPORTED_TEXT: &str = "Use nmtui for enterprise or legacy authentication.";
@@ -201,6 +201,31 @@ pub fn error_text(network: &Network) -> Option<String> {
     })
 }
 
+/// `None` once the device is connected after all.
+pub fn bluetooth_error_text(bluetooth: &Bluetooth) -> Option<String> {
+    let error = bluetooth.error.as_ref()?;
+    let device = bluetooth
+        .devices
+        .iter()
+        .find(|device| device.path == error.path);
+    let connects = matches!(error.call, BtCall::Connect | BtCall::Pair);
+    if connects && device.is_some_and(|device| device.connected) {
+        return None;
+    }
+    let name = device.map_or("the device", bluetooth_name);
+    let reason = match error.message.as_str() {
+        "br-connection-page-timeout" => "it did not answer",
+        message => message,
+    };
+    Some(match error.call {
+        BtCall::Power => format!("Couldn't switch Bluetooth: {reason}"),
+        BtCall::Connect => format!("Couldn't connect to {name}: {reason}"),
+        BtCall::Disconnect => format!("Couldn't disconnect {name}: {reason}"),
+        BtCall::Pair => format!("Couldn't pair with {name}: {reason}"),
+        BtCall::Forget => format!("Couldn't forget {name}: {reason}"),
+    })
+}
+
 pub fn bluetooth_name(device: &BtDevice) -> &str {
     [&device.name, &device.device_name, &device.address]
         .into_iter()
@@ -253,7 +278,7 @@ pub fn bluetooth_action(device: &BtDevice) -> BtAction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Adapter, BtState, NetError, PowerState};
+    use crate::model::{Adapter, BtError, BtState, NetError, PowerState};
 
     fn net(
         ssid: &str,
@@ -585,6 +610,43 @@ mod tests {
         assert_eq!(
             error_text(&network).as_deref(),
             Some("Not authorized")
+        );
+    }
+
+    #[test]
+    fn bluetooth_error_texts() {
+        let mut bluetooth = Bluetooth {
+            devices: vec![bt("/a", "Headphones", true, false)],
+            ..Bluetooth::default()
+        };
+        assert_eq!(bluetooth_error_text(&bluetooth), None);
+        let error = |path: &str, call, message: &str| {
+            Some(BtError { path: path.into(), call, message: message.into() })
+        };
+        bluetooth.error = error(
+            "/a",
+            BtCall::Connect,
+            "br-connection-page-timeout",
+        );
+        assert_eq!(
+            bluetooth_error_text(&bluetooth).as_deref(),
+            Some("Couldn't connect to Headphones: it did not answer")
+        );
+        bluetooth.devices[0].connected = true;
+        assert_eq!(
+            bluetooth_error_text(&bluetooth),
+            None,
+            "connected later"
+        );
+        bluetooth.error = error("/a", BtCall::Disconnect, "busy");
+        assert_eq!(
+            bluetooth_error_text(&bluetooth).as_deref(),
+            Some("Couldn't disconnect Headphones: busy")
+        );
+        bluetooth.error = error("/gone", BtCall::Pair, "Authentication Failed");
+        assert_eq!(
+            bluetooth_error_text(&bluetooth).as_deref(),
+            Some("Couldn't pair with the device: Authentication Failed")
         );
     }
 

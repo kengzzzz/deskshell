@@ -117,6 +117,7 @@ struct Derived {
     wired: Vec<String>,
     networks: Vec<(usize, usize)>,
     bluetooth: Vec<usize>,
+    bluetooth_error: Option<String>,
     ups_detail: String,
     ups_charge: String,
     ups_low: bool,
@@ -259,6 +260,7 @@ impl Hub {
         }
         model::network_order(network, &mut derived.networks);
         model::bluetooth_order(&inputs.net.bluetooth, &mut derived.bluetooth);
+        derived.bluetooth_error = deskshell_net::view::bluetooth_error_text(&inputs.net.bluetooth);
         if let Some(ups) = system.ups {
             model::ups_detail(ups, &mut derived.ups_detail);
             derived.ups_low = model::ups_charge(ups, &mut derived.ups_charge);
