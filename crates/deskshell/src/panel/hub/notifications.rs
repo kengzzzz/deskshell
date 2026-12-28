@@ -573,15 +573,13 @@ impl Notifications {
                 {
                     continue;
                 }
-                let reserve = match notification::label_width(theme, &label) {
-                    0.0 => 0.0,
-                    width => width.min(LABEL_MAX) + 8.0,
-                };
+                let slot = notification::label_width(theme, &label)
+                    .clamp(notification::HOVER_CLOSE, LABEL_MAX);
                 prepared.truncated = notification::truncated(
                     theme,
                     &prepared.entry,
                     &prepared.body,
-                    text_width - reserve,
+                    text_width - slot - 8.0,
                     text_width,
                     COLLAPSED_LINES,
                 );

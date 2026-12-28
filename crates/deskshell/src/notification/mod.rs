@@ -37,7 +37,8 @@ const ACTION_LABEL: f32 = 150.0;
 const REPLY_HEIGHT: f32 = 38.0;
 const THUMBNAIL: f32 = 64.0;
 const SIDE: f32 = 28.0;
-const HOVER_CLOSE: f32 = 22.0;
+/// The least width of the slot that the time and the close button share on hover.
+pub const HOVER_CLOSE: f32 = 22.0;
 
 type Paragraph = <iced::Renderer as iced::advanced::text::Renderer>::Paragraph;
 
@@ -279,7 +280,8 @@ pub fn view<'a>(
     let colors = &theme.colors;
     let ink = |color: Color| dim(color, alpha);
     let entry = content.entry;
-    let hover_close = settings.close_on_hover && settings.show_close && state.hovered;
+    let close_slot = settings.close_on_hover && settings.show_close;
+    let hover_close = close_slot && state.hovered;
 
     let summary = mixed(
         theme,
@@ -315,8 +317,10 @@ pub fn view<'a>(
             summary_lines * SUMMARY_SIZE * LINE,
             ASCENT * (SUMMARY_SIZE - TIME_SIZE),
         ));
-    if !settings.time_inline && !settings.time_label.is_empty() && !hover_close {
-        top = top.push(clip_x(
+    let time = (!settings.time_inline && !settings.time_label.is_empty()).then(|| {
+        // Under the close button it only holds the width.
+        let color = if hover_close { Color::TRANSPARENT } else { ink(colors.text_muted) };
+        clip_x(
             container(
                 mixed(
                     theme,
@@ -326,23 +330,35 @@ pub fn view<'a>(
                 )
                 .size(TIME_SIZE)
                 .line_height(LineHeight::Relative(LINE))
-                .color(ink(colors.text_muted))
+                .color(color)
                 .wrapping(Wrapping::None),
             )
             .max_width(140)
             .padding(Padding { top: 2.0, ..Padding::ZERO }),
-        ));
-    }
-    if hover_close {
-        top = top.push(round_button(
-            theme,
-            "close",
-            HOVER_CLOSE,
-            17.0,
-            None,
-            alpha,
-            Message::Close,
-        ));
+        )
+    });
+    if close_slot {
+        let height = SUMMARY_SIZE * LINE;
+        let close = hover_close.then(|| {
+            // The button is higher than the line, so the negative padding centers it over the edges.
+            let over = (height - HOVER_CLOSE) / 2.0;
+            container(round_button(
+                theme,
+                "close",
+                HOVER_CLOSE,
+                17.0,
+                None,
+                alpha,
+                Message::Close,
+            ))
+            .padding(Padding { top: over, bottom: over, ..Padding::ZERO })
+            .align_right(Length::Fill)
+        });
+        let slot =
+            column![Space::new().width(HOVER_CLOSE), time].align_x(alignment::Horizontal::Right);
+        top = top.push(stack![slot, close].height(height));
+    } else if let Some(time) = time {
+        top = top.push(time);
     }
 
     let body = (!content.body.is_empty()).then(|| body_view(theme, content, settings, alpha));

@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
-use deskshell::notification::Message as EntryMessage;
+use deskshell::notification::{Message as EntryMessage, label_width};
 use deskshell::panel;
 use deskshell::panel::hub::{
     CONTENT, ConnectionsMessage as Conn, ControlsMessage as Ctl, Hub, Message,
@@ -1264,6 +1264,75 @@ fn a_press_held_on_a_row_goes_to_no_neighbour() {
         } else {
             assert!(sent.is_empty(), "{sent:?}");
         }
+    }
+}
+
+#[test]
+fn a_hover_changes_nothing_but_the_slot_of_the_time() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let long = "A summary that is much longer than the line it has in the card of the Hub";
+    let row = |uid: &str| {
+        let mut entry = entry(
+            uid,
+            "Chat",
+            long,
+            "Some text below the summary",
+            4,
+        );
+        entry.actions = vec![hub_common::action("open", "Open")];
+        Arc::new(entry)
+    };
+    for (rows, label) in [(vec![row("1-1")], "Chat · 4m"), (vec![row("1-1"), row("2-2")], "4m")] {
+        let mut rig = Rig::new(full());
+        let open = rows.len() > 1;
+        rig.sources.notify.history = rows;
+        rig.change(MS, |rig| {
+            rig.refresh();
+            if open {
+                rig.toggle("Chat");
+            }
+        });
+        rig.expire();
+        rig.play(rig.now);
+        let found = rig.found();
+        let pill = found.text("Open").unwrap();
+        // On the body, above the first action.
+        over(
+            &mut rig,
+            Point::new(pill.center_x() + 60.0, pill.y - 24.0),
+        );
+        let before = rig.look();
+        deliver(&mut rig);
+        rig.play(rig.now);
+        let after = rig.look();
+        let close = rig
+            .found()
+            .texts
+            .iter()
+            .filter(|(text, _)| text == "close")
+            .map(|(_, bounds)| bounds.center())
+            .find(|close| (close.y - pill.y).abs() < 70.0 && close.y < pill.y)
+            .expect("the close button shows");
+        let right = close.x + 11.0;
+        let width = label_width(&rig.theme, label).max(22.0);
+        let slot = Rectangle::new(
+            Point::new(right - width, close.y - 11.0),
+            Size::new(width, 22.0),
+        )
+        .expand(1.0);
+        let moved = before
+            .enumerate_pixels()
+            .filter(|(x, y, pixel)| *pixel != after.get_pixel(*x, *y))
+            .map(|(x, y, _)| Point::new(x as f32, y as f32))
+            .collect::<Vec<_>>();
+        assert!(
+            !moved.is_empty(),
+            "{label}: the button takes the place of the time"
+        );
+        let outside = moved
+            .iter()
+            .find(|point| !slot.contains(**point));
+        assert_eq!(outside, None, "{label}: changed outside {slot:?}");
     }
 }
 
