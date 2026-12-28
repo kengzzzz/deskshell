@@ -3,6 +3,7 @@
 mod hub_common;
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use deskshell::notification::Message as EntryMessage;
 use deskshell::panel::clipboard::Request;
@@ -18,6 +19,7 @@ use deskshell_net::{ConnState, FailReason, NetError, NetErrorReason};
 use deskshell_notify::Command as NotifyCommand;
 use deskshell_system::{Command as SystemCommand, PowerMode};
 use deskshell_ui::Theme;
+use deskshell_ui::anim::clock;
 use hub_common::{ADAPTER, full, now};
 
 /// NetworkManager commands compare by their `Debug` text, which hides a password.
@@ -487,7 +489,9 @@ fn network_rows_follow_select_network() {
         "a click clears the error"
     );
     assert!(select(&mut harness, "Nowhere").is_empty());
-    harness.sources.net.network.wifi[0].networks[1].state = ConnState::Disconnecting;
+    let home = &mut harness.sources.net.network.wifi[0].networks[1];
+    home.state = ConnState::Disconnecting;
+    home.connected = false;
     assert!(
         select(&mut harness, "Home").is_empty(),
         "a changing row takes no clicks"
@@ -535,6 +539,87 @@ fn network_buttons_disconnect_forget_and_copy() {
             .1
             .is_empty()
     );
+}
+
+fn home(harness: &mut Harness, connected: bool) {
+    let home = &mut harness.sources.net.network.wifi[0].networks[1];
+    assert_eq!(home.ssid, "Home");
+    home.connected = connected;
+    home.state = if connected { ConnState::Connected } else { ConnState::Disconnected };
+    harness.sync();
+}
+
+#[test]
+fn a_second_click_does_not_hit_what_a_change_put_under_the_pointer() {
+    let start = Instant::now();
+    let mut harness = clock::at(start, || Harness::new(full()));
+    clock::at(start, || {
+        harness.connection(Conn::Disconnect("wlan0".into()));
+        home(&mut harness, false);
+    });
+    let forget = || Conn::ForgetNetwork { interface: "wlan0".into(), ssid: "Home".into() };
+    let device = |n: u32| format!("{ADAPTER}/dev_{n}");
+    clock::at(start + Duration::from_millis(499), || {
+        assert!(select(&mut harness, "Home").is_empty());
+        for message in [
+            forget(),
+            Conn::Disconnect("wlan0".into()),
+            Conn::DisconnectDevice(device(1)),
+            Conn::Device(device(2)),
+            Conn::Forget(device(2)),
+        ] {
+            assert!(harness.connection(message).0.is_empty());
+        }
+        harness.sources.net.network.wifi[0].networks[1].strength = 12;
+        harness.sync();
+    });
+    clock::at(start + Duration::from_millis(500), || {
+        assert_eq!(harness.connection(forget()).0.len(), 1);
+        harness.sources.net.bluetooth.devices[0].connected = false;
+        harness.sync();
+        assert!(
+            harness
+                .connection(Conn::Forget(device(1)))
+                .0
+                .is_empty()
+        );
+    });
+    clock::at(start + Duration::from_secs(1), || {
+        assert_eq!(
+            harness
+                .connection(Conn::Forget(device(1)))
+                .0
+                .len(),
+            1
+        );
+    });
+}
+
+#[test]
+fn a_disconnect_brings_back_no_password_field_and_no_old_error() {
+    let mut harness = Harness::new(full());
+    home(&mut harness, false);
+    let later = Instant::now() + Duration::from_secs(1);
+    clock::at(later, || {
+        select(&mut harness, "Home");
+        assert_eq!(
+            harness.hub.pending_network(),
+            Some(("wlan0", "Home"))
+        );
+        home(&mut harness, true);
+        assert_eq!(harness.hub.pending_network(), None);
+    });
+    harness.sources.net.network.error = Some(NetError {
+        interface: "wlan0".into(),
+        ssid: String::new(),
+        reason: NetErrorReason::Refused("Not authorized".into()),
+    });
+    harness.sync();
+    assert_eq!(harness.hub.wifi_error(), Some("Not authorized"));
+    clock::at(later + Duration::from_secs(1), || {
+        harness.connection(Conn::Disconnect("wlan0".into()));
+    });
+    assert_eq!(harness.hub.wifi_error(), None);
 }
 
 #[test]

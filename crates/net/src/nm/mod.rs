@@ -491,10 +491,36 @@ impl Task {
         else {
             return;
         };
+        let refuse = |text: &str| {
+            self.set_error(NetError {
+                interface: interface.to_owned(),
+                ssid: ssid.to_owned(),
+                reason: NetErrorReason::Refused(text.to_owned()),
+            });
+        };
+        // Names that are not valid text can read the same, and a wired profile has none.
+        if ssid.is_empty() || ssid.contains(char::REPLACEMENT_CHARACTER) {
+            return refuse("The Hub cannot forget this network. Use nmtui.");
+        }
         let profiles = device
             .available
             .iter()
             .filter(|path| self.model.profile_ssid(path) == ssid);
+        let in_use = |path: &String| {
+            self.model
+                .actives
+                .values()
+                .any(|active| {
+                    active.connection == *path
+                        && matches!(
+                            ConnState::from_active(active.state),
+                            ConnState::Connecting | ConnState::Connected
+                        )
+                })
+        };
+        if profiles.clone().any(in_use) {
+            return refuse("This network is in use.");
+        }
         for profile in profiles {
             let conn = self.conn.clone();
             let owner = owner.to_owned();

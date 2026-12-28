@@ -762,6 +762,49 @@ async fn forget_deletes_every_profile_of_the_network() {
 }
 
 #[tokio::test]
+async fn forget_refuses_a_profile_in_use_and_a_name_it_cannot_tell_apart() {
+    let bus = PrivateBus::start();
+    let mut nm = FakeNm::start(&bus).await;
+    let first = nm.add_wifi("wlan0").await;
+    let second = nm.add_wifi("wlan1").await;
+    let wired = nm.add_wired("eth0", 1000, 0, 100).await;
+    nm.add_profile(wired_profile("Wired"), &[&wired])
+        .await;
+    let shared = nm
+        .add_profile(
+            wifi_profile("Cafe", "Cafe", Some("wpa-psk"), 5),
+            &[&first, &second],
+        )
+        .await;
+    nm.add_profile(
+        wifi_profile("Odd", "Odd\u{fffd}", Some("wpa-psk"), 5),
+        &[&second],
+    )
+    .await;
+    nm.activate(&first, &shared, None, 2)
+        .await;
+    let mut net = Net::start(&bus).await;
+    net.wait("Cafe in use", |s| {
+        network(s, "Cafe").is_some_and(|n| n.connected)
+    })
+    .await;
+    for (interface, ssid) in [("wlan1", "Cafe"), ("wlan1", "Odd\u{fffd}"), ("eth0", "")] {
+        net.send(Command::Scan(false));
+        net.wait("no error", |s| s.network.error.is_none())
+            .await;
+        net.send(Command::Forget { interface: interface.into(), ssid: ssid.into() });
+        net.wait("the refusal", |s| {
+            matches!(
+                s.network.error,
+                Some(NetError { reason: NetErrorReason::Refused(_), .. })
+            )
+        })
+        .await;
+    }
+    nm.no_call_within(QUIET).await;
+}
+
+#[tokio::test]
 async fn an_activation_moves_through_connecting_to_connected() {
     let bus = PrivateBus::start();
     let (mut nm, mut net, wlan, ap, profile) = cafe_setup(&bus).await;

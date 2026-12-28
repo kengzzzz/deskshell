@@ -733,7 +733,9 @@ fn cases() -> Vec<Case> {
             [ENTER, EXIT],
             nothing,
             |rig, on| {
-                rig.connect("Library", !on);
+                // A click right after the row changed does nothing.
+                let before = if on { 500 * MS } else { Duration::ZERO };
+                clock::at(rig.now - before, || rig.connect("Library", !on));
                 if on {
                     rig.select("Library");
                 }
@@ -1831,6 +1833,36 @@ fn a_battery_that_reports_keeps_the_press_beside_it() {
         ),
         "{sent:?}"
     );
+}
+
+#[test]
+fn a_press_on_disconnect_does_not_become_a_forget() {
+    let _motion = motion::isolate(State::DEFAULT);
+    for tab in [Tab::Network, Tab::Bluetooth] {
+        let mut rig = Rig::new(full());
+        rig.change(MS, |rig| {
+            rig.refresh();
+            rig.show(tab);
+        });
+        rig.play(rig.now);
+        let button = rig.found().text("Disconnect").unwrap();
+        let place = Point::new(button.x + button.width - 2.0, button.center_y());
+        let sent = press_through(&mut rig, place, |rig| {
+            let net = &mut rig.sources.net;
+            let home = &mut net.network.wifi[0].networks[1];
+            home.connected = false;
+            home.state = ConnState::Disconnected;
+            net.bluetooth.devices[0].connected = false;
+            rig.refresh();
+        });
+        let cross = rig
+            .found()
+            .texts
+            .into_iter()
+            .find(|(text, at)| text == "close" && at.expand(8.0).contains(place));
+        assert!(cross.is_some(), "{tab:?} shows the X there");
+        assert!(sent.is_empty(), "{tab:?} {sent:?}");
+    }
 }
 
 #[test]

@@ -38,9 +38,14 @@ const PASSWORD: Id = Id::new("hub-wifi-password");
 const PASSWORD_HEIGHT: f32 = 36.0;
 const NETWORK_HEIGHT: f32 = 46.0;
 const BUTTON_HEIGHT: f32 = 30.0;
+/// Fixed, so what stands beside the button keeps its place when the button goes.
+const BUTTON_WIDTH: f32 = 88.0;
 const DNS_SHOWN: usize = 3;
 /// How long a row says that its address was copied.
 const COPIED: Duration = Duration::from_millis(1500);
+/// How long the rows ignore clicks after one of them changed. The second click of a double click
+/// was meant for what stood there before.
+const SETTLE: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -137,8 +142,11 @@ pub struct Connections {
     prompt: Option<Prompt>,
     leaving_prompts: Leaving<u64, Prompt>,
     leaving_error: Leaving<(), String>,
-    /// The interface whose address was just copied, and until when its row says so.
+    /// The address that was just copied, and until when its row says so.
     copied: Option<(String, Instant)>,
+    /// A hash of the connected and the remembered rows.
+    rows: u64,
+    settles: Option<Instant>,
 }
 
 /// The network whose row has the password field.
@@ -167,6 +175,28 @@ fn hashed(value: impl Hash) -> u64 {
     hasher.finish()
 }
 
+fn rows(net: &deskshell_net::State) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for device in &net.network.wifi {
+        for network in &device.networks {
+            if network.connected || network.known {
+                (
+                    &device.interface,
+                    &network.ssid,
+                    network.connected,
+                )
+                    .hash(&mut hasher);
+            }
+        }
+    }
+    for device in &net.bluetooth.devices {
+        if device.connected || device.paired {
+            (&device.path, device.connected, device.paired).hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
 impl Connections {
     pub fn tab(&self) -> Tab {
         self.tab
@@ -191,10 +221,11 @@ impl Connections {
         self.error.as_deref()
     }
 
-    fn copied(&self, interface: &str) -> bool {
+    fn copied(&self, addresses: Option<&Addresses>) -> bool {
         self.copied
             .as_ref()
-            .is_some_and(|(copied, _)| copied == interface)
+            .zip(addresses)
+            .is_some_and(|((copied, _), addresses)| *copied == addresses.ip)
     }
 
     pub fn password_len(&self) -> usize {
@@ -202,13 +233,15 @@ impl Connections {
     }
 
     /// A failure from before the Hub opened stays unseen.
-    pub fn open(&mut self, network: &Network, effects: &mut Vec<Effect>) {
+    pub fn open(&mut self, net: &deskshell_net::State, effects: &mut Vec<Effect>) {
         self.set_pending(None);
         self.error = None;
         self.prompt = None;
         self.copied = None;
         self.end_exits();
-        self.seen.clone_from(&network.error);
+        self.rows = rows(net);
+        self.settles = None;
+        self.seen.clone_from(&net.network.error);
         effects.push(Effect::Net(NetCommand::Scan(true)));
         effects.push(Effect::Net(NetCommand::Discover(true)));
     }
@@ -299,10 +332,31 @@ impl Connections {
         self.pending = pending;
     }
 
-    pub fn sync(&mut self, network: &Network) -> Option<Task<super::Message>> {
+    pub fn sync(&mut self, net: &deskshell_net::State) -> Option<Task<super::Message>> {
+        let rows = rows(net);
+        if self.rows != rows {
+            self.rows = rows;
+            self.settles = Some(clock::now() + SETTLE);
+        }
+        let network = &net.network;
         let focus = self.sync_error(network);
+        if self.pending_connected(network) {
+            self.set_pending(None);
+        }
         self.sync_prompt(network);
         focus
+    }
+
+    fn pending_connected(&self, network: &Network) -> bool {
+        self.pending()
+            .is_some_and(|(interface, ssid)| {
+                network
+                    .wifi
+                    .iter()
+                    .filter(|device| device.interface == interface)
+                    .flat_map(|device| &device.networks)
+                    .any(|network| network.connected && network.ssid == ssid)
+            })
     }
 
     fn sync_error(&mut self, network: &Network) -> Option<Task<super::Message>> {
@@ -329,6 +383,22 @@ impl Connections {
     ) -> Task<super::Message> {
         let network = &inputs.net.network;
         let mut focus = Task::none();
+        let acts = matches!(
+            message,
+            Message::Network { .. }
+                | Message::Disconnect(_)
+                | Message::ForgetNetwork { .. }
+                | Message::Device(_)
+                | Message::DisconnectDevice(_)
+                | Message::Forget(_)
+        );
+        if acts
+            && self
+                .settles
+                .is_some_and(|until| clock::now() < until)
+        {
+            return focus;
+        }
         match message {
             Message::Tab(tab) => self.tab = tab,
             Message::SetWifi(on) => {
@@ -351,10 +421,11 @@ impl Connections {
                     panel.push(PanelEffect::Clipboard(Request::CopyText(
                         addresses.ip.clone(),
                     )));
-                    self.copied = Some((interface, clock::now() + COPIED));
+                    self.copied = Some((addresses.ip.clone(), clock::now() + COPIED));
                 }
             }
             Message::Disconnect(interface) => {
+                self.set_error(None);
                 effects.push(Effect::Net(NetCommand::Disconnect { interface }));
             }
             Message::ForgetNetwork { interface, ssid } => {
@@ -578,7 +649,7 @@ impl Connections {
                         theme,
                         device,
                         detail,
-                        self.copied(&device.interface),
+                        self.copied(device.addresses.as_ref()),
                     ),
                 )
             });
@@ -675,7 +746,7 @@ impl Connections {
                 colors.text_muted,
             ));
         }
-        if self.copied(interface) && connected {
+        if self.copied(addresses) {
             top = top.push(copied_label(theme));
         }
         if connected {
@@ -693,24 +764,22 @@ impl Connections {
             Some(addresses) => address_tip(theme, top, addresses),
             None => top.into(),
         };
-        let mut row = Row::with_capacity(2)
-            .align_y(Alignment::Center)
-            .push(top);
-        let mut right = 12.0;
-        if connected {
-            row = row
-                .spacing(12)
-                .push(disconnect_button(theme, true, || {
-                    Message::Disconnect(interface.to_owned())
-                }));
-            right = 10.0;
-        } else if model::network_forgettable(network) {
-            row = row.push(forget_button(theme, || Message::ForgetNetwork {
+        let forget = model::network_forgettable(network);
+        let disconnect = connected.then(|| {
+            let button = disconnect_button(theme, true, || {
+                Message::Disconnect(interface.to_owned())
+            });
+            container(button).padding(Padding { left: 12.0, ..Padding::ZERO })
+        });
+        let cross = forget.then(|| {
+            forget_button(theme, || Message::ForgetNetwork {
                 interface: interface.to_owned(),
                 ssid: network.ssid.clone(),
-            }));
-            right = 4.0;
-        }
+            })
+        });
+        let (_, right) = action_room(connected, forget);
+        // Two slots, so a press on the button does not go to the X that replaces it.
+        let row = row![top, slot(disconnect), slot(cross)].align_y(Alignment::Center);
         let clickable = !connected && model::network_clickable(network);
         let hover = match (connected, field) {
             (true, _) => colors.container,
@@ -930,8 +999,18 @@ fn disconnect_button<'a>(
         .base(theme.colors.container_highest)
         .ink(theme.colors.text_primary)
         .height(BUTTON_HEIGHT)
+        .width(BUTTON_WIDTH)
         .on_press_maybe(enabled.then(message))
         .into()
+}
+
+/// The width of the button or the X of a row, and the padding after it.
+fn action_room(connected: bool, forget: bool) -> (f32, f32) {
+    match (connected, forget) {
+        (true, _) => (BUTTON_WIDTH, 10.0),
+        (_, true) => (18.0 + 2.0 * 8.0, 4.0),
+        _ => (0.0, 12.0),
+    }
 }
 
 /// The click area reaches 8 px past the icon, so the row pads that much less around it.
@@ -1179,6 +1258,7 @@ fn bluetooth_row<'a>(
         )
         .push(names);
     let forget = model::bluetooth_forgettable(device);
+    let (action, right) = action_room(connected, forget);
     let battery = device.battery.map(|battery| {
         let color = if battery < model::BATTERY_LOW { colors.danger } else { colors.success };
         container(label(
@@ -1188,38 +1268,21 @@ fn bluetooth_row<'a>(
             Weight::Semibold,
             color,
         ))
-        .padding(Padding {
-            right: match (connected, forget) {
-                (true, _) => 12.0,
-                (_, true) => 4.0,
-                _ => 0.0,
-            },
-            ..Padding::ZERO
+        .padding(Padding { right: BUTTON_WIDTH + 22.0 - action - right, ..Padding::ZERO })
+    });
+    let disconnect = connected.then(|| {
+        let settled = device.state != BtState::Disconnecting;
+        disconnect_button(theme, settled, || {
+            Message::DisconnectDevice(device.path.clone())
         })
     });
-    let mut tail = Row::with_capacity(2)
-        .align_y(Alignment::Center)
-        .push(slot(battery));
-    if connected {
-        let settled = device.state != BtState::Disconnecting;
-        tail = tail.push(disconnect_button(theme, settled, || {
-            Message::DisconnectDevice(device.path.clone())
-        }));
-    } else if forget {
-        tail = tail.push(forget_button(theme, || {
-            Message::Forget(device.path.clone())
-        }));
-    }
+    let cross = forget.then(|| forget_button(theme, || Message::Forget(device.path.clone())));
+    let tail = row![slot(battery), slot(disconnect), slot(cross)].align_y(Alignment::Center);
     if device.battery.is_some() || connected || forget {
         content = content.push(tail);
     }
     let background = if connected { colors.accent_container } else { Color::TRANSPARENT };
     let hover = if connected { background } else { colors.container_high };
-    let right = match (connected, forget) {
-        (true, _) => 10.0,
-        (_, true) => 4.0,
-        _ => 12.0,
-    };
     let row = pressable(
         container(content)
             .padding(Padding { left: 12.0, right, ..Padding::ZERO })
@@ -1506,5 +1569,22 @@ mod tests {
         assert_eq!(connections.password_len(), 3);
         connections.set_pending(Some(("wlan0".into(), "Cafe".into())));
         assert_eq!(connections.password_len(), 0);
+    }
+
+    #[test]
+    fn a_new_address_is_not_the_copied_one() {
+        let start = Instant::now();
+        let addresses =
+            |ip: &str| Addresses { ip: ip.to_owned(), gateway: String::new(), dns: Vec::new() };
+        let mut connections = Connections {
+            copied: Some(("192.0.2.20".into(), start + COPIED)),
+            ..Connections::default()
+        };
+        assert!(connections.copied(Some(&addresses("192.0.2.20"))));
+        assert!(!connections.copied(Some(&addresses("192.0.2.21"))));
+        assert!(!connections.copied(None));
+        assert_eq!(connections.next_deadline(), Some(start + COPIED));
+        connections.expire(start + COPIED);
+        assert!(!connections.copied(Some(&addresses("192.0.2.20"))));
     }
 }

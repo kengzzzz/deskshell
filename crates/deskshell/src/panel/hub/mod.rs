@@ -182,7 +182,7 @@ impl Hub {
         }
         self.open = true;
         self.connections
-            .open(&inputs.net.network, &mut self.effects);
+            .open(inputs.net, &mut self.effects);
         self.effects.push(Effect::System(
             deskshell_system::Command::RefreshDisplay,
         ));
@@ -267,7 +267,7 @@ impl Hub {
         }
         self.connections
             .keep_tab(model::has_devices(system));
-        let focus = self.connections.sync(network);
+        let focus = self.connections.sync(inputs.net);
         Task::batch([loads, focus.unwrap_or_else(Task::none), self.time_exits()])
     }
 

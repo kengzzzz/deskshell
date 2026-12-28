@@ -559,6 +559,7 @@ fn roomy(dir: &Path, panel_sources: &deskshell::panel::Sources, hub: &Hub, input
 /// rows and their names are.
 fn connection_rows_stay_put(env: &Env<'_>, full: &Sources) {
     let places = |hub: &Hub, sources: &Sources| boxes(hub, env, sources.inputs());
+    let words = |hub: &Hub, sources: &Sources| texts(hub, env, sources.inputs());
     let mut hub = Hub::default();
     open(&mut hub, env, full.inputs());
     let sync = |hub: &mut Hub, sources: &Sources| {
@@ -566,6 +567,7 @@ fn connection_rows_stay_put(env: &Env<'_>, full: &Sources) {
     };
 
     let rest = places(&hub, full);
+    let said = words(&hub, full);
     for interface in ["eth0", "wlan0"] {
         let copy = ConnectionsMessage::CopyIp(interface.into());
         let _ = hub.update(
@@ -576,6 +578,7 @@ fn connection_rows_stay_put(env: &Env<'_>, full: &Sources) {
         );
         text_bounds(&hub, env, full.inputs(), "IP copied");
         assert_eq!(places(&hub, full), rest, "{interface} copied");
+        assert_kept(&said, &words(&hub, full), interface);
     }
     let mut changed = full.clone();
     let row = |sources: &mut Sources, ssid: &str, state: ConnState, known: bool| {
@@ -598,6 +601,7 @@ fn connection_rows_stay_put(env: &Env<'_>, full: &Sources) {
         row(&mut changed, ssid, state, known);
         sync(&mut hub, &changed);
         assert_eq!(places(&hub, &changed), rest, "{ssid} {state:?}");
+        assert_kept(&said, &words(&hub, &changed), ssid);
     }
     changed.net.network.wired[0].addresses = None;
     changed.net.network.wifi[0].addresses = None;
@@ -625,6 +629,12 @@ fn connection_rows_stay_put(env: &Env<'_>, full: &Sources) {
     let mut changed = full.clone();
     sync(&mut hub, &changed);
     let rest = places(&hub, &changed);
+    let said = words(&hub, &changed);
+    assert!(
+        said.iter()
+            .any(|(text, _)| text == "80%"),
+        "{said:?}"
+    );
     for (state, connected) in [
         (BtState::Disconnecting, true),
         (BtState::Disconnected, false),
@@ -640,7 +650,49 @@ fn connection_rows_stay_put(env: &Env<'_>, full: &Sources) {
             rest,
             "Headphones {state:?}"
         );
+        assert_kept(&said, &words(&hub, &changed), "Headphones");
     }
+}
+
+/// The texts and icons of the connections column.
+fn texts(hub: &Hub, env: &Env<'_>, inputs: Inputs<'_>) -> Vec<(String, Rectangle)> {
+    let size = env.theme.frame_size(CONTENT);
+    let mut simulator = Simulator::with_size(settings(), size, hub.view(env, inputs));
+    let left = size.width - env.theme.sizes.panel_padding - 400.0;
+    let found = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&found);
+    let _ = simulator.find(
+        move |candidate: Candidate<'_>| -> Option<Rectangle> {
+            if let Candidate::Text { content, bounds, .. } = candidate
+                && bounds.x > left
+            {
+                seen.lock()
+                    .unwrap()
+                    .push((content.to_owned(), bounds));
+            }
+            None
+        },
+    );
+    found.lock().unwrap().clone()
+}
+
+/// What a line says before and after a change stays at its place in the line.
+fn assert_kept(before: &[(String, Rectangle)], after: &[(String, Rectangle)], name: &str) {
+    let mut kept = 0;
+    for (text, place) in before {
+        let mut same = after
+            .iter()
+            .filter(|(other, at)| other == text && (at.center_y() - place.center_y()).abs() < 1.0)
+            .peekable();
+        if same.peek().is_some() {
+            kept += 1;
+            assert!(
+                same.any(|(_, at)| (at.x - place.x).abs() < 0.5),
+                "{name}: {text:?} left {place:?}"
+            );
+        }
+    }
+    assert!(kept > 8, "{name}: {after:?}");
 }
 
 /// The distinct places and heights of the rows of the connections column and of the names in them.
@@ -679,6 +731,7 @@ fn address_tips(dir: &Path, hub: &Hub, env: &Env<'_>, inputs: Inputs<'_>) {
     let size = surface();
     let button = text_bounds(hub, env, inputs, "Disconnect").center();
     let speed = text_bounds(hub, env, inputs, "2.5 Gbps").center();
+    let name = button - Vector::new(150.0, 0.0);
     let hover = |at: Point| {
         let mut simulator = Simulator::with_size(settings(), size, hub.view(env, inputs));
         simulator.point_at(at);
@@ -688,11 +741,9 @@ fn address_tips(dir: &Path, hub: &Hub, env: &Env<'_>, inputs: Inputs<'_>) {
     };
     let mut hovered = [
         ("tip-wired", hover(speed)),
-        (
-            "tip-wifi",
-            hover(button - Vector::new(150.0, 0.0)),
-        ),
+        ("tip-wifi", hover(name)),
         ("tip-none", hover(button)),
+        ("tip-away", hover(Point::ORIGIN)),
     ];
     std::thread::sleep(Duration::from_millis(650));
     for (name, (simulator, moved)) in &mut hovered {
@@ -706,7 +757,29 @@ fn address_tips(dir: &Path, hub: &Hub, env: &Env<'_>, inputs: Inputs<'_>) {
                 .expect("write PNG")
         );
     }
-    let [(_, (mut wired, _)), (_, (mut wifi, _)), (_, (mut button, _))] = hovered;
+    let shot = |name: &str| {
+        image::open(dir.join(format!("{name}-tiny-skia.png")))
+            .expect("read the render")
+            .to_rgba8()
+    };
+    let away = shot("tip-away");
+    let scale = away.width() as f32 / size.width;
+    // Under the row, where only a tooltip changes anything.
+    let covers = |name: &str, row: f32, half: f32| {
+        let shot = shot(name);
+        let columns = (scale * (speed.x - 120.0)) as u32..(scale * (speed.x + 20.0)) as u32;
+        let lines = (scale * (row + half + 12.0)) as u32..(scale * (row + half + 40.0)) as u32;
+        lines
+            .flat_map(|y| columns.clone().map(move |x| (x, y)))
+            .any(|(x, y)| shot.get_pixel(x, y) != away.get_pixel(x, y))
+    };
+    assert!(covers("tip-wired", speed.y, 32.0));
+    assert!(covers("tip-wifi", name.y, 23.0));
+    assert!(
+        !covers("tip-none", name.y, 23.0),
+        "the button has no tooltip"
+    );
+    let [(_, (mut wired, _)), (_, (mut wifi, _)), (_, (mut button, _)), _] = hovered;
     for simulator in [&mut wired, &mut wifi, &mut button] {
         let _ = simulator.simulate(iced_test::simulator::click());
     }
