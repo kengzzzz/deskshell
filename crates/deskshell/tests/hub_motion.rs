@@ -1960,6 +1960,44 @@ fn a_press_on_details_does_not_refresh_when_the_install_ends() {
 }
 
 #[test]
+fn the_updates_card_shows_a_check_mark_only_after_a_good_check() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    let mark = rig
+        .found()
+        .text("deployed_code")
+        .unwrap()
+        .center();
+    for (ready, total, error, wanted) in [
+        (false, 0, None, "sync"),
+        (false, 0, Some("offline"), "warning"),
+        (true, 0, None, "check_circle"),
+        (true, 0, Some("offline"), "warning"),
+        (true, 3, Some("offline"), "deployed_code"),
+    ] {
+        rig.change(MS, |rig| {
+            let updates = &mut rig.sources.system.updates;
+            (updates.ready, updates.total) = (ready, total);
+            updates.error = error.map(String::from);
+            rig.refresh();
+        });
+        rig.play(rig.now);
+        let found = rig.found();
+        let shown: Vec<_> = found
+            .texts
+            .iter()
+            .filter(|(_, bounds)| bounds.contains(mark))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(
+            shown,
+            [wanted],
+            "ready {ready}, total {total}, error {error:?}"
+        );
+    }
+}
+
+#[test]
 fn a_run_that_ended_offers_no_install_until_a_later_check_answered() {
     let _motion = motion::isolate(State::DEFAULT);
     let mut rig = Rig::new(full());

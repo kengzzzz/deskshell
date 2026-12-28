@@ -186,7 +186,7 @@ pub fn update(
             panel.push(PanelEffect::Close);
         }
         Message::RefreshUpdates => {
-            if system.updates.ready {
+            if system.updates.ready || system.updates.error.is_some() {
                 effects.push(Effect::System(SystemCommand::RefreshUpdates));
             }
         }
@@ -588,7 +588,32 @@ fn updates<'a>(
     let old = install.count_is_old(updates);
     let waits = install.waits_for_check(updates);
     let pending = updates.total > 0 && !old;
-    let badge = if active || pending { colors.tint_container } else { colors.success_container };
+    let unanswered = !updates.ready && updates.error.is_none();
+    let (symbol, ink, badge) = if active || pending {
+        (
+            "deployed_code",
+            colors.tint,
+            colors.tint_container,
+        )
+    } else if waits || unanswered {
+        (
+            "sync",
+            colors.text_secondary,
+            colors.container_highest,
+        )
+    } else if updates.error.is_some() {
+        (
+            "warning",
+            colors.warning,
+            colors.warning_container,
+        )
+    } else {
+        (
+            "check_circle",
+            colors.success,
+            colors.success_container,
+        )
+    };
     let mark: Element<'a, Message> = if active {
         update::ring(
             install.progress,
@@ -599,8 +624,6 @@ fn updates<'a>(
             colors.accent,
         )
     } else {
-        let (symbol, ink) =
-            if pending { ("deployed_code", colors.tint) } else { ("check_circle", colors.success) };
         icon(symbol)
             .size(20.0)
             .fill(true)
@@ -667,7 +690,7 @@ fn updates<'a>(
             round_button(
                 "refresh",
                 Round::new(theme, 40.0),
-                (updates.ready && !waits).then_some(Message::RefreshUpdates),
+                (!waits && !unanswered).then_some(Message::RefreshUpdates),
             )
         });
         content = content.push(row![slot(details), slot(refresh)]);

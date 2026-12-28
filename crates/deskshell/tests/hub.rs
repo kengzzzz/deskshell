@@ -432,6 +432,12 @@ fn the_update_row() {
             .is_empty(),
         "refresh waits for the first check"
     );
+    harness.sources.system.updates.error = Some(String::from("offline"));
+    assert_eq!(
+        harness.control(Ctl::RefreshUpdates).0,
+        [Sent::System(SystemCommand::RefreshUpdates)],
+        "a failed first check can be asked for again"
+    );
 }
 
 fn select(harness: &mut Harness, ssid: &str) -> Vec<Sent> {
