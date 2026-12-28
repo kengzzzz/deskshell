@@ -3,13 +3,13 @@
 MARKS has one "NANOSECONDS LABEL" line per mark, on the capture's clock. The output runs from
 "start" to "end". Time between "hold" and "go" plays as recorded. Time between "cut" and
 "keep" is dropped. Anywhere else a still screen lasts at most GAP seconds, which trims the
-waits for ssh and QMP.
+waits for ssh and QMP. A "scene NAME" mark prints when the scene starts in the output.
 """
 
 import struct
 import sys
 
-GAP = 0.25
+GAP = 0.15
 
 
 def read_index(path):
@@ -90,6 +90,9 @@ def main():
         return (ns - start - lost) / 1e9
 
     duration = out_time(end)
+    for ns, label in marks:
+        if label.startswith("scene ") and start <= ns < end:
+            print(f"{out_time(ns):6.2f} s  {label[6:]}", file=sys.stderr)
     frame = bytearray(width * height * 4)
     stride = width * 4
     stdout = sys.stdout.buffer

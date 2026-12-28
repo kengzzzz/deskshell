@@ -7,23 +7,40 @@ h=/home/tester
 
 cp /etc/pam.d/deskshell-test /etc/pam.d/login
 sed -i 's/^touch_delay_ms=.*/touch_delay_ms=1300/' /etc/fakeu2f.conf
+timedatectl set-ntp false
+date -s "$(date +%F) 21:34:00" > /dev/null
 
 install -d -o tester -g tester $h/.config $h/.config/deskshell \
-    $h/.config/foot $h/.config/htop $h/.config/systemd $h/.config/systemd/user $h/.local $h/.local/share \
+    $h/.config/foot $h/.config/pipewire $h/.config/pipewire/pipewire.conf.d $h/.config/systemd $h/.config/systemd/user $h/.local $h/.local/share \
     $h/.local/share/applications
 install -o tester -g tester -m 644 /tmp/demo/wallpaper.png $h/.config/deskshell/wallpaper.png
 install -o tester -g tester -m 644 /tmp/demo/hyprland.lua $h/.config/hypr/hyprland.lua
 printf '[icons]\ntheme = "Papirus-Dark"\n' > $h/.config/deskshell/theme.toml
 cat > $h/.config/foot/foot.ini <<'EOF'
-font=DejaVu Sans Mono:size=10
-pad=12x10
+font=JetBrainsMono Nerd Font:size=12
+pad=14x12
 
 [colors-dark]
 alpha=0.82
 background=10142b
 foreground=d8dcf0
 EOF
-printf 'hide_kernel_threads=1\nhide_userland_threads=1\nshow_program_path=0\ntree_view=1\n' > $h/.config/htop/htoprc
+cat > $h/.config/pipewire/pipewire.conf.d/demo.conf <<'EOF'
+context.objects = [
+    { factory = adapter args = {
+        factory.name = support.null-audio-sink node.name = headphones node.description = "Headphones"
+        media.class = Audio/Sink audio.position = [ FL FR ] priority.session = 1100
+    } }
+    { factory = adapter args = {
+        factory.name = support.null-audio-sink node.name = speakers node.description = "Speakers"
+        media.class = Audio/Sink audio.position = [ FL FR ] priority.session = 1000
+    } }
+    { factory = adapter args = {
+        factory.name = support.null-audio-sink node.name = microphone node.description = "Microphone"
+        media.class = Audio/Source/Virtual audio.position = [ MONO ]
+    } }
+]
+EOF
 
 app() {
     printf '[Desktop Entry]\nType=Application\nName=%s\nComment=%s\nExec=foot\nIcon=%s\nCategories=%s;\n' \
@@ -31,6 +48,7 @@ app() {
 }
 app files "Files" "Browse your files" system-file-manager "System;FileManager"
 app editor "Text Editor" "Edit text files" accessories-text-editor "Utility;TextEditor"
+app notes "Notes" "Keep short notes" accessories-notes "Utility;TextEditor"
 app terminal "Terminal" "Use the command line" utilities-terminal "System;TerminalEmulator"
 app music "Music" "Play your music" multimedia-audio-player "AudioVideo;Audio"
 app settings "Settings" "Change system settings" preferences-system "Settings"
@@ -56,16 +74,60 @@ RestartPreventExitStatus=2 4
 TimeoutStartSec=15
 EOF
 
-cat > $h/notes.txt <<'EOF'
-Weekend plan
-
-- water the plants
-- finish chapter four
-- call about the bike repair
-- bake bread on Sunday
-- back up the photo library
+cat > $h/show.sh <<'EOF'
+#!/bin/sh
+# Shows a file as a window of its own, with \e for the escape character. foot drops a picture
+# that comes before the window has its size.
+[ "${1##*/}" = terminal.txt ] || printf '\033[?25l'
+if [ "${1##*.}" = six ]; then sleep 1 && cat "$1"; else printf '%b' "$(cat "$1")"; fi
+exec sleep infinity
 EOF
-chown -R tester:tester $h/.config $h/.local $h/notes.txt
+cat > $h/terminal.txt <<'EOF'
+\e[1;34m~/demo\e[0m \e[1;32m$\e[0m cargo build --release
+\e[1;32m   Compiling\e[0m demo-core v0.1.0
+\e[1;32m   Compiling\e[0m demo-net v0.1.0
+\e[1;32m   Compiling\e[0m demo-ui v0.1.0
+\e[1;32m   Compiling\e[0m demo v0.1.0
+\e[1;32m    Finished\e[0m release profile in 42 s
+\e[1;34m~/demo\e[0m \e[1;32m$ \e[0m
+EOF
+cat > $h/files.txt <<'EOF'
+\e[1;34mDocuments\e[0m
+\e[90m├─\e[0m \e[1;34mletters\e[0m
+\e[90m├─\e[0m \e[1;34mrecipes\e[0m
+\e[90m│  ├─\e[0m bread.md
+\e[90m│  └─\e[0m soup.md
+\e[90m└─\e[0m plan.md
+\e[1;34mMusic\e[0m
+\e[1;34mPictures\e[0m
+\e[90m├─\e[0m \e[35mlake.jpg\e[0m
+\e[90m└─\e[0m \e[35mstars.jpg\e[0m
+EOF
+cat > $h/editor.txt <<'EOF'
+\e[90m 1\e[0m \e[35muse\e[0m std::time::Duration;
+\e[90m 2\e[0m
+\e[90m 3\e[0m \e[90m// How long a card glides.\e[0m
+\e[90m 4\e[0m \e[35mconst\e[0m GLIDE: \e[33mDuration\e[0m =
+\e[90m 5\e[0m     Duration::from_millis(\e[36m220\e[0m);
+\e[90m 6\e[0m
+\e[90m 7\e[0m \e[35mfn\e[0m \e[34mmain\e[0m() {
+\e[90m 8\e[0m     \e[35mlet\e[0m cards = \e[34mload\e[0m();
+\e[90m 9\e[0m     \e[35mfor\e[0m card \e[35min\e[0m &cards {
+\e[90m10\e[0m         card.\e[34mglide\e[0m(GLIDE);
+\e[90m11\e[0m     }
+\e[90m12\e[0m }
+EOF
+cat > $h/notes.txt <<'EOF'
+\e[1mWeekend plan\e[0m
+
+\e[32m✓\e[0m water the plants
+\e[32m✓\e[0m finish chapter four
+\e[90m○\e[0m fix the bike
+\e[90m○\e[0m bake bread
+\e[90m○\e[0m watch the stars
+EOF
+chmod 755 $h/show.sh
+chown -R tester:tester $h/.config $h/.local $h/show.sh $h/*.txt
 
 # Core isolation needs a CPU with one larger L3 cache, and the rights to limit both slices.
 install -d /run/demo-l3 /etc/systemd/system/user@1000.service.d
@@ -103,13 +165,48 @@ t systemd-run --user --quiet --unit=deskshell-demo --slice=session.slice -p Stan
 for _ in $(seq 100); do t "$BIN/deskshell" ipc notifications count > /dev/null 2>&1 && break; sleep 0.1; done
 t "$BIN/deskshell" ipc notifications count > /dev/null
 
+# Early, so that their toasts are gone when the recording starts.
+notify() {
+    t busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications \
+        Notify 'susssasa{sv}i' "$1" 0 "$2" "$3" "$4" 0 0 1000 > /dev/null
+}
+notify Backup drive-harddisk "Backup complete" "128 files copied"
+notify Calendar x-office-calendar "Book club" "Tomorrow at 18:00"
+
+t pactl set-default-sink headphones
+t pactl set-sink-volume headphones 64%
+t pactl set-source-volume microphone 80%
+
+# Two simulated radios: one is the access point of three made-up networks, the other joins it.
+modprobe mac80211_hwsim radios=2
+printf '[keyfile]\nunmanaged-devices=interface-name:enp0s1;interface-name:wlan1*\n' > /etc/NetworkManager/conf.d/demo.conf
+{
+    printf 'interface=wlan1\ndriver=nl80211\nhw_mode=g\nchannel=6\n'
+    printf 'ssid=Home\nwpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nwpa_passphrase=made-up-phrase\n'
+    printf 'bss=wlan1_1\nssid=Library\n'
+    printf 'bss=wlan1_2\nssid=Cafe\nwpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nwpa_passphrase=made-up-phrase\n'
+} > /tmp/demo/hostapd.conf
+hostapd -B /tmp/demo/hostapd.conf > /dev/null
+systemctl start NetworkManager
+nmcli connection add type wifi ifname wlan0 con-name Home ssid Home wifi-sec.key-mgmt wpa-psk \
+    wifi-sec.psk made-up-phrase ipv4.method manual ipv4.addresses 192.0.2.10/24 ipv6.method disabled > /dev/null
+for _ in $(seq 20); do nmcli --wait 10 connection up Home > /dev/null 2>&1 && break; sleep 0.5; done
+nmcli -t device | grep -q '^wlan0:wifi:connected'
+
+t systemd-run --user --quiet --unit=demo-player "$BIN/examples/media_guest_player" --name Music \
+    --track "Evening Study" "Sample Artist" file:///tmp/demo/cover1.png \
+    --track "Slow Tide" "Example Ensemble" file:///tmp/demo/cover2.png
+
 win() {
-    t hyprctl dispatch "hl.dsp.exec_cmd(\"$1\")" > /dev/null
-    for _ in $(seq 50); do [ "$(t hyprctl -j clients | grep -c '"class": "foot"')" -ge "$2" ] && return; sleep 0.1; done
-    echo "window $2 did not open" >&2
+    n=$(t hyprctl -j clients | grep -c '"address"') || true
+    t hyprctl dispatch "hl.dsp.exec_cmd(\"foot -a demo-$1 -T '$2' ${4:-} $h/show.sh $3\")" > /dev/null
+    for _ in $(seq 50); do [ "$(t hyprctl -j clients | grep -c '"address"')" -gt "$n" ] && return; sleep 0.1; done
+    echo "window $1 did not open" >&2
     exit 1
 }
-win "foot -T htop htop -u tester -d 30" 1
-win "foot -T shell" 2
-win "foot -T notes less /home/tester/notes.txt" 3
+win editor main.rs $h/editor.txt
+win notes "Weekend plan" $h/notes.txt
+win photos lake.jpg /tmp/demo/photo.six "-o pad=0x0 -o font=monospace:size=3"
+win files Files $h/files.txt
+win terminal Terminal $h/terminal.txt
 echo setup done

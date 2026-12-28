@@ -42,4 +42,4 @@ Every color and size lives in one theme file that reloads on save. Thai text and
 
 ## License
 
-MIT or Apache-2.0, at your option. The bundled IBM Plex and Material Symbols fonts keep their own licenses (`crates/ui/assets/fonts`). `vendor/iced_wgpu` is a patched copy of iced_wgpu under MIT (see `vendor/README.md`).
+MIT or Apache-2.0, at your option. The bundled IBM Plex and Material Symbols fonts keep their own licenses (`crates/ui/assets/fonts`). `vendor/iced_wgpu` is a patched copy of iced_wgpu under MIT (see `vendor/README.md`). The wallpaper in the demo is [Panorama Milky way in Štikada lake](https://www.flickr.com/photos/183939796@N07/49304490832/) by Šime Barešić, released under CC0.

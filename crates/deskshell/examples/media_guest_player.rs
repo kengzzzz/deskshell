@@ -16,6 +16,12 @@ const PATH: &str = "/org/mpris/MediaPlayer2";
 const LENGTH: i64 = 200_000_000;
 const TRACKS: usize = 3;
 
+struct Track {
+    title: String,
+    artist: String,
+    art: String,
+}
+
 struct Options {
     name: String,
     title: String,
@@ -24,6 +30,7 @@ struct Options {
     live: bool,
     seek: bool,
     art: String,
+    tracks: Vec<Track>,
 }
 
 fn options() -> Result<Options, String> {
@@ -35,6 +42,7 @@ fn options() -> Result<Options, String> {
         live: false,
         seek: true,
         art: String::from("none"),
+        tracks: Vec::new(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -47,6 +55,10 @@ fn options() -> Result<Options, String> {
             "--title" => options.title = value()?,
             "--artist" => options.artist = value()?,
             "--art" => options.art = value()?,
+            "--track" => {
+                let track = Track { title: value()?, artist: value()?, art: value()? };
+                options.tracks.push(track);
+            }
             "--paused" => options.playing = false,
             "--live" => options.live = true,
             "--no-seek" => options.seek = false,
@@ -75,6 +87,22 @@ fn cover(name: &str) -> Vec<u8> {
         .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
         .expect("encode the cover");
     bytes
+}
+
+/// The `--track` options, or `TRACKS` numbered ones that share a cover.
+fn tracks(options: &mut Options) -> Vec<Track> {
+    if !options.tracks.is_empty() {
+        return std::mem::take(&mut options.tracks);
+    }
+    let art = art_url(options);
+    println!("art {art}");
+    (1..=TRACKS)
+        .map(|number| Track {
+            title: format!("{} {number}", options.title),
+            artist: options.artist.clone(),
+            art: art.clone(),
+        })
+        .collect()
 }
 
 fn art_url(options: &Options) -> String {
@@ -141,9 +169,7 @@ impl Root {
 }
 
 struct Player {
-    title: String,
-    artist: String,
-    art: String,
+    tracks: Vec<Track>,
     live: bool,
     seek: bool,
     playing: bool,
@@ -194,7 +220,7 @@ impl Player {
     }
 
     async fn track_changed(&mut self, step: usize, emitter: &SignalEmitter<'_>) {
-        self.track = (self.track + step) % TRACKS;
+        self.track = (self.track + step) % self.tracks.len();
         self.jump(0);
         println!("track {}", self.track);
         let _ = self.metadata_changed(emitter).await;
@@ -232,7 +258,7 @@ impl Player {
 
     async fn previous(&mut self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
         println!("call Previous");
-        self.track_changed(TRACKS - 1, &emitter)
+        self.track_changed(self.tracks.len() - 1, &emitter)
             .await;
     }
 
@@ -273,13 +299,11 @@ impl Player {
         if let Ok(path) = ObjectPath::try_from(self.track_id()) {
             put("mpris:trackid", path.into());
         }
-        put(
-            "xesam:title",
-            format!("{} {}", self.title, self.track + 1).into(),
-        );
-        put("xesam:artist", vec![self.artist.clone()].into());
-        if !self.art.is_empty() {
-            put("mpris:artUrl", self.art.as_str().into());
+        let track = &self.tracks[self.track];
+        put("xesam:title", track.title.as_str().into());
+        put("xesam:artist", vec![track.artist.as_str()].into());
+        if !track.art.is_empty() {
+            put("mpris:artUrl", track.art.as_str().into());
         }
         put("mpris:length", self.length().into());
         map
@@ -336,19 +360,15 @@ async fn main() -> ExitCode {
         eprintln!("media_guest_player joins the session's players and only runs in a dev/vm guest");
         return ExitCode::from(2);
     }
-    let options = match options() {
+    let mut options = match options() {
         Ok(options) => options,
         Err(err) => {
             eprintln!("{err}");
             return ExitCode::from(2);
         }
     };
-    let art = art_url(&options);
-    println!("art {art}");
     let player = Player {
-        title: options.title,
-        artist: options.artist,
-        art,
+        tracks: tracks(&mut options),
         live: options.live,
         seek: options.seek,
         playing: options.playing,
