@@ -740,6 +740,10 @@ impl Power {
     }
 }
 
+/// The wait after a failed check before the first good one. It doubles up to `update_retry`,
+/// because the session starts before the network is up.
+const EARLY_RETRY: Duration = Duration::from_secs(3);
+
 /// When the check started, and its answer.
 type Timed = (Instant, Result<Checked, String>);
 
@@ -802,6 +806,7 @@ impl UpdateCheck {
         timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut check = Read::default();
         let mut pending_retry: Option<Pin<Box<tokio::time::Sleep>>> = None;
+        let mut early = EARLY_RETRY.min(retry);
         loop {
             tokio::select! {
                 _ = timer.tick() => {
@@ -827,7 +832,10 @@ impl UpdateCheck {
                     if again {
                         self.refresh(&mut check);
                     } else if failed {
-                        pending_retry = Some(Box::pin(tokio::time::sleep(retry)));
+                        let ready = self.state.borrow().updates.ready;
+                        let wait = if ready { retry } else { early };
+                        early = (early * 2).min(retry);
+                        pending_retry = Some(Box::pin(tokio::time::sleep(wait)));
                     }
                 }
             }

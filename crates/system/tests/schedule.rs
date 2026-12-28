@@ -419,43 +419,29 @@ async fn a_warning_takes_the_list_and_sets_the_error() {
 async fn a_failed_check_runs_again_after_the_retry_delay() {
     let root = TempDir::new("retry");
     let source = queued(vec![
-        Err(String::from("offline")),
         Ok(vec![package("a", false)].into()),
-        Err(String::from("offline again")),
+        Err(String::from("offline")),
         Ok(Vec::new().into()),
     ]);
     let (service, state) = start_with(&root, source);
     settle().await;
-    assert!(!state.borrow().updates.ready);
-    assert_eq!(
-        state.borrow().updates.error.as_deref(),
-        Some("offline")
-    );
-
-    tokio::time::advance(4 * MINUTE).await;
-    settle().await;
-    assert!(
-        !state.borrow().updates.ready,
-        "no retry before 5 minutes"
-    );
-
-    tokio::time::advance(MINUTE).await;
-    settle().await;
     let updates = state.borrow().updates.clone();
-    assert!(updates.ready, "the retry ran at 5 minutes");
+    assert!(updates.ready);
     assert_eq!((updates.total, updates.error), (1, None));
-
-    tokio::time::advance(15 * MINUTE).await;
-    settle().await;
-    assert_eq!(state.borrow().updates.total, 1);
 
     service.send(Command::RefreshUpdates);
     settle().await;
     assert_eq!(
         state.borrow().updates.error.as_deref(),
-        Some("offline again")
+        Some("offline")
     );
-    tokio::time::advance(5 * MINUTE).await;
+    tokio::time::advance(4 * MINUTE).await;
+    settle().await;
+    assert!(
+        state.borrow().updates.error.is_some(),
+        "no retry before 5 minutes"
+    );
+    tokio::time::advance(MINUTE).await;
     settle().await;
     let updates = state.borrow().updates.clone();
     assert_eq!(
@@ -463,4 +449,25 @@ async fn a_failed_check_runs_again_after_the_retry_delay() {
         (0, None),
         "the manual check's retry ran"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_checks_before_the_first_good_one_run_again_soon() {
+    let root = TempDir::new("early-retry");
+    let (service, state, mut calls) = start(&root);
+    let mut last = Instant::now();
+    let mut waits = Vec::new();
+    drop(calls.recv().await.unwrap());
+    for _ in 0..8 {
+        let call = calls.recv().await.unwrap();
+        waits.push((Instant::now() - last).as_secs());
+        last = Instant::now();
+        drop(call);
+    }
+    assert_eq!(waits, [3, 6, 12, 24, 48, 96, 192, 300]);
+
+    calls.recv().await.unwrap().reply(one());
+    settle().await;
+    assert!(state.borrow().updates.ready);
+    service.shutdown().await;
 }
