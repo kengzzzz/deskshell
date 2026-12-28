@@ -151,7 +151,7 @@ fn main() {
         &dir,
         "list",
         Size::new(620.0, 320.0),
-        list.view(&theme, ()),
+        list.view::<()>(&theme),
     );
     let failed = Pending {
         error: Some(String::from(
@@ -164,7 +164,7 @@ fn main() {
         &dir,
         "list-error",
         Size::new(620.0, 340.0),
-        list.view(&theme, ()),
+        list.view::<()>(&theme),
     );
 
     rings(&dir, &theme);

@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use deskshell_system::{Package, Updates};
 use deskshell_ui::fade_through::{self, inked};
-use deskshell_ui::{Theme, clip_x, icon, pill_button, scroll};
+use deskshell_ui::{Theme, clip_x, icon, scroll};
 use iced::font::Weight;
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{Column, Space, container, row, text};
@@ -146,26 +146,20 @@ impl List {
         self.rows.len() as f32 * ROW + aur
     }
 
-    pub fn view<'a, M: Clone + 'a>(&'a self, theme: &'a Theme, refresh: M) -> Element<'a, M> {
+    pub fn view<'a, M: 'a>(&'a self, theme: &'a Theme) -> Element<'a, M> {
         let colors = &theme.colors;
-        let header = row![
-            clip_x(
-                container(
-                    text(self.header.as_str())
-                        .font(theme.font(Weight::Normal))
-                        .size(12)
-                        .line_height(LineHeight::Relative(LINE))
-                        .style(inked(colors.text_secondary))
-                        .wrapping(Wrapping::None),
-                )
-                .width(Length::Fill),
-            ),
-            pill_button(theme, "refresh", "")
-                .height(28.0)
-                .on_press_maybe((!self.checking).then_some(refresh)),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
+        let header = clip_x(
+            container(
+                text(self.header.as_str())
+                    .font(theme.font(Weight::Normal))
+                    .size(12)
+                    .line_height(LineHeight::Relative(LINE))
+                    .style(inked(colors.text_secondary))
+                    .wrapping(Wrapping::None),
+            )
+            .width(Length::Fill)
+            .center_y(28),
+        );
 
         let mut rows = Column::with_capacity(self.rows.len() + 2);
         if self.rows.is_empty() {

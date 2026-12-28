@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use tracing::debug;
 
 use super::list::List;
-use crate::auth::{Outcome, Source, Stage, Text, UpdatesSheet, sheet};
+use crate::auth::{Outcome, Source, Stage, Text, UpdatesSheet};
 
 pub fn source(job: &install::State, fido_waiting: bool) -> Source {
     Source {
@@ -124,11 +124,7 @@ impl Link {
             source: self.source(touch),
             text: &self.text,
             has_details: true,
-            // The sheet has no message for the list's refresh pill, so `Sync` stands in.
-            details: view.map(|theme| {
-                self.list
-                    .view(theme, sheet::Message::Sync)
-            }),
+            details: view.map(|theme| self.list.view(theme)),
         }
     }
 
