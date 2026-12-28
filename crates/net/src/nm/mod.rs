@@ -334,8 +334,10 @@ impl Task {
     }
 
     fn set_error(&self, error: NetError) {
-        self.state
-            .send_modify(|state| state.network.error = Some(error));
+        self.state.send_modify(|state| {
+            state.network.error = Some(error);
+            state.network.errors = state.network.errors.wrapping_add(1);
+        });
     }
 
     fn clear_error(&self) {

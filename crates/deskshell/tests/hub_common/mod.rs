@@ -182,6 +182,7 @@ pub fn network() -> Network {
             ],
         }],
         error: None,
+        errors: 0,
     }
 }
 

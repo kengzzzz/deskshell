@@ -729,6 +729,37 @@ async fn disconnect_a_connected_device_only() {
 }
 
 #[tokio::test]
+async fn disconnect_stops_a_device_that_connects() {
+    let bus = PrivateBus::start();
+    let mut nm = FakeNm::start(&bus).await;
+    let wlan = nm.add_wifi("wlan0").await;
+    let mut net = Net::start(&bus).await;
+    net.wait("the device", |s| s.network.wifi.len() == 1)
+        .await;
+    for state in [40, 50, 60, 70] {
+        nm.set_device_state(&wlan, state, 0)
+            .await;
+        net.wait("connecting", |s| {
+            s.network.wifi[0].state == ConnState::Connecting
+        })
+        .await;
+        net.send(Command::Disconnect { interface: "wlan0".into() });
+        assert_eq!(
+            nm.next_call().await,
+            Call::Disconnect(wlan.clone())
+        );
+        nm.set_device_state(&wlan, 110, 39)
+            .await;
+        nm.set_device_state(&wlan, 30, 39).await;
+        net.wait("disconnected", |s| {
+            s.network.wifi[0].state == ConnState::Disconnected
+        })
+        .await;
+        assert_eq!(net.state.borrow().network.error, None);
+    }
+}
+
+#[tokio::test]
 async fn forget_deletes_every_profile_of_the_network() {
     let bus = PrivateBus::start();
     let (mut nm, mut net, wlan, _ap, profile) = cafe_setup(&bus).await;
@@ -967,7 +998,14 @@ async fn a_refused_activation_reports_networkmanagers_message() {
             view::error_text(&state.network).as_deref(),
             Some("Not authorized to activate connections")
         );
+        assert_eq!(state.network.errors, 1);
     }
+    net.send(connect("Cafe"));
+    let _ = nm.next_call().await;
+    net.wait("the same refusal again", |s| {
+        s.network.error.is_some() && s.network.errors == 2
+    })
+    .await;
     net.send(Command::Scan(true));
     net.wait("the error cleared", |s| s.network.error.is_none())
         .await;

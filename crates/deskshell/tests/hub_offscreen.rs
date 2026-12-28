@@ -115,6 +115,7 @@ fn main() {
         )),
         "{messages:?}"
     );
+    cancel_buttons(&dir, &env, &full);
     let messages = clicks(&hub, &env, full.inputs(), "Fullscreen");
     assert_matches!(
         messages.as_slice(),
@@ -553,6 +554,54 @@ fn roomy(dir: &Path, panel_sources: &deskshell::panel::Sources, hub: &Hub, input
         "a roomier padding grows the surface, so the content keeps its layout"
     );
     render(dir, "roomy", &roomy, &env, inputs, size.width);
+}
+
+/// A connecting row has a button that stops it.
+fn cancel_buttons(dir: &Path, env: &Env<'_>, full: &Sources) {
+    let mut joining = full.clone();
+    let networks = &mut joining.net.network.wifi[0].networks;
+    for network in networks.iter_mut() {
+        network.connected = false;
+        network.state = match network.ssid.as_str() {
+            "Studio" => ConnState::Connecting,
+            _ => ConnState::Disconnected,
+        };
+    }
+    joining.net.network.wifi[0].addresses = None;
+    joining.net.bluetooth.devices[1].state = BtState::Connecting;
+    let mut hub = Hub::default();
+    open(&mut hub, env, joining.inputs());
+    render(
+        dir,
+        "connecting",
+        &hub,
+        env,
+        joining.inputs(),
+        surface().width,
+    );
+    assert_matches!(
+        clicks(&hub, env, joining.inputs(), "Cancel").as_slice(),
+        [Message::Connections(ConnectionsMessage::Disconnect(interface))] if interface == "wlan0"
+    );
+    let _ = hub.update(
+        Message::Connections(ConnectionsMessage::Tab(Tab::Bluetooth)),
+        env,
+        joining.inputs(),
+        &mut Vec::new(),
+    );
+    render(
+        dir,
+        "bluetooth-connecting",
+        &hub,
+        env,
+        joining.inputs(),
+        surface().width,
+    );
+    assert_matches!(
+        clicks(&hub, env, joining.inputs(), "Cancel").as_slice(),
+        [Message::Connections(ConnectionsMessage::DisconnectDevice(path))]
+            if *path == joining.net.bluetooth.devices[1].path
+    );
 }
 
 /// Copying, connecting, disconnecting and forgetting change what a row shows and never where the

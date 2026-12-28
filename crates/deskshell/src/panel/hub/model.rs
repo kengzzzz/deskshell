@@ -500,7 +500,7 @@ pub fn charge_text(charge: Charge) -> &'static str {
 }
 
 pub fn bluetooth_forgettable(device: &BtDevice) -> bool {
-    device.paired && !device.connected
+    device.paired && !device.connected && device.state == BtState::Disconnected
 }
 
 pub fn bluetooth_name(device: &BtDevice) -> &str {
@@ -1150,6 +1150,7 @@ mod tests {
         assert!(bluetooth_forgettable(&device));
         device.state = BtState::Connecting;
         assert_eq!(bluetooth_status(&device), "Connecting…");
+        assert!(!bluetooth_forgettable(&device));
         device.state = BtState::Disconnecting;
         device.connected = true;
         assert_eq!(bluetooth_status(&device), "Disconnecting…");

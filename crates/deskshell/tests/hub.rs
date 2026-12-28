@@ -15,7 +15,7 @@ use deskshell::panel::{self, Contents, Effect as PanelEffect};
 use deskshell::panels::Panel;
 use deskshell_media::DeviceKind;
 use deskshell_media::audio::Command as AudioCommand;
-use deskshell_net::{ConnState, FailReason, NetError, NetErrorReason};
+use deskshell_net::{BtState, ConnState, FailReason, NetError, NetErrorReason};
 use deskshell_notify::Command as NotifyCommand;
 use deskshell_system::{Command as SystemCommand, PowerMode};
 use deskshell_ui::Theme;
@@ -622,6 +622,222 @@ fn a_disconnect_brings_back_no_password_field_and_no_old_error() {
     assert_eq!(harness.hub.wifi_error(), None);
 }
 
+fn asked(harness: &Harness) -> Option<u64> {
+    harness
+        .hub
+        .password_prompt(harness.sources.inputs())
+}
+
+fn set_state(harness: &mut Harness, ssid: &str, state: ConnState, known: bool) {
+    let row = harness.sources.net.network.wifi[0]
+        .networks
+        .iter_mut()
+        .find(|row| row.ssid == ssid)
+        .unwrap();
+    row.state = state;
+    row.connected = state == ConnState::Connected;
+    row.known = known;
+    harness.sync();
+}
+
+/// As the service does, which counts every error.
+fn fail(harness: &mut Harness, ssid: &str, reason: NetErrorReason) {
+    let network = &mut harness.sources.net.network;
+    network.error = Some(NetError { interface: "wlan0".into(), ssid: ssid.into(), reason });
+    network.errors += 1;
+    harness.sync();
+}
+
+#[test]
+fn a_saved_network_connects_without_a_password_field() {
+    let mut harness = Harness::new(full());
+    select(&mut harness, "Studio");
+    assert_eq!(asked(&harness), None);
+    set_state(
+        &mut harness,
+        "Studio",
+        ConnState::Connecting,
+        true,
+    );
+    assert_eq!(asked(&harness), None);
+    fail(
+        &mut harness,
+        "Studio",
+        NetErrorReason::Refused("Not authorized".into()),
+    );
+    assert_eq!(
+        asked(&harness),
+        None,
+        "that is not about the password"
+    );
+    fail(
+        &mut harness,
+        "Studio",
+        NetErrorReason::Activation(FailReason::NoSecrets),
+    );
+    assert!(
+        asked(&harness).is_some(),
+        "the saved password is wrong"
+    );
+}
+
+#[test]
+fn a_sent_password_closes_the_field_until_it_fails() {
+    let mut harness = Harness::new(full());
+    select(&mut harness, "Library");
+    let mut last = asked(&harness);
+    assert!(last.is_some());
+    for reason in [
+        NetErrorReason::Refused("psk: property is invalid".into()),
+        // The Hub may never see the service clear the first of two equal errors.
+        NetErrorReason::Refused("psk: property is invalid".into()),
+        NetErrorReason::Activation(FailReason::WifiAuthTimeout),
+        NetErrorReason::Activation(FailReason::NoSecrets),
+    ] {
+        harness.connection(Conn::Password(Secret::new("letmein")));
+        assert_eq!(
+            harness.connection(Conn::Submit).0.len(),
+            1,
+            "{reason:?}"
+        );
+        assert_eq!(asked(&harness), None, "{reason:?}");
+        assert_eq!(harness.hub.wifi_error(), None, "{reason:?}");
+        assert!(
+            harness
+                .connection(Conn::Submit)
+                .0
+                .is_empty(),
+            "a second click sends nothing"
+        );
+        set_state(
+            &mut harness,
+            "Library",
+            ConnState::Connecting,
+            true,
+        );
+        assert_eq!(asked(&harness), None, "{reason:?}");
+        if reason == NetErrorReason::Activation(FailReason::WifiAuthTimeout) {
+            fail(&mut harness, "Studio", reason.clone());
+            assert_eq!(asked(&harness), None, "another network failed");
+        }
+        fail(&mut harness, "Library", reason.clone());
+        assert!(
+            asked(&harness).is_some() && asked(&harness) != last,
+            "{reason:?}: a new field"
+        );
+        assert_eq!(
+            harness.hub.pending_network(),
+            Some(("wlan0", "Library"))
+        );
+        assert_eq!(harness.hub.password_len(), 0);
+        assert!(harness.hub.wifi_error().is_some());
+        last = asked(&harness);
+    }
+}
+
+#[test]
+fn rows_that_move_with_the_field_take_no_click_at_once() {
+    let start = Instant::now();
+    let ms = |ms| start + Duration::from_millis(ms);
+    let mut harness = clock::at(start, || Harness::new(full()));
+    clock::at(start, || {
+        select(&mut harness, "Library");
+        harness.connection(Conn::Password(Secret::new("letmein")));
+        harness.connection(Conn::Submit);
+    });
+    clock::at(ms(499), || {
+        assert!(select(&mut harness, "Studio").is_empty());
+    });
+    clock::at(ms(1000), || {
+        fail(
+            &mut harness,
+            "Library",
+            NetErrorReason::Activation(FailReason::WifiAuthTimeout),
+        );
+    });
+    clock::at(ms(1499), || {
+        assert!(select(&mut harness, "Studio").is_empty());
+    });
+    clock::at(ms(1500), || {
+        assert_eq!(select(&mut harness, "Studio").len(), 1);
+    });
+}
+
+#[test]
+fn a_second_click_on_cancel_does_not_forget() {
+    let start = Instant::now();
+    let ms = |ms| start + Duration::from_millis(ms);
+    let mut harness = clock::at(start, || Harness::new(full()));
+    let cancel = || Conn::Disconnect("wlan0".into());
+    let forget = || Conn::ForgetNetwork { interface: "wlan0".into(), ssid: "Studio".into() };
+    clock::at(start, || {
+        set_state(
+            &mut harness,
+            "Studio",
+            ConnState::Connecting,
+            true,
+        );
+    });
+    clock::at(ms(499), || {
+        assert!(
+            harness
+                .connection(cancel())
+                .0
+                .is_empty(),
+            "the second click on the row"
+        );
+    });
+    clock::at(ms(500), || {
+        assert_eq!(
+            harness.connection(cancel()).0,
+            [net(r#"Disconnect { interface: "wlan0" }"#)]
+        );
+        set_state(
+            &mut harness,
+            "Studio",
+            ConnState::Disconnected,
+            true,
+        );
+    });
+    clock::at(ms(999), || {
+        assert!(
+            harness
+                .connection(forget())
+                .0
+                .is_empty()
+        );
+    });
+    clock::at(ms(1000), || {
+        assert_eq!(harness.connection(forget()).0.len(), 1);
+    });
+
+    let keyboard = || format!("{ADAPTER}/dev_2");
+    let state = |harness: &mut Harness, state: BtState| {
+        harness.sources.net.bluetooth.devices[1].state = state;
+        harness.sync();
+    };
+    clock::at(ms(2000), || {
+        state(&mut harness, BtState::Connecting);
+    });
+    clock::at(ms(2500), || {
+        assert_eq!(
+            harness
+                .connection(Conn::DisconnectDevice(keyboard()))
+                .0,
+            [net(&format!("BtDisconnect({:?})", keyboard()))]
+        );
+        state(&mut harness, BtState::Disconnected);
+    });
+    clock::at(ms(2999), || {
+        assert!(
+            harness
+                .connection(Conn::Forget(keyboard()))
+                .0
+                .is_empty()
+        );
+    });
+}
+
 #[test]
 fn the_password_field() {
     let mut harness = Harness::new(full());
@@ -648,10 +864,14 @@ fn the_password_field() {
     assert_eq!(
         harness.hub.pending_network(),
         Some(("wlan0", "Library")),
-        "and stays open until the network connects"
+        "the Hub waits for its answer"
     );
+    assert_eq!(asked(&harness), None, "and the field is gone");
+    let later = Instant::now() + Duration::from_secs(1);
+    clock::at(later, || select(&mut harness, "Library"));
+    assert!(asked(&harness).is_some());
     harness.connection(Conn::Password(Secret::new("typo")));
-    select(&mut harness, "Neighbor");
+    clock::at(later, || select(&mut harness, "Neighbor"));
     assert_eq!(
         harness.hub.password_len(),
         0,
@@ -680,7 +900,8 @@ fn missing_secrets_open_the_password_field_again() {
         harness.hub.wifi_error(),
         Some("A password is required or the saved password was rejected.")
     );
-    select(&mut harness, "Library");
+    let later = Instant::now() + Duration::from_secs(1);
+    clock::at(later, || select(&mut harness, "Library"));
     harness.sync();
     assert_eq!(
         harness.hub.pending_network(),

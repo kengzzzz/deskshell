@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::{OwnedMutexGuard, mpsc};
+use tokio::sync::{Notify, OwnedMutexGuard, mpsc};
 use zbus::fdo::ObjectManager;
 use zbus::message::Header;
 use zbus::object_server::{Interface, InterfaceRef, SignalEmitter};
@@ -189,6 +189,9 @@ pub struct Device {
     adapter: OwnedObjectPath,
     pair: Mutex<PairMode>,
     connect_error: Mutex<Option<String>>,
+    /// While set, a connect gets no answer until a disconnect cancels it.
+    connect_waits: AtomicBool,
+    cancelled: Notify,
     path: String,
     calls: Calls,
 }
@@ -253,6 +256,15 @@ impl Device {
             .lock()
             .expect("connect error")
             .clone();
+        if self
+            .connect_waits
+            .load(Ordering::Relaxed)
+        {
+            self.cancelled.notified().await;
+            return Err(BluezError::Failed(
+                "br-connection-canceled".to_owned(),
+            ));
+        }
         if let Some(message) = error {
             return Err(BluezError::Failed(message));
         }
@@ -265,6 +277,12 @@ impl Device {
         let _ = self
             .calls
             .send(Call::Disconnect(self.path.clone()));
+        if self
+            .connect_waits
+            .load(Ordering::Relaxed)
+        {
+            self.cancelled.notify_one();
+        }
         self.with(|s| s.connected = false);
         let _ = self.connected_changed(&emitter).await;
     }
@@ -427,6 +445,8 @@ impl FakeBluez {
             adapter: OwnedObjectPath::try_from(adapter).expect("a path"),
             pair: Mutex::new(PairMode::Succeed),
             connect_error: Mutex::new(None),
+            connect_waits: AtomicBool::new(false),
+            cancelled: Notify::new(),
             path: path.clone(),
             calls: self.tx.clone(),
         };
@@ -485,6 +505,15 @@ impl FakeBluez {
             .connect_error
             .lock()
             .expect("connect error") = error.map(str::to_owned);
+    }
+
+    pub async fn set_connect_waits(&self, path: &str, waits: bool) {
+        let iface = self.iface::<Device>(path).await;
+        iface
+            .get()
+            .await
+            .connect_waits
+            .store(waits, Ordering::Relaxed);
     }
 
     pub async fn add_battery(&self, path: &str, percentage: u8) {

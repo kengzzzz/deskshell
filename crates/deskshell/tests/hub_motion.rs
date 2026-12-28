@@ -10,10 +10,10 @@ use deskshell::notification::Message as EntryMessage;
 use deskshell::panel;
 use deskshell::panel::hub::{
     CONTENT, ConnectionsMessage as Conn, ControlsMessage as Ctl, Hub, Message,
-    NotificationsMessage as Note, Sources, Tab,
+    NotificationsMessage as Note, Secret, Sources, Tab,
 };
 use deskshell::updates::View;
-use deskshell_net::{Adapter, ConnState, FailReason, NetError, NetErrorReason};
+use deskshell_net::{Adapter, BtState, ConnState, FailReason, NetError, NetErrorReason};
 use deskshell_notify::Entry;
 use deskshell_system::{Isolation, PowerMode};
 use deskshell_ui::anim::clock;
@@ -1852,7 +1852,9 @@ fn a_press_on_disconnect_does_not_become_a_forget() {
             let home = &mut net.network.wifi[0].networks[1];
             home.connected = false;
             home.state = ConnState::Disconnected;
-            net.bluetooth.devices[0].connected = false;
+            let headphones = &mut net.bluetooth.devices[0];
+            headphones.connected = false;
+            headphones.state = BtState::Disconnected;
             rig.refresh();
         });
         let cross = rig
@@ -2505,6 +2507,38 @@ fn a_leaving_field_forgets_its_text_and_its_focus() {
     rig.events(&[typed("c")]);
     assert!(rig.messages.is_empty(), "{:?}", rig.messages);
     assert!(!format!("{:?}", rig.hub).contains("qz"));
+}
+
+#[test]
+fn a_sent_password_keeps_its_dots_while_the_field_leaves() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    rig.change(MS, |rig| rig.select("Library"));
+    rig.play(rig.now);
+    let open = rig.found().networks();
+    let password = |text: &str| Message::Connections(Conn::Password(Secret::new(text)));
+    rig.change(MS, |rig| rig.send(password("letmein")));
+    rig.play(rig.now);
+    let said = |rig: &mut Rig, wanted: &str| {
+        rig.look();
+        rig.drawn()
+            .texts
+            .iter()
+            .any(|(text, _)| text == wanted)
+    };
+    assert!(said(&mut rig, "•••••••"));
+    let start = rig.change(MS, |rig| {
+        rig.send(Message::Connections(Conn::Submit));
+    });
+    rig.play_until(start, EXIT / 2);
+    assert!(said(&mut rig, "•••••••"));
+    assert!(!said(&mut rig, "Password"));
+    assert!(!format!("{:?}", rig.hub).contains('•'));
+    rig.play(rig.now);
+    rig.expire();
+    rig.play(rig.now + MS);
+    assert!(!said(&mut rig, "•••••••"));
+    assert!(rig.found().networks() < open, "the row closed");
 }
 
 #[test]

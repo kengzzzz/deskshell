@@ -9,7 +9,7 @@ use deskshell_media::DeviceKind;
 use deskshell_media::audio::Command as AudioCommand;
 use deskshell_net::view::{self as net_view, BtAction, Selection};
 use deskshell_net::{
-    Addresses, BtState, Command as NetCommand, NetError, Network, Psk, WifiDevice,
+    Addresses, BtState, Command as NetCommand, ConnState, NetError, Network, Psk, WifiDevice,
 };
 use deskshell_system::{Peripheral, Ups};
 use deskshell_ui::anim::clock;
@@ -112,7 +112,7 @@ pub enum Message {
     Submit,
     /// Copies the address of an interface.
     CopyIp(String),
-    /// Disconnects an interface.
+    /// Disconnects an interface, or stops it from connecting.
     Disconnect(String),
     ForgetNetwork {
         interface: String,
@@ -120,7 +120,7 @@ pub enum Message {
     },
     /// A Bluetooth device, by object path.
     Device(String),
-    /// A connected Bluetooth device to disconnect, by object path.
+    /// A connected or connecting Bluetooth device to disconnect, by object path.
     DisconnectDevice(String),
     /// A paired Bluetooth device to forget, by object path.
     Forget(String),
@@ -133,9 +133,9 @@ pub enum Message {
 #[derive(Debug, Default)]
 pub struct Connections {
     tab: Tab,
-    pending: Option<(String, String)>,
+    pending: Option<Pending>,
     error: Option<String>,
-    seen: Option<NetError>,
+    seen: (u32, Option<NetError>),
     password: Secret,
     /// Counts the networks that got the password field.
     asked: u64,
@@ -144,9 +144,27 @@ pub struct Connections {
     leaving_error: Leaving<(), String>,
     /// The address that was just copied, and until when its row says so.
     copied: Option<(String, Instant)>,
-    /// A hash of the connected and the remembered rows.
+    /// A hash of the rows that have a button or the X.
     rows: u64,
     settles: Option<Instant>,
+}
+
+/// The network the Hub joins.
+#[derive(Debug, PartialEq, Eq)]
+struct Pending {
+    interface: String,
+    ssid: String,
+    step: Step,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// The row has the password field.
+    Asks,
+    /// Joins with the password from the field.
+    Typed,
+    /// Joins with the saved password, or without one.
+    Saved,
 }
 
 /// The network whose row has the password field.
@@ -155,6 +173,8 @@ struct Prompt {
     asked: u64,
     interface: String,
     ssid: String,
+    /// As long as the text, for the field that leaves after the text is gone.
+    dots: Secret,
 }
 
 /// A row of the network list.
@@ -179,19 +199,27 @@ fn rows(net: &deskshell_net::State) -> u64 {
     let mut hasher = DefaultHasher::new();
     for device in &net.network.wifi {
         for network in &device.networks {
-            if network.connected || network.known {
+            let changing = network.state.changing();
+            if network.connected || network.known || changing {
                 (
                     &device.interface,
                     &network.ssid,
                     network.connected,
+                    changing,
                 )
                     .hash(&mut hasher);
             }
         }
     }
     for device in &net.bluetooth.devices {
-        if device.connected || device.paired {
-            (&device.path, device.connected, device.paired).hash(&mut hasher);
+        if device.connected || device.paired || device.state != BtState::Disconnected {
+            (
+                &device.path,
+                device.connected,
+                device.paired,
+                device.state,
+            )
+                .hash(&mut hasher);
         }
     }
     hasher.finish()
@@ -214,7 +242,7 @@ impl Connections {
     pub fn pending(&self) -> Option<(&str, &str)> {
         self.pending
             .as_ref()
-            .map(|(interface, ssid)| (interface.as_str(), ssid.as_str()))
+            .map(|pending| (pending.interface.as_str(), pending.ssid.as_str()))
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -241,7 +269,7 @@ impl Connections {
         self.end_exits();
         self.rows = rows(net);
         self.settles = None;
-        self.seen.clone_from(&net.network.error);
+        self.seen = (net.network.errors, net.network.error.clone());
         effects.push(Effect::Net(NetCommand::Scan(true)));
         effects.push(Effect::Net(NetCommand::Discover(true)));
     }
@@ -291,8 +319,8 @@ impl Connections {
         }
     }
 
-    /// Lets the password field leave the row that no longer asks.
-    fn sync_prompt(&mut self, network: &Network) {
+    /// Lets the password field leave the row that no longer asks. True when a field came or went.
+    fn sync_prompt(&mut self, network: &Network) -> bool {
         let asking = self.asking(network);
         if self
             .prompt
@@ -300,17 +328,19 @@ impl Connections {
             .map(|prompt| prompt.asked)
             == asking.map(|_| self.asked)
         {
-            return;
+            return false;
         }
         let prompt = asking.map(|(interface, ssid)| Prompt {
             asked: self.asked,
             interface: interface.to_owned(),
             ssid: ssid.to_owned(),
+            dots: Secret::default(),
         });
         if let Some(left) = std::mem::replace(&mut self.prompt, prompt) {
             self.leaving_prompts
                 .push(left.asked, left, None, clock::now(), hold());
         }
+        true
     }
 
     fn asking<'a>(&self, network: &'a Network) -> Option<(&'a str, &'a str)> {
@@ -324,7 +354,7 @@ impl Connections {
         })
     }
 
-    fn set_pending(&mut self, pending: Option<(String, String)>) {
+    fn set_pending(&mut self, pending: Option<Pending>) {
         if self.pending != pending {
             self.password.clear();
             self.asked += 1;
@@ -334,16 +364,15 @@ impl Connections {
 
     pub fn sync(&mut self, net: &deskshell_net::State) -> Option<Task<super::Message>> {
         let rows = rows(net);
-        if self.rows != rows {
-            self.rows = rows;
-            self.settles = Some(clock::now() + SETTLE);
-        }
+        let changed = std::mem::replace(&mut self.rows, rows) != rows;
         let network = &net.network;
         let focus = self.sync_error(network);
         if self.pending_connected(network) {
             self.set_pending(None);
         }
-        self.sync_prompt(network);
+        if self.sync_prompt(network) || changed {
+            self.settles = Some(clock::now() + SETTLE);
+        }
         focus
     }
 
@@ -360,17 +389,29 @@ impl Connections {
     }
 
     fn sync_error(&mut self, network: &Network) -> Option<Task<super::Message>> {
-        if network.error == self.seen {
+        if self.seen.0 == network.errors && self.seen.1 == network.error {
             return None;
         }
-        self.seen.clone_from(&network.error);
-        network.error.as_ref()?;
+        self.seen = (network.errors, network.error.clone());
+        let error = network.error.as_ref()?;
         self.set_error(net_view::error_text(network));
-        let row = net_view::password_retry(network)?;
-        self.set_pending(Some((
-            row.device.interface.clone(),
-            row.network.ssid.clone(),
-        )));
+        // Any failure can come from a wrong typed password.
+        let typed = self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| {
+                pending.step == Step::Typed
+                    && pending.interface == error.interface
+                    && pending.ssid == error.ssid
+            });
+        if !typed && net_view::password_retry(network).is_none() {
+            return None;
+        }
+        self.set_pending(Some(Pending {
+            interface: error.interface.clone(),
+            ssid: error.ssid.clone(),
+            step: Step::Asks,
+        }));
         Some(operation::focus(PASSWORD))
     }
 
@@ -414,7 +455,12 @@ impl Connections {
             Message::Network { interface, ssid } => {
                 focus = self.select(network, interface, ssid, effects);
             }
-            Message::Password(text) => self.password = text,
+            Message::Password(text) => {
+                if let Some(prompt) = &mut self.prompt {
+                    prompt.dots = Secret("•".repeat(text.0.chars().count()));
+                }
+                self.password = text;
+            }
             Message::Submit => self.submit(effects),
             Message::CopyIp(interface) => {
                 if let Some(addresses) = model::addresses(network, &interface) {
@@ -495,45 +541,57 @@ impl Connections {
             return Task::none();
         }
         self.set_error(None);
-        let selection = net_view::select_network(row);
-        let asks = matches!(
-            selection,
-            Selection::Connect | Selection::AskPassword
-        ) && !row.connected
-            && row.security.is_personal();
-        match selection {
+        match net_view::select_network(row) {
             // Only the button disconnects, so a late second click does not.
             Selection::Disconnect => {}
             Selection::Connect => {
-                self.set_pending(Some((interface.clone(), ssid.clone())));
+                self.set_pending(Some(Pending {
+                    interface: interface.clone(),
+                    ssid: ssid.clone(),
+                    step: Step::Saved,
+                }));
                 effects.push(Effect::Net(NetCommand::Connect {
                     interface,
                     ssid,
                 }));
             }
-            Selection::AskPassword => self.set_pending(Some((interface, ssid))),
+            Selection::AskPassword => {
+                self.set_pending(Some(Pending {
+                    interface,
+                    ssid,
+                    step: Step::Asks,
+                }));
+                return operation::focus(PASSWORD);
+            }
             Selection::Unsupported => {
                 self.set_pending(None);
                 self.set_error(Some(UNSUPPORTED_TEXT.to_owned()));
             }
         }
-        if asks { operation::focus(PASSWORD) } else { Task::none() }
+        Task::none()
     }
 
     fn submit(&mut self, effects: &mut Vec<Effect>) {
         if self.password.is_empty() {
             return;
         }
-        let Some((interface, ssid)) = self.pending.clone() else {
+        let Some(pending) = self
+            .pending
+            .as_mut()
+            .filter(|pending| pending.step == Step::Asks)
+        else {
             return;
         };
-        self.set_error(None);
+        pending.step = Step::Typed;
         let psk = Psk::new(std::mem::take(&mut self.password.0));
         effects.push(Effect::Net(NetCommand::ConnectPsk {
-            interface,
-            ssid,
+            interface: pending.interface.clone(),
+            ssid: pending.ssid.clone(),
             psk,
         }));
+        self.set_error(None);
+        // The rows below move up when the field goes.
+        self.settles = Some(clock::now() + SETTLE);
     }
 
     fn asks_password(&self, interface: &str, network: &deskshell_net::WifiNetwork) -> bool {
@@ -542,7 +600,11 @@ impl Connections {
             && self
                 .pending
                 .as_ref()
-                .is_some_and(|(i, s)| i == interface && *s == network.ssid)
+                .is_some_and(|pending| {
+                    pending.step == Step::Asks
+                        && pending.interface == interface
+                        && pending.ssid == network.ssid
+                })
     }
 
     /// A number for the network whose password field is on screen.
@@ -715,11 +777,13 @@ impl Connections {
             .as_ref()
             .filter(|_| connected);
         let asks = self.asks_password(interface, network);
-        let field = asks
-            || self
-                .leaving_prompts
-                .merge(&[], |prompt| &prompt.asked)
-                .any(|(prompt, _)| prompt.interface == interface && prompt.ssid == network.ssid);
+        let left = self
+            .leaving_prompts
+            .merge(&[], |prompt| &prompt.asked)
+            .map(|(prompt, _)| prompt)
+            .find(|prompt| prompt.interface == interface && prompt.ssid == network.ssid);
+        let text = if asks { Some(&self.password) } else { left.map(|prompt| &prompt.dots) };
+        let field = text.is_some();
         let mut top = Row::with_capacity(5)
             .spacing(12)
             .height(NETWORK_HEIGHT)
@@ -765,8 +829,9 @@ impl Connections {
             None => top.into(),
         };
         let forget = model::network_forgettable(network);
-        let disconnect = connected.then(|| {
-            let button = disconnect_button(theme, true, || {
+        let stop = stop_text(connected, network.state == ConnState::Connecting);
+        let button = stop.map(|text| {
+            let button = stop_button(theme, text, true, || {
                 Message::Disconnect(interface.to_owned())
             });
             container(button).padding(Padding { left: 12.0, ..Padding::ZERO })
@@ -777,9 +842,9 @@ impl Connections {
                 ssid: network.ssid.clone(),
             })
         });
-        let (_, right) = action_room(connected, forget);
+        let (_, right) = action_room(button.is_some(), forget);
         // Two slots, so a press on the button does not go to the X that replaces it.
-        let row = row![top, slot(disconnect), slot(cross)].align_y(Alignment::Center);
+        let row = row![top, slot(button), slot(cross)].align_y(Alignment::Center);
         let clickable = !connected && model::network_clickable(network);
         let hover = match (connected, field) {
             (true, _) => colors.container,
@@ -800,7 +865,7 @@ impl Connections {
             });
         }
         let mut password = presence_column().cross(Length::Fill);
-        if field {
+        if let Some(text) = text {
             // Another key drops the focus and the text with the state of the field that asked.
             let input = presence_column()
                 .cross(Length::Fill)
@@ -808,7 +873,7 @@ impl Connections {
                 .push(
                     if asks { self.asked } else { LEFT },
                     false,
-                    self.password_row(theme, asks),
+                    password_row(theme, asks, text),
                 );
             let input = container(input).padding(Padding {
                 left: 12.0,
@@ -830,62 +895,60 @@ impl Connections {
             .width(Length::Fill)
             .into()
     }
+}
 
-    fn password_row<'a>(&'a self, theme: &'a Theme, asks: bool) -> Element<'a, Message> {
-        let colors = theme.colors;
-        let vertical = (PASSWORD_HEIGHT - 13.0 * LINE) / 2.0;
-        let input = if asks {
-            text_input("Password", &self.password.0).id(PASSWORD)
-        } else {
-            text_input("Password", "")
-        };
-        let input = input
-            .secure(true)
-            .on_input(|text| Message::Password(Secret(text)))
-            .on_submit(Message::Submit)
-            .font(theme.font(Weight::Normal))
-            .thai_font(theme.thai_font(Weight::Normal))
-            .size(13)
-            .line_height(LineHeight::Relative(LINE))
-            .padding(Padding { top: vertical, right: 12.0, bottom: vertical, left: 12.0 })
-            .placeholder_indent(6.0)
-            .width(Length::Fill)
-            .style(move |_, status| {
-                let focused = matches!(status, text_input::Status::Focused { .. });
-                text_input::Style {
-                    background: Background::Color(colors.container_high),
-                    border: Border {
-                        radius: 11.0.into(),
-                        width: 1.0,
-                        color: if focused { colors.tint } else { Color::TRANSPARENT },
-                    },
-                    placeholder: colors.text_muted,
-                    value: colors.text_primary,
-                    selection: colors.accent,
-                    caret: colors.tint,
-                }
-            });
-        let send = button(
-            container(icon("arrow_forward").color(colors.accent_text)).center(PASSWORD_HEIGHT),
-        )
-        .padding(0)
-        .width(PASSWORD_HEIGHT)
-        .height(PASSWORD_HEIGHT)
-        .on_press(Message::Submit)
-        .style(move |_, _| button::Style {
-            background: Some(Background::Color(colors.accent)),
-            border: Border { radius: 11.0.into(), ..Border::default() },
-            ..button::Style::default()
-        });
-        row![
-            container(input)
-                .height(PASSWORD_HEIGHT)
-                .center_y(PASSWORD_HEIGHT),
-            send
-        ]
-        .spacing(6)
-        .into()
+fn password_row<'a>(theme: &'a Theme, asks: bool, text: &'a Secret) -> Element<'a, Message> {
+    let colors = theme.colors;
+    let vertical = (PASSWORD_HEIGHT - 13.0 * LINE) / 2.0;
+    let mut input = text_input("Password", &text.0);
+    if asks {
+        input = input.id(PASSWORD);
     }
+    let input = input
+        .secure(true)
+        .on_input(|text| Message::Password(Secret(text)))
+        .on_submit(Message::Submit)
+        .font(theme.font(Weight::Normal))
+        .thai_font(theme.thai_font(Weight::Normal))
+        .size(13)
+        .line_height(LineHeight::Relative(LINE))
+        .padding(Padding { top: vertical, right: 12.0, bottom: vertical, left: 12.0 })
+        .placeholder_indent(6.0)
+        .width(Length::Fill)
+        .style(move |_, status| {
+            let focused = matches!(status, text_input::Status::Focused { .. });
+            text_input::Style {
+                background: Background::Color(colors.container_high),
+                border: Border {
+                    radius: 11.0.into(),
+                    width: 1.0,
+                    color: if focused { colors.tint } else { Color::TRANSPARENT },
+                },
+                placeholder: colors.text_muted,
+                value: colors.text_primary,
+                selection: colors.accent,
+                caret: colors.tint,
+            }
+        });
+    let send =
+        button(container(icon("arrow_forward").color(colors.accent_text)).center(PASSWORD_HEIGHT))
+            .padding(0)
+            .width(PASSWORD_HEIGHT)
+            .height(PASSWORD_HEIGHT)
+            .on_press(Message::Submit)
+            .style(move |_, _| button::Style {
+                background: Some(Background::Color(colors.accent)),
+                border: Border { radius: 11.0.into(), ..Border::default() },
+                ..button::Style::default()
+            });
+    row![
+        container(input)
+            .height(PASSWORD_HEIGHT)
+            .center_y(PASSWORD_HEIGHT),
+        send
+    ]
+    .spacing(6)
+    .into()
 }
 
 fn launch(argv: impl IntoIterator<Item = String>) -> PanelEffect {
@@ -990,12 +1053,17 @@ fn address_tip<'a>(
     card_tip(theme, content, body, Position::Bottom)
 }
 
-fn disconnect_button<'a>(
+fn stop_text(connected: bool, connecting: bool) -> Option<&'static str> {
+    if connected { Some("Disconnect") } else { connecting.then_some("Cancel") }
+}
+
+fn stop_button<'a>(
     theme: &'a Theme,
+    text: &'a str,
     enabled: bool,
     message: impl Fn() -> Message,
 ) -> Element<'a, Message> {
-    pill_button(theme, "", "Disconnect")
+    pill_button(theme, "", text)
         .base(theme.colors.container_highest)
         .ink(theme.colors.text_primary)
         .height(BUTTON_HEIGHT)
@@ -1005,8 +1073,8 @@ fn disconnect_button<'a>(
 }
 
 /// The width of the button or the X of a row, and the padding after it.
-fn action_room(connected: bool, forget: bool) -> (f32, f32) {
-    match (connected, forget) {
+fn action_room(button: bool, forget: bool) -> (f32, f32) {
+    match (button, forget) {
         (true, _) => (BUTTON_WIDTH, 10.0),
         (_, true) => (18.0 + 2.0 * 8.0, 4.0),
         _ => (0.0, 12.0),
@@ -1258,7 +1326,8 @@ fn bluetooth_row<'a>(
         )
         .push(names);
     let forget = model::bluetooth_forgettable(device);
-    let (action, right) = action_room(connected, forget);
+    let stop = stop_text(connected, device.state == BtState::Connecting);
+    let (action, right) = action_room(stop.is_some(), forget);
     let battery = device.battery.map(|battery| {
         let color = if battery < model::BATTERY_LOW { colors.danger } else { colors.success };
         container(label(
@@ -1270,15 +1339,15 @@ fn bluetooth_row<'a>(
         ))
         .padding(Padding { right: BUTTON_WIDTH + 22.0 - action - right, ..Padding::ZERO })
     });
-    let disconnect = connected.then(|| {
+    let button = stop.map(|text| {
         let settled = device.state != BtState::Disconnecting;
-        disconnect_button(theme, settled, || {
+        stop_button(theme, text, settled, || {
             Message::DisconnectDevice(device.path.clone())
         })
     });
     let cross = forget.then(|| forget_button(theme, || Message::Forget(device.path.clone())));
-    let tail = row![slot(battery), slot(disconnect), slot(cross)].align_y(Alignment::Center);
-    if device.battery.is_some() || connected || forget {
+    let tail = row![slot(battery), slot(button), slot(cross)].align_y(Alignment::Center);
+    if device.battery.is_some() || stop.is_some() || forget {
         content = content.push(tail);
     }
     let background = if connected { colors.accent_container } else { Color::TRANSPARENT };
@@ -1547,6 +1616,10 @@ fn audio_section<'a>(
 mod tests {
     use super::*;
 
+    fn asks(ssid: &str) -> Option<Pending> {
+        Some(Pending { interface: "wlan0".into(), ssid: ssid.into(), step: Step::Asks })
+    }
+
     #[test]
     fn the_password_stays_out_of_debug_output() {
         let message = Message::Password(Secret::new("hunter2-secret"));
@@ -1562,12 +1635,12 @@ mod tests {
     fn a_new_pending_network_empties_the_field() {
         let mut connections = Connections {
             password: Secret::new("abc"),
-            pending: Some(("wlan0".into(), "Home".into())),
+            pending: asks("Home"),
             ..Connections::default()
         };
-        connections.set_pending(Some(("wlan0".into(), "Home".into())));
+        connections.set_pending(asks("Home"));
         assert_eq!(connections.password_len(), 3);
-        connections.set_pending(Some(("wlan0".into(), "Cafe".into())));
+        connections.set_pending(asks("Cafe"));
         assert_eq!(connections.password_len(), 0);
     }
 

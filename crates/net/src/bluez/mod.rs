@@ -418,7 +418,12 @@ impl Task {
                 device.state = BtState::Connecting;
                 "Connect"
             }
-            BtCall::Disconnect if !device.connected || device.state == BtState::Disconnecting => {
+            BtCall::Disconnect
+                if !matches!(
+                    device.state,
+                    BtState::Connected | BtState::Connecting
+                ) =>
+            {
                 return;
             }
             BtCall::Disconnect => {
@@ -508,10 +513,19 @@ impl Task {
                 }
             }
             Done::Failed(error) => self.set_error(error),
-            Done::Device { path, call, error } => {
+            Done::Device { path, call, mut error } => {
                 if let Some(device) = self.model.devices.get_mut(&path) {
                     match call {
                         BtCall::Pair => device.pairing = false,
+                        // A disconnect makes BlueZ fail the connect call that still runs.
+                        BtCall::Connect
+                            if error.is_some() && device.state == BtState::Disconnecting =>
+                        {
+                            error = None;
+                            if !device.connected {
+                                device.state = BtState::Disconnected;
+                            }
+                        }
                         _ if error.is_some() => device.state = settled(device.connected),
                         _ => {}
                     }

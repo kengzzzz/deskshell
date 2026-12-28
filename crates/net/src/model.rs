@@ -18,6 +18,8 @@ pub struct Network {
     pub wired: Vec<WiredDevice>,
     pub wifi: Vec<WifiDevice>,
     pub error: Option<NetError>,
+    /// Counts the errors, so the same one again is seen as new.
+    pub errors: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -306,6 +308,7 @@ pub enum Command {
     /// Stops only the discovery this service started.
     Discover(bool),
     BtConnect(String),
+    /// Also cancels a connect that still runs.
     BtDisconnect(String),
     BtPair(String),
     BtForget(String),

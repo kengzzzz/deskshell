@@ -613,6 +613,53 @@ async fn connect_and_disconnect() {
 }
 
 #[tokio::test]
+async fn disconnect_cancels_a_connect_without_an_error() {
+    let bus = PrivateBus::start();
+    let (mut bluez, mut net, adapter) = powered_adapter(&bus).await;
+    let mouse = bluez
+        .add_device(&adapter, MOUSE, paired("Mouse", false))
+        .await;
+    net.wait("the mouse", |s| device(s, &mouse).is_some())
+        .await;
+    bluez
+        .set_connect_waits(&mouse, true)
+        .await;
+    for _ in 0..2 {
+        net.send(Command::BtConnect(mouse.clone()));
+        assert_eq!(
+            bluez.next_call().await,
+            Call::Connect(mouse.clone())
+        );
+        net.wait("connecting", |s| {
+            device(s, &mouse).is_some_and(|d| d.state == BtState::Connecting)
+        })
+        .await;
+        net.send(Command::BtDisconnect(mouse.clone()));
+        assert_eq!(
+            bluez.next_call().await,
+            Call::Disconnect(mouse.clone())
+        );
+        net.wait("disconnected", |s| {
+            device(s, &mouse).is_some_and(|d| d.state == BtState::Disconnected)
+        })
+        .await;
+        net.stays("no error", |s| {
+            s.bluetooth.error.is_none()
+                && device(s, &mouse).is_some_and(|d| d.state == BtState::Disconnected)
+        })
+        .await;
+    }
+    bluez
+        .set_connect_waits(&mouse, false)
+        .await;
+    net.send(Command::BtConnect(mouse.clone()));
+    net.wait("connected after all", |s| {
+        device(s, &mouse).is_some_and(|d| d.state == BtState::Connected)
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_failed_connect_settles_and_reports() {
     let bus = PrivateBus::start();
     let (mut bluez, mut net, adapter) = powered_adapter(&bus).await;
