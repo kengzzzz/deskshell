@@ -455,9 +455,10 @@ impl UpdateSource for PacmanUpdates {
         let config = Arc::clone(&self.config);
         let last_aur = Arc::clone(&self.last_aur);
         Box::pin(async move {
-            let report = tokio::task::spawn_blocking(move || deskshell_pacman::check(&config))
+            let check = move || deskshell_pacman::check(&config);
+            let report = deskshell_system::on_thread("update-check", check)
                 .await
-                .map_err(|err| format!("the update check stopped: {err}"))?
+                .ok_or("the update check stopped")?
                 .map_err(|err| err.to_string())?;
             let mut last_aur = last_aur
                 .lock()
@@ -666,6 +667,27 @@ mod tests {
             "{error}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_check_needs_no_blocking_thread() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (free, held) = std::sync::mpsc::channel::<()>();
+        runtime.spawn_blocking(move || held.recv());
+        let config = pacman_config_from(
+            Some(OsStr::new("/nonexistent/pacman.conf")),
+            None,
+            None,
+        );
+        let check = PacmanUpdates::new(config).check();
+        let answer =
+            runtime.block_on(async { tokio::time::timeout(Duration::from_secs(10), check).await });
+        drop(free);
+        assert!(answer.unwrap().is_err());
     }
 
     #[test]

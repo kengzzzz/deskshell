@@ -307,8 +307,8 @@ async fn wait<T>(run: &mut Option<Task<T>>) -> T {
 type Task<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// The shell's runtime has 2 blocking threads, and a slow network can hold both for a while, so
-/// each scan gets its own thread.
-pub(crate) async fn on_thread<T: Send + 'static>(
+/// each scan and each update check gets its own thread.
+pub async fn on_thread<T: Send + 'static>(
     name: &str,
     job: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
@@ -744,6 +744,9 @@ impl Power {
 /// because the session starts before the network is up.
 const EARLY_RETRY: Duration = Duration::from_secs(3);
 
+/// For this long after the start a failure before the first good check still reads as checking.
+const EARLY_QUIET: Duration = Duration::from_secs(20);
+
 /// When the check started, and its answer.
 type Timed = (Instant, Result<Checked, String>);
 
@@ -768,10 +771,11 @@ impl UpdateCheck {
         }
     }
 
-    fn apply(&self, (started, output): Timed, again: bool) -> bool {
+    fn apply(&self, (started, output): Timed, again: bool, early: bool) -> bool {
         let failed = output.is_err();
         self.state.send_modify(|state| {
             let updates = &mut state.updates;
+            let quiet = failed && early && !updates.ready;
             match output {
                 Ok(Checked { mut packages, warning }) => {
                     if let Some(warning) = &warning {
@@ -792,11 +796,11 @@ impl UpdateCheck {
                 }
                 Err(error) => {
                     tracing::warn!("update check failed: {error}");
-                    updates.error = Some(error);
+                    updates.error = (!quiet).then_some(error);
                 }
             }
             updates.answered = Some(started);
-            updates.checking = again;
+            updates.checking = again || quiet;
         });
         failed
     }
@@ -807,6 +811,7 @@ impl UpdateCheck {
         let mut check = Read::default();
         let mut pending_retry: Option<Pin<Box<tokio::time::Sleep>>> = None;
         let mut early = EARLY_RETRY.min(retry);
+        let quiet_until = tokio::time::Instant::now() + EARLY_QUIET;
         loop {
             tokio::select! {
                 _ = timer.tick() => {
@@ -828,7 +833,8 @@ impl UpdateCheck {
                 },
                 output = check.finished() => {
                     let again = check.take_again();
-                    let failed = self.apply(output, again);
+                    let quiet = tokio::time::Instant::now() < quiet_until;
+                    let failed = self.apply(output, again, quiet);
                     if again {
                         self.refresh(&mut check);
                     } else if failed {

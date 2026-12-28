@@ -471,3 +471,23 @@ async fn failed_checks_before_the_first_good_one_run_again_soon() {
     assert!(state.borrow().updates.ready);
     service.shutdown().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_early_failure_reads_as_checking() {
+    let root = TempDir::new("early-quiet");
+    let offline = || Err(String::from("offline"));
+    let source = queued(vec![offline(), offline(), offline(), offline()]);
+    let (_service, state) = start_with(&root, source);
+    settle().await;
+    for wait in [3, 6] {
+        let updates = state.borrow().updates.clone();
+        assert_eq!((updates.error, updates.checking), (None, true));
+        tokio::time::advance(Duration::from_secs(wait)).await;
+        settle().await;
+    }
+    tokio::time::advance(Duration::from_secs(12)).await;
+    settle().await;
+    let updates = state.borrow().updates.clone();
+    assert!(!updates.ready && !updates.checking);
+    assert_eq!(updates.error.as_deref(), Some("offline"));
+}

@@ -295,7 +295,7 @@ async fn cpu_mode_refused_by_the_driver() {
 }
 
 #[tokio::test]
-async fn a_bare_service_leaves_the_state_alone_but_the_update_error() {
+async fn a_bare_service_leaves_the_state_alone_but_the_update_check() {
     let root = TempDir::new("bare");
     let mut config = Config::new();
     config.proc_root = root.path().join("proc");
@@ -314,10 +314,12 @@ async fn a_bare_service_leaves_the_state_alone_but_the_update_error() {
     service.send(Command::ToggleVrr);
     service.send(Command::ToggleHdr);
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let now = until(&mut state, |state| !state.updates.checking).await;
+    let now = until(&mut state, |state| {
+        state.updates.answered.is_some()
+    })
+    .await;
     let mut expected = State::default();
-    expected.updates.error = Some(String::from("no server answered"));
-    assert!(now.updates.answered.is_some());
+    expected.updates.checking = true;
     expected.updates.answered = now.updates.answered;
     expected.cpu_power = deskshell_system::cpufreq::unavailable();
     assert_eq!(now, expected);

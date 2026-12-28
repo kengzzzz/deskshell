@@ -31,7 +31,7 @@ pub use model::{
 };
 pub use nvml::Nvml;
 pub use peripherals::{PeripheralSource, SysPeripherals};
-pub use service::{Backends, Config, Service};
+pub use service::{Backends, Config, Service, on_thread};
 pub use updates::{Checked, UpdateRun, UpdateSource};
 
 pub mod boost;
