@@ -588,14 +588,14 @@ fn updates<'a>(
     let old = install.count_is_old(updates);
     let waits = install.waits_for_check(updates);
     let pending = updates.total > 0 && !old;
-    let unanswered = !updates.ready && updates.error.is_none();
+    let checking = waits || updates.checking || (!updates.ready && updates.error.is_none());
     let (symbol, ink, badge) = if active || pending {
         (
             "deployed_code",
             colors.tint,
             colors.tint_container,
         )
-    } else if waits || unanswered {
+    } else if checking {
         (
             "sync",
             colors.text_secondary,
@@ -646,7 +646,7 @@ fn updates<'a>(
     let text_color = if pending || active { colors.text_secondary } else { colors.text_primary };
     let line = if active {
         install.hub_text.as_str()
-    } else if waits {
+    } else if checking && !pending {
         model::CHECKING
     } else if old {
         model::CHECK_FAILED
@@ -690,7 +690,7 @@ fn updates<'a>(
             round_button(
                 "refresh",
                 Round::new(theme, 40.0),
-                (!waits && !unanswered).then_some(Message::RefreshUpdates),
+                (!checking).then_some(Message::RefreshUpdates),
             )
         });
         content = content.push(row![slot(details), slot(refresh)]);

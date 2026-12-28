@@ -1968,21 +1968,31 @@ fn the_updates_card_shows_a_check_mark_only_after_a_good_check() {
         .text("deployed_code")
         .unwrap()
         .center();
-    for (ready, total, error, wanted) in [
-        (false, 0, None, "sync"),
-        (false, 0, Some("offline"), "warning"),
-        (true, 0, None, "check_circle"),
-        (true, 0, Some("offline"), "warning"),
-        (true, 3, Some("offline"), "deployed_code"),
+    for (ready, total, error, checking, wanted) in [
+        (false, 0, None, false, "sync"),
+        (false, 0, Some("offline"), false, "warning"),
+        (false, 0, Some("offline"), true, "sync"),
+        (true, 0, None, false, "check_circle"),
+        (true, 0, None, true, "sync"),
+        (true, 0, Some("offline"), false, "warning"),
+        (true, 3, Some("offline"), false, "deployed_code"),
+        (true, 3, None, true, "deployed_code"),
     ] {
         rig.change(MS, |rig| {
             let updates = &mut rig.sources.system.updates;
             (updates.ready, updates.total) = (ready, total);
             updates.error = error.map(String::from);
+            updates.checking = checking;
             rig.refresh();
         });
         rig.play(rig.now);
         let found = rig.found();
+        assert_eq!(
+            found
+                .text("Checking for updates…")
+                .is_some(),
+            wanted == "sync"
+        );
         let shown: Vec<_> = found
             .texts
             .iter()
@@ -1992,7 +2002,7 @@ fn the_updates_card_shows_a_check_mark_only_after_a_good_check() {
         assert_eq!(
             shown,
             [wanted],
-            "ready {ready}, total {total}, error {error:?}"
+            "ready {ready}, total {total}, error {error:?}, checking {checking}"
         );
     }
 }
