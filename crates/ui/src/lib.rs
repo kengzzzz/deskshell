@@ -61,6 +61,6 @@ pub use slide::{Slide, slide};
 pub use switch::switch;
 pub use text_input::{TextInput, text_input};
 pub use theme::Theme;
-pub use tip::tip;
+pub use tip::{card_tip, tip};
 pub mod touch_indicator;
 pub use touch_indicator::{TouchIndicator, touch_indicator};

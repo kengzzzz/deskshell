@@ -1324,7 +1324,7 @@ fn a_press_held_on_a_row_goes_to_no_neighbour() {
             rig.found()
                 .texts
                 .iter()
-                .filter(|(text, bounds)| text == "close" && bounds.y > top)
+                .filter(|(text, bounds)| text == "close" && bounds.y > top && bounds.x < 480.0)
                 .map(|(_, bounds)| bounds.center())
                 .collect()
         };

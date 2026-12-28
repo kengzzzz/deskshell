@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::env;
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use deskshell::notification::Message as EntryMessage;
@@ -15,12 +16,13 @@ use deskshell::panel::hub::{
     Secret, Sources, Tab,
 };
 use deskshell::panel::{Effect, Env};
+use deskshell_net::{BtState, ConnState};
 use deskshell_system::Isolation;
 use deskshell_ui::{Theme, fonts};
 use iced::advanced::graphics::text::font_system;
 use iced::advanced::renderer::Headless;
 use iced::widget::container;
-use iced::{Background, Element, Length, Padding, Rectangle, Settings, Size};
+use iced::{Background, Element, Length, Padding, Point, Rectangle, Settings, Size, Vector};
 use iced_test::Simulator;
 use iced_test::futures::futures::executor::block_on;
 use iced_test::runtime::user_interface::{self, UserInterface};
@@ -59,7 +61,7 @@ fn main() {
     let mut full = hub_common::full();
     let mut mail = (*full.notify.history[3]).clone();
     mail.app_icon = icon.to_string_lossy().into_owned();
-    full.notify.history[3] = std::sync::Arc::new(mail);
+    full.notify.history[3] = Arc::new(mail);
 
     let mut hub = Hub::default();
     open(&mut hub, &env, full.inputs());
@@ -72,6 +74,8 @@ fn main() {
         surface().width,
     );
     roomy(&dir, &panel_sources, &hub, full.inputs());
+    connection_rows_stay_put(&env, &full);
+    address_tips(&dir, &hub, &env, full.inputs());
     let messages = clicks(&hub, &env, full.inputs(), "Like");
     assert!(
         messages.iter().any(|message| matches!(
@@ -90,7 +94,19 @@ fn main() {
         )),
         "an action on a stacked card does not toggle the group: {messages:?}"
     );
-    let messages = clicks(&hub, &env, full.inputs(), "Saved");
+    let forget = text_bounds(&hub, &env, full.inputs(), "close").center();
+    let messages = clicks_at(&hub, &env, full.inputs(), forget);
+    assert_matches!(
+        messages.as_slice(),
+        [Message::Connections(ConnectionsMessage::ForgetNetwork { interface, ssid })]
+            if interface == "wlan0" && ssid == "Studio"
+    );
+    let messages = clicks_at(
+        &hub,
+        &env,
+        full.inputs(),
+        forget - Vector::new(150.0, 0.0),
+    );
     assert!(
         messages.iter().any(|message| matches!(
             message,
@@ -539,6 +555,181 @@ fn roomy(dir: &Path, panel_sources: &deskshell::panel::Sources, hub: &Hub, input
     render(dir, "roomy", &roomy, &env, inputs, size.width);
 }
 
+/// Copying, connecting, disconnecting and forgetting change what a row shows and never where the
+/// rows and their names are.
+fn connection_rows_stay_put(env: &Env<'_>, full: &Sources) {
+    let places = |hub: &Hub, sources: &Sources| boxes(hub, env, sources.inputs());
+    let mut hub = Hub::default();
+    open(&mut hub, env, full.inputs());
+    let sync = |hub: &mut Hub, sources: &Sources| {
+        let _ = hub.sync(env, sources.inputs(), &hub_common::now());
+    };
+
+    let rest = places(&hub, full);
+    for interface in ["eth0", "wlan0"] {
+        let copy = ConnectionsMessage::CopyIp(interface.into());
+        let _ = hub.update(
+            Message::Connections(copy),
+            env,
+            full.inputs(),
+            &mut Vec::new(),
+        );
+        text_bounds(&hub, env, full.inputs(), "IP copied");
+        assert_eq!(places(&hub, full), rest, "{interface} copied");
+    }
+    let mut changed = full.clone();
+    let row = |sources: &mut Sources, ssid: &str, state: ConnState, known: bool| {
+        let row = sources.net.network.wifi[0]
+            .networks
+            .iter_mut()
+            .find(|row| row.ssid == ssid)
+            .unwrap();
+        row.state = state;
+        row.connected = state == ConnState::Connected;
+        row.known = known;
+    };
+    for (ssid, state, known) in [
+        ("Home", ConnState::Disconnecting, true),
+        ("Home", ConnState::Disconnected, true),
+        ("Studio", ConnState::Connecting, true),
+        ("Studio", ConnState::Disconnected, true),
+        ("Home", ConnState::Connected, true),
+    ] {
+        row(&mut changed, ssid, state, known);
+        sync(&mut hub, &changed);
+        assert_eq!(places(&hub, &changed), rest, "{ssid} {state:?}");
+    }
+    changed.net.network.wired[0].addresses = None;
+    changed.net.network.wifi[0].addresses = None;
+    sync(&mut hub, &changed);
+    assert_eq!(places(&hub, &changed), rest, "without an address");
+    row(
+        &mut changed,
+        "Studio",
+        ConnState::Disconnected,
+        false,
+    );
+    sync(&mut hub, &changed);
+    assert_eq!(
+        places(&hub, &changed),
+        rest,
+        "a forgotten network only takes its place among the others"
+    );
+
+    let _ = hub.update(
+        Message::Connections(ConnectionsMessage::Tab(Tab::Bluetooth)),
+        env,
+        full.inputs(),
+        &mut Vec::new(),
+    );
+    let mut changed = full.clone();
+    sync(&mut hub, &changed);
+    let rest = places(&hub, &changed);
+    for (state, connected) in [
+        (BtState::Disconnecting, true),
+        (BtState::Disconnected, false),
+        (BtState::Connecting, false),
+        (BtState::Connected, true),
+    ] {
+        let device = &mut changed.net.bluetooth.devices[0];
+        device.state = state;
+        device.connected = connected;
+        sync(&mut hub, &changed);
+        assert_eq!(
+            places(&hub, &changed),
+            rest,
+            "Headphones {state:?}"
+        );
+    }
+}
+
+/// The distinct places and heights of the rows of the connections column and of the names in them.
+/// A name starts after the 20 px icon of a row or the 40 px one of the wired and Wi-Fi rows.
+fn boxes(hub: &Hub, env: &Env<'_>, inputs: Inputs<'_>) -> Vec<(f32, f32, f32)> {
+    let size = env.theme.frame_size(CONTENT);
+    let mut simulator = Simulator::with_size(settings(), size, hub.view(env, inputs));
+    let left = size.width - env.theme.sizes.panel_padding - 400.0 + 12.0;
+    let columns = [left, left + 44.0, left + 64.0];
+    let found = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&found);
+    let _ = simulator.find(
+        move |candidate: Candidate<'_>| -> Option<Rectangle> {
+            if let Candidate::Container { bounds, .. } = candidate
+                && columns.contains(&bounds.x)
+            {
+                seen.lock()
+                    .unwrap()
+                    .push((bounds.x, bounds.y, bounds.height));
+            }
+            None
+        },
+    );
+    let mut found = found.lock().unwrap().clone();
+    found.sort_by(|a, b| {
+        a.1.total_cmp(&b.1)
+            .then(a.0.total_cmp(&b.0))
+            .then(a.2.total_cmp(&b.2))
+    });
+    found.dedup();
+    assert!(found.len() > 12, "{found:?}");
+    found
+}
+
+fn address_tips(dir: &Path, hub: &Hub, env: &Env<'_>, inputs: Inputs<'_>) {
+    let size = surface();
+    let button = text_bounds(hub, env, inputs, "Disconnect").center();
+    let speed = text_bounds(hub, env, inputs, "2.5 Gbps").center();
+    let hover = |at: Point| {
+        let mut simulator = Simulator::with_size(settings(), size, hub.view(env, inputs));
+        simulator.point_at(at);
+        let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: at });
+        let _ = simulator.simulate([moved.clone()]);
+        (simulator, moved)
+    };
+    let mut hovered = [
+        ("tip-wired", hover(speed)),
+        (
+            "tip-wifi",
+            hover(button - Vector::new(150.0, 0.0)),
+        ),
+        ("tip-none", hover(button)),
+    ];
+    std::thread::sleep(Duration::from_millis(650));
+    for (name, (simulator, moved)) in &mut hovered {
+        let _ = simulator.simulate([moved.clone()]);
+        let snapshot = simulator
+            .snapshot(&iced::Theme::Dark)
+            .expect("snapshot");
+        assert!(
+            snapshot
+                .matches_image(dir.join(name))
+                .expect("write PNG")
+        );
+    }
+    let [(_, (mut wired, _)), (_, (mut wifi, _)), (_, (mut button, _))] = hovered;
+    for simulator in [&mut wired, &mut wifi, &mut button] {
+        let _ = simulator.simulate(iced_test::simulator::click());
+    }
+    let sent = |simulator: Simulator<'_, Message>| -> Vec<Message> {
+        simulator
+            .into_messages()
+            .filter(|message| matches!(message, Message::Connections(_)))
+            .collect()
+    };
+    assert_matches!(
+        sent(wired).as_slice(),
+        [Message::Connections(ConnectionsMessage::CopyIp(interface))] if interface == "eth0"
+    );
+    assert_matches!(
+        sent(wifi).as_slice(),
+        [Message::Connections(ConnectionsMessage::CopyIp(interface))] if interface == "wlan0"
+    );
+    assert_matches!(
+        sent(button).as_slice(),
+        [Message::Connections(ConnectionsMessage::Disconnect(interface))] if interface == "wlan0"
+    );
+}
+
 fn text_bounds(hub: &Hub, env: &Env<'_>, inputs: Inputs<'_>, content: &str) -> Rectangle {
     let size = env.theme.frame_size(CONTENT);
     let mut simulator = Simulator::with_size(settings(), size, hub.view(env, inputs));
@@ -584,6 +775,13 @@ fn settings() -> Settings {
         default_font: fonts::PLEX,
         ..Settings::default()
     }
+}
+
+fn clicks_at(hub: &Hub, env: &Env<'_>, inputs: Inputs<'_>, at: Point) -> Vec<Message> {
+    let mut simulator = Simulator::with_size(settings(), surface(), hub.view(env, inputs));
+    simulator.point_at(at);
+    let _ = simulator.simulate(iced_test::simulator::click());
+    simulator.into_messages().collect()
 }
 
 fn clicks(hub: &Hub, env: &Env<'_>, inputs: Inputs<'_>, target: &str) -> Vec<Message> {

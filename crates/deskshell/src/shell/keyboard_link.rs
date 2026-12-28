@@ -278,6 +278,7 @@ mod tests {
                 state: deskshell_net::ConnState::default(),
                 bitrate_kbps: 0,
                 scanning: false,
+                addresses: None,
             }];
         };
         wifi(&mut shell, true);

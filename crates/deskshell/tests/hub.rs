@@ -5,6 +5,7 @@ mod hub_common;
 use std::sync::Arc;
 
 use deskshell::notification::Message as EntryMessage;
+use deskshell::panel::clipboard::Request;
 use deskshell::panel::hub::{
     ConnectionsMessage as Conn, ControlsMessage as Ctl, Effect, Hub, Inputs, Message,
     NotificationsMessage as Note, Secret, Slider, SliderEvent, Sources, Tab,
@@ -449,9 +450,9 @@ fn select(harness: &mut Harness, ssid: &str) -> Vec<Sent> {
 #[test]
 fn network_rows_follow_select_network() {
     let mut harness = Harness::new(full());
-    assert_eq!(
-        select(&mut harness, "Home"),
-        [net(r#"Disconnect { interface: "wlan0" }"#)]
+    assert!(
+        select(&mut harness, "Home").is_empty(),
+        "a connected network has a button to disconnect"
     );
     assert_eq!(harness.hub.pending_network(), None);
     assert_eq!(
@@ -490,6 +491,49 @@ fn network_rows_follow_select_network() {
     assert!(
         select(&mut harness, "Home").is_empty(),
         "a changing row takes no clicks"
+    );
+}
+
+#[test]
+fn network_buttons_disconnect_forget_and_copy() {
+    let mut harness = Harness::new(full());
+    assert_eq!(
+        harness
+            .connection(Conn::Disconnect("wlan0".into()))
+            .0,
+        [net(r#"Disconnect { interface: "wlan0" }"#)]
+    );
+    select(&mut harness, "Studio");
+    assert_eq!(
+        harness
+            .connection(Conn::ForgetNetwork { interface: "wlan0".into(), ssid: "Studio".into() })
+            .0,
+        [net(r#"Forget { interface: "wlan0", ssid: "Studio" }"#)]
+    );
+    assert_eq!(
+        harness.hub.pending_network(),
+        None,
+        "a forgotten network does not ask for a password"
+    );
+    for (interface, ip) in [("eth0", "192.0.2.20"), ("wlan0", "192.0.2.34")] {
+        assert_eq!(
+            harness.connection(Conn::CopyIp(interface.into())),
+            (
+                vec![],
+                vec![PanelEffect::Clipboard(Request::CopyText(ip.to_owned()))]
+            )
+        );
+        assert!(
+            harness.hub.next_exit().is_some(),
+            "the label ends by a timer"
+        );
+    }
+    harness.sources.net.network.wired[0].addresses = None;
+    assert!(
+        harness
+            .connection(Conn::CopyIp("eth0".into()))
+            .1
+            .is_empty()
     );
 }
 
@@ -625,9 +669,16 @@ fn switches_bluetooth_rows_audio_rows_and_pills() {
     let device = |n: u32| format!("{ADAPTER}/dev_{n}");
     assert_eq!(
         harness
-            .connection(Conn::Device(device(1)))
+            .connection(Conn::DisconnectDevice(device(1)))
             .0,
         [net(&format!("BtDisconnect({:?})", device(1)))]
+    );
+    assert!(
+        harness
+            .connection(Conn::Device(device(1)))
+            .0
+            .is_empty(),
+        "a connected device has a button to disconnect"
     );
     assert_eq!(
         harness

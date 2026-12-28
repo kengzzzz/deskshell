@@ -6,7 +6,9 @@ use std::sync::LazyLock;
 
 use deskshell_media::{Audio, Device};
 use deskshell_net::view::{self as net_view};
-use deskshell_net::{Bluetooth, BtDevice, BtState, Network, Security, WifiNetwork, WiredDevice};
+use deskshell_net::{
+    Addresses, Bluetooth, BtDevice, BtState, ConnState, Network, Security, WifiNetwork, WiredDevice,
+};
 use deskshell_system::{
     Brightness, Charge, CpuPower, NightLight, Peripheral, PeripheralKind, PowerMode, State, Stats,
     Updates, Ups,
@@ -352,23 +354,40 @@ pub fn wifi_switchable(network: &Network) -> bool {
 }
 
 pub fn network_status(network: &WifiNetwork) -> &'static str {
-    if network.state.changing() {
-        "Connecting…"
-    } else if network.connected {
-        ""
-    } else if network.known {
-        "Saved"
-    } else {
-        ""
+    match network.state {
+        ConnState::Connecting => "Connecting…",
+        ConnState::Disconnecting => "Disconnecting…",
+        _ => "",
     }
 }
 
+/// The lock marks a network that still needs a password or a login.
 pub fn network_locked(network: &WifiNetwork) -> bool {
-    network.security != Security::Open
+    network.security != Security::Open && !network.known
+}
+
+pub fn network_forgettable(network: &WifiNetwork) -> bool {
+    network.known && !network.connected && !network.state.changing()
 }
 
 pub fn network_clickable(network: &WifiNetwork) -> bool {
     !network.state.changing()
+}
+
+pub fn addresses<'a>(network: &'a Network, interface: &str) -> Option<&'a Addresses> {
+    let wired = network
+        .wired
+        .iter()
+        .map(|device| (&device.interface, &device.addresses));
+    let wifi = network
+        .wifi
+        .iter()
+        .map(|device| (&device.interface, &device.addresses));
+    wired
+        .chain(wifi)
+        .find(|(name, _)| *name == interface)?
+        .1
+        .as_ref()
 }
 
 pub fn wired_detail(device: &WiredDevice, out: &mut String) {
@@ -388,7 +407,7 @@ pub fn bluetooth_status(device: &BtDevice) -> &'static str {
         BtState::Disconnecting => "Disconnecting…",
         _ if device.connected => "Connected",
         _ if device.pairing => "Pairing…",
-        _ if device.paired => "Paired",
+        _ if device.paired => "Paired · click to connect",
         _ => "Available · click to pair",
     }
 }
@@ -751,6 +770,7 @@ mod tests {
                 state: ConnState::Connected,
                 bitrate_kbps: 0,
                 scanning: false,
+                addresses: None,
                 networks,
             }],
             ..Network::default()
@@ -1051,15 +1071,20 @@ mod tests {
     #[test]
     fn network_rows() {
         let mut row = wifi_net("Home", 60, Security::Wpa2Psk, true, false);
-        assert_eq!(network_status(&row), "Saved");
-        assert!(network_locked(&row) && network_clickable(&row));
+        assert_eq!(network_status(&row), "");
+        assert!(!network_locked(&row) && network_clickable(&row));
+        assert!(network_forgettable(&row));
         row.state = ConnState::Connecting;
         assert_eq!(network_status(&row), "Connecting…");
-        assert!(!network_clickable(&row));
+        assert!(!network_clickable(&row) && !network_forgettable(&row));
         row.state = ConnState::Disconnecting;
-        assert_eq!(network_status(&row), "Connecting…");
+        assert_eq!(network_status(&row), "Disconnecting…");
+        assert!(!network_forgettable(&row));
         let row = wifi_net("Home", 60, Security::Wpa2Psk, true, true);
         assert_eq!(network_status(&row), "");
+        assert!(!network_locked(&row) && !network_forgettable(&row));
+        let row = wifi_net("New", 60, Security::Wpa2Psk, false, false);
+        assert!(network_locked(&row) && !network_forgettable(&row));
         let row = wifi_net("Open", 60, Security::Open, false, false);
         assert_eq!(network_status(&row), "");
         assert!(!network_locked(&row));
@@ -1085,6 +1110,7 @@ mod tests {
             state: ConnState::Connected,
             link: true,
             speed_mbps: 2500,
+            addresses: None,
         };
         let mut out = String::new();
         wired_detail(&device, &mut out);
@@ -1117,7 +1143,10 @@ mod tests {
         assert_eq!(bluetooth_status(&device), "Pairing…");
         device.pairing = false;
         device.paired = true;
-        assert_eq!(bluetooth_status(&device), "Paired");
+        assert_eq!(
+            bluetooth_status(&device),
+            "Paired · click to connect"
+        );
         assert!(bluetooth_forgettable(&device));
         device.state = BtState::Connecting;
         assert_eq!(bluetooth_status(&device), "Connecting…");

@@ -1,6 +1,7 @@
 //! A fake NetworkManager on the private bus that records every call that would change state.
 
 use std::collections::HashMap;
+use std::net::Ipv6Addr;
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -145,6 +146,8 @@ pub struct Device {
     flags: u32,
     available: Vec<OwnedObjectPath>,
     active: OwnedObjectPath,
+    ip4: OwnedObjectPath,
+    ip6: OwnedObjectPath,
     path: String,
     calls: Calls,
 }
@@ -179,6 +182,16 @@ impl Device {
     #[zbus(property)]
     fn active_connection(&self) -> OwnedObjectPath {
         self.active.clone()
+    }
+
+    #[zbus(property)]
+    fn ip4_config(&self) -> OwnedObjectPath {
+        self.ip4.clone()
+    }
+
+    #[zbus(property)]
+    fn ip6_config(&self) -> OwnedObjectPath {
+        self.ip6.clone()
     }
 
     fn disconnect(&self) {
@@ -265,6 +278,82 @@ impl Wired {
     #[zbus(property)]
     fn speed(&self) -> u32 {
         self.speed
+    }
+}
+
+type AddressData = Vec<HashMap<String, OwnedVariant>>;
+
+fn address_data(addresses: &[&str]) -> AddressData {
+    addresses
+        .iter()
+        .map(|address| {
+            HashMap::from([
+                (
+                    "address".to_owned(),
+                    owned(Variant::from(*address)),
+                ),
+                ("prefix".to_owned(), owned(Variant::U32(24))),
+            ])
+        })
+        .collect()
+}
+
+pub struct Ip4Config {
+    addresses: Vec<&'static str>,
+    gateway: &'static str,
+    dns: Vec<&'static str>,
+}
+
+#[interface(name = "org.freedesktop.NetworkManager.IP4Config")]
+impl Ip4Config {
+    #[zbus(property)]
+    fn address_data(&self) -> AddressData {
+        address_data(&self.addresses)
+    }
+
+    #[zbus(property)]
+    fn gateway(&self) -> &str {
+        self.gateway
+    }
+
+    #[zbus(property)]
+    fn nameserver_data(&self) -> AddressData {
+        address_data(&self.dns)
+    }
+
+    #[zbus(property)]
+    fn nameservers(&self) -> Vec<u32> {
+        vec![0; self.dns.len()]
+    }
+}
+
+pub struct Ip6Config {
+    addresses: Vec<&'static str>,
+    gateway: &'static str,
+    dns: Vec<&'static str>,
+}
+
+#[interface(name = "org.freedesktop.NetworkManager.IP6Config")]
+impl Ip6Config {
+    #[zbus(property)]
+    fn address_data(&self) -> AddressData {
+        address_data(&self.addresses)
+    }
+
+    #[zbus(property)]
+    fn gateway(&self) -> &str {
+        self.gateway
+    }
+
+    #[zbus(property)]
+    fn nameservers(&self) -> Vec<Vec<u8>> {
+        self.dns
+            .iter()
+            .map(|server| {
+                let server: Ipv6Addr = server.parse().expect("an IPv6 address");
+                server.octets().to_vec()
+            })
+            .collect()
     }
 }
 
@@ -602,6 +691,8 @@ impl FakeNm {
             flags,
             available: Vec::new(),
             active: root(),
+            ip4: root(),
+            ip6: root(),
             path: device_path.clone(),
             calls: self.tx.clone(),
         };
@@ -809,6 +900,74 @@ impl FakeNm {
             .interface_flags_changed(iface.signal_emitter())
             .await
             .expect("emit InterfaceFlags");
+    }
+
+    pub async fn set_ip4(
+        &mut self,
+        device: &str,
+        addresses: &[&'static str],
+        gateway: &'static str,
+        dns: &[&'static str],
+    ) -> String {
+        let config_path = self.next_path("IP4Config");
+        let config = Ip4Config { addresses: addresses.to_vec(), gateway, dns: dns.to_vec() };
+        self.conn
+            .object_server()
+            .at(config_path.as_str(), config)
+            .await
+            .expect("export an IPv4 config");
+        self.link_ip4(device, &config_path)
+            .await;
+        config_path
+    }
+
+    pub async fn link_ip4(&self, device: &str, config_path: &str) {
+        let iface = self.iface::<Device>(device).await;
+        iface.get_mut().await.ip4 = path(config_path);
+        let device_ref = iface.get().await;
+        device_ref
+            .ip4_config_changed(iface.signal_emitter())
+            .await
+            .expect("emit Ip4Config");
+    }
+
+    pub async fn set_ip4_dns(&self, config_path: &str, dns: &[&'static str]) {
+        let iface = self
+            .iface::<Ip4Config>(config_path)
+            .await;
+        iface.get_mut().await.dns = dns.to_vec();
+        let config = iface.get().await;
+        config
+            .nameserver_data_changed(iface.signal_emitter())
+            .await
+            .expect("emit NameserverData");
+        config
+            .nameservers_changed(iface.signal_emitter())
+            .await
+            .expect("emit Nameservers");
+    }
+
+    pub async fn set_ip6(
+        &mut self,
+        device: &str,
+        addresses: &[&'static str],
+        gateway: &'static str,
+        dns: &[&'static str],
+    ) {
+        let config_path = self.next_path("IP6Config");
+        let config = Ip6Config { addresses: addresses.to_vec(), gateway, dns: dns.to_vec() };
+        self.conn
+            .object_server()
+            .at(config_path.as_str(), config)
+            .await
+            .expect("export an IPv6 config");
+        let iface = self.iface::<Device>(device).await;
+        iface.get_mut().await.ip6 = path(&config_path);
+        let device_ref = iface.get().await;
+        device_ref
+            .ip6_config_changed(iface.signal_emitter())
+            .await
+            .expect("emit Ip6Config");
     }
 
     pub async fn set_speed(&self, device: &str, speed: u32) {

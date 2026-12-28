@@ -10,8 +10,8 @@ use std::sync::Arc;
 use deskshell::panel::hub::Sources;
 use deskshell_media::{Audio, Device, DeviceInfo};
 use deskshell_net::{
-    Adapter, Bluetooth, BtDevice, BtState, ConnState, Network, PowerState, Security, WifiDevice,
-    WifiNetwork, WiredDevice,
+    Adapter, Addresses, Bluetooth, BtDevice, BtState, ConnState, Network, PowerState, Security,
+    WifiDevice, WifiNetwork, WiredDevice,
 };
 use deskshell_notify::{Action, Entry, Image, Pixels, Urgency};
 use deskshell_system::{
@@ -140,6 +140,17 @@ pub fn wifi(
     }
 }
 
+fn addresses(ip: &str, dns: &[&str]) -> Addresses {
+    Addresses {
+        ip: ip.to_owned(),
+        gateway: String::from("192.0.2.1"),
+        dns: dns
+            .iter()
+            .map(|server| (*server).to_owned())
+            .collect(),
+    }
+}
+
 pub fn network() -> Network {
     Network {
         backend: true,
@@ -150,12 +161,17 @@ pub fn network() -> Network {
             state: ConnState::Connected,
             link: true,
             speed_mbps: 2500,
+            addresses: Some(addresses("192.0.2.20", &["192.0.2.3"])),
         }],
         wifi: vec![WifiDevice {
             interface: "wlan0".into(),
             state: ConnState::Connected,
             bitrate_kbps: 866_000,
             scanning: true,
+            addresses: Some(addresses(
+                "192.0.2.34",
+                &["192.0.2.3", "192.0.2.4", "198.51.100.1", "198.51.100.2", "2001:db8::53"],
+            )),
             networks: vec![
                 wifi("Cafe Guest", 64, Security::Open, false, false),
                 wifi("Home", 82, Security::Wpa2Psk, true, true),

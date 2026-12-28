@@ -2,22 +2,26 @@
 
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use deskshell_core::terminal::{self, Exit, Window};
 use deskshell_media::DeviceKind;
 use deskshell_media::audio::Command as AudioCommand;
 use deskshell_net::view::{self as net_view, BtAction, Selection};
-use deskshell_net::{Command as NetCommand, NetError, Network, Psk};
+use deskshell_net::{
+    Addresses, BtState, Command as NetCommand, NetError, Network, Psk, WifiDevice,
+};
 use deskshell_system::{Peripheral, Ups};
 use deskshell_ui::anim::clock;
 use deskshell_ui::text::{Tone, mixed};
+use deskshell_ui::theme::lift;
 use deskshell_ui::{
-    Leaving, Theme, icon, pill_button, presence_column, pressable, scroll, switch, text_input,
-    uncover_y,
+    Leaving, Theme, card_tip, divider, icon, pill_button, presence_column, pressable, scroll,
+    switch, text_input, uncover_y,
 };
 use iced::font::Weight;
 use iced::widget::text::{LineHeight, Wrapping};
+use iced::widget::tooltip::Position;
 use iced::widget::{Column, Id, Row, Space, button, column, container, operation, row};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Task};
 
@@ -27,10 +31,16 @@ use super::widgets::{LINE, card, elided, label, module_radius, nested_radius, sl
 use super::{Derived, Effect, Inputs};
 use crate::bar::hold;
 use crate::panel::Effect as PanelEffect;
+use crate::panel::clipboard::Request;
 
 pub const WIDTH: f32 = 400.0;
 const PASSWORD: Id = Id::new("hub-wifi-password");
 const PASSWORD_HEIGHT: f32 = 36.0;
+const NETWORK_HEIGHT: f32 = 46.0;
+const BUTTON_HEIGHT: f32 = 30.0;
+const DNS_SHOWN: usize = 3;
+/// How long a row says that its address was copied.
+const COPIED: Duration = Duration::from_millis(1500);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -95,8 +105,18 @@ pub enum Message {
     },
     Password(Secret),
     Submit,
+    /// Copies the address of an interface.
+    CopyIp(String),
+    /// Disconnects an interface.
+    Disconnect(String),
+    ForgetNetwork {
+        interface: String,
+        ssid: String,
+    },
     /// A Bluetooth device, by object path.
     Device(String),
+    /// A connected Bluetooth device to disconnect, by object path.
+    DisconnectDevice(String),
     /// A paired Bluetooth device to forget, by object path.
     Forget(String),
     Default(DeviceKind, String),
@@ -117,6 +137,8 @@ pub struct Connections {
     prompt: Option<Prompt>,
     leaving_prompts: Leaving<u64, Prompt>,
     leaving_error: Leaving<(), String>,
+    /// The interface whose address was just copied, and until when its row says so.
+    copied: Option<(String, Instant)>,
 }
 
 /// The network whose row has the password field.
@@ -169,6 +191,12 @@ impl Connections {
         self.error.as_deref()
     }
 
+    fn copied(&self, interface: &str) -> bool {
+        self.copied
+            .as_ref()
+            .is_some_and(|(copied, _)| copied == interface)
+    }
+
     pub fn password_len(&self) -> usize {
         self.password.len()
     }
@@ -178,6 +206,7 @@ impl Connections {
         self.set_pending(None);
         self.error = None;
         self.prompt = None;
+        self.copied = None;
         self.end_exits();
         self.seen.clone_from(&network.error);
         effects.push(Effect::Net(NetCommand::Scan(true)));
@@ -190,6 +219,7 @@ impl Connections {
         self.set_pending(None);
         self.error = None;
         self.prompt = None;
+        self.copied = None;
         self.end_exits();
     }
 
@@ -198,12 +228,19 @@ impl Connections {
             .next_deadline()
             .into_iter()
             .chain(self.leaving_error.next_deadline())
+            .chain(
+                self.copied
+                    .as_ref()
+                    .map(|(_, until)| *until),
+            )
             .min()
     }
 
     pub fn expire(&mut self, now: Instant) {
         self.leaving_prompts.expire(now);
         self.leaving_error.expire(now);
+        self.copied
+            .take_if(|(_, until)| *until <= now);
     }
 
     pub fn end_exits(&mut self) {
@@ -309,6 +346,27 @@ impl Connections {
             }
             Message::Password(text) => self.password = text,
             Message::Submit => self.submit(effects),
+            Message::CopyIp(interface) => {
+                if let Some(addresses) = model::addresses(network, &interface) {
+                    panel.push(PanelEffect::Clipboard(Request::CopyText(
+                        addresses.ip.clone(),
+                    )));
+                    self.copied = Some((interface, clock::now() + COPIED));
+                }
+            }
+            Message::Disconnect(interface) => {
+                effects.push(Effect::Net(NetCommand::Disconnect { interface }));
+            }
+            Message::ForgetNetwork { interface, ssid } => {
+                if self.pending() == Some((interface.as_str(), ssid.as_str())) {
+                    self.set_pending(None);
+                }
+                self.set_error(None);
+                effects.push(Effect::Net(NetCommand::Forget {
+                    interface,
+                    ssid,
+                }));
+            }
             Message::Device(path) => {
                 if let Some(device) = inputs
                     .net
@@ -317,14 +375,16 @@ impl Connections {
                     .iter()
                     .find(|device| device.path == path)
                 {
-                    effects.push(Effect::Net(
-                        match net_view::bluetooth_action(device) {
-                            BtAction::Disconnect => NetCommand::BtDisconnect(path),
-                            BtAction::Connect => NetCommand::BtConnect(path),
-                            BtAction::Pair => NetCommand::BtPair(path),
-                        },
-                    ));
+                    match net_view::bluetooth_action(device) {
+                        // Only the button disconnects, so a late second click does not.
+                        BtAction::Disconnect => {}
+                        BtAction::Connect => effects.push(Effect::Net(NetCommand::BtConnect(path))),
+                        BtAction::Pair => effects.push(Effect::Net(NetCommand::BtPair(path))),
+                    }
                 }
+            }
+            Message::DisconnectDevice(path) => {
+                effects.push(Effect::Net(NetCommand::BtDisconnect(path)));
             }
             Message::Forget(path) => effects.push(Effect::Net(NetCommand::BtForget(path))),
             Message::Default(kind, name) => {
@@ -371,9 +431,8 @@ impl Connections {
         ) && !row.connected
             && row.security.is_personal();
         match selection {
-            Selection::Disconnect => {
-                effects.push(Effect::Net(NetCommand::Disconnect { interface }));
-            }
+            // Only the button disconnects, so a late second click does not.
+            Selection::Disconnect => {}
             Selection::Connect => {
                 self.set_pending(Some((interface.clone(), ssid.clone())));
                 effects.push(Effect::Net(NetCommand::Connect {
@@ -515,7 +574,12 @@ impl Connections {
             .map(|(device, detail)| {
                 (
                     Line::Wired(hashed(&device.interface)),
-                    wired_row(theme, device, detail),
+                    wired_row(
+                        theme,
+                        device,
+                        detail,
+                        self.copied(&device.interface),
+                    ),
                 )
             });
         let header =
@@ -529,7 +593,7 @@ impl Connections {
                 let entry = device.networks.get(entry)?;
                 Some((
                     Line::Network(hashed((&device.interface, &entry.ssid))),
-                    self.network_row(theme, &device.interface, entry),
+                    self.network_row(theme, device, entry),
                 ))
             });
         // By key, so a row keeps its state and its field when the list changes around it.
@@ -569,11 +633,16 @@ impl Connections {
     fn network_row<'a>(
         &'a self,
         theme: &'a Theme,
-        interface: &'a str,
+        device: &'a WifiDevice,
         network: &'a deskshell_net::WifiNetwork,
     ) -> Element<'a, Message> {
         let colors = &theme.colors;
+        let interface = device.interface.as_str();
         let connected = network.connected;
+        let addresses = device
+            .addresses
+            .as_ref()
+            .filter(|_| connected);
         let asks = self.asks_password(interface, network);
         let field = asks
             || self
@@ -582,7 +651,7 @@ impl Connections {
                 .any(|(prompt, _)| prompt.interface == interface && prompt.ssid == network.ssid);
         let mut top = Row::with_capacity(5)
             .spacing(12)
-            .height(30)
+            .height(NETWORK_HEIGHT)
             .align_y(Alignment::Center)
             .push(
                 icon(net_view::signal_icon(network.strength))
@@ -606,6 +675,9 @@ impl Connections {
                 colors.text_muted,
             ));
         }
+        if self.copied(interface) && connected {
+            top = top.push(copied_label(theme));
+        }
         if connected {
             top = top.push(dot(colors.success));
         }
@@ -616,13 +688,43 @@ impl Connections {
                     .color(colors.text_muted),
             );
         }
-        let clickable = model::network_clickable(network);
-        let hover = if connected || field { Color::TRANSPARENT } else { colors.container_high };
-        let mut head = pressable(container(top).padding([8, 12]))
-            .width(Length::Fill)
-            .fill(Color::TRANSPARENT, hover)
-            .radius(nested_radius(theme, 18.0));
-        if clickable {
+        // The tooltip covers the name and not the button, which does something else.
+        let top = match addresses {
+            Some(addresses) => address_tip(theme, top, addresses),
+            None => top.into(),
+        };
+        let mut row = Row::with_capacity(2)
+            .align_y(Alignment::Center)
+            .push(top);
+        let mut right = 12.0;
+        if connected {
+            row = row
+                .spacing(12)
+                .push(disconnect_button(theme, true, || {
+                    Message::Disconnect(interface.to_owned())
+                }));
+            right = 10.0;
+        } else if model::network_forgettable(network) {
+            row = row.push(forget_button(theme, || Message::ForgetNetwork {
+                interface: interface.to_owned(),
+                ssid: network.ssid.clone(),
+            }));
+            right = 4.0;
+        }
+        let clickable = !connected && model::network_clickable(network);
+        let hover = match (connected, field) {
+            (true, _) => colors.container,
+            (_, true) => Color::TRANSPARENT,
+            _ => colors.container_high,
+        };
+        let mut head =
+            pressable(container(row).padding(Padding { left: 12.0, right, ..Padding::ZERO }))
+                .width(Length::Fill)
+                .fill(Color::TRANSPARENT, hover)
+                .radius(nested_radius(theme, 18.0));
+        if addresses.is_some() {
+            head = head.on_press_with(|| Message::CopyIp(interface.to_owned()));
+        } else if clickable {
             head = head.on_press_with(|| Message::Network {
                 interface: interface.to_owned(),
                 ssid: network.ssid.clone(),
@@ -755,13 +857,104 @@ fn dot<'a>(color: Color) -> Element<'a, Message> {
         .into()
 }
 
+fn copied_label<'a>(theme: &Theme) -> Element<'a, Message> {
+    label(
+        theme,
+        "IP copied",
+        12.0,
+        Weight::Normal,
+        theme.colors.success,
+    )
+    .into()
+}
+
+fn address_tip<'a>(
+    theme: &'a Theme,
+    content: impl Into<Element<'a, Message>>,
+    addresses: &'a Addresses,
+) -> Element<'a, Message> {
+    let colors = &theme.colors;
+    let text = |text: &'a str, color: Color| label(theme, text, 12.0, Weight::Normal, color);
+    let line = |name: &'a str, value: Element<'a, Message>| {
+        row![container(text(name, colors.text_secondary)).width(64), value]
+    };
+    let mut lines = column![line(
+        "IP",
+        text(&addresses.ip, colors.text_primary).into()
+    )]
+    .spacing(4);
+    if !addresses.gateway.is_empty() {
+        lines = lines.push(line(
+            "Gateway",
+            text(&addresses.gateway, colors.text_primary).into(),
+        ));
+    }
+    for (index, server) in addresses
+        .dns
+        .iter()
+        .take(DNS_SHOWN)
+        .enumerate()
+    {
+        lines = lines.push(line(
+            if index == 0 { "DNS" } else { "" },
+            text(server, colors.text_primary).into(),
+        ));
+    }
+    let hidden = addresses
+        .dns
+        .len()
+        .saturating_sub(DNS_SHOWN);
+    if hidden > 0 {
+        let count = model::number(u8::try_from(hidden).unwrap_or(u8::MAX));
+        let more = row![
+            text("+", colors.text_secondary),
+            text(count, colors.text_secondary),
+            text(" more", colors.text_secondary),
+        ];
+        lines = lines.push(line("", more.into()));
+    }
+    let body = lines
+        .push(container(divider::horizontal(theme)).padding([2, 0]))
+        .push(text("Click to copy IP", colors.text_secondary))
+        // The divider made it fill the window.
+        .width(Length::Shrink);
+    card_tip(theme, content, body, Position::Bottom)
+}
+
+fn disconnect_button<'a>(
+    theme: &'a Theme,
+    enabled: bool,
+    message: impl Fn() -> Message,
+) -> Element<'a, Message> {
+    pill_button(theme, "", "Disconnect")
+        .base(theme.colors.container_highest)
+        .ink(theme.colors.text_primary)
+        .height(BUTTON_HEIGHT)
+        .on_press_maybe(enabled.then(message))
+        .into()
+}
+
+/// The click area reaches 8 px past the icon, so the row pads that much less around it.
+fn forget_button<'a>(theme: &Theme, message: impl Fn() -> Message + 'a) -> Element<'a, Message> {
+    pressable(icon("close").size(18.0))
+        .padding(8)
+        .ink(theme.colors.text_muted, theme.colors.danger)
+        .on_press_with(message)
+        .into()
+}
+
 fn wired_row<'a>(
     theme: &'a Theme,
     device: &'a deskshell_net::WiredDevice,
     detail: &'a str,
+    copied: bool,
 ) -> Element<'a, Message> {
     let colors = &theme.colors;
     let connected = device.connected();
+    let addresses = device
+        .addresses
+        .as_ref()
+        .filter(|_| connected);
     let (box_color, ink) = if connected {
         (colors.success_container, colors.success)
     } else {
@@ -788,7 +981,9 @@ fn wired_row<'a>(
             Weight::Semibold,
             colors.text_primary,
         ));
-    if !detail.is_empty() {
+    if copied && connected {
+        content = content.push(copied_label(theme));
+    } else if !detail.is_empty() {
         content = content.push(label(
             theme,
             detail,
@@ -800,16 +995,24 @@ fn wired_row<'a>(
     if connected {
         content = content.push(dot(colors.success));
     }
-    card(
-        content,
-        colors.container_high,
-        nested_radius(theme, 18.0),
+    let base = colors.container_high;
+    let row = pressable(
+        container(content)
+            .padding(Padding { left: 12.0, right: 16.0, ..Padding::ZERO })
+            .center_y(64),
     )
-    .padding(Padding { left: 12.0, right: 16.0, ..Padding::ZERO })
     .width(Length::Fill)
     .height(64)
-    .center_y(64)
-    .into()
+    .fill(base, lift(base))
+    .radius(nested_radius(theme, 18.0));
+    match addresses {
+        Some(addresses) => address_tip(
+            theme,
+            row.on_press_with(|| Message::CopyIp(device.interface.clone())),
+            addresses,
+        ),
+        None => row.into(),
+    }
 }
 
 fn wifi_header<'a>(theme: &'a Theme, network: &'a Network) -> Element<'a, Message> {
@@ -975,8 +1178,6 @@ fn bluetooth_row<'a>(
                 .color(if connected { colors.accent } else { colors.text_secondary }),
         )
         .push(names);
-    // The forget icon's click area reaches 8 px past it. The row's spacing and right padding
-    // shrink by as much, so the icon stays put.
     let forget = model::bluetooth_forgettable(device);
     let battery = device.battery.map(|battery| {
         let color = if battery < model::BATTERY_LOW { colors.danger } else { colors.success };
@@ -987,26 +1188,39 @@ fn bluetooth_row<'a>(
             Weight::Semibold,
             color,
         ))
-        .padding(Padding { right: if forget { 4.0 } else { 0.0 }, ..Padding::ZERO })
+        .padding(Padding {
+            right: match (connected, forget) {
+                (true, _) => 12.0,
+                (_, true) => 4.0,
+                _ => 0.0,
+            },
+            ..Padding::ZERO
+        })
     });
     let mut tail = Row::with_capacity(2)
         .align_y(Alignment::Center)
         .push(slot(battery));
-    if forget {
-        tail = tail.push(
-            pressable(icon("close").size(18.0))
-                .padding(8)
-                .ink(colors.text_muted, colors.danger)
-                .on_press_with(|| Message::Forget(device.path.clone())),
-        );
+    if connected {
+        let settled = device.state != BtState::Disconnecting;
+        tail = tail.push(disconnect_button(theme, settled, || {
+            Message::DisconnectDevice(device.path.clone())
+        }));
+    } else if forget {
+        tail = tail.push(forget_button(theme, || {
+            Message::Forget(device.path.clone())
+        }));
     }
-    if device.battery.is_some() || forget {
+    if device.battery.is_some() || connected || forget {
         content = content.push(tail);
     }
     let background = if connected { colors.accent_container } else { Color::TRANSPARENT };
     let hover = if connected { background } else { colors.container_high };
-    let right = if forget { 4.0 } else { 12.0 };
-    pressable(
+    let right = match (connected, forget) {
+        (true, _) => 10.0,
+        (_, true) => 4.0,
+        _ => 12.0,
+    };
+    let row = pressable(
         container(content)
             .padding(Padding { left: 12.0, right, ..Padding::ZERO })
             .center_y(50),
@@ -1014,9 +1228,12 @@ fn bluetooth_row<'a>(
     .width(Length::Fill)
     .height(50)
     .fill(background, hover)
-    .radius(nested_radius(theme, 14.0))
-    .on_press_with(|| Message::Device(device.path.clone()))
-    .into()
+    .radius(nested_radius(theme, 14.0));
+    if connected {
+        return row.into();
+    }
+    row.on_press_with(|| Message::Device(device.path.clone()))
+        .into()
 }
 
 fn devices_page<'a>(

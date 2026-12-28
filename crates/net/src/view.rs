@@ -303,12 +303,13 @@ mod tests {
             state: ConnState::Connected,
             bitrate_kbps: 0,
             scanning: false,
+            addresses: None,
             networks,
         }
     }
 
     fn wired(state: ConnState, link: bool) -> WiredDevice {
-        WiredDevice { interface: "eth0".into(), state, link, speed_mbps: 1000 }
+        WiredDevice { interface: "eth0".into(), state, link, speed_mbps: 1000, addresses: None }
     }
 
     fn network_with(networks: Vec<WifiNetwork>) -> Network {

@@ -16,8 +16,8 @@ use zbus::{Connection, Message, ObjectPath, Variant};
 use crate::bus::{self, OBJECT_MANAGER, PROPERTIES, Props, Signals};
 use crate::model::{Command, ConnState, FailReason, NetError, NetErrorReason, Psk, State};
 use model::{
-    Device, IFACE_ACTIVE, IFACE_AP, IFACE_DEVICE, IFACE_MANAGER, IFACE_SETTINGS, IFACE_WIRED,
-    IFACE_WIRELESS, Kind, Model, NO_PATH, Profile, Settings,
+    Device, IFACE_ACTIVE, IFACE_AP, IFACE_DEVICE, IFACE_IP4, IFACE_IP6, IFACE_MANAGER,
+    IFACE_SETTINGS, IFACE_WIRED, IFACE_WIRELESS, Kind, Model, NO_PATH, Profile, Settings,
 };
 use scan::Scanner;
 
@@ -388,6 +388,10 @@ impl Task {
                 self.clear_error();
                 self.disconnect(interface);
             }
+            Command::Forget { interface, ssid } => {
+                self.clear_error();
+                self.forget(&interface, &ssid);
+            }
             _ => {}
         }
     }
@@ -475,6 +479,33 @@ impl Task {
             let result = bus::call_unit(&conn, &owner, &path, IFACE_DEVICE, "Disconnect").await;
             refused(result, interface, String::new())
         });
+    }
+
+    fn forget(&mut self, interface: &str, ssid: &str) {
+        let Some(owner) = self.owner.as_deref() else {
+            return;
+        };
+        let Some((_, device)) = self
+            .model
+            .device_by_interface(interface)
+        else {
+            return;
+        };
+        let profiles = device
+            .available
+            .iter()
+            .filter(|path| self.model.profile_ssid(path) == ssid);
+        for profile in profiles {
+            let conn = self.conn.clone();
+            let owner = owner.to_owned();
+            let profile = profile.clone();
+            let (interface, ssid) = (interface.to_owned(), ssid.to_owned());
+            self.calls.spawn(async move {
+                let result =
+                    bus::call_unit(&conn, &owner, &profile, IFACE_SETTINGS, "Delete").await;
+                refused(result, interface, ssid)
+            });
+        }
     }
 
     fn on_done(&self, done: Result<Done, JoinError>) {
@@ -796,6 +827,11 @@ fn add_object(
                 .entry(path.to_owned())
                 .or_default()
                 .apply(props),
+            IFACE_IP4 | IFACE_IP6 => model
+                .ip_configs
+                .entry(path.to_owned())
+                .or_default()
+                .apply(interface, props),
             _ => {}
         }
     }
@@ -824,6 +860,9 @@ fn remove_object(model: &mut Model, path: &str, interfaces: &[&str]) {
             IFACE_ACTIVE => {
                 model.actives.remove(path);
             }
+            IFACE_IP4 | IFACE_IP6 => {
+                model.ip_configs.remove(path);
+            }
             IFACE_SETTINGS => {
                 model.profiles.remove(path);
             }
@@ -842,6 +881,9 @@ fn change_props(model: &mut Model, path: &str, interface: &str, props: &Props<'_
         }
         IFACE_AP if let Some(ap) = model.aps.get_mut(path) => ap.apply(props),
         IFACE_ACTIVE if let Some(active) = model.actives.get_mut(path) => active.apply(props),
+        IFACE_IP4 | IFACE_IP6 if let Some(config) = model.ip_configs.get_mut(path) => {
+            config.apply(interface, props);
+        }
         _ => {}
     }
 }

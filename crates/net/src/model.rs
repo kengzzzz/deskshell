@@ -26,6 +26,7 @@ pub struct WiredDevice {
     pub state: ConnState,
     pub link: bool,
     pub speed_mbps: u32,
+    pub addresses: Option<Addresses>,
 }
 
 impl WiredDevice {
@@ -40,7 +41,17 @@ pub struct WifiDevice {
     pub state: ConnState,
     pub bitrate_kbps: u32,
     pub scanning: bool,
+    pub addresses: Option<Addresses>,
     pub networks: Vec<WifiNetwork>,
+}
+
+/// The address and the gateway are IPv6 only on a device with no IPv4 address. An unknown
+/// gateway is empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Addresses {
+    pub ip: String,
+    pub gateway: String,
+    pub dns: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,6 +294,11 @@ pub enum Command {
     },
     Disconnect {
         interface: String,
+    },
+    /// Deletes every saved profile of the network, with its password.
+    Forget {
+        interface: String,
+        ssid: String,
     },
     /// Off also sets the adapter's rfkill soft block, and on clears it. Powering on a hard-blocked
     /// adapter is refused.

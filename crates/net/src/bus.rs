@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::future::poll_fn;
+use std::net::Ipv6Addr;
 use std::pin::Pin;
 
 use futures_core::Stream;
@@ -238,16 +239,46 @@ pub(crate) fn strings<'v>(value: &'v Variant<'_>) -> impl Iterator<Item = &'v st
         .filter_map(as_str)
 }
 
-pub(crate) fn bytes_lossy(value: &Variant<'_>) -> Option<String> {
+/// The text under `key` in each dictionary of a list.
+pub(crate) fn fields<'v>(value: &'v Variant<'_>, key: &str) -> impl Iterator<Item = &'v str> {
+    elements(value)
+        .iter()
+        .filter_map(move |entry| {
+            let Variant::Dict(dict) = inner(entry) else {
+                return None;
+            };
+            let (_, value) = dict
+                .iter()
+                .find(|(name, _)| as_str(name) == Some(key))?;
+            as_str(value)
+        })
+}
+
+/// The IPv6 addresses of a list of byte arrays.
+pub(crate) fn ipv6_list(value: &Variant<'_>) -> impl Iterator<Item = Ipv6Addr> {
+    elements(value)
+        .iter()
+        .filter_map(|entry| {
+            let bytes: [u8; 16] = bytes(entry)?.try_into().ok()?;
+            Some(Ipv6Addr::from(bytes))
+        })
+}
+
+fn bytes(value: &Variant<'_>) -> Option<Vec<u8>> {
     let Variant::Array(array) = inner(value) else {
         return None;
     };
-    let bytes: Vec<u8> = array
-        .inner()
-        .iter()
-        .filter_map(as_u8)
-        .collect();
-    Some(String::from_utf8_lossy_owned(bytes))
+    Some(
+        array
+            .inner()
+            .iter()
+            .filter_map(as_u8)
+            .collect(),
+    )
+}
+
+pub(crate) fn bytes_lossy(value: &Variant<'_>) -> Option<String> {
+    bytes(value).map(String::from_utf8_lossy_owned)
 }
 
 pub(crate) fn set<T: PartialEq>(slot: &mut T, value: T) -> bool {

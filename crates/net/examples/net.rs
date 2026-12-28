@@ -65,6 +65,7 @@ fn parse_act(act: &str) -> Result<Command, String> {
             Command::ConnectPsk { interface, ssid, psk }
         }
         "disconnect" => Command::Disconnect { interface: word("an interface")? },
+        "forget" => Command::Forget { interface: word("an interface")?, ssid: word("an SSID")? },
         "bt-power" => Command::SetBluetoothPowered(on_off(&word("on or off")?)?),
         "discover" => Command::Discover(on_off(&word("on or off")?)?),
         "bt-connect" => Command::BtConnect(word("a device path")?),
@@ -93,6 +94,7 @@ fn print_state(state: &State) {
             view::wired_status(device),
             view::link_speed_text(device.speed_mbps),
         );
+        println!("    {:?}", device.addresses);
     }
     for device in &network.wifi {
         println!(
@@ -103,6 +105,7 @@ fn print_state(state: &State) {
             device.scanning,
             device.networks.len(),
         );
+        println!("    {:?}", device.addresses);
     }
     for row in view::sorted_networks(network)
         .iter()

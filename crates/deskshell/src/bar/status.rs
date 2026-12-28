@@ -165,6 +165,7 @@ mod tests {
             state: ConnState::Connected,
             link: true,
             speed_mbps: 1000,
+            addresses: None,
         });
         state.bluetooth.adapter = Some(Adapter {
             path: String::from("/org/bluez/hci0"),

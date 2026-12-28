@@ -1,11 +1,12 @@
 //! NetworkManager's objects as this service keeps them, and the networks derived from them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::Ipv6Addr;
 
 use zbus::Variant;
 
 use crate::bus::{self, Props, set, sync_list};
-use crate::model::{ConnState, Network, Security, WifiDevice, WifiNetwork, WiredDevice};
+use crate::model::{Addresses, ConnState, Network, Security, WifiDevice, WifiNetwork, WiredDevice};
 use crate::nm::security::{ProfileSecurity, best_ap_security, profile_security};
 
 pub(crate) const IFACE_MANAGER: &str = "org.freedesktop.NetworkManager";
@@ -14,6 +15,8 @@ pub(crate) const IFACE_WIRELESS: &str = "org.freedesktop.NetworkManager.Device.W
 pub(crate) const IFACE_WIRED: &str = "org.freedesktop.NetworkManager.Device.Wired";
 pub(crate) const IFACE_AP: &str = "org.freedesktop.NetworkManager.AccessPoint";
 pub(crate) const IFACE_ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
+pub(crate) const IFACE_IP4: &str = "org.freedesktop.NetworkManager.IP4Config";
+pub(crate) const IFACE_IP6: &str = "org.freedesktop.NetworkManager.IP6Config";
 pub(crate) const IFACE_SETTINGS: &str = "org.freedesktop.NetworkManager.Settings.Connection";
 
 const TYPE_ETHERNET: u32 = 1;
@@ -32,6 +35,7 @@ pub(crate) struct Model {
     pub devices: BTreeMap<String, Device>,
     pub aps: HashMap<String, Ap>,
     pub actives: HashMap<String, Active>,
+    pub ip_configs: HashMap<String, IpConfig>,
     pub profiles: HashMap<String, Option<Profile>>,
 }
 
@@ -49,6 +53,8 @@ pub(crate) struct Device {
     pub interface_flags: u32,
     pub available: Vec<String>,
     pub active: String,
+    pub ip4: String,
+    pub ip6: String,
     pub fail_reason: Option<u32>,
     // The active connection ended with DeviceDisconnected before the device reported why. Holds
     // that connection's settings path.
@@ -80,6 +86,8 @@ impl Device {
             interface_flags: 0,
             available: Vec::new(),
             active: NO_PATH.to_owned(),
+            ip4: NO_PATH.to_owned(),
+            ip6: NO_PATH.to_owned(),
             fail_reason: None,
             pending_failure: None,
             speed: 0,
@@ -109,6 +117,8 @@ impl Device {
                         .extend(bus::paths(value).map(str::to_owned));
                 }
                 (IFACE_DEVICE, "ActiveConnection") => replace_path(&mut self.active, value),
+                (IFACE_DEVICE, "Ip4Config") => replace_path(&mut self.ip4, value),
+                (IFACE_DEVICE, "Ip6Config") => replace_path(&mut self.ip6, value),
                 (IFACE_WIRED, "Speed") => self.speed = bus::as_u32(value).unwrap_or(self.speed),
                 (IFACE_WIRELESS, "WirelessCapabilities") => {
                     self.caps = bus::as_u32(value).unwrap_or(self.caps);
@@ -185,6 +195,56 @@ impl Active {
             }
         }
     }
+}
+
+/// An IP4Config or IP6Config object.
+#[derive(Debug, Default)]
+pub(crate) struct IpConfig {
+    pub addresses: Vec<String>,
+    pub gateway: String,
+    pub dns: Vec<String>,
+}
+
+impl IpConfig {
+    pub(crate) fn apply(&mut self, interface: &str, props: &Props<'_>) {
+        for (&name, value) in props {
+            match (interface, name) {
+                (_, "AddressData") => {
+                    replace_all(&mut self.addresses, bus::fields(value, "address"));
+                }
+                (_, "Gateway") if let Some(gateway) = bus::as_str(value) => {
+                    gateway.clone_into(&mut self.gateway);
+                }
+                (IFACE_IP4, "NameserverData") => {
+                    replace_all(&mut self.dns, bus::fields(value, "address"));
+                }
+                // An IP6Config has no `NameserverData`.
+                (IFACE_IP6, "Nameservers") => {
+                    self.dns.clear();
+                    self.dns
+                        .extend(bus::ipv6_list(value).map(|server| server.to_string()));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The first address that works past the local link.
+    fn address(&self) -> Option<&str> {
+        self.addresses
+            .iter()
+            .map(String::as_str)
+            .find(|address| {
+                address
+                    .parse::<Ipv6Addr>()
+                    .map_or(true, |address| !address.is_unicast_link_local())
+            })
+    }
+}
+
+fn replace_all<'v>(slot: &mut Vec<String>, values: impl Iterator<Item = &'v str>) {
+    slot.clear();
+    slot.extend(values.map(str::to_owned));
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -382,6 +442,29 @@ fn derive<'a>(
     }
 }
 
+fn sync_addresses(out: &mut Option<Addresses>, model: &Model, device: &Device) -> bool {
+    let found = [&device.ip4, &device.ip6].map(|path| model.ip_configs.get(path));
+    let configs = || found.into_iter().flatten();
+    let Some((ip, gateway)) =
+        configs().find_map(|config| Some((config.address()?, config.gateway.as_str())))
+    else {
+        return out.take().is_some();
+    };
+    let dns = || configs().flat_map(|config| &config.dns);
+    if out
+        .as_ref()
+        .is_some_and(|old| old.ip == ip && old.gateway == gateway && old.dns.iter().eq(dns()))
+    {
+        return false;
+    }
+    *out = Some(Addresses {
+        ip: ip.to_owned(),
+        gateway: gateway.to_owned(),
+        dns: dns().cloned().collect(),
+    });
+    true
+}
+
 pub(crate) fn sync(out: &mut Network, model: &Model, backend: bool, scanning: bool) -> bool {
     let mut changed = set(&mut out.backend, backend);
     changed |= set(&mut out.wifi_enabled, model.wireless_enabled);
@@ -402,6 +485,7 @@ pub(crate) fn sync(out: &mut Network, model: &Model, backend: bool, scanning: bo
                 ConnState::from_device(device.state),
             );
             changed |= set(&mut entry.link, device.link());
+            changed |= sync_addresses(&mut entry.addresses, model, device);
             changed | set(&mut entry.speed_mbps, device.speed)
         },
         |device| WiredDevice {
@@ -409,6 +493,7 @@ pub(crate) fn sync(out: &mut Network, model: &Model, backend: bool, scanning: bo
             state: ConnState::Unknown,
             link: false,
             speed_mbps: 0,
+            addresses: None,
         },
     );
     changed |= sync_list(
@@ -424,6 +509,7 @@ pub(crate) fn sync(out: &mut Network, model: &Model, backend: bool, scanning: bo
             );
             changed |= set(&mut entry.bitrate_kbps, device.bitrate);
             changed |= set(&mut entry.scanning, scanning);
+            changed |= sync_addresses(&mut entry.addresses, model, device);
             let networks = model.networks(device);
             changed
                 | sync_list(
@@ -458,6 +544,7 @@ pub(crate) fn sync(out: &mut Network, model: &Model, backend: bool, scanning: bo
             state: ConnState::Unknown,
             bitrate_kbps: 0,
             scanning: false,
+            addresses: None,
             networks: Vec::new(),
         },
     );
@@ -553,6 +640,29 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn name_servers_come_from_the_property_of_their_family_and_go() {
+        let servers =
+            |servers: Vec<Vec<u8>>| Props::from([("Nameservers", Variant::from(servers))]);
+        let mut config = IpConfig::default();
+        config.apply(
+            IFACE_IP6,
+            &servers(vec![
+                Ipv6Addr::LOCALHOST.octets().to_vec(),
+                vec![1, 2],
+            ]),
+        );
+        assert_eq!(config.dns, ["::1"]);
+        config.apply(IFACE_IP6, &servers(Vec::new()));
+        assert!(config.dns.is_empty());
+        config.dns = vec!["192.0.2.3".into()];
+        config.apply(
+            IFACE_IP4,
+            &Props::from([("Nameservers", Variant::from(vec![0u32]))]),
+        );
+        assert_eq!(config.dns, ["192.0.2.3"]);
     }
 
     #[test]

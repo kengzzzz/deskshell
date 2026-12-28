@@ -12,7 +12,8 @@ use common::nm::{
 use common::{Net, PrivateBus, QUIET, boot_ms};
 use deskshell_net::view::{self, Selection};
 use deskshell_net::{
-    Command, ConnState, FailReason, NetError, NetErrorReason, Psk, Security, State, WifiNetwork,
+    Addresses, Command, ConnState, FailReason, NetError, NetErrorReason, Psk, Security, State,
+    WifiNetwork,
 };
 use zbus::Variant;
 
@@ -236,6 +237,103 @@ async fn devices_states_link_and_speed() {
     nm.remove_device(&eth).await;
     net.wait("the wired device gone", |s| {
         s.network.wired.is_empty()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn addresses_follow_the_ip_configs() {
+    let bus = PrivateBus::start();
+    let mut nm = FakeNm::start(&bus).await;
+    let eth = nm
+        .add_wired("eth0", 1000, CARRIER, 100)
+        .await;
+    let wlan = nm.add_wifi("wlan0").await;
+    let config = nm
+        .set_ip4(
+            &eth,
+            &["192.0.2.20", "192.0.2.21"],
+            "192.0.2.1",
+            &["192.0.2.3"],
+        )
+        .await;
+    let mut net = Net::start(&bus).await;
+    let shows = |addresses: &Option<Addresses>, ip: &str, gateway: &str, dns: &[&str]| {
+        addresses
+            .as_ref()
+            .is_some_and(|found| found.ip == ip && found.gateway == gateway && found.dns == dns)
+    };
+    net.wait("the addresses at start", |s| {
+        s.network
+            .wired
+            .first()
+            .is_some_and(|d| {
+                shows(
+                    &d.addresses,
+                    "192.0.2.20",
+                    "192.0.2.1",
+                    &["192.0.2.3"],
+                )
+            })
+    })
+    .await;
+
+    nm.set_ip4_dns(&config, &["198.51.100.1", "198.51.100.2"])
+        .await;
+    net.wait("the new servers", |s| {
+        shows(
+            &s.network.wired[0].addresses,
+            "192.0.2.20",
+            "192.0.2.1",
+            &["198.51.100.1", "198.51.100.2"],
+        )
+    })
+    .await;
+
+    nm.set_ip6(
+        &eth,
+        &["fe80::20", "2001:db8::20"],
+        "fe80::1",
+        &["2001:db8::53"],
+    )
+    .await;
+    net.wait("IPv4 first with the servers of both", |s| {
+        shows(
+            &s.network.wired[0].addresses,
+            "192.0.2.20",
+            "192.0.2.1",
+            &["198.51.100.1", "198.51.100.2", "2001:db8::53"],
+        )
+    })
+    .await;
+
+    nm.link_ip4(&eth, "/").await;
+    net.wait("IPv6 alone, past the link-local one", |s| {
+        shows(
+            &s.network.wired[0].addresses,
+            "2001:db8::20",
+            "fe80::1",
+            &["2001:db8::53"],
+        )
+    })
+    .await;
+
+    nm.set_ip6(&eth, &["fe80::20"], "", &[])
+        .await;
+    net.wait("no address with a link-local one alone", |s| {
+        s.network.wired[0].addresses.is_none()
+    })
+    .await;
+
+    nm.set_ip4(&wlan, &["192.0.2.34"], "", &[])
+        .await;
+    net.wait("a Wi-Fi address without a gateway", |s| {
+        shows(
+            &s.network.wifi[0].addresses,
+            "192.0.2.34",
+            "",
+            &[],
+        )
     })
     .await;
 }
@@ -628,6 +726,39 @@ async fn disconnect_a_connected_device_only() {
     .await;
     net.send(Command::Disconnect { interface: "wlan0".into() });
     assert_eq!(nm.next_call().await, Call::Disconnect(wlan));
+}
+
+#[tokio::test]
+async fn forget_deletes_every_profile_of_the_network() {
+    let bus = PrivateBus::start();
+    let (mut nm, mut net, wlan, _ap, profile) = cafe_setup(&bus).await;
+    let home = nm
+        .add_profile(
+            wifi_profile("Home", "Home", Some("wpa-psk"), 9),
+            &[&wlan],
+        )
+        .await;
+    net.wait("both networks", |s| {
+        network(s, "Home").is_some_and(|n| n.known) && network(s, "Cafe").is_some_and(|n| n.known)
+    })
+    .await;
+    net.send(Command::Forget { interface: "wlan0".into(), ssid: "Cafe".into() });
+    let mut deleted = Vec::new();
+    for _ in 0..2 {
+        let Call::Delete(path) = nm.next_call().await else {
+            panic!("only deletes");
+        };
+        assert_ne!(path, home);
+        nm.remove_profile(&path, &[&wlan]).await;
+        deleted.push(path);
+    }
+    assert!(deleted.contains(&profile) && deleted[0] != deleted[1]);
+    nm.no_call_within(QUIET).await;
+    net.send(Command::Scan(true));
+    net.wait("Cafe unknown and Home kept", |s| {
+        network(s, "Cafe").is_some_and(|n| !n.known) && network(s, "Home").is_some_and(|n| n.known)
+    })
+    .await;
 }
 
 #[tokio::test]
