@@ -11,6 +11,7 @@ use zbus::{Connection, Message, ObjectPath, Variant};
 
 use crate::bus::{self, OBJECT_MANAGER, PROPERTIES, Props, Signals};
 use crate::model::{BtCall, BtError, BtState, Command, PowerState, State};
+use crate::rfkill::Rfkill;
 use model::{IFACE_ADAPTER, IFACE_DEVICE, Interfaces, Model, settled};
 
 pub(crate) const NAME: &str = "org.bluez";
@@ -40,11 +41,16 @@ pub(crate) struct Task {
     // Only the discovery this service started is ever stopped.
     discovery_started: Option<String>,
     powered: Option<String>,
+    rfkill: Option<Rfkill>,
     calls: JoinSet<Done>,
 }
 
 impl Task {
-    pub(crate) fn new(conn: Connection, state: watch::Sender<State>) -> Self {
+    pub(crate) fn new(
+        conn: Connection,
+        state: watch::Sender<State>,
+        rfkill: Option<Rfkill>,
+    ) -> Self {
         Self {
             conn,
             state,
@@ -53,6 +59,7 @@ impl Task {
             discovery_wanted: false,
             discovery_started: None,
             powered: None,
+            rfkill,
             calls: JoinSet::new(),
         }
     }
@@ -250,15 +257,8 @@ impl Task {
         if on == adapter.powered {
             return;
         }
-        if on && adapter.power_state == PowerState::Blocked {
-            let error = BtError {
-                path: path.to_owned(),
-                call: BtCall::Power,
-                message: "rfkill blocks the adapter".to_owned(),
-            };
-            self.set_error(error);
-            return;
-        }
+        let blocked = adapter.power_state == PowerState::Blocked;
+        let rfkill = self.rfkill.clone();
         let conn = self.conn.clone();
         let owner = owner.to_owned();
         let path = path.to_owned();
@@ -266,6 +266,19 @@ impl Task {
             self.stop_discovery();
         }
         self.calls.spawn(async move {
+            if on {
+                // BlueZ powers the adapter on itself when the block goes.
+                if set_blocked(rfkill.as_ref(), &path, false).await {
+                    return Done::Nothing;
+                }
+                if blocked {
+                    return Done::Failed(BtError {
+                        path,
+                        call: BtCall::Power,
+                        message: "rfkill blocks the adapter".to_owned(),
+                    });
+                }
+            }
             let result = bus::set_property(
                 &conn,
                 &owner,
@@ -276,7 +289,13 @@ impl Task {
             )
             .await;
             match result {
-                Ok(()) => Done::Nothing,
+                Ok(()) => {
+                    // BlueZ powers every adapter on at boot, but systemd-rfkill restores a block.
+                    if !on {
+                        set_blocked(rfkill.as_ref(), &path, true).await;
+                    }
+                    Done::Nothing
+                }
                 Err(error) => Done::Failed(BtError {
                     path,
                     call: BtCall::Power,
@@ -486,5 +505,21 @@ impl Task {
                 }
             }
         }
+    }
+}
+
+async fn set_blocked(rfkill: Option<&Rfkill>, path: &str, blocked: bool) -> bool {
+    let (Some(rfkill), Some((_, adapter))) = (rfkill, path.rsplit_once('/')) else {
+        return false;
+    };
+    let rfkill = rfkill.clone();
+    let adapter = adapter.to_owned();
+    match tokio::task::spawn_blocking(move || rfkill.set_blocked(&adapter, blocked)).await {
+        Ok(Ok(changed)) => changed,
+        Ok(Err(error)) => {
+            warn!(%error, path, blocked, "cannot change the adapter's rfkill block");
+            false
+        }
+        Err(_) => false,
     }
 }

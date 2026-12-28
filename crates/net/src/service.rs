@@ -8,16 +8,19 @@ use zbus::Connection;
 
 use crate::bus::Signals;
 use crate::model::{Command, State};
+use crate::rfkill::Rfkill;
 use crate::{bluez, nm};
 
 #[derive(Debug, Clone)]
 pub struct Config {
     pub scan_interval: Duration,
+    /// Without it, powering Bluetooth off does not outlast a reboot.
+    pub rfkill: Option<Rfkill>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { scan_interval: nm::DEFAULT_INTERVAL }
+        Self { scan_interval: nm::DEFAULT_INTERVAL, rfkill: None }
     }
 }
 
@@ -48,7 +51,7 @@ impl Service {
         let (nm_stop, nm_stop_rx) = oneshot::channel();
         let (bluez_stop, bluez_stop_rx) = oneshot::channel();
         let nm = nm::Task::new(conn.clone(), state.clone(), config.scan_interval);
-        let bluez = bluez::Task::new(conn.clone(), state);
+        let bluez = bluez::Task::new(conn.clone(), state, config.rfkill);
         let tasks = vec![
             tokio::spawn(nm.run(nm_signals, nm_rx, nm_stop_rx)),
             tokio::spawn(bluez.run(bluez_signals, bluez_rx, bluez_stop_rx)),

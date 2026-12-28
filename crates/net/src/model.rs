@@ -284,7 +284,8 @@ pub enum Command {
     Disconnect {
         interface: String,
     },
-    /// Powering on a blocked adapter is refused.
+    /// Off also sets the adapter's rfkill soft block, and on clears it. Powering on a hard-blocked
+    /// adapter is refused.
     SetBluetoothPowered(bool),
     /// Stops only the discovery this service started.
     Discover(bool),

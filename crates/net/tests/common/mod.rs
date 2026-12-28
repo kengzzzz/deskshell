@@ -16,7 +16,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use deskshell_net::{Config, Service, State};
+use deskshell_net::{Config, Rfkill, Service, State};
 use tokio::sync::{mpsc, watch};
 use zbus::export::futures_core::Stream;
 use zbus::{Connection, MatchRule, Message, MessageStream, OwnedVariant, Variant};
@@ -147,6 +147,49 @@ pub fn owned(value: Variant<'_>) -> OwnedVariant {
         .expect("an owned variant")
 }
 
+/// Adapter `hci0` with switch 3, and a plain file that keeps the last event written.
+pub struct FakeRfkill {
+    dir: TestDir,
+}
+
+impl FakeRfkill {
+    pub fn new(soft: bool) -> Self {
+        let dir = TestDir::new();
+        let switch = dir.join("adapters/hci0/rfkill3");
+        std::fs::create_dir_all(&switch).expect("create the switch");
+        std::fs::write(
+            switch.join("soft"),
+            if soft { "1\n" } else { "0\n" },
+        )
+        .expect("write the soft block");
+        std::fs::write(dir.join("device"), []).expect("create the device");
+        Self { dir }
+    }
+
+    pub fn config(&self) -> Config {
+        let rfkill =
+            Rfkill { device: self.dir.join("device"), adapters: self.dir.join("adapters") };
+        Config { rfkill: Some(rfkill), ..Config::default() }
+    }
+
+    pub fn written(&self) -> Vec<u8> {
+        std::fs::read(self.dir.join("device")).expect("read the device")
+    }
+
+    pub async fn wait_written(&self) -> Vec<u8> {
+        within(async {
+            loop {
+                let written = self.written();
+                if !written.is_empty() {
+                    return written;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+    }
+}
+
 pub struct Net {
     pub service: Service,
     pub state: watch::Receiver<State>,
@@ -157,7 +200,7 @@ impl Net {
     pub async fn start(bus: &PrivateBus) -> Self {
         Self::with_config(
             bus,
-            Config { scan_interval: Duration::from_millis(400) },
+            Config { scan_interval: Duration::from_millis(400), ..Config::default() },
         )
         .await
     }

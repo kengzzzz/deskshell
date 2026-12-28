@@ -4,6 +4,7 @@ mod bluez;
 mod bus;
 mod model;
 mod nm;
+mod rfkill;
 mod service;
 pub mod view;
 
@@ -12,4 +13,5 @@ pub use model::{
     NetError, NetErrorReason, Network, PowerState, Psk, Security, State, WifiDevice, WifiNetwork,
     WiredDevice,
 };
+pub use rfkill::Rfkill;
 pub use service::{Config, Error, Service};

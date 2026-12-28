@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use common::bluez::{Call, DeviceState, FakeBluez, PairMode};
 use common::nm::FakeNm;
-use common::{Net, PrivateBus, QUIET};
+use common::{FakeRfkill, Net, PrivateBus, QUIET};
 use deskshell_net::view::{self, BtAction};
 use deskshell_net::{BtCall, BtDevice, BtState, Command, PowerState, State};
 
@@ -207,13 +207,69 @@ async fn power_read_and_set() {
 }
 
 #[tokio::test]
-async fn a_blocked_adapter_is_not_powered_on() {
+async fn powering_off_also_blocks_the_adapter() {
     let bus = PrivateBus::start();
+    let rfkill = FakeRfkill::new(false);
+    let mut bluez = FakeBluez::start(&bus).await;
+    let adapter = bluez.add_adapter("hci0", true).await;
+    let mut net = Net::with_config(&bus, rfkill.config()).await;
+    net.wait("the adapter", |s| s.bluetooth.adapter.is_some())
+        .await;
+    net.send(Command::SetBluetoothPowered(false));
+    assert_eq!(
+        bluez.next_call().await,
+        Call::SetPowered { adapter, on: false }
+    );
+    let index = 3_u32.to_ne_bytes();
+    assert_eq!(
+        rfkill.wait_written().await,
+        [&index[..], &[2, 2, 1, 0]].concat()
+    );
+    assert!(
+        net.state
+            .borrow()
+            .bluetooth
+            .error
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn powering_on_a_soft_blocked_adapter_only_unblocks_it() {
+    let bus = PrivateBus::start();
+    let rfkill = FakeRfkill::new(true);
+    let mut bluez = FakeBluez::start(&bus).await;
+    bluez
+        .add_adapter_with("hci0", false, "off-blocked")
+        .await;
+    let mut net = Net::with_config(&bus, rfkill.config()).await;
+    net.wait("the adapter", |s| s.bluetooth.adapter.is_some())
+        .await;
+    net.send(Command::SetBluetoothPowered(true));
+    let index = 3_u32.to_ne_bytes();
+    assert_eq!(
+        rfkill.wait_written().await,
+        [&index[..], &[2, 2, 0, 0]].concat()
+    );
+    bluez.no_call_within(QUIET).await;
+    assert!(
+        net.state
+            .borrow()
+            .bluetooth
+            .error
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_hard_blocked_adapter_is_not_powered_on() {
+    let bus = PrivateBus::start();
+    let rfkill = FakeRfkill::new(false);
     let mut bluez = FakeBluez::start(&bus).await;
     let adapter = bluez
         .add_adapter_with("hci0", false, "off-blocked")
         .await;
-    let mut net = Net::start(&bus).await;
+    let mut net = Net::with_config(&bus, rfkill.config()).await;
     net.wait("the blocked adapter", |s| {
         s.bluetooth
             .adapter
@@ -225,6 +281,7 @@ async fn a_blocked_adapter_is_not_powered_on() {
     net.wait("the refusal", |s| s.bluetooth.error.is_some())
         .await;
     bluez.no_call_within(QUIET).await;
+    assert!(rfkill.written().is_empty());
     let state = net.state.borrow();
     let error = state.bluetooth.error.as_ref().unwrap();
     assert_eq!(

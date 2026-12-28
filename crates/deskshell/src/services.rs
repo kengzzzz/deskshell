@@ -308,7 +308,10 @@ pub fn start(
         if let Some(conn) = &system_bus {
             match runtime.block_on(timed(deskshell_net::Service::start(
                 conn,
-                deskshell_net::Config::default(),
+                deskshell_net::Config {
+                    rfkill: Some(deskshell_net::Rfkill::system()),
+                    ..deskshell_net::Config::default()
+                },
             ))) {
                 Some(Ok((service, state))) => {
                     info!("network and Bluetooth started");
