@@ -154,6 +154,7 @@ mod tests {
         Window {
             address: Address(address),
             mapped: true,
+            monitor: 0,
             pid,
             class: class.to_owned(),
             title: String::from("t"),

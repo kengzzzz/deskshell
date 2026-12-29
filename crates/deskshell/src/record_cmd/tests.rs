@@ -1,6 +1,7 @@
 //! Tests for `deskshell record` with a fake recorder and a fake shell, away from the session.
 
 use std::assert_matches;
+use std::cell::RefCell;
 use std::os::unix::process::ExitStatusExt;
 use std::process::Child;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -232,7 +233,17 @@ fn recording<'a>(
     launcher: Vec<OsString>,
     recorder: &'a OsStr,
     output: &'a Path,
-) -> Recording<'a> {
+) -> Recording<'a, fn()> {
+    marked(dir, launcher, recorder, output, || ())
+}
+
+fn marked<'a, F>(
+    dir: &'a Path,
+    launcher: Vec<OsString>,
+    recorder: &'a OsStr,
+    output: &'a Path,
+    began: F,
+) -> Recording<'a, F> {
     Recording {
         dir,
         gate: sh(GATE),
@@ -244,6 +255,7 @@ fn recording<'a>(
         handoff_life: handoff::MAX_AGE,
         // Slow on purpose: without the gate the recorder would find no handoff.
         publish_delay: Duration::from_millis(200),
+        began,
     }
 }
 
@@ -474,6 +486,60 @@ async fn a_press_during_a_recording_stops_it() {
         "interrupted\n"
     );
     assert!(!dir.join(PID).exists());
+}
+
+struct Mark<'a>(&'a RefCell<Vec<&'static str>>);
+
+impl Drop for Mark<'_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().push("gone");
+    }
+}
+
+#[tokio::test]
+async fn the_mark_shows_from_the_first_data_to_the_recorders_end() {
+    let temp = Temp::new("mark");
+    let dir = temp.state();
+    let output = temp.0.join("Recording_11.mp4");
+    let log = RefCell::new(Vec::new());
+    let began = || {
+        log.borrow_mut()
+            .push(if has_data(&output) { "shown" } else { "too early" });
+        Mark(&log)
+    };
+    let (_tx, mut presses) = no_presses();
+    for (body, marks) in [
+        (
+            "sleep 0.3; printf x > \"$out\"; sleep 0.4",
+            &["shown", "gone"][..],
+        ),
+        (
+            "printf x > \"$out\"; sleep 0.4; kill -KILL $$",
+            &["shown", "gone"],
+        ),
+        (": > \"$out\"; sleep 0.3", &[]),
+    ] {
+        let fake = temp.script(RECORDER, &format!("for out; do :; done\n{body}"));
+        let recorded = marked(&dir, Vec::new(), fake.as_os_str(), &output, began);
+        let _ = record(&recorded, "screen:DP-1", ME, &mut presses).await;
+        assert_eq!(log.take(), marks, "{body}");
+        let _ = fs::remove_file(&output);
+    }
+}
+
+#[test]
+fn the_edge_goes_to_the_targets_output() {
+    let windows: Vec<hypr::Window> =
+        serde_json::from_str(r#"[{"address":"0x10","monitor":2}]"#).unwrap();
+    assert_eq!(window_monitor("address:16", &windows), Some(2));
+    assert_eq!(window_monitor("address:17", &windows), None);
+    assert_eq!(window_monitor("screen:DP-1", &windows), None);
+    assert_eq!(named_output("screen:DP-1"), Some("DP-1"));
+    assert_eq!(
+        named_output("region:DP-1@4,8,640,480"),
+        Some("DP-1")
+    );
+    assert_eq!(named_output("address:16"), None);
 }
 
 #[tokio::test]

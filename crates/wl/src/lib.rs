@@ -3,6 +3,7 @@
 mod backoff;
 pub mod clipboard;
 mod compare;
+mod edge;
 mod feedback;
 mod format;
 mod inhibit;
@@ -30,6 +31,7 @@ use iced::futures::channel::mpsc as async_mpsc;
 use iced::wgpu;
 use tracing::{info, warn};
 
+pub use edge::Edge;
 pub use format::Fourcc;
 pub use inhibit::IdleInhibitor;
 pub use widget::{device_count, gpu_probe, rendered_frames, thumbnail};

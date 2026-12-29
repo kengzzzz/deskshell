@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use handoff::Proc;
 
 use deskshell_ipc::{self as ipc, SOCKET_NAME};
+use deskshell_wl::Edge;
 use tokio::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
@@ -38,6 +39,7 @@ const TOKEN: &str = "restore_token";
 const SUMMARY_FAILED: &str = "Screen Recording";
 const SUMMARY_SAVED: &str = "Recording Saved";
 const PURPOSE: &str = "record";
+const DATA_POLL: Duration = Duration::from_millis(100);
 
 type Presses = mpsc::UnboundedReceiver<()>;
 
@@ -236,6 +238,10 @@ async fn own(
     let stamp = jiff::ZonedDateTime::now().strftime("%Y-%m-%d_%H-%M-%S");
     let output = videos.join(format!("Recording_{stamp}.mp4"));
     let exe = binary();
+    let edge_output = match (window_monitor(&target, &windows), &client) {
+        (Some(id), Some(client)) => hypr::monitor_name(client, id).await,
+        _ => named_output(&target).map(str::to_owned),
+    };
     let recording = Recording {
         dir,
         gate: vec![exe.clone(), OsString::from("record"), OsString::from("--gate")],
@@ -246,6 +252,7 @@ async fn own(
         output: &output,
         handoff_life: handoff::MAX_AGE,
         publish_delay: Duration::ZERO,
+        began: || show_edge(edge_output.clone()),
     };
     let ended = record(&recording, &target, me, &mut presses).await;
     drop(owner);
@@ -420,7 +427,38 @@ fn recorder_args(dir: &Path, audio: &str, output: &Path) -> Vec<OsString> {
     args
 }
 
-struct Recording<'a> {
+fn window_monitor(target: &str, windows: &[hypr::Window]) -> Option<i64> {
+    let address = target
+        .strip_prefix("address:")?
+        .parse::<u64>()
+        .ok()?;
+    windows
+        .iter()
+        .find(|window| window.address.0 == address)
+        .map(|window| window.monitor)
+}
+
+fn named_output(target: &str) -> Option<&str> {
+    match target.split_once(':')? {
+        ("screen", name) => Some(name),
+        ("region", region) => Some(region.split_once('@')?.0),
+        _ => None,
+    }
+}
+
+fn show_edge(output: Option<String>) -> Option<Edge> {
+    let report = |reason: &str| {
+        let _ = writeln!(
+            io::stderr(),
+            "deskshell record: no edge: {reason}"
+        );
+    };
+    Edge::show(output, report)
+        .inspect_err(|err| report(&err.to_string()))
+        .ok()
+}
+
+struct Recording<'a, F> {
     dir: &'a Path,
     gate: Vec<OsString>,
     launcher: Vec<OsString>,
@@ -430,6 +468,8 @@ struct Recording<'a> {
     output: &'a Path,
     handoff_life: Duration,
     publish_delay: Duration,
+    /// Runs once the file has data. What it returns is held until the recorder exits.
+    began: F,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -441,8 +481,8 @@ enum Ended {
 
 // The recorder waits behind a gate that opens only once the handoff is written, so its own
 // portal request always finds the handoff.
-async fn record(
-    recording: &Recording<'_>,
+async fn record<F: Fn() -> M, M>(
+    recording: &Recording<'_, F>,
     target: &str,
     owner: Proc,
     presses: &mut Presses,
@@ -457,6 +497,7 @@ async fn record(
         output,
         handoff_life,
         publish_delay,
+        began,
     } = recording;
     let pid_path = dir.join(PID);
     let target_path = dir.join(handoff::TARGET);
@@ -495,6 +536,8 @@ async fn record(
     tokio::pin!(expiry);
     let mut listening = true;
     let mut handed = false;
+    let mut data = tokio::time::interval(DATA_POLL);
+    let mut mark = None;
     let status = loop {
         tokio::select! {
             status = child.wait() => break status,
@@ -510,12 +553,17 @@ async fn record(
                 handed = true;
                 let _ = fs::remove_file(&target_path);
             }
+            _ = data.tick(), if mark.is_none() => {
+                if has_data(output) {
+                    mark = Some(began());
+                }
+            }
         }
     };
+    drop(mark);
     let _ = fs::remove_file(&pid_path);
     let _ = fs::remove_file(&target_path);
-    let written = fs::metadata(output).is_ok_and(|meta| meta.is_file() && meta.len() > 0);
-    if !written {
+    if !has_data(output) {
         let _ = fs::remove_file(output);
         let _ = writeln!(
             io::stderr(),
@@ -533,6 +581,10 @@ async fn record(
                 name.to_string_lossy().into_owned()
             }),
     )
+}
+
+fn has_data(output: &Path) -> bool {
+    fs::metadata(output).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
 }
 
 // The pipe's write end comes back close on exec, so the child never holds it.

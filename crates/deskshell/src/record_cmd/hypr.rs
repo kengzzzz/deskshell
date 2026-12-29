@@ -7,6 +7,8 @@ use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
 struct Monitor {
+    #[serde(default)]
+    id: i64,
     name: String,
     #[serde(default)]
     focused: bool,
@@ -22,6 +24,8 @@ pub struct Window {
     pub address: Address,
     #[serde(default)]
     pub mapped: bool,
+    #[serde(default)]
+    pub monitor: i64,
     #[serde(default)]
     pub pid: i64,
     #[serde(default)]
@@ -39,6 +43,14 @@ pub async fn focused_monitor(client: &Client) -> Option<String> {
     monitors
         .into_iter()
         .find(|monitor| monitor.focused)
+        .map(|monitor| monitor.name)
+}
+
+pub async fn monitor_name(client: &Client, id: i64) -> Option<String> {
+    let monitors: Vec<Monitor> = client.json("monitors").await.ok()?;
+    monitors
+        .into_iter()
+        .find(|monitor| monitor.id == id)
         .map(|monitor| monitor.name)
 }
 
@@ -100,6 +112,7 @@ mod tests {
         Window {
             address: Address(address),
             mapped,
+            monitor: 0,
             pid: 40,
             class: class.to_owned(),
             title: title.to_owned(),
@@ -124,7 +137,7 @@ mod tests {
     #[test]
     fn json_from_hyprland() {
         let windows: Vec<Window> = serde_json::from_str(
-            r#"[{"address":"0x5f2a40","mapped":true,"hidden":false,"pid":812,"class":"foot","title":"t","at":[0,0]}]"#,
+            r#"[{"address":"0x5f2a40","mapped":true,"hidden":false,"monitor":1,"pid":812,"class":"foot","title":"t","at":[0,0]}]"#,
         )
         .unwrap();
         assert_eq!(
@@ -132,6 +145,7 @@ mod tests {
             [Window {
                 address: Address(0x5f_2a40),
                 mapped: true,
+                monitor: 1,
                 pid: 812,
                 class: "foot".into(),
                 title: "t".into()
