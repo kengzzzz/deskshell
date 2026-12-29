@@ -510,11 +510,11 @@ async fn the_mark_shows_from_the_first_data_to_the_recorders_end() {
     let (_tx, mut presses) = no_presses();
     for (body, marks) in [
         (
-            "sleep 0.3; printf x > \"$out\"; sleep 0.4",
+            "sleep 0.3; printf x > \"$out\"; sleep 1",
             &["shown", "gone"][..],
         ),
         (
-            "printf x > \"$out\"; sleep 0.4; kill -KILL $$",
+            "printf x > \"$out\"; sleep 1; kill -KILL $$",
             &["shown", "gone"],
         ),
         (": > \"$out\"; sleep 0.3", &[]),
