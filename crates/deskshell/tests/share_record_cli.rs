@@ -221,7 +221,7 @@ fn the_recorder_stops_when_its_owner_is_killed() {
     let log = sandbox.root.join("log");
     sandbox.script(
         "recorder",
-        "trap 'echo saved >> \"$1\"; exit 0' INT\necho ready > \"$1\"\nfor _ in $(seq 400); do sleep 0.05; done",
+        "trap 'echo saved >> \"$1\"; exit 0' TERM\necho ready > \"$1\"\nfor _ in $(seq 400); do sleep 0.05; done",
     );
     let mut owner = sandbox
         .command(Path::new("/bin/sh"))

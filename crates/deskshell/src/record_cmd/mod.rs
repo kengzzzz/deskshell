@@ -659,10 +659,10 @@ fn gate(fd: &OsStr, program: &OsStr, args: &[OsString]) -> ExitCode {
             "deskshell record --gate: fd {fd} is not an open pipe"
         )));
     }
-    // The recorder keeps this through the exec. If `record` dies, it saves the file and stops, so
-    // no recording goes on without its edge.
+    // The recorder keeps this through the exec, so no recording goes on without its edge. SIGTERM
+    // saves the file like SIGINT, which its `system()` call at the start on NVIDIA ignores.
     if let Err(err) =
-        rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::INT))
+        rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::TERM))
     {
         return fail(
             EXIT_FAILED,
