@@ -6,6 +6,7 @@ pub mod in_use;
 pub mod media;
 pub mod menu;
 pub mod osd;
+pub mod recording;
 pub mod status;
 pub mod tabs;
 pub mod tray;
@@ -112,6 +113,7 @@ pub enum Message {
     Mic,
     Bell(Button),
     Clock,
+    Recording,
     Frame(Instant),
     MaxWidth(f32),
     PillInset(Pill, f32),
@@ -133,6 +135,7 @@ impl Message {
 pub enum Request {
     Panel(Panel),
     Dispatch(Vec<String>),
+    StopRecording,
     /// The shell opens the menu under `bounds` when the item shows one.
     TrayClick {
         item: String,
@@ -303,6 +306,7 @@ pub struct Bars {
     pub osd: osd::Osd,
     pub keep_awake: bool,
     pub in_use: in_use::InUse,
+    pub recording: recording::Recording,
     pub icons: AppIcons,
     pub time: String,
     pub date: String,
@@ -339,6 +343,7 @@ impl Bars {
             self.media.leaving.next_deadline(),
             self.update.leaving.next_deadline(),
             self.in_use.leaving.next_deadline(),
+            self.recording.leaving.next_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -350,6 +355,7 @@ impl Bars {
             | self.media.leaving.expire(now)
             | self.update.leaving.expire(now)
             | self.in_use.leaving.expire(now)
+            | self.recording.leaving.expire(now)
     }
 
     /// Drops every item that leaves and says whether there was one.
@@ -359,6 +365,7 @@ impl Bars {
         self.media.leaving.clear();
         self.update.leaving.clear();
         self.in_use.leaving.clear();
+        self.recording.leaving.clear();
         any
     }
 
@@ -460,6 +467,7 @@ impl Bars {
             Message::Bell(Button::Right) => Some(Request::Notify(NotifyCommand::ToggleDnd)),
             Message::Bell(Button::Middle) => Some(Request::Notify(NotifyCommand::Clear)),
             Message::Clock => Some(Request::Panel(Panel::Calendar)),
+            Message::Recording => Some(Request::StopRecording),
         }
     }
 

@@ -2,7 +2,7 @@
 
 use std::env;
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -27,6 +27,9 @@ use deskshell_tray::{Command as TrayCommand, State as TrayState};
 use serde::Deserialize;
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
+
+use crate::record_cmd::handoff;
+use crate::record_cmd::state::{self, Running};
 
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -182,6 +185,7 @@ pub struct Links {
     pub system_effects: Option<mpsc::UnboundedReceiver<SystemEffect>>,
     pub net_commands: Option<mpsc::UnboundedSender<deskshell_net::Command>>,
     pub systemd: Option<Systemd>,
+    pub recording: Option<watch::Receiver<Option<Running>>>,
 }
 
 #[derive(Default)]
@@ -281,6 +285,13 @@ pub fn start(
             handles.camera = Some(camera);
         }
         Err(err) => warn!(%err, "no camera watcher, the bar shows no camera dot"),
+    }
+    if let Some(dir) = env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()) {
+        let uid = rustix::process::geteuid().as_raw();
+        match handoff::ensure_dir(Path::new(&dir), uid).and_then(state::follow) {
+            Ok(running) => links.recording = Some(running),
+            Err(err) => warn!(%err, "cannot follow recordings, the bar does not show them"),
+        }
     }
     {
         let socket = pulse_socket(

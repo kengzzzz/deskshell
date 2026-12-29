@@ -38,7 +38,7 @@ impl Proc {
             .map(|info| Self { pid, start: info.start })
     }
 
-    fn parse(line: &str) -> Option<Self> {
+    pub(super) fn parse(line: &str) -> Option<Self> {
         let (pid, start) = line.trim().split_once(' ')?;
         Some(Self { pid: pid.parse().ok()?, start: start.parse().ok()? })
     }

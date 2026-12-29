@@ -29,7 +29,6 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
 
 const NAMESPACE: &str = "deskshell-recording";
 const WIDTH: u32 = 3;
-const RED: [u8; 3] = [0xe5, 0x48, 0x4d];
 const RETRY: Duration = Duration::from_secs(1);
 
 const TOP_BOTTOM: Anchor = Anchor::Top.union(Anchor::Bottom);
@@ -49,6 +48,8 @@ pub struct Edge {
 }
 
 impl Edge {
+    pub const RED: [u8; 3] = [0xe5, 0x48, 0x4d];
+
     /// Draws around `output`, or around the focused output when that one is not there. The edge
     /// comes back after an unplug. `report` gets each new reason why it cannot be drawn.
     pub fn show(
@@ -136,7 +137,7 @@ impl Session {
         if !bind_outputs(&globals, &handle) {
             return Err(String::from("there is no output"));
         }
-        let [r, g, b] = RED.map(|channel| u32::from(channel) * 0x0101_0101);
+        let [r, g, b] = Edge::RED.map(|channel| u32::from(channel) * 0x0101_0101);
         let pixel = pixels.create_u32_rgba_buffer(r, g, b, u32::MAX, &handle, ());
         let mut state =
             State { compositor, pixel, strips: Vec::new(), names: Vec::new(), closed: false };

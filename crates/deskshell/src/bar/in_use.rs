@@ -99,14 +99,18 @@ pub fn dots<'a, M: 'a>(dots: Dots, theme: &Theme, still: bool) -> Element<'a, M>
         .still(still)
         .push(MIC_GLYPH, !dots.mic, dot(colors.warning))
         .push(CAMERA_GLYPH, !dots.camera, dot(colors.success));
-    container(uncover_x(dots))
+    plate(uncover_x(dots))
+}
+
+pub fn plate<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    container(content)
         .padding([0.0, PADDING])
         .height(ROW_HEIGHT)
         .center_y(ROW_HEIGHT)
         .into()
 }
 
-fn dot<'a, M: 'a>(color: Color) -> Element<'a, M> {
+pub fn dot<'a, M: 'a>(color: Color) -> Element<'a, M> {
     container(Space::new())
         .width(DOT)
         .height(DOT)

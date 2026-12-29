@@ -233,8 +233,8 @@ fn recording<'a>(
     launcher: Vec<OsString>,
     recorder: &'a OsStr,
     output: &'a Path,
-) -> Recording<'a, fn()> {
-    marked(dir, launcher, recorder, output, || ())
+) -> Recording<'a, fn(Proc)> {
+    marked(dir, launcher, recorder, output, |_| ())
 }
 
 fn marked<'a, F>(
@@ -502,7 +502,7 @@ async fn the_mark_shows_from_the_first_data_to_the_recorders_end() {
     let dir = temp.state();
     let output = temp.0.join("Recording_11.mp4");
     let log = RefCell::new(Vec::new());
-    let began = || {
+    let began = |_| {
         log.borrow_mut()
             .push(if has_data(&output) { "shown" } else { "too early" });
         Mark(&log)
@@ -525,6 +525,65 @@ async fn the_mark_shows_from_the_first_data_to_the_recorders_end() {
         assert_eq!(log.take(), marks, "{body}");
         let _ = fs::remove_file(&output);
     }
+}
+
+async fn next(running: &mut tokio::sync::watch::Receiver<Option<state::Running>>) -> Option<Proc> {
+    tokio::time::timeout(Duration::from_secs(5), running.changed())
+        .await
+        .expect("a change")
+        .unwrap();
+    running
+        .borrow_and_update()
+        .map(|running| running.recorder)
+}
+
+#[tokio::test]
+async fn the_bar_follows_the_recorder_not_the_file() {
+    let temp = Temp::new("state");
+    let dir = temp.state();
+    let fake = temp.script(
+        RECORDER,
+        "trap 'exit 0' INT\nfor _ in $(seq 400); do sleep 0.05; done",
+    );
+    let mut child = std::process::Command::new(&fake)
+        .spawn()
+        .unwrap();
+    wait_for_comm(&child, COMM);
+    let recorder = Proc::of(child.id(), Path::new("/proc")).unwrap();
+    let mut running = state::follow(dir.clone()).unwrap();
+
+    let shown = state::publish(&dir, recorder).unwrap();
+    assert_eq!(next(&mut running).await, Some(recorder));
+    let left = fs::read(dir.join("state")).unwrap();
+    drop(shown);
+    assert_eq!(next(&mut running).await, None, "a normal end");
+
+    // `record` was killed: the file stays, and the recorder still counts until it exits.
+    fs::write(dir.join("state"), left).unwrap();
+    assert_eq!(next(&mut running).await, Some(recorder));
+    let mut later = state::follow(dir.clone()).unwrap();
+    assert_eq!(
+        next(&mut later).await,
+        Some(recorder),
+        "a shell that starts during a recording"
+    );
+    owner::send(
+        recorder,
+        rustix::process::Signal::INT,
+        Path::new("/proc"),
+    )
+    .unwrap();
+    assert_eq!(
+        next(&mut running).await,
+        None,
+        "before it is reaped"
+    );
+    child.wait().unwrap();
+
+    let other = Proc::of(std::process::id(), Path::new("/proc")).unwrap();
+    let _shown = state::publish(&dir, other).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!running.has_changed().unwrap(), "not a recorder");
 }
 
 #[test]

@@ -87,19 +87,19 @@ pub fn press(
 }
 
 /// Signals through a pidfd, which pins the process, after a last check of its start time.
-pub fn send_press(owner: Proc, proc_root: &Path) -> io::Result<()> {
-    let pid = i32::try_from(owner.pid)
+pub fn send(proc: Proc, signal: Signal, proc_root: &Path) -> io::Result<()> {
+    let pid = i32::try_from(proc.pid)
         .ok()
         .and_then(Pid::from_raw)
         .ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))?;
     let pidfd = pidfd_open(pid, PidfdFlags::empty())?;
-    if Proc::of(owner.pid, proc_root) != Some(owner) {
+    if Proc::of(proc.pid, proc_root) != Some(proc) {
         return Err(io::Error::new(
             ErrorKind::NotFound,
-            "the owner is gone",
+            "the process is gone",
         ));
     }
-    pidfd_send_signal(&pidfd, Signal::USR1).map_err(io::Error::from)
+    pidfd_send_signal(&pidfd, signal).map_err(io::Error::from)
 }
 
 pub fn own_comm(proc_root: &Path) -> io::Result<String> {
@@ -307,12 +307,12 @@ mod tests {
     }
 
     #[test]
-    fn send_press_needs_the_same_process() {
+    fn a_signal_needs_the_same_process() {
         let gone = Proc { pid: u32::MAX / 2, start: 1 };
-        assert!(send_press(gone, Path::new("/proc")).is_err());
+        assert!(send(gone, Signal::USR1, Path::new("/proc")).is_err());
         let reused = Proc { start: me().start + 1, ..me() };
         assert!(
-            send_press(reused, Path::new("/proc")).is_err(),
+            send(reused, Signal::USR1, Path::new("/proc")).is_err(),
             "checked before the signal"
         );
     }

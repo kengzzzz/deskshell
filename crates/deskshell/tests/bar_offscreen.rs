@@ -326,6 +326,16 @@ fn in_use(dir: &Path, theme: &Theme, surface: &Surface, busy: &mut Bars, idle: &
         bar::in_use::tooltip(&busy.in_use, theme),
     );
     assert!(
+        busy.recording
+            .set(Some(now), now + Duration::from_secs(161))
+    );
+    render(
+        dir,
+        "bar-recording",
+        BAR,
+        bar::view(busy, surface, theme, Highlight::default()),
+    );
+    assert!(
         busy.in_use
             .set(names(&["Discord", "Brave"]), Vec::new(), now)
     );

@@ -216,6 +216,42 @@ fn record_without_a_shell_or_hyprland_fails_cleanly() {
 }
 
 #[test]
+fn the_recorder_stops_when_its_owner_is_killed() {
+    let sandbox = Sandbox::new("owner-killed");
+    let log = sandbox.root.join("log");
+    sandbox.script(
+        "recorder",
+        "trap 'echo saved >> \"$1\"; exit 0' INT\necho ready > \"$1\"\nfor _ in $(seq 400); do sleep 0.05; done",
+    );
+    let mut owner = sandbox
+        .command(Path::new("/bin/sh"))
+        .args(["-c", "exec 3<&0; \"$0\" record --gate 3 -- \"$1\" \"$2\"; :"])
+        .arg(env!("CARGO_BIN_EXE_deskshell"))
+        .arg(sandbox.root.join("bin/recorder"))
+        .arg(&log)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    owner
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"\n")
+        .unwrap();
+    let wait_for = |text: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !fs::read_to_string(&log).is_ok_and(|log| log == text) {
+            assert!(Instant::now() < deadline, "no {text:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait_for("ready\n");
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+    wait_for("ready\nsaved\n");
+}
+
+#[test]
 fn the_gate_takes_only_an_open_pipe() {
     let sandbox = Sandbox::new("gate");
     let mark = sandbox.root.join("home/ran");

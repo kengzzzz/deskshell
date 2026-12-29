@@ -13,7 +13,7 @@ use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Pa
 use super::hypr::Dot;
 use super::update::Update;
 use super::widgets::{Button, Group, groups, spot};
-use super::{Bars, Highlight, Hover, Message, Pill, Surface, in_use, media, tabs, tray};
+use super::{Bars, Highlight, Hover, Message, Pill, Surface, in_use, media, recording, tabs, tray};
 
 const MEDIA_PILL: Id = Id::new("bar-media-pill");
 const UPDATE_PILL: Id = Id::new("bar-update-pill");
@@ -35,6 +35,7 @@ enum Item {
     Update,
     Right,
     Media,
+    Recording,
     InUse,
     Cluster,
     Clock,
@@ -354,6 +355,17 @@ fn right<'a>(
             !media.active,
             uncover_x(container(rule(theme, 18.0)).padding([0, 4])),
         )
+        .extend(bars.recording.text().map(|text| {
+            (
+                Item::Recording,
+                bars.recording.began().is_none(),
+                spot(recording::pill(text, theme))
+                    .hover(colors.container_high)
+                    .radius(16.0)
+                    .on_press(|button, _| (button == Button::Left).then_some(Message::Recording))
+                    .into(),
+            )
+        }))
         .extend(users.map(|users| {
             (
                 Item::InUse,

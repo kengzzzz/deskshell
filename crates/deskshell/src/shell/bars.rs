@@ -18,13 +18,16 @@ use iced_exwlshell::reexport::{
     OutputOption,
 };
 use jiff::ZonedDateTime;
+use rustix::process::Signal;
 use tokio::sync::{broadcast, mpsc, watch};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use super::{Message, Shell};
 use crate::bar::{self, Bars, Highlight, Request, Surface, anim, menu, osd, tabs};
 use crate::feed::Feed;
 use crate::panels::Op;
+use crate::record_cmd::owner;
+use crate::record_cmd::state::Running;
 use crate::services::Links;
 
 #[derive(Debug, Clone)]
@@ -40,6 +43,8 @@ pub enum Event {
     Urgent(u64),
     Apps,
     InUse,
+    Recording,
+    RecordingTick,
     SystemEffects(Vec<SystemEffect>),
     Art(u64, Option<Handle>),
     TrayIcons(u64, Vec<(String, Option<Handle>)>),
@@ -106,6 +111,7 @@ struct Feeds {
     apps: Feed<watch::Receiver<Arc<Snapshot>>>,
     mic: Feed<watch::Receiver<deskshell_media::Mic>>,
     camera: Feed<watch::Receiver<deskshell_system::Camera>>,
+    recording: Feed<watch::Receiver<Option<Running>>>,
     system_effects: Feed<mpsc::UnboundedReceiver<SystemEffect>>,
 }
 
@@ -170,6 +176,7 @@ impl BarState {
             apps: Feed::new(apps.map(deskshell_apps::Service::subscribe)),
             mic: Feed::new(links.mic.clone()),
             camera: Feed::new(links.camera.clone()),
+            recording: Feed::new(links.recording.clone()),
             system_effects: Feed::new(links.system_effects.take()),
         };
         Self {
@@ -315,6 +322,7 @@ impl Shell {
             self.bar_event(Event::Net),
             self.bar_event(Event::Notify),
             self.bar_event(Event::InUse),
+            self.bar_event(Event::Recording),
         ])
     }
 
@@ -346,10 +354,26 @@ impl Shell {
                 units::<deskshell_system::Camera>,
             )
             .map(|()| Message::Bars(Event::InUse)),
+            Subscription::run_with(feeds.recording.clone(), units::<Option<Running>>)
+                .map(|()| Message::Bars(Event::Recording)),
             Subscription::run_with(feeds.system_effects.clone(), system_effects)
                 .map(|effects| Message::Bars(Event::SystemEffects(effects))),
         ];
         subscriptions.extend(framed(&self.bars, &self.bar.osd_popups).map(frames));
+        if let Some(began) = self.bar.bars.recording.began()
+            && self.bars.iter().any(|surface| {
+                surface
+                    .monitor
+                    .as_deref()
+                    .and_then(|monitor| self.bar.bars.hypr.monitor(monitor))
+                    .is_none_or(|monitor| !monitor.tabs.fullscreen_covered)
+            })
+        {
+            subscriptions.push(
+                Subscription::run_with(began, bar::recording::seconds)
+                    .map(|()| Message::Bars(Event::RecordingTick)),
+            );
+        }
         subscriptions
     }
 
@@ -642,6 +666,40 @@ impl Shell {
             }
             Event::Apps => self.bar_apps(),
             Event::InUse => self.bar_in_use(),
+            Event::Recording => {
+                let began = self
+                    .bar
+                    .links
+                    .recording
+                    .as_ref()
+                    .and_then(|running| {
+                        running
+                            .borrow()
+                            .map(|running| running.began)
+                    });
+                if self
+                    .bar
+                    .bars
+                    .recording
+                    .set(began, Instant::now())
+                {
+                    self.redraw_bars()
+                } else {
+                    Task::none()
+                }
+            }
+            Event::RecordingTick => {
+                if self
+                    .bar
+                    .bars
+                    .recording
+                    .tick(Instant::now())
+                {
+                    self.redraw_bars()
+                } else {
+                    Task::none()
+                }
+            }
             Event::SystemEffects(effects) => {
                 let mut task = Task::none();
                 for effect in effects {
@@ -1349,6 +1407,20 @@ impl Shell {
         match request {
             Request::Panel(panel) => self.panel_command_on(panel, Op::Toggle, Some(output)),
             Request::Dispatch(lua) => self.dispatches(lua, false),
+            Request::StopRecording => {
+                let running = self
+                    .bar
+                    .links
+                    .recording
+                    .as_ref()
+                    .and_then(|running| *running.borrow());
+                if let Some(running) = running
+                    && let Err(err) = owner::send(running.recorder, Signal::INT, Path::new("/proc"))
+                {
+                    warn!(%err, "cannot stop the recorder");
+                }
+                Task::none()
+            }
             Request::TrayClick { item, button, bounds } => {
                 let opens_menu = self
                     .bar

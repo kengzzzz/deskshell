@@ -3,8 +3,9 @@
 mod audio;
 pub(crate) mod handoff;
 pub(crate) mod hypr;
-mod owner;
+pub(crate) mod owner;
 mod procfs;
+pub(crate) mod state;
 
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -111,7 +112,7 @@ fn press(dir: &Path, proc_root: &Path) -> ExitCode {
         }
     };
     match owner::press(dir, proc_root, &comm, |owner| {
-        owner::send_press(owner, proc_root)
+        owner::send(owner, rustix::process::Signal::USR1, proc_root)
     }) {
         Ok(Some(_)) => ExitCode::SUCCESS,
         Ok(None) => fail(
@@ -252,7 +253,19 @@ async fn own(
         output: &output,
         handoff_life: handoff::MAX_AGE,
         publish_delay: Duration::ZERO,
-        began: || show_edge(edge_output.clone()),
+        began: |recorder| {
+            // The bar is in the picture of a screen, so only a window recording shows there.
+            let shown = target
+                .starts_with("address:")
+                .then(|| state::publish(dir, recorder));
+            if let Some(Err(err)) = &shown {
+                let _ = writeln!(
+                    io::stderr(),
+                    "deskshell record: the bar cannot show it: {err}"
+                );
+            }
+            (show_edge(edge_output.clone()), shown)
+        },
     };
     let ended = record(&recording, &target, me, &mut presses).await;
     drop(owner);
@@ -468,7 +481,7 @@ struct Recording<'a, F> {
     output: &'a Path,
     handoff_life: Duration,
     publish_delay: Duration,
-    /// Runs once the file has data. What it returns is held until the recorder exits.
+    /// Runs with the recorder once the file has data. What it returns is held until the recorder exits.
     began: F,
 }
 
@@ -481,7 +494,7 @@ enum Ended {
 
 // The recorder waits behind a gate that opens only once the handoff is written, so its own
 // portal request always finds the handoff.
-async fn record<F: Fn() -> M, M>(
+async fn record<F: Fn(Proc) -> M, M>(
     recording: &Recording<'_, F>,
     target: &str,
     owner: Proc,
@@ -523,15 +536,21 @@ async fn record<F: Fn() -> M, M>(
             Proc::of(pid, Path::new("/proc"))
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the recorder is gone"))
         })
-        .and_then(|recorder| handoff::write(dir, &handoff::Handoff { recorder, owner, target }))
-        .and_then(|()| open_gate(opener));
-    if let Err(err) = published {
-        let _ = child.start_kill();
-        let _ = child.wait().await;
-        let _ = fs::remove_file(&pid_path);
-        let _ = fs::remove_file(&target_path);
-        return Ended::Failed(format!("Recording failed: the handoff: {err}"));
-    }
+        .and_then(|recorder| {
+            handoff::write(dir, &handoff::Handoff { recorder, owner, target })?;
+            open_gate(opener)?;
+            Ok(recorder)
+        });
+    let running = match published {
+        Ok(running) => running,
+        Err(err) => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            let _ = fs::remove_file(&pid_path);
+            let _ = fs::remove_file(&target_path);
+            return Ended::Failed(format!("Recording failed: the handoff: {err}"));
+        }
+    };
     let expiry = tokio::time::sleep(*handoff_life);
     tokio::pin!(expiry);
     let mut listening = true;
@@ -555,7 +574,7 @@ async fn record<F: Fn() -> M, M>(
             }
             _ = data.tick(), if mark.is_none() => {
                 if has_data(output) {
-                    mark = Some(began());
+                    mark = Some(began(running));
                 }
             }
         }
@@ -639,6 +658,16 @@ fn gate(fd: &OsStr, program: &OsStr, args: &[OsString]) -> ExitCode {
         return usage_error(Some(&format_args!(
             "deskshell record --gate: fd {fd} is not an open pipe"
         )));
+    }
+    // The recorder keeps this through the exec. If `record` dies, it saves the file and stops, so
+    // no recording goes on without its edge.
+    if let Err(err) =
+        rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::INT))
+    {
+        return fail(
+            EXIT_FAILED,
+            &format_args!("deskshell record: cannot follow the owner: {err}"),
+        );
     }
     // SAFETY: fd is an open pipe, checked above, that the owner passed as its gate's read end.
     // Nothing else in this process uses it, and the file takes it over and closes it.
