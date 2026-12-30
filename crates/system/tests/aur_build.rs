@@ -1410,6 +1410,10 @@ exit 8
             "The build took longer than 3 hours",
         ),
         (
+            Some(("timeout", 1, 3)),
+            "The build took longer than 3 hours",
+        ),
+        (
             Some(("oom-kill", 2, 9)),
             "The build ran out of memory",
         ),
