@@ -5,6 +5,8 @@ use std::io::{self, BufRead, Write};
 use std::process::{Command, ExitCode, ExitStatus};
 use std::time::Duration;
 
+use deskshell_system::install::clean_line;
+
 use crate::{EXIT_FAILED, usage_error};
 
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -23,7 +25,11 @@ pub fn main(args: &[OsString]) -> ExitCode {
     let pending = pending(&crate::services::pacman_config());
     let _ = match &pending {
         Ok(pending) => writeln!(out, "{}", pending.line),
-        Err(error) => writeln!(out, "The update check failed: {error}."),
+        Err(error) => writeln!(
+            out,
+            "The update check failed: {}.",
+            clean_line(&error.to_string())
+        ),
     };
     let _ = write!(out, "Start the update now? [y/N] ");
     let _ = out.flush();
@@ -75,7 +81,10 @@ fn line(total: usize, aur: usize, aur_error: Option<&str>) -> String {
         total - aur,
     );
     if let Some(error) = aur_error {
-        line.push_str(&format!(" The AUR check failed: {error}."));
+        line.push_str(&format!(
+            " The AUR check failed: {}.",
+            clean_line(error)
+        ));
     }
     if aur > 0 {
         line.push_str(" The AUR review in the shell updates the AUR packages.");
@@ -138,6 +147,10 @@ mod tests {
         assert_eq!(
             line(3, 0, Some("no answer")),
             "3 pending updates: 3 official, 0 AUR. The AUR check failed: no answer."
+        );
+        assert_eq!(
+            line(3, 0, Some("no\u{1b}[2J answer")),
+            "3 pending updates: 3 official, 0 AUR. The AUR check failed: no\u{fffd}[2J answer."
         );
     }
 }
