@@ -1,10 +1,10 @@
 //! Runs the install job in a VM guest, with the real sudo and pacman, and prints its state.
 
 use std::io::BufRead as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use deskshell_system::install::launch::{Launch, parse_base};
-use deskshell_system::install::{self, Command, Config, Service};
+use deskshell_pacman::review::{Approval, Files, SrcInfo, Store};
+use deskshell_system::install::{self, Command, Config, Launch, Service};
 use deskshell_system::systemd::Systemd;
 use tokio::sync::mpsc;
 
@@ -39,6 +39,8 @@ async fn main() {
     let systemd = Systemd::new(&conn)
         .await
         .unwrap_or_else(|err| fail(&err.to_string()));
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    let store = Store::new(Path::new(&home).join(".local/state/deskshell/aur"));
     let runner = vec![deskshell, String::from("update-run")];
     let (service, mut state, mut effects) = Service::start(Config::new(runner, dir), systemd);
     let (lines_tx, mut lines) = mpsc::unbounded_channel();
@@ -91,15 +93,26 @@ async fn main() {
                             let tools = words.map(str::to_owned).collect();
                             service.send(Command::Start(Launch::Install { total, tools }));
                         }
+                        "approve" => {
+                            if let Err(err) = approve(&store, Path::new(rest)) {
+                                eprintln!("{err}");
+                            }
+                        }
                         "build" => {
-                            let bases = rest.split_whitespace().filter_map(parse_base).collect();
+                            let bases = rest
+                                .split_whitespace()
+                                .filter_map(|base| store.approval(base))
+                                .map(|approval| (approval.base, approval.digest))
+                                .collect();
                             service.send(Command::Start(Launch::AurBuild { bases }));
                         }
-                        "aur" => match rest.parse() {
-                            Ok(id) => {
-                                service.send(Command::Start(Launch::AurInstall { id, total: 1 }));
+                        "aur" => match store.ready() {
+                            Some(ready) => {
+                                let total = ready.bases.len() as u32;
+                                let launch = Launch::AurInstall { id: ready.id(), total };
+                                service.send(Command::Start(launch));
                             }
-                            Err(_) => eprintln!("aur needs the id of ready.json"),
+                            None => eprintln!("nothing is ready"),
                         },
                         "pin" => {
                             let command = Command::submit(install::Pin::new(rest.to_owned()), &state.borrow());
@@ -107,7 +120,7 @@ async fn main() {
                         }
                         "cancel" => service.send(Command::cancel(&state.borrow())),
                         "quit" => break,
-                        _ => eprintln!("commands: start N [TOOL...], build BASE=DIGEST..., aur ID, pin TEXT, cancel, quit"),
+                        _ => eprintln!("commands: start N [TOOL...], approve DIR, build BASE..., aur, pin TEXT, cancel, quit"),
                     }
                 }
                 None => break,
@@ -115,6 +128,28 @@ async fn main() {
         }
     }
     service.shutdown().await;
+}
+
+/// Every package of the base counts as covered.
+fn approve(store: &Store, dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let files = Files::read_dir(dir)?;
+    let srcinfo = SrcInfo::of(&files, std::env::consts::ARCH)?;
+    let approval = Approval {
+        base: srcinfo.base,
+        digest: files.digest(),
+        version: srcinfo.version,
+        packages: srcinfo
+            .packages
+            .into_iter()
+            .map(|package| package.name)
+            .collect(),
+        maintainer: None,
+        last_modified: 0,
+        time: 0,
+    };
+    store.approve(&approval, &files)?;
+    println!("approved {}", approval.base);
+    Ok(())
 }
 
 fn fail(message: &str) -> ! {
