@@ -9,7 +9,7 @@ use crate::glob::{fnmatch, glob};
 const MAX_DEPTH: usize = 10;
 const DEFAULT_DB_PATH: &str = "/var/lib/pacman/";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PacmanConf {
     pub db_path: PathBuf,
     pub arch: String,

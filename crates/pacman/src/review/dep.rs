@@ -21,7 +21,10 @@ pub struct Dep<'a> {
 
 impl<'a> Dep<'a> {
     pub fn parse(text: &'a str) -> Self {
-        let Some(at) = text.find(['<', '>', '=']) else {
+        let Some(at) = ['<', '>', '=']
+            .iter()
+            .find_map(|sign| text.find(*sign))
+        else {
             return Self { name: text, version: None };
         };
         let (name, rest) = text.split_at(at);
@@ -51,13 +54,23 @@ impl<'a> Dep<'a> {
         })
     }
 
+    /// Whether a package with this name, version and `provides` is what is needed.
+    pub fn met_by<'b>(
+        &self,
+        name: &str,
+        version: &str,
+        provides: impl IntoIterator<Item = &'b str>,
+    ) -> bool {
+        self.fits(name, version) || self.provided(provides)
+    }
+
     /// Whether the package `name` itself fits.
     pub fn fits(&self, name: &str, version: &str) -> bool {
         self.name == name && self.takes(version)
     }
 
     /// Whether one of `provides` fits. One without a version fits no wanted version.
-    pub fn provided<'b>(&self, provides: impl IntoIterator<Item = &'b str>) -> bool {
+    fn provided<'b>(&self, provides: impl IntoIterator<Item = &'b str>) -> bool {
         provides.into_iter().any(|text| {
             let provided = Dep::parse(text);
             provided.name == self.name
@@ -91,6 +104,9 @@ mod tests {
         }
         assert!(fits("a=1:2-3", "a", "1:2-3"));
         assert!(!fits("a=1:2-3", "a", "1:2-4"));
+        // libalpm looks for `<`, then for `>`, then for `=`.
+        assert_eq!(Dep::parse("a>0<9").name, "a>0");
+        assert_eq!(Dep::parse("a=1>0").name, "a=1");
 
         let provided = |dep, provides: &[&str]| Dep::parse(dep).provided(provides.iter().copied());
         assert!(provided("libx.so", &["y", "libx.so=2-64"]));

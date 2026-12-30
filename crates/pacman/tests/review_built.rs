@@ -2,10 +2,8 @@
 
 mod common;
 
-use std::cell::RefCell;
 use std::fs;
-use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use common::{Entry, TempDir, entries_tar, gzip, plain, srcinfo, zstd};
 use deskshell_pacman::review::{Approval, Digest, File, Files, ReadyPackage, check_built};
@@ -17,10 +15,8 @@ struct Setup {
     dir: TempDir,
     files: Files,
     approval: Approval,
-    installed: Vec<(&'static str, &'static str)>,
-    /// What `pacman -T` finds nowhere.
-    absent: Vec<&'static str>,
-    asked: RefCell<Vec<String>>,
+    /// Name, version and one of its `provides`.
+    installed: Vec<(&'static str, &'static str, &'static str)>,
 }
 
 impl Setup {
@@ -52,9 +48,11 @@ impl Setup {
             dir: TempDir::new("built"),
             files,
             approval,
-            installed: vec![("example-tool", "1.0-1"), ("example-tool-git", "r96.abc-1")],
-            absent: Vec::new(),
-            asked: RefCell::default(),
+            installed: vec![
+                (TOOL, "1.0-1", ""),
+                ("example-tool-git", "r96.abc-1", ""),
+                ("glibc", "2.40-1", ""),
+            ],
         }
     }
 
@@ -75,6 +73,20 @@ impl Setup {
     }
 
     fn check(&self) -> Result<Vec<ReadyPackage>, String> {
+        let db = self.dir.path.join("db");
+        let _ = fs::remove_dir_all(&db);
+        fs::create_dir_all(db.join("local")).unwrap();
+        for (name, version, provides) in &self.installed {
+            let dir = db.join(format!("local/{name}-{version}"));
+            fs::create_dir(&dir).unwrap();
+            let text =
+                format!("%NAME%\n{name}\n\n%VERSION%\n{version}\n\n%PROVIDES%\n{provides}\n\n");
+            fs::write(dir.join("desc"), text).unwrap();
+        }
+        self.check_with(&db)
+    }
+
+    fn check_with(&self, db: &Path) -> Result<Vec<ReadyPackage>, String> {
         check_built(
             &self.dir.path,
             &self.files,
@@ -82,19 +94,10 @@ impl Setup {
             &|name| {
                 self.installed
                     .iter()
-                    .find(|(own, _)| *own == name)
-                    .map(|(_, version)| (*version).to_owned())
+                    .find(|(own, ..)| *own == name)
+                    .map(|(_, version, _)| (*version).to_owned())
             },
-            &|depends| {
-                self.asked
-                    .borrow_mut()
-                    .extend_from_slice(depends);
-                Ok(depends
-                    .iter()
-                    .filter(|dep| self.absent.contains(&dep.as_str()))
-                    .cloned()
-                    .collect())
-            },
+            db,
         )
     }
 
@@ -132,7 +135,10 @@ const TOOL: &str = "example-tool";
 
 #[test]
 fn a_good_result() {
-    let setup = Setup::new(TOOL, "");
+    let mut setup = Setup::new(TOOL, "");
+    setup
+        .installed
+        .push(("example-lib", "2.1-1", ""));
     let file = setup.package(
         TOOL,
         "2.0-1",
@@ -158,7 +164,6 @@ fn a_good_result() {
         }],
         "a package that the approval does not name is left out"
     );
-    assert_eq!(*setup.asked.borrow(), ["glibc", "example-lib>=2"]);
 }
 
 #[test]
@@ -280,36 +285,20 @@ fn an_install_script_behind_the_files_is_found() {
 fn names_that_pacman_reads_in_another_way_are_refused() {
     let setup = Setup::new(TOOL, "");
     let info = info(TOOL, "2.0-1", "");
-    for (key, value) in
-        [("GNU.sparse.name", &b".INSTALL"[..]), ("path", b".INSTALL\0x"), ("path", b".INSTALL")]
-    {
-        let mut builder = tar::Builder::new(Vec::new());
-        let mut header = tar::Header::new_ustar();
-        header.set_path(".PKGINFO").unwrap();
-        header.set_size(info.len() as u64);
-        header.set_mode(0o644);
-        header.set_cksum();
-        builder
-            .append(&header, info.as_bytes())
-            .unwrap();
-        builder
-            .append_pax_extensions([(key, value)])
-            .unwrap();
-        header.set_path("usr/x").unwrap();
-        header.set_size(1);
-        header.set_cksum();
-        builder
-            .append(&header, &b"x"[..])
-            .unwrap();
-        setup.put(
-            "x.pkg.tar.zst",
-            &zstd(&builder.into_inner().unwrap()),
-        );
-        let error = setup.check().unwrap_err();
-        let odd = "x.pkg.tar.zst cannot be read: it has an odd entry";
-        let changed = "The install script of example-tool is not the approved one";
-        let wanted = if value == b".INSTALL" && key == "path" { changed } else { odd };
-        assert_eq!(error, wanted, "{key}");
+    let odd = "x.pkg.tar.zst cannot be read: it has an odd entry";
+    let changed = "The install script of example-tool is not the approved one";
+    for (key, value, error) in [
+        ("GNU.sparse.name", ".INSTALL", odd),
+        ("path", ".INSTALL\0x", odd),
+        ("path", ".INSTALL", changed),
+    ] {
+        let tar = entries_tar(&[
+            plain(".PKGINFO", info.as_bytes()),
+            entry(EntryType::XHeader, pax(key, value).as_bytes()),
+            entry(EntryType::Regular, b"x"),
+        ]);
+        setup.put("x.pkg.tar.zst", &zstd(&tar));
+        assert_eq!(setup.check().unwrap_err(), error, "{key}");
     }
 }
 
@@ -333,10 +322,10 @@ fn a_pkginfo_that_pacman_reads_in_another_way() {
         assert_eq!(built[0].name, "example-tool-git");
         assert_eq!(built[0].version, "r97.def-1");
     }
-    setup.absent = vec!["glibc"];
+    let glibc = setup.installed.pop().unwrap();
     put(&setup, &fine);
     setup.fails("It needs glibc, which is not installed");
-    setup.absent.clear();
+    setup.installed.push(glibc);
     for (from, to) in [
         ("tool-git\n", "tool-git \n"),
         ("tool-git\n", "tool-git\t\n"),
@@ -381,6 +370,10 @@ fn a_pkginfo_that_pacman_reads_in_another_way() {
 /// Takes the magic out of a header, as it was before POSIX.
 fn unmark(header: &mut [u8]) {
     header[257..265].fill(0);
+    seal(header);
+}
+
+fn seal(header: &mut [u8]) {
     header[148..156].fill(b' ');
     let sum: u32 = header
         .iter()
@@ -515,12 +508,21 @@ fn only_entries_that_makepkg_writes() {
         // The tar crate takes the first value and libarchive the last.
         pax("path", "a") + &pax("path", ".INSTALL"),
         pax("size", "1") + &pax("size", "0"),
-        // The tar crate ends a value at the line end, and libarchive at its length.
-        pax("comment", "a\n") + &pax("path", ".INSTALL"),
         String::from("x path=a\n"),
+        String::from("+11 path=a\n"),
+        String::from("9 path=ab\n"),
+        String::from("11 path=a\n"),
+        String::from("7 path\n"),
+        String::from("\n") + &pax("path", ".INSTALL"),
+        pax("mtime", "1") + "\n" + &pax("path", ".INSTALL"),
         pax("size", "1x"),
+        pax("size", "+1"),
+        // libarchive takes the name in the header then.
+        pax("path", ""),
         pax("GNU.sparse.name", "a"),
         pax("SUN.holesdata", " 0 1"),
+        // This one shortens the file when it is written.
+        pax("SCHILY.realsize", "0"),
     ] {
         let tar =
             with(&[entry(EntryType::XHeader, body.as_bytes()), entry(EntryType::Regular, b"x")]);
@@ -535,12 +537,179 @@ fn only_entries_that_makepkg_writes() {
         entry(EntryType::Regular, b"x"),
     ]);
     assert_eq!(read(&tar).unwrap_err(), odd, "two names");
+    let tar = with(&[entry(EntryType::GNULongName, b"\0"), entry(EntryType::Regular, b"x")]);
+    assert_eq!(read(&tar).unwrap_err(), odd, "no name");
+    let tar = with(&[
+        entry(EntryType::GNULongLink, &vec![b'x'; (4 << 20) + 1]),
+        entry(EntryType::Regular, b"x"),
+    ]);
+    assert_eq!(read(&tar).unwrap_err(), odd, "a long header");
+    // A value goes to its length, also over a line end.
+    let body = pax("SCHILY.xattr.user.x", "a\n") + &pax("path", ".INSTALL");
+    let tar = with(&[entry(EntryType::XHeader, body.as_bytes()), entry(EntryType::Regular, b"x")]);
+    assert_eq!(
+        read(&tar).unwrap_err(),
+        "The install script of example-tool is not the approved one"
+    );
+}
+
+/// libarchive takes a regular entry with such a name for a folder, and its bytes for the next
+/// entries.
+#[test]
+fn a_file_with_the_name_of_a_folder() {
+    let setup = Setup::new(TOOL, "");
+    let info = info(TOOL, "2.0-1", "");
+    let read = |entries: &[Entry<'_>]| {
+        let tar = joined(&[&[plain(".PKGINFO", info.as_bytes())], entries]);
+        setup.put("x.pkg.tar.zst", &zstd(&tar));
+        setup.check()
+    };
+    let named = |kind, bytes| Entry { kind, name: "usr/x/", mode: 0o755, bytes };
+    assert!(read(&[named(EntryType::Directory, b"")]).is_ok());
+    let path = pax("path", "usr/x/");
+    for entries in [
+        &[named(EntryType::Regular, b"x")][..],
+        &[named(EntryType::Regular, b"")],
+        &[entry(EntryType::XHeader, path.as_bytes()), entry(EntryType::Regular, b"x")],
+        &[entry(EntryType::GNULongName, b"usr/x/\0"), entry(EntryType::Regular, b"x")],
+    ] {
+        assert_eq!(
+            read(entries).unwrap_err(),
+            "x.pkg.tar.zst cannot be read: it has an odd entry"
+        );
+    }
+}
+
+/// The tar crate takes a `+` and libarchive a 0 in its place, so one of them reads the bytes
+/// of a file as entries.
+#[test]
+fn numbers_that_pacman_reads_in_another_way() {
+    let setup = Setup::new(TOOL, "");
+    let info = info(TOOL, "2.0-1", "");
+    let path = pax("path", "usr/y");
+    let parts = [
+        entry(EntryType::Regular, b"x"),
+        entry(EntryType::Directory, b""),
+        entry(EntryType::XHeader, path.as_bytes()),
+        entry(EntryType::GNULongName, b"usr/y\0"),
+        entry(EntryType::GNULongLink, b"usr/y\0"),
+    ];
+    let start = entries_tar(&[plain(".PKGINFO", info.as_bytes())]).len() - 1024;
+    let mut fields = vec![(100..108, "mode"), (108..116, "uid"), (116..124, "gid")];
+    fields.extend([(124..136, "size"), (136..148, "mtime"), (148..156, "checksum")]);
+    for part in parts {
+        let kind = part.kind;
+        let size = part.bytes.len();
+        let tar = joined(&[
+            &[plain(".PKGINFO", info.as_bytes()), part],
+            &[entry(EntryType::Regular, b"x")],
+        ]);
+        for (range, field) in fields.clone() {
+            let width = range.len();
+            let number = |header: &[u8]| {
+                let text = str::from_utf8(&header[range.clone()]).unwrap();
+                usize::from_str_radix(text.trim_matches(['\0', ' ']), 8).unwrap()
+            };
+            let read = |form: &dyn Fn(usize) -> Vec<u8>| {
+                let mut tar = tar.clone();
+                let header = &mut tar[start..start + 512];
+                let value = number(header);
+                header[range.clone()].copy_from_slice(&form(value));
+                if field != "checksum" {
+                    seal(header);
+                }
+                setup.put("x.pkg.tar.zst", &zstd(&tar));
+                setup.check()
+            };
+            let digits = width - 2;
+            let good: [&dyn Fn(usize) -> Vec<u8>; 4] = [
+                &|value| format!("{value:0digits$o} \0").into_bytes(),
+                &|value| format!("{value:0digits$o}\0 ").into_bytes(),
+                &|value| format!("{value:0width$o}").into_bytes(),
+                &|value| format!("{value:<width$o}").into_bytes(),
+            ];
+            for (at, form) in good.iter().enumerate() {
+                let result = read(form);
+                assert!(
+                    result.is_ok(),
+                    "{kind:?} {field} {at} {size}: {result:?}"
+                );
+            }
+            let bad: [&dyn Fn(usize) -> Vec<u8>; 5] = [
+                &|value| format!("+{value:0digits$o}\0").into_bytes(),
+                &|value| format!(" {value:0digits$o}\0").into_bytes(),
+                &|value| format!("{value:0digits$o}\09").into_bytes(),
+                &|_| vec![0; width],
+                // The base 256 form.
+                &|value| {
+                    let mut bytes = vec![0; width];
+                    bytes[0] = 0x80;
+                    bytes[width - 2..].copy_from_slice(&(value as u16).to_be_bytes());
+                    bytes
+                },
+            ];
+            for (at, form) in bad.iter().enumerate() {
+                let error = read(form).unwrap_err();
+                // The tar crate refuses these by itself.
+                let unread = match field {
+                    "checksum" => at > 2,
+                    "size" => at == 3,
+                    _ => false,
+                };
+                assert!(
+                    unread || error == "x.pkg.tar.zst cannot be read: it has an odd entry",
+                    "{kind:?} {field} {at}: {error}"
+                );
+            }
+        }
+    }
+}
+
+/// No filter and no other format of libarchive starts like one of these names.
+#[test]
+fn a_package_starts_with_a_file_of_makepkg() {
+    let setup = Setup::new(TOOL, "\tinstall = example.install\n");
+    let info = info(TOOL, "2.0-1", "");
+    let made = [
+        (".BUILDINFO", "x"),
+        (".CHANGELOG", "x"),
+        (".INSTALL", SCRIPT),
+        (".MTREE", "x"),
+        (".PKGINFO", &info),
+    ];
+    let read = |entries: &[Entry<'_>]| {
+        setup.put("x.pkg.tar.zst", &zstd(&entries_tar(entries)));
+        setup.check()
+    };
+    for first in 0..made.len() {
+        let mut files = made;
+        files.swap(0, first);
+        let entries = files.map(|(name, text)| plain(name, text.as_bytes()));
+        assert!(read(&entries).is_ok(), "{}", files[0].0);
+    }
+    let long = pax("mtime", "1.5");
+    for first in [
+        plain("usr/x", b"x"),
+        plain("./.BUILDINFO", b"x"),
+        plain(".BUILDINFO2", b"x"),
+        plain("P*M\x18", b"x"),
+        entry(EntryType::XHeader, long.as_bytes()),
+    ] {
+        let mut entries = vec![first];
+        entries.extend(made.map(|(name, text)| plain(name, text.as_bytes())));
+        assert_eq!(
+            read(&entries).unwrap_err(),
+            "x.pkg.tar.zst cannot be read: it does not start with a file of makepkg"
+        );
+    }
 }
 
 #[test]
 fn a_dependency_that_only_the_package_names() {
     let mut setup = Setup::new(TOOL, "");
-    setup.absent = vec!["example-hidden", "example-lib>=3"];
+    setup
+        .installed
+        .push(("example-lib", "2.1-1", ""));
     setup.package(
         TOOL,
         "2.0-1",
@@ -558,8 +727,7 @@ fn packages_of_one_result_satisfy_each_other() {
         .push(String::from("example-docs"));
     setup
         .installed
-        .push(("example-docs", "1.0-1"));
-    setup.absent = vec!["example-docs=2.0-1", "libexample.so=2-64", "example-docs=3.0"];
+        .push(("example-docs", "1.0-1", ""));
     setup.package(
         TOOL,
         "2.0-1",
@@ -571,26 +739,49 @@ fn packages_of_one_result_satisfy_each_other() {
         "provides = libexample.so=2-64\ndepend = libexample.so=2-64\n",
     );
     assert_eq!(setup.check().unwrap().len(), 2);
-    assert_eq!(*setup.asked.borrow(), ["glibc"]);
     setup.package(TOOL, "2.0-1", "depend = example-docs=3.0\n");
     setup.fails("It needs example-docs=3.0, which is not installed");
+}
+
+/// `pacman -U` removes the installed versions first and takes what is then missing from the
+/// repositories.
+#[test]
+fn the_versions_that_the_result_replaces_satisfy_nothing() {
+    let mut setup = Setup::new(TOOL, "");
+    setup
+        .approval
+        .packages
+        .push(String::from("example-docs"));
+    setup.installed = vec![(TOOL, "1.0-1", "example-api=1"), ("example-docs", "1.0-1", "")];
+    setup.package("example-docs", "2.0-1", "");
+    for depend in ["example-api", "example-api=1", "example-docs=1.0", "example-tool<2"] {
+        setup.package(TOOL, "2.0-1", &format!("depend = {depend}\n"));
+        setup.fails(&format!(
+            "It needs {depend}, which is not installed"
+        ));
+    }
+    setup.package(TOOL, "2.0-1", "");
+    setup.package("example-docs", "2.0-1", "depend = example-api\n");
+    setup.fails("It needs example-api, which is not installed");
+    setup
+        .installed
+        .push(("example-api-tools", "3.0-1", "example-api=3"));
+    assert!(
+        setup.check().is_ok(),
+        "another package provides it"
+    );
 }
 
 #[test]
 fn a_failed_question_is_a_failed_check() {
     let setup = Setup::new(TOOL, "");
     setup.package(TOOL, "2.0-1", "depend = glibc\n");
-    let error = check_built(
-        &setup.dir.path,
-        &setup.files,
-        &setup.approval,
-        &|_| Some(String::from("1.0-1")),
-        &|_| Err(io::Error::other("no pacman")),
-    )
-    .unwrap_err();
+    let error = setup
+        .check_with(&setup.dir.path.join("nowhere"))
+        .unwrap_err();
     assert_eq!(
         error,
-        "The dependencies were not checked: no pacman"
+        "The dependencies were not checked: No such file or directory (os error 2)"
     );
 }
 

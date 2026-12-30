@@ -151,7 +151,7 @@ pub fn packages(
         files,
         approval,
         &|name| installed_version(places, name),
-        &|depends| missing(places, depends),
+        &places.db,
     )
 }
 
@@ -266,24 +266,4 @@ pub fn installed_version(places: &Places, name: &str) -> Option<String> {
     let (found, version) = line.trim_end().split_once(' ')?;
     // pacman also answers with a package that provides the name.
     (output.status.success() && found == name).then(|| version.to_owned())
-}
-
-/// The dependencies that no installed package satisfies, as `pacman -T` names them.
-pub fn missing(places: &Places, depends: &[String]) -> io::Result<Vec<String>> {
-    const UNSATISFIED: i32 = 127;
-    if depends.is_empty() {
-        return Ok(Vec::new());
-    }
-    let output = pacman(places)
-        .args(["-T", "--"])
-        .args(depends)
-        .output()?;
-    match output.status.code() {
-        Some(0) => Ok(Vec::new()),
-        Some(UNSATISFIED) => Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(str::to_owned)
-            .collect()),
-        _ => Err(io::Error::other("pacman -T failed")),
-    }
 }
