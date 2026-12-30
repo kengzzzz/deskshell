@@ -1,14 +1,17 @@
 //! What a build run leaves on the disk for the AUR install run, and the checks before `pacman -U`.
 
-use std::fs::{self, Permissions};
+use std::ffi::CString;
+use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use deskshell_pacman::review::{
     self, Approval, Digest, Files, Ready, ReadyBase, ReadyPackage, Store,
 };
+use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, chmodat, openat, statat, unlinkat};
+use rustix::path::Arg;
 use tracing::warn;
 
 /// Where a build folder has its packages.
@@ -77,26 +80,57 @@ impl Places {
     }
 }
 
-/// Go makes the folders of its module cache read only, and a folder must be writable to be
-/// emptied. No link is followed.
+/// Goes down and up by one folder at a time, because a build can leave a tree that is deeper than
+/// a path may be long and than files may be open. Go makes the folders of its module cache read
+/// only, and a folder must be writable to be emptied. No link is followed.
 pub fn remove_tree(root: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(root) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
-            let mut folders = vec![root.to_path_buf()];
-            while let Some(folder) = folders.pop() {
-                fs::set_permissions(&folder, Permissions::from_mode(0o700))?;
-                for entry in fs::read_dir(&folder)? {
-                    let entry = entry?;
-                    if entry.file_type()?.is_dir() {
-                        folders.push(entry.path());
-                    }
-                }
-            }
-            fs::remove_dir_all(root)
+    match fs::symlink_metadata(root) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Ok(meta) if !meta.is_dir() => return fs::remove_file(root),
+        other => other?,
+    };
+    let mut here = enter(CWD, root)?;
+    let mut inside = Vec::new();
+    loop {
+        if let Some(name) = first_folder(&here)? {
+            here = enter(&here, &*name)?;
+            inside.push(name);
+        } else if let Some(name) = inside.pop() {
+            here = enter(&here, c"..")?;
+            unlinkat(&here, &*name, AtFlags::REMOVEDIR)?;
+        } else {
+            return fs::remove_dir(root);
         }
-        other => other,
     }
+}
+
+fn enter(from: impl AsFd, folder: impl Arg + Copy) -> io::Result<OwnedFd> {
+    chmodat(&from, folder, Mode::RWXU, AtFlags::empty())?;
+    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    Ok(openat(from, folder, flags, Mode::empty())?)
+}
+
+/// Removes what it finds before the first folder.
+fn first_folder(here: &OwnedFd) -> io::Result<Option<CString>> {
+    for entry in Dir::read_from(here)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == c"." || name == c".." {
+            continue;
+        }
+        let kind = match entry.file_type() {
+            FileType::Unknown => {
+                let stat = statat(here, name, AtFlags::SYMLINK_NOFOLLOW)?;
+                FileType::from_raw_mode(stat.st_mode)
+            }
+            kind => kind,
+        };
+        if kind.is_dir() {
+            return Ok(Some(name.to_owned()));
+        }
+        unlinkat(here, name, AtFlags::empty())?;
+    }
+    Ok(None)
 }
 
 /// The packages that a build left, when they are what the approval says.
