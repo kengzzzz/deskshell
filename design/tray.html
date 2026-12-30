@@ -11,7 +11,7 @@
 <a class="back" href="index.html">deskshell design</a>
 <h1>Tray</h1>
 <p class="lead">Apps put an icon in the bar over D-Bus, with the StatusNotifierItem protocol. deskshell keeps the list of these icons, reads what each one shows, and draws an app's menu itself. An app that does not answer never holds up the others.</p>
-<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/tray</code>, <code>crates/deskshell/src/bar/tray.rs</code>, <code>crates/deskshell/src/bar/menu.rs</code>.</p>
+<p class="about">Describes <span id="tag">v0.9.0</span>. Code: <code>crates/tray</code>, <code>crates/deskshell/src/bar/tray.rs</code>, <code>crates/deskshell/src/bar/menu.rs</code>.</p>
 <nav><a href="#where">What runs where</a><a href="#in">An icon comes in</a><a href="#look">What it shows</a><a href="#click">Clicks</a><a href="#menu">The menu</a><a href="#fail">Failures</a></nav>
 </header>
 <main>
@@ -58,25 +58,25 @@
 <table>
 <thead><tr><th></th><th>Step</th><th>If it does not work</th><th>Code</th></tr></thead>
 <tbody>
-<tr><td class="n">1</td><td>The app registers at <code>org.kde.StatusNotifierWatcher</code> with a bus name or an object path. A path belongs to the app that sent it.</td><td>An address that is already on the list is skipped</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/tray/src/watcher.rs#L91" data-at="watcher.rs:91" data-find="pub(crate) fn qualify(">qualify</a></td></tr>
-<tr><td class="n">2</td><td>The watcher asks the bus if the name has an owner. It never starts a program for this.</td><td>The registration is dropped</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/tray/src/watcher.rs#L258" data-at="watcher.rs:258" data-find="async fn has_owner(">has_<wbr>owner</a></td></tr>
-<tr><td class="n">3</td><td>The watcher sends a signal, and the host adds the address to its own list.</td><td>A bad address is dropped</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/tray/src/host.rs#L732" data-at="host.rs:732" data-find="async fn add_address(">add_<wbr>address</a></td></tr>
-<tr><td class="n">4</td><td>The host reads all properties of the item with one call.</td><td>The icon does not show</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/tray/src/host.rs#L807" data-at="host.rs:807" data-find="fn loaded(&amp;mut self">loaded</a></td></tr>
-<tr><td class="n">5</td><td>The icon joins the others. Its category and its name decide the place, once.</td><td></td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/tray/src/view.rs#L47" data-at="view.rs:47" data-find="pub(crate) fn insert_sorted(">insert_<wbr>sorted</a></td></tr>
+<tr><td class="n">1</td><td>The app registers at <code>org.kde.StatusNotifierWatcher</code> with a bus name or an object path. A path belongs to the app that sent it.</td><td>An address that is already on the list is skipped</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/watcher.rs#L91" data-at="watcher.rs:91" data-find="pub(crate) fn qualify(">qualify</a></td></tr>
+<tr><td class="n">2</td><td>The watcher asks the bus if the name has an owner. It never starts a program for this.</td><td>The registration is dropped</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/watcher.rs#L258" data-at="watcher.rs:258" data-find="async fn has_owner(">has_<wbr>owner</a></td></tr>
+<tr><td class="n">3</td><td>The watcher sends a signal, and the host adds the address to its own list.</td><td>A bad address is dropped</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/host.rs#L732" data-at="host.rs:732" data-find="async fn add_address(">add_<wbr>address</a></td></tr>
+<tr><td class="n">4</td><td>The host reads all properties of the item with one call.</td><td>The icon does not show</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/host.rs#L807" data-at="host.rs:807" data-find="fn loaded(&amp;mut self">loaded</a></td></tr>
+<tr><td class="n">5</td><td>The icon joins the others. Its category and its name decide the place, once.</td><td></td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/view.rs#L47" data-at="view.rs:47" data-find="pub(crate) fn insert_sorted(">insert_<wbr>sorted</a></td></tr>
 </tbody></table>
 <h3>Calls do not wait</h3>
-<p>The host sends a call and goes on. The answer comes back in the same queue as the signals, so both are handled in the order of the bus. An answer that takes over 10 s counts as failed. An answer or a signal is used only if it comes from the program that owns the item. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/tray/src/bus.rs#L126" data-at="bus.rs:126" data-find="pub(crate) struct Calls&lt;T&gt;">Calls</a></p>
-<p>An icon goes when its program leaves the bus, or when the watcher says so. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/tray/src/host.rs#L660" data-at="host.rs:660" data-find="async fn owner_changed(">owner_<wbr>changed</a></p>
+<p>The host sends a call and goes on. The answer comes back in the same queue as the signals, so both are handled in the order of the bus. An answer that takes over 10 s counts as failed. An answer or a signal is used only if it comes from the program that owns the item. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/bus.rs#L126" data-at="bus.rs:126" data-find="pub(crate) struct Calls&lt;T&gt;">Calls</a></p>
+<p>An icon goes when its program leaves the bus, or when the watcher says so. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/host.rs#L660" data-at="host.rs:660" data-find="async fn owner_changed(">owner_<wbr>changed</a></p>
 
 <h2 id="look">What it shows</h2>
-<p>An item gives an icon name, or pictures in several sizes. A name is looked up in the app's own icon folder first, then in the icon theme. Of the pictures, the smallest one that covers 20 px is used. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/bar/tray.rs#L228" data-at="tray.rs:228" data-find="pub fn resolve(">resolve</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/tray/src/pixmap.rs#L41" data-at="pixmap.rs:41" data-find="pub fn closest(">closest</a></p>
+<p>An item gives an icon name, or pictures in several sizes. A name is looked up in the app's own icon folder first, then in the icon theme. Of the pictures, the smallest one that covers 20 px is used. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/tray.rs#L228" data-at="tray.rs:228" data-find="pub fn resolve(">resolve</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/pixmap.rs#L41" data-at="pixmap.rs:41" data-find="pub fn closest(">closest</a></p>
 <div class="states">
 <div><b>Active</b>The normal icon, with a second picture over it if the app sends one.<span>Full strength</span></div>
 <div><b>Needs attention</b>The attention icon. Without one, the normal icon stays.<span>Full strength</span></div>
 <div><b>Passive</b>The normal icon. It stays in the bar.<span>55% strength</span></div>
 </div>
-<p>Pictures come from other programs, so their size is checked before use. A side may be 1 to 1024 px, and the data must be long enough for it. Icon files are read and decoded on a blocking thread, not on the UI thread. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/tray/src/pixmap.rs#L19" data-at="pixmap.rs:19" data-find="pub(crate) fn convert_one(">convert_<wbr>one</a></p>
-<p>A property of the wrong type loses only that property. The rest of the item still works. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/tray/src/wire.rs#L13" data-at="wire.rs:13" data-find="pub(crate) struct Typed&lt;T&gt;">Typed</a></p>
+<p>Pictures come from other programs, so their size is checked before use. A side may be 1 to 1024 px, and the data must be long enough for it. Icon files are read and decoded on a blocking thread, not on the UI thread. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/pixmap.rs#L19" data-at="pixmap.rs:19" data-find="pub(crate) fn convert_one(">convert_<wbr>one</a></p>
+<p>A property of the wrong type loses only that property. The rest of the item still works. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/wire.rs#L13" data-at="wire.rs:13" data-find="pub(crate) struct Typed&lt;T&gt;">Typed</a></p>
 
 <h2 id="click">Clicks</h2>
 <table>
@@ -87,7 +87,7 @@
 <tr><td>Right click</td><td>deskshell opens the app's menu. If the app offers none on D-Bus, it gets <code>ContextMenu</code> and may show its own.</td></tr>
 <tr><td>Wheel</td><td><code>Scroll</code> with the angle of the wheel</td></tr>
 </tbody></table>
-<p>A click on any icon while a menu is open closes that menu first. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/tray/src/view.rs#L38" data-at="view.rs:38" data-find="pub fn click_action(">click_<wbr>action</a></p>
+<p>A click on any icon while a menu is open closes that menu first. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/view.rs#L38" data-at="view.rs:38" data-find="pub fn click_action(">click_<wbr>action</a></p>
 
 <h2 id="menu">The menu</h2>
 <div class="states">
@@ -95,9 +95,9 @@
 <div><b>Open</b>The menu shows under its icon and takes the keyboard. Changes from the app show at once.<span>At most 4096 entries, 480 px wide and 640 px high. A longer menu scrolls.</span></div>
 <div><b>Closed</b>An entry ran, Esc, a click outside, or the icon went away. The app is told.<span>Late answers for this menu are dropped.</span></div>
 </div>
-<p>Only one menu is open at a time. An open panel closes when a menu opens. While a password prompt holds the keyboard, no menu opens. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/tray/src/host.rs#L1093" data-at="host.rs:1093" data-find="async fn open_menu(">open_<wbr>menu</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/bars.rs#L1096" data-at="bars.rs:1096" data-find="fn bar_open_menu(">bar_<wbr>open_<wbr>menu</a></p>
-<p>A submenu opens in the same surface, with a row at the top that leads back. The entry that was clicked is sent to the app before the menu closes, because some apps build a new menu on close. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/bar/menu.rs#L127" data-at="menu.rs:127" data-find="pub fn update(&amp;mut self, message: Message)">MenuView::<wbr>update</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/tray/src/host.rs#L1415" data-at="host.rs:1415" data-find="async fn click_entry(">click_<wbr>entry</a></p>
-<p>When the app changes its menu while it is open, only the changed part is read again. Entries keep their state, and an open submenu stays open if it still exists. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/tray/src/menu.rs#L214" data-at="menu.rs:214" data-find="pub(crate) fn merge(">merge</a></p>
+<p>Only one menu is open at a time. An open panel closes when a menu opens. While a password prompt holds the keyboard, no menu opens. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/host.rs#L1093" data-at="host.rs:1093" data-find="async fn open_menu(">open_<wbr>menu</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/bars.rs#L1096" data-at="bars.rs:1096" data-find="fn bar_open_menu(">bar_<wbr>open_<wbr>menu</a></p>
+<p>A submenu opens in the same surface, with a row at the top that leads back. The entry that was clicked is sent to the app before the menu closes, because some apps build a new menu on close. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/menu.rs#L127" data-at="menu.rs:127" data-find="pub fn update(&amp;mut self, message: Message)">MenuView::<wbr>update</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/host.rs#L1415" data-at="host.rs:1415" data-find="async fn click_entry(">click_<wbr>entry</a></p>
+<p>When the app changes its menu while it is open, only the changed part is read again. Entries keep their state, and an open submenu stays open if it still exists. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/menu.rs#L214" data-at="menu.rs:214" data-find="pub(crate) fn merge(">merge</a></p>
 <p>The menu follows its icon when icons beside it come or go.</p>
 
 <h2 id="fail">When something fails</h2>

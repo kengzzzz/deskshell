@@ -11,7 +11,7 @@
 <a class="back" href="index.html">deskshell design</a>
 <h1>Admin prompts</h1>
 <p class="lead">When a program needs admin rights, polkit asks the desktop to check the user. The shell is the polkit agent of the session. It shows a sheet under the bar, takes the PIN, and passes it to polkit's own helper, which does the check.</p>
-<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/polkit</code>, <code>crates/deskshell/src/auth</code>, <code>crates/deskshell/src/shell/auth_link</code>.</p>
+<p class="about">Describes <span id="tag">v0.9.0</span>. Code: <code>crates/polkit</code>, <code>crates/deskshell/src/auth</code>, <code>crates/deskshell/src/shell/auth_link</code>.</p>
 <nav><a href="#where">What runs where</a><a href="#request">One request</a><a href="#sheet">The sheet</a><a href="#turns">Prompts take turns</a><a href="#keyboard">The keyboard</a><a href="#fail">Failures</a></nav>
 </header>
 <main>
@@ -50,7 +50,7 @@
 </div>
 <figcaption>The shell never decides. The helper checks the PIN and the key, and tells polkitd about a success itself. The reply of the agent only ends the request.</figcaption>
 </figure>
-<p>The agent starts with the shell and registers for the login session of the user. The shell waits 5 s for it at most. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/mod.rs#L40" data-at="mod.rs:40" data-find="pub const POLKIT_START: Duration">POLKIT_<wbr>START</a> It takes calls only from the process that owns polkit's name on the system bus. Any other caller gets an error. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/polkit/src/agent.rs#L244" data-at="agent.rs:244" data-find="fn is_polkitd(&amp;self, sender">is_<wbr>polkitd</a></p>
+<p>The agent starts with the shell and registers for the login session of the user. The shell waits 5 s for it at most. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/auth/mod.rs#L40" data-at="mod.rs:40" data-find="pub const POLKIT_START: Duration">POLKIT_<wbr>START</a> It takes calls only from the process that owns polkit's name on the system bus. Any other caller gets an error. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/polkit/src/agent.rs#L244" data-at="agent.rs:244" data-find="fn is_polkitd(&amp;self, sender">is_<wbr>polkitd</a></p>
 
 <h2 id="request">One request</h2>
 <div class="states">
@@ -59,7 +59,7 @@
 <div><b>Prompt</b>PAM asks a question.<span>One prompt takes one PIN.</span></div>
 <div><b>Checking</b>The PIN is with the helper.<span>A success ends the request. After a failure it starts again.</span></div>
 </div>
-<p>polkitd names the accounts that may answer. The agent picks one of them, in this order. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/polkit/src/identity.rs#L62" data-at="identity.rs:62" data-find="pub(crate) fn select(offered">select</a></p>
+<p>polkitd names the accounts that may answer. The agent picks one of them, in this order. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/polkit/src/identity.rs#L62" data-at="identity.rs:62" data-find="pub(crate) fn select(offered">select</a></p>
 <table>
 <thead><tr><th></th><th>polkitd offers</th><th>The agent picks</th></tr></thead>
 <tbody>
@@ -67,19 +67,19 @@
 <tr><td class="n">2</td><td>Only other users</td><td>The first one</td></tr>
 <tr><td class="n">3</td><td>Only groups</td><td>Nobody. The request fails.</td></tr>
 </tbody></table>
-<p>The agent connects to the helper's socket in <code>/run/polkit</code>. If that fails, it starts the helper program itself. The PIN and the cookie, which is polkit's secret name for the request, go through the socket or the pipe. They are never program arguments. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/polkit/src/helper.rs#L67" data-at="helper.rs:67" data-find="let mut child = Command::new(program)">Conversation::<wbr>start</a></p>
-<p>What happens after a failure depends on whether a PIN was sent: <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/polkit/src/agent.rs#L470" data-at="agent.rs:470" data-find="async fn conversation_failed(&amp;mut self) {">conversation_<wbr>failed</a></p>
+<p>The agent connects to the helper's socket in <code>/run/polkit</code>. If that fails, it starts the helper program itself. The PIN and the cookie, which is polkit's secret name for the request, go through the socket or the pipe. They are never program arguments. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/polkit/src/helper.rs#L67" data-at="helper.rs:67" data-find="let mut child = Command::new(program)">Conversation::<wbr>start</a></p>
+<p>What happens after a failure depends on whether a PIN was sent: <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/polkit/src/agent.rs#L470" data-at="agent.rs:470" data-find="async fn conversation_failed(&amp;mut self) {">conversation_<wbr>failed</a></p>
 <table>
 <thead><tr><th>The helper fails</th><th>What the agent does</th><th>Why</th></tr></thead>
 <tbody>
 <tr><td>After a PIN was sent</td><td>Starts a new round of the same request</td><td>The user can try again</td></tr>
 <tr><td>Before a PIN was sent</td><td>Cancels the request, and the shell posts a notification</td><td>The key is most likely not plugged in. A new round fails the same way, and each one counts as a failed try.</td></tr>
 </tbody></table>
-<p>Each PIN and each cancel names its request. A PIN also names its round and its prompt. If one of these is over, the agent drops the command. So a late key press cannot answer the next request. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/polkit/src/agent.rs#L369" data-at="agent.rs:369" data-find="async fn respond(&amp;mut self, cookie">respond</a></p>
-<p>A PIN can have 510 bytes at most and no line break, because the helper reads one line of that length. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/polkit/src/lib.rs#L23" data-at="lib.rs:23" data-find="pub const MAX_RESPONSE">MAX_<wbr>RESPONSE</a></p>
+<p>Each PIN and each cancel names its request. A PIN also names its round and its prompt. If one of these is over, the agent drops the command. So a late key press cannot answer the next request. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/polkit/src/agent.rs#L369" data-at="agent.rs:369" data-find="async fn respond(&amp;mut self, cookie">respond</a></p>
+<p>A PIN can have 510 bytes at most and no line break, because the helper reads one line of that length. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/polkit/src/lib.rs#L23" data-at="lib.rs:23" data-find="pub const MAX_RESPONSE">MAX_<wbr>RESPONSE</a></p>
 
 <h2 id="sheet">The sheet</h2>
-<p>The sheet shows the text that polkit sent for the action, and one of these steps. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/polkit.rs#L161" data-at="polkit.rs:161" data-find="pub fn stage(&amp;self, touch: &amp;TouchState)">stage</a></p>
+<p>The sheet shows the text that polkit sent for the action, and one of these steps. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/auth/polkit.rs#L161" data-at="polkit.rs:161" data-find="pub fn stage(&amp;self, touch: &amp;TouchState)">stage</a></p>
 <table>
 <thead><tr><th>Step</th><th>When</th><th>What the user sees</th></tr></thead>
 <tbody>
@@ -88,13 +88,13 @@
 <tr><td>Touch</td><td>The PIN was sent, the key waits for a touch</td><td>“Touch your YubiKey” with a ring</td></tr>
 </tbody></table>
 <p>The sheet knows about the touch from the <a href="touch.html#fido">touch reader</a>, not from PAM. If the key cannot be read, the touch step shows as soon as the PIN was sent. While the sheet is open, the separate card for touches stays away.</p>
-<p>The shell reads the failed tries of the user when the sheet opens, and then every 2 s. During a lockout the field takes no PIN and shows when the lockout ends. Cancel still works. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/mod.rs#L38" data-at="mod.rs:38" data-find="pub const FAILLOCK_POLL">FAILLOCK_<wbr>POLL</a> The rules for this are the same as <a href="unlock.html#lockout">on the lock</a>.</p>
-<p>The field is emptied when the PIN is sent, when the sheet opens or closes, and when another request takes the sheet. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/sheet.rs#L263" data-at="sheet.rs:263" data-find="fn observe(&amp;mut self, source: Source) {">observe</a></p>
-<p>The user cancels with Esc or the Cancel button. A request ends with one cancel, more presses do nothing. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/polkit.rs#L198" data-at="polkit.rs:198" data-find="pub fn outcome(&amp;mut self, outcome: Outcome)">outcome</a> If the program that asked goes away, polkitd cancels the request, and the sheet closes.</p>
+<p>The shell reads the failed tries of the user when the sheet opens, and then every 2 s. During a lockout the field takes no PIN and shows when the lockout ends. Cancel still works. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/auth/mod.rs#L38" data-at="mod.rs:38" data-find="pub const FAILLOCK_POLL">FAILLOCK_<wbr>POLL</a> The rules for this are the same as <a href="unlock.html#lockout">on the lock</a>.</p>
+<p>The field is emptied when the PIN is sent, when the sheet opens or closes, and when another request takes the sheet. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/auth/sheet.rs#L263" data-at="sheet.rs:263" data-find="fn observe(&amp;mut self, source: Source) {">observe</a></p>
+<p>The user cancels with Esc or the Cancel button. A request ends with one cancel, more presses do nothing. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/auth/polkit.rs#L198" data-at="polkit.rs:198" data-find="pub fn outcome(&amp;mut self, outcome: Outcome)">outcome</a> If the program that asked goes away, polkitd cancels the request, and the sheet closes.</p>
 
 <h2 id="turns">Prompts take turns</h2>
-<p>Three prompts take the keyboard: this sheet, the same sheet for the update install, and the <a href="keyring.html">keyring prompt</a>. One of them is on screen at a time. The others wait in the order they came. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/mod.rs#L714" data-at="mod.rs:714" data-find="fn queue_keyboard_surfaces(&amp;mut self) {">queue_<wbr>keyboard_<wbr>surfaces</a></p>
-<p>A prompt can come up while the user types somewhere else, or right after another prompt. So a key press may be meant for something else. These rules keep it from answering a prompt that nobody has read: <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/mod.rs#L255" data-at="mod.rs:255" data-find="fn ready_from(&amp;self, token: u64)">ready_<wbr>from</a></p>
+<p>Three prompts take the keyboard: this sheet, the same sheet for the update install, and the <a href="keyring.html">keyring prompt</a>. One of them is on screen at a time. The others wait in the order they came. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/auth/mod.rs#L714" data-at="mod.rs:714" data-find="fn queue_keyboard_surfaces(&amp;mut self) {">queue_<wbr>keyboard_<wbr>surfaces</a></p>
+<p>A prompt can come up while the user types somewhere else, or right after another prompt. So a key press may be meant for something else. These rules keep it from answering a prompt that nobody has read: <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/auth/mod.rs#L255" data-at="mod.rs:255" data-find="fn ready_from(&amp;self, token: u64)">ready_<wbr>from</a></p>
 <table>
 <thead><tr><th>Rule</th><th>What it does</th></tr></thead>
 <tbody>
@@ -102,10 +102,10 @@
 <tr><td>Not under the lock</td><td>A prompt that opens under the <a href="lock.html">lock screen</a> waits. The 400 ms start at the unlock.</td></tr>
 <tr><td>One press, one action</td><td>A key that is held down acts once. It has to be released first.</td></tr>
 </tbody></table>
-<p>The Cancel button of the touch step also waits 400 ms, because it appears where the send button was. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/sheet.rs#L29" data-at="sheet.rs:29" data-find="const CANCEL_WAIT: Duration">CANCEL_<wbr>WAIT</a></p>
+<p>The Cancel button of the touch step also waits 400 ms, because it appears where the send button was. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/auth/sheet.rs#L29" data-at="sheet.rs:29" data-find="const CANCEL_WAIT: Duration">CANCEL_<wbr>WAIT</a></p>
 
 <h2 id="keyboard">The keyboard</h2>
-<p>A prompt opens on the monitor that has the focus, and holds the keyboard until it closes. Hyprland can give the keyboard to another window or layer in some cases, so the shell guards it. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/auth_link.rs#L328" data-at="auth_link.rs:328" data-find="pub(super) fn auth_refuses_panel(">auth_<wbr>refuses_<wbr>panel</a></p>
+<p>A prompt opens on the monitor that has the focus, and holds the keyboard until it closes. Hyprland can give the keyboard to another window or layer in some cases, so the shell guards it. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/auth_link.rs#L332" data-at="auth_link.rs:332" data-find="pub(super) fn auth_refuses_panel(">auth_<wbr>refuses_<wbr>panel</a></p>
 <table>
 <thead><tr><th>Case</th><th>What happens</th></tr></thead>
 <tbody>
@@ -115,18 +115,18 @@
 <tr><td>A layer closes and takes the keyboard with it, or the session unlocks</td><td>The prompt asks for the keyboard every 50 ms, 10 times at most</td></tr>
 <tr><td>The prompt has no keyboard for 300 ms</td><td>Its field says “Click here to type”</td></tr>
 </tbody></table>
-<p>The limit of 10 is there for another program that wants the keyboard too. Without it, the two could take it from each other forever. The prompt gets its tries back after it had the keyboard for 1 s. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/auth_link/claim.rs#L187" data-at="claim.rs:187" data-find="pub(super) fn step(&amp;mut self, has: bool)">step</a></p>
+<p>The limit of 10 is there for another program that wants the keyboard too. Without it, the two could take it from each other forever. The prompt gets its tries back after it had the keyboard for 1 s. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/auth_link/claim.rs#L191" data-at="claim.rs:191" data-find="pub(super) fn step(&amp;mut self, has: bool)">step</a></p>
 
 <h2 id="fail">When something fails</h2>
 <table>
 <thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
 <tbody>
-<tr><td>The agent cannot register at the start</td><td>The shell runs without an agent and does not try again until it restarts <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/polkit.rs#L25" data-at="polkit.rs:25" data-find="pub async fn start(user: String)">start</a></td><td>No sheet opens</td></tr>
-<tr><td>polkitd stops</td><td>All requests are cancelled. When polkitd is back, the agent registers again. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/polkit/src/agent.rs#L603" data-at="agent.rs:603" data-find="async fn owner_changed(&amp;mut self">owner_<wbr>changed</a></td><td>The sheet closes</td></tr>
-<tr><td>The helper fails before a PIN was sent</td><td>The request is cancelled <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/polkit.rs#L252" data-at="polkit.rs:252" data-find="pub fn failure_post(">failure_<wbr>post</a></td><td>“Authentication failed” with the reason from PAM, or “Is the security key plugged in?”</td></tr>
-<tr><td>The helper does not take the PIN within 1 s</td><td>The request is cancelled <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/polkit/src/lib.rs#L25" data-at="lib.rs:25" data-find="pub const RESPONSE_TIMEOUT">RESPONSE_<wbr>TIMEOUT</a></td><td>“Authentication failed”</td></tr>
+<tr><td>The agent cannot register at the start</td><td>The shell runs without an agent and does not try again until it restarts <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/auth/polkit.rs#L25" data-at="polkit.rs:25" data-find="pub async fn start(user: String)">start</a></td><td>No sheet opens</td></tr>
+<tr><td>polkitd stops</td><td>All requests are cancelled. When polkitd is back, the agent registers again. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/polkit/src/agent.rs#L603" data-at="agent.rs:603" data-find="async fn owner_changed(&amp;mut self">owner_<wbr>changed</a></td><td>The sheet closes</td></tr>
+<tr><td>The helper fails before a PIN was sent</td><td>The request is cancelled <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/auth/polkit.rs#L252" data-at="polkit.rs:252" data-find="pub fn failure_post(">failure_<wbr>post</a></td><td>“Authentication failed” with the reason from PAM, or “Is the security key plugged in?”</td></tr>
+<tr><td>The helper does not take the PIN within 1 s</td><td>The request is cancelled <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/polkit/src/lib.rs#L25" data-at="lib.rs:25" data-find="pub const RESPONSE_TIMEOUT">RESPONSE_<wbr>TIMEOUT</a></td><td>“Authentication failed”</td></tr>
 <tr><td>The files with the failed tries cannot be read</td><td>The sheet knows of no lockout. PAM still checks it.</td><td>The normal field</td></tr>
-<tr><td>The monitor with the prompt goes away</td><td>The prompt opens again on another one <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/auth_link.rs#L516" data-at="auth_link.rs:516" data-find="pub(super) fn auth_output_removed(&amp;mut self">auth_<wbr>output_<wbr>removed</a></td><td>The prompt, with what was typed</td></tr>
+<tr><td>The monitor with the prompt goes away</td><td>The prompt opens again on another one <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/auth_link.rs#L520" data-at="auth_link.rs:520" data-find="pub(super) fn auth_output_removed(&amp;mut self">auth_<wbr>output_<wbr>removed</a></td><td>The prompt, with what was typed</td></tr>
 <tr><td>The shell is stopped</td><td>All requests are cancelled, and the agent unregisters</td><td>The sheet closes</td></tr>
 </tbody></table>
 </main>

@@ -11,7 +11,7 @@
 <a class="back" href="index.html">deskshell design</a>
 <h1>Commands and IPC</h1>
 <p class="lead">A key bind or a script controls the running shell with <code>deskshell ipc TARGET FUNCTION</code>, for example <code>deskshell ipc launcher toggle</code>. The command connects to a socket of the shell, sends one call, prints the answer and exits.</p>
-<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/ipc</code>, <code>crates/deskshell/src/cli.rs</code>, <code>crates/deskshell/src/lib.rs</code>, <code>crates/deskshell/src/panels.rs</code>.</p>
+<p class="about">Describes <span id="tag">v0.9.0</span>. Code: <code>crates/ipc</code>, <code>crates/deskshell/src/cli.rs</code>, <code>crates/deskshell/src/lib.rs</code>, <code>crates/deskshell/src/panels.rs</code>.</p>
 <nav><a href="#where">What runs where</a><a href="#call">One call</a><a href="#targets">The targets</a><a href="#time">Time limits</a><a href="#other">Commands without the socket</a><a href="#fail">Failures</a></nav>
 </header>
 <main>
@@ -55,23 +55,23 @@
 </figure>
 
 <h2 id="call">One call</h2>
-<p>Each connection carries one call and one answer. A call is a version number, the target, the function and the arguments, each with its length in front. So an argument can hold spaces, line breaks and any text. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ipc/src/wire.rs#L33" data-at="wire.rs:33" data-find="pub(crate) fn request_frame(">request_<wbr>frame</a></p>
+<p>Each connection carries one call and one answer. A call is a version number, the target, the function and the arguments, each with its length in front. So an argument can hold spaces, line breaks and any text. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/ipc/src/wire.rs#L33" data-at="wire.rs:33" data-find="pub(crate) fn request_frame(">request_<wbr>frame</a></p>
 <table>
 <thead><tr><th></th><th>Step</th><th>If it fails</th><th>Code</th></tr></thead>
 <tbody>
-<tr><td class="n">1</td><td>The command looks up the target, the function and the number of arguments in its table</td><td>Exit code 2, no connection is made</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/cli.rs#L59" data-at="cli.rs:59" data-find="let command = match Command::parse(">ipc_<wbr>command</a></td></tr>
-<tr><td class="n">2</td><td>It connects to <code>$XDG_RUNTIME_DIR/deskshell.sock</code>, for 2 s at most</td><td>The shell counts as not running</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ipc/src/client.rs#L62" data-at="client.rs:62" data-find="pub fn connect(path">connect</a></td></tr>
-<tr><td class="n">3</td><td>The shell checks that the caller is the same user</td><td>The connection is closed</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ipc/src/server.rs#L192" data-at="server.rs:192" data-find="Ok(cred) if cred.uid() == uid">serve</a></td></tr>
-<tr><td class="n">4</td><td>It reads the call, within 1 s and up to 1 MiB</td><td>Late: closed. Too large: an error.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ipc/src/server.rs#L240" data-at="server.rs:240" data-find="async fn read_request(">read_<wbr>request</a></td></tr>
-<tr><td class="n">5</td><td>It checks the call against its own table. After an update, the command can be newer than the running shell.</td><td>An error that names the problem</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ipc/src/server.rs#L268" data-at="server.rs:268" data-find="let command = match Command::parse(">handle</a></td></tr>
-<tr><td class="n">6</td><td>The call waits in a queue of 64 for the shell loop</td><td>An error when the time limit ends</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ipc/src/server.rs#L106" data-at="server.rs:106" data-find="mpsc::channel(QUEUE)">QUEUE</a></td></tr>
-<tr><td class="n">7</td><td>The shell loop runs it. A call whose caller already got a time-out is skipped, so a late “toggle” does not open a panel by surprise.</td><td></td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panels.rs#L170" data-at="panels.rs:170" data-find="pub fn route(cancelled">route</a></td></tr>
-<tr><td class="n">8</td><td>The answer goes back: nothing, true or false, or a text</td><td>An error if the type is wrong</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ipc/src/server.rs#L311" data-at="server.rs:311" data-find="let got = reply.kind();">handle</a></td></tr>
+<tr><td class="n">1</td><td>The command looks up the target, the function and the number of arguments in its table</td><td>Exit code 2, no connection is made</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/cli.rs#L59" data-at="cli.rs:59" data-find="let command = match Command::parse(">ipc_<wbr>command</a></td></tr>
+<tr><td class="n">2</td><td>It connects to <code>$XDG_RUNTIME_DIR/deskshell.sock</code>, for 2 s at most</td><td>The shell counts as not running</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/ipc/src/client.rs#L62" data-at="client.rs:62" data-find="pub fn connect(path">connect</a></td></tr>
+<tr><td class="n">3</td><td>The shell checks that the caller is the same user</td><td>The connection is closed</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/ipc/src/server.rs#L192" data-at="server.rs:192" data-find="Ok(cred) if cred.uid() == uid">serve</a></td></tr>
+<tr><td class="n">4</td><td>It reads the call, within 1 s and up to 1 MiB</td><td>Late: closed. Too large: an error.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/ipc/src/server.rs#L240" data-at="server.rs:240" data-find="async fn read_request(">read_<wbr>request</a></td></tr>
+<tr><td class="n">5</td><td>It checks the call against its own table. After an update, the command can be newer than the running shell.</td><td>An error that names the problem</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/ipc/src/server.rs#L268" data-at="server.rs:268" data-find="let command = match Command::parse(">handle</a></td></tr>
+<tr><td class="n">6</td><td>The call waits in a queue of 64 for the shell loop</td><td>An error when the time limit ends</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/ipc/src/server.rs#L106" data-at="server.rs:106" data-find="mpsc::channel(QUEUE)">QUEUE</a></td></tr>
+<tr><td class="n">7</td><td>The shell loop runs it. A call whose caller already got a time-out is skipped, so a late “toggle” does not open a panel by surprise.</td><td></td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panels.rs#L180" data-at="panels.rs:180" data-find="pub fn route(cancelled">route</a></td></tr>
+<tr><td class="n">8</td><td>The answer goes back: nothing, true or false, or a text</td><td>An error if the type is wrong</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/ipc/src/server.rs#L311" data-at="server.rs:311" data-find="let got = reply.kind();">handle</a></td></tr>
 </tbody></table>
-<p>Only one shell can own the socket. It holds a lock on <code>deskshell.sock.lock</code> as long as it runs. With this lock, a socket file that is already there must be from a shell that has ended, so it is replaced. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ipc/src/server.rs#L79" data-at="server.rs:79" data-find="pub fn bind(path">Server::<wbr>bind</a></p>
+<p>Only one shell can own the socket. It holds a lock on <code>deskshell.sock.lock</code> as long as it runs. With this lock, a socket file that is already there must be from a shell that has ended, so it is replaced. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/ipc/src/server.rs#L79" data-at="server.rs:79" data-find="pub fn bind(path">Server::<wbr>bind</a></p>
 
 <h2 id="targets">The targets</h2>
-<p><code>deskshell ipc show</code> prints the whole table and does not need a running shell. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ipc/src/table.rs#L28" data-at="table.rs:28" data-find="pub static TARGETS">TARGETS</a></p>
+<p><code>deskshell ipc show</code> prints the whole table and does not need a running shell. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/ipc/src/table.rs#L28" data-at="table.rs:28" data-find="pub static TARGETS">TARGETS</a></p>
 <table>
 <thead><tr><th>Target</th><th>Functions</th></tr></thead>
 <tbody>
@@ -89,10 +89,10 @@
 <tr><td><code>isolation</code></td><td><code>toggle</code>, <code>on</code>, <code>off</code></td></tr>
 <tr><td><code>status</code>, <code>windows</code>, <code>clipboard</code></td><td><code>refreshUpdates</code>, <code>refresh</code>, <code>copyEpoch</code>. Mostly for scripts and other parts of deskshell.</td></tr>
 </tbody></table>
-<p>One panel is open at a time, and opening another closes it. A panel opens on the monitor that has the focus in Hyprland. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panels.rs#L283" data-at="panels.rs:283" data-find="pub fn command(">Manager::<wbr>command</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panels.rs#L233" data-at="panels.rs:233" data-find="pub fn choose_output&lt;&#x27;a&gt;(">choose_<wbr>output</a></p>
+<p>One panel is open at a time, and opening another closes it. A panel opens on the monitor that has the focus in Hyprland. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panels.rs#L294" data-at="panels.rs:294" data-find="pub fn command(">Manager::<wbr>command</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panels.rs#L244" data-at="panels.rs:244" data-find="pub fn choose_output&lt;&#x27;a&gt;(">choose_<wbr>output</a></p>
 
 <h2 id="time">Time limits</h2>
-<p>The command waits at least 1 s longer than the shell, so it normally gets the shell's own error. <code>--timeout MS</code> sets another time for the command. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/cli.rs#L78" data-at="cli.rs:78" data-find="pub(crate) fn default_timeout(">default_<wbr>timeout</a></p>
+<p>The command waits at least 1 s longer than the shell, so it normally gets the shell's own error. <code>--timeout MS</code> sets another time for the command. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/cli.rs#L78" data-at="cli.rs:78" data-find="pub(crate) fn default_timeout(">default_<wbr>timeout</a></p>
 <table>
 <thead><tr><th>Call</th><th>The shell answers within</th><th>Why</th></tr></thead>
 <tbody>
@@ -101,16 +101,16 @@
 <tr><td><code>updates cancel</code></td><td>12 s</td><td>The install must confirm the stop</td></tr>
 <tr><td><code>sharepicker pick</code>, <code>screenshot pick</code></td><td>300 s</td><td>A person chooses</td></tr>
 </tbody></table>
-<p>The two <code>pick</code> calls also end when the caller goes away, and the picker closes. All other calls go on without their caller. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ipc/src/table.rs#L384" data-at="table.rs:384" data-find="pub fn cancel_on_hangup(">cancel_<wbr>on_<wbr>hangup</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ipc/src/table.rs#L371" data-at="table.rs:371" data-find="pub fn handler_timeout(">handler_<wbr>timeout</a></p>
+<p>The two <code>pick</code> calls also end when the caller goes away, and the picker closes. All other calls go on without their caller. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/ipc/src/table.rs#L389" data-at="table.rs:389" data-find="pub fn cancel_on_hangup(">cancel_<wbr>on_<wbr>hangup</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/ipc/src/table.rs#L376" data-at="table.rs:376" data-find="pub fn handler_timeout(">handler_<wbr>timeout</a></p>
 
 <h2 id="other">Commands without the socket</h2>
 <p>Some commands must work when the shell is not running. They talk to systemd and not to the shell.</p>
 <ul>
-<li><code>deskshell lock</code> starts the lock unit and waits until the screen is locked. If that fails, it exits with 1. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/unit_cmd.rs#L20" data-at="unit_cmd.rs:20" data-find="pub fn lock(args">lock</a></li>
-<li><code>deskshell restart</code> clears a failed state of the shell's unit and restarts it. It does not wait. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/unit_cmd.rs#L34" data-at="unit_cmd.rs:34" data-find="pub fn restart(args">restart</a></li>
+<li><code>deskshell lock</code> starts the lock unit and waits until the screen is locked. If that fails, it exits with 1. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/unit_cmd.rs#L20" data-at="unit_cmd.rs:20" data-find="pub fn lock(args">lock</a></li>
+<li><code>deskshell restart</code> clears a failed state of the shell's unit and restarts it. It does not wait. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/unit_cmd.rs#L34" data-at="unit_cmd.rs:34" data-find="pub fn restart(args">restart</a></li>
 <li><code>deskshell session</code> and <code>deskshell launch</code> start the session and the apps. See <a href="session.html">Session start</a>.</li>
 </ul>
-<p>A wrong word after <code>deskshell</code> prints the usage and exits with 2. It never starts a second shell. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/lib.rs#L120" data-at="lib.rs:120" data-find="fn parse_shell_args(">parse_<wbr>shell_<wbr>args</a></p>
+<p>A wrong word after <code>deskshell</code> prints the usage and exits with 2. It never starts a second shell. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/lib.rs#L123" data-at="lib.rs:123" data-find="fn parse_shell_args(">parse_<wbr>shell_<wbr>args</a></p>
 
 <h2 id="fail">When something fails</h2>
 <p>Errors go to stderr. A key bind has no terminal, so there the user only sees that nothing happens.</p>

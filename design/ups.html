@@ -11,7 +11,7 @@
 <a class="back" href="index.html">deskshell design</a>
 <h1>UPS</h1>
 <p class="lead">The shell can watch a UPS on a serial port. It tells the user about a power outage, and it can power the computer off when the battery is low.</p>
-<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/system/src/ups</code>.</p>
+<p class="about">Describes <span id="tag">v0.9.0</span>. Code: <code>crates/system/src/ups</code>.</p>
 <nav><a href="#where">What runs where</a><a href="#poll">The poll</a><a href="#outage">An outage</a><a href="#off">Power off</a><a href="#fail">Failures</a></nav>
 </header>
 <main>
@@ -57,25 +57,25 @@
 </figure>
 
 <h2 id="poll">The poll</h2>
-<p>The UPS is set up in <code>$XDG_CONFIG_HOME/deskshell/ups.toml</code>. The key <code>port</code> names the serial port, and <code>power_off = true</code> lets the shell power the computer off. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/services.rs#L104" data-at="services.rs:104" data-find="pub fn parse_ups">parse_<wbr>ups</a> Without this file the shell opens no serial port. It never guesses one, because bytes can do harm to an unknown device.</p>
-<p>The shell knows only two requests of the Megatec protocol, and both only read. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/ups/megatec.rs#L6" data-at="megatec.rs:6" data-find="pub enum Query">Query</a></p>
+<p>The UPS is set up in <code>$XDG_CONFIG_HOME/deskshell/ups.toml</code>. The key <code>port</code> names the serial port, and <code>power_off = true</code> lets the shell power the computer off. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/services.rs#L105" data-at="services.rs:105" data-find="pub fn parse_ups">parse_<wbr>ups</a> Without this file the shell opens no serial port. It never guesses one, because bytes can do harm to an unknown device.</p>
+<p>The shell knows only two requests of the Megatec protocol, and both only read. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/ups/megatec.rs#L6" data-at="megatec.rs:6" data-find="pub enum Query">Query</a></p>
 <table>
 <thead><tr><th>Request</th><th>Answer</th><th>When</th></tr></thead>
 <tbody>
-<tr><td><code>Q1</code>, the status</td><td>On battery or not, battery low or not, faults, voltages, temperature</td><td>Every 5 s on mains, every 2 s on battery, and when the Hub opens <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/service.rs#L71" data-at="service.rs:71" data-find="ups_battery_interval: Duration::from_secs(2)">ups_<wbr>battery_<wbr>interval</a></td></tr>
+<tr><td><code>Q1</code>, the status</td><td>On battery or not, battery low or not, faults, voltages, temperature</td><td>Every 5 s on mains, every 2 s on battery, and when the Hub opens <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/service.rs#L71" data-at="service.rs:71" data-find="ups_battery_interval: Duration::from_secs(2)">ups_<wbr>battery_<wbr>interval</a></td></tr>
 <tr><td><code>F</code>, the rating</td><td>The rated voltages. The shell needs the one of the battery</td><td>After the port opens, and after a failed poll</td></tr>
 </tbody></table>
 <h3>When a status counts</h3>
 <p>A wrong status can power off the computer. So the shell takes one only when all of this is true:</p>
 <ol>
-<li>No old bytes wait on the port before the request. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/ups/serial.rs#L95" data-at="serial.rs:95" data-find="Stray::Refuse =&gt; drain(fd, deadline)?">exchange</a></li>
-<li>The answer ends within 1 s. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/ups/serial.rs#L18" data-at="serial.rs:18" data-find="pub(crate) const REPLY_TIMEOUT">REPLY_<wbr>TIMEOUT</a></li>
-<li>The answer has exactly 8 fields, and the last one has exactly 8 status bits. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/ups/megatec.rs#L64" data-at="megatec.rs:64" data-find="pub fn parse_status">parse_<wbr>status</a></li>
+<li>No old bytes wait on the port before the request. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/ups/serial.rs#L95" data-at="serial.rs:95" data-find="Stray::Refuse =&gt; drain(fd, deadline)?">exchange</a></li>
+<li>The answer ends within 1 s. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/ups/serial.rs#L18" data-at="serial.rs:18" data-find="pub(crate) const REPLY_TIMEOUT">REPLY_<wbr>TIMEOUT</a></li>
+<li>The answer has exactly 8 fields, and the last one has exactly 8 status bits. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/ups/megatec.rs#L64" data-at="megatec.rs:64" data-find="pub fn parse_status">parse_<wbr>status</a></li>
 <li>Nothing else comes with it.</li>
 </ol>
-<p>In all other cases the poll failed. The next poll then asks for the rating first. The UPS answers in order, so the rating proves that no late status is still on its way. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/ups/mod.rs#L155" data-at="mod.rs:155" data-find="fn poll(&amp;mut self) -&gt; Reply">Poller::<wbr>poll</a></p>
+<p>In all other cases the poll failed. The next poll then asks for the rating first. The UPS answers in order, so the rating proves that no late status is still on its way. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/ups/mod.rs#L155" data-at="mod.rs:155" data-find="fn poll(&amp;mut self) -&gt; Reply">Poller::<wbr>poll</a></p>
 <h3>The charge</h3>
-<p>The status has no percent, only a voltage. On battery the shell makes a rough percent from the voltage of one cell. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/ups/megatec.rs#L143" data-at="megatec.rs:143" data-find="pub fn charge(battery_volts">charge</a> On mains it shows none, because the charger raises the voltage.</p>
+<p>The status has no percent, only a voltage. On battery the shell makes a rough percent from the voltage of one cell. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/ups/megatec.rs#L143" data-at="megatec.rs:143" data-find="pub fn charge(battery_volts">charge</a> On mains it shows none, because the charger raises the voltage.</p>
 
 <h2 id="outage">An outage</h2>
 <div class="states">
@@ -83,26 +83,26 @@
 <div><b>On battery</b>A poll every 2 s.<span>The battery runs low: a second toast. Mains is back: a toast, then the first state again.</span></div>
 <div><b>Battery low</b>Three good reads in a row lead to the power off, when it is allowed.<span>Mains is back: a toast, then the first state again.</span></div>
 </div>
-<p>Each toast comes once per outage. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/ups/policy.rs#L77" data-at="policy.rs:77" data-find="pub(crate) fn observe">Policy::<wbr>observe</a> The toasts about the outage and the low battery show also with do not disturb on, and they have a <a href="sounds.html">sound</a>. When one read leads to two toasts, only the last one has it.</p>
+<p>Each toast comes once per outage. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/ups/policy.rs#L77" data-at="policy.rs:77" data-find="pub(crate) fn observe">Policy::<wbr>observe</a> The toasts about the outage and the low battery show also with do not disturb on, and they have a <a href="sounds.html">sound</a>. When one read leads to two toasts, only the last one has it.</p>
 
 <h2 id="off">Powering off</h2>
 <ol>
 <li>The file has <code>power_off = true</code>. Without it, the toast asks the user to save the work and shut down.</li>
-<li>Three reads in a row say both on battery and battery low. A failed poll starts the count again. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/ups/policy.rs#L6" data-at="policy.rs:6" data-find="pub(crate) const LOW_READS">LOW_<wbr>READS</a></li>
-<li>The shell asks logind to power off. The request allows no password question, because maybe nobody is there to answer it. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/ups/mod.rs#L109" data-at="mod.rs:109" data-find=".power_off(false)">power_<wbr>off_<wbr>on</a></li>
-<li>Only one request runs at a time, for up to 10 s. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/service.rs#L72" data-at="service.rs:72" data-find="ups_power_off_timeout: Duration::from_secs(10)">ups_<wbr>power_<wbr>off_<wbr>timeout</a></li>
-<li>When logind refuses or does not answer, the next low read tries again. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/ups/policy.rs#L110" data-at="policy.rs:110" data-find="pub(crate) fn power_off_failed">power_<wbr>off_<wbr>failed</a></li>
+<li>Three reads in a row say both on battery and battery low. A failed poll starts the count again. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/ups/policy.rs#L6" data-at="policy.rs:6" data-find="pub(crate) const LOW_READS">LOW_<wbr>READS</a></li>
+<li>The shell asks logind to power off. The request allows no password question, because maybe nobody is there to answer it. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/ups/mod.rs#L109" data-at="mod.rs:109" data-find=".power_off(false)">power_<wbr>off_<wbr>on</a></li>
+<li>Only one request runs at a time, for up to 10 s. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/service.rs#L72" data-at="service.rs:72" data-find="ups_power_off_timeout: Duration::from_secs(10)">ups_<wbr>power_<wbr>off_<wbr>timeout</a></li>
+<li>When logind refuses or does not answer, the next low read tries again. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/ups/policy.rs#L110" data-at="policy.rs:110" data-find="pub(crate) fn power_off_failed">power_<wbr>off_<wbr>failed</a></li>
 </ol>
-<p>A read that says mains is back drops a request that did not go out yet. When both are ready at the same moment, the read goes first. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/ups/mod.rs#L317" data-at="mod.rs:317" data-find="biased;">run</a> A request that logind already has cannot be taken back.</p>
+<p>A read that says mains is back drops a request that did not go out yet. When both are ready at the same moment, the read goes first. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/ups/mod.rs#L317" data-at="mod.rs:317" data-find="biased;">run</a> A request that logind already has cannot be taken back.</p>
 
 <h2 id="fail">When something fails</h2>
 <table>
 <thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
 <tbody>
-<tr><td>The file has a mistake or an unknown key</td><td>The UPS stays off, and the journal names the mistake. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/services.rs#L114" data-at="services.rs:114" data-find="fn ups_backend()">ups_<wbr>backend</a></td><td>No row for the UPS in the Hub</td></tr>
+<tr><td>The file has a mistake or an unknown key</td><td>The UPS stays off, and the journal names the mistake. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/services.rs#L115" data-at="services.rs:115" data-find="fn ups_backend()">ups_<wbr>backend</a></td><td>No row for the UPS in the Hub</td></tr>
 <tr><td>The port does not exist</td><td>Each poll tries to open it again.</td><td>“No port” in the Hub</td></tr>
 <tr><td>The user may not open the port</td><td>The same.</td><td>“No access to the port”</td></tr>
-<tr><td>The UPS does not answer, or the answer is broken</td><td>Two failed polls keep the last status, and the third one shows the fault. Before the first status, it shows at once. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/ups/mod.rs#L273" data-at="mod.rs:273" data-find="const KEEP_FAILED: u8">KEEP_<wbr>FAILED</a></td><td>“No reply”</td></tr>
+<tr><td>The UPS does not answer, or the answer is broken</td><td>Two failed polls keep the last status, and the third one shows the fault. Before the first status, it shows at once. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/ups/mod.rs#L273" data-at="mod.rs:273" data-find="const KEEP_FAILED: u8">KEEP_<wbr>FAILED</a></td><td>“No reply”</td></tr>
 <tr><td>logind refuses the power off</td><td>The next low read asks again.</td><td>One toast per outage, with the reason</td></tr>
 <tr><td>The shell does not run</td><td>Nothing watches the UPS.</td><td>Nothing</td></tr>
 </tbody></table>

@@ -11,7 +11,7 @@
 <a class="back" href="index.html">deskshell design</a>
 <h1>Bar</h1>
 <p class="lead">Every monitor has one bar at the top. It shows the workspaces, the windows of the workspace on that monitor, the tray, the state of the system and the clock. All bars share one state, and each bar draws only when something on it changes.</p>
-<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/deskshell/src/bar</code>, <code>crates/deskshell/src/shell/bars.rs</code>, <code>crates/core/src/bar.rs</code>.</p>
+<p class="about">Describes <span id="tag">v0.9.0</span>. Code: <code>crates/deskshell/src/bar</code>, <code>crates/deskshell/src/shell/bars.rs</code>, <code>crates/core/src/bar.rs</code>.</p>
 <nav><a href="#where">What runs where</a><a href="#parts">The parts</a><a href="#tabs">Window tabs</a><a href="#redraw">When it draws</a><a href="#over">Level and tooltip</a><a href="#fail">Failures</a></nav>
 </header>
 <main>
@@ -47,7 +47,7 @@
 </figure>
 
 <h2 id="parts">The parts</h2>
-<p>A bar is a layer surface on the top layer. It takes no keyboard and reserves its height at the top of the monitor, so tiled windows stay below it. It opens when Hyprland reports a monitor and closes when the monitor goes. <a href="shell.html">Shell loop and panels</a> describes the loop itself. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/bars.rs#L1989" data-at="bars.rs:1989" data-find="pub fn bar_settings(">bar_<wbr>settings</a></p>
+<p>A bar is a layer surface on the top layer. It takes no keyboard and reserves its height at the top of the monitor, so tiled windows stay below it. It opens when Hyprland reports a monitor and closes when the monitor goes. <a href="shell.html">Shell loop and panels</a> describes the loop itself. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/bars.rs#L1989" data-at="bars.rs:1989" data-find="pub fn bar_settings(">bar_<wbr>settings</a></p>
 <table>
 <thead><tr><th>Part</th><th>Shows</th><th>Mouse</th></tr></thead>
 <tbody>
@@ -55,7 +55,7 @@
 <tr><td>Workspace dots</td><td>The numbered workspaces of all monitors. The focused one is wide, one that wants attention is red.</td><td>Click goes to it, the wheel goes to the next or previous one and wraps around</td></tr>
 <tr><td>Tray</td><td>Icons of running apps</td><td>See <a href="tray.html">Tray</a></td></tr>
 <tr><td>Tabs, in the middle</td><td>The windows of this monitor's workspace</td><td>Click focuses, the wheel moves the focus one column</td></tr>
-<tr><td>Update pill</td><td>The running system update, how much is done, or that it waits for a password</td><td>Click opens <a href="updates.html">Updates</a></td></tr>
+<tr><td>Update pill</td><td>The running system update or AUR build, how much is done, or that it waits for a password</td><td>Click opens <a href="updates.html">Updates</a></td></tr>
 <tr><td>Media pill</td><td>Cover art and eight level bars while a player has a track</td><td>Left opens <a href="media.html">Media</a>, right is play or pause</td></tr>
 <tr><td>Recording pill</td><td>The time of the running <a href="recording.html">screen recording</a></td><td>Click stops it</td></tr>
 <tr><td>Microphone and camera dots</td><td>That an app uses one of them now</td><td>Hover shows which apps</td></tr>
@@ -63,34 +63,34 @@
 <tr><td>Bell</td><td>How many <a href="notifications.html">notifications</a> the history holds, and if do not disturb is on</td><td>Left opens the Hub, right switches do not disturb, middle clears the history</td></tr>
 <tr><td>Clock</td><td>Time and date</td><td>Click opens the <a href="calendar.html">calendar</a></td></tr>
 </tbody></table>
-<p>A panel opens on the monitor of the bar that was clicked. A second click closes it. All clicks go through one function that has no side effects. It only answers with a request, and the shell loop runs it. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/bar/mod.rs#L382" data-at="mod.rs:382" data-find="pub fn update(&amp;self, monitor: Option&lt;&amp;str&gt;">Bars::<wbr>update</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/bars.rs#L1421" data-at="bars.rs:1421" data-find="fn bar_request(">bar_<wbr>request</a></p>
-<p>The name of the app behind a microphone or camera dot comes from its window. If the process has no window, its parents are searched, then its systemd unit, then its process name. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/bars.rs#L907" data-at="bars.rs:907" data-find="fn bar_in_use(">bar_<wbr>in_<wbr>use</a></p>
+<p>A panel opens on the monitor of the bar that was clicked. A second click closes it. All clicks go through one function that has no side effects. It only answers with a request, and the shell loop runs it. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/mod.rs#L382" data-at="mod.rs:382" data-find="pub fn update(&amp;self, monitor: Option&lt;&amp;str&gt;">Bars::<wbr>update</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/bars.rs#L1421" data-at="bars.rs:1421" data-find="fn bar_request(">bar_<wbr>request</a></p>
+<p>The name of the app behind a microphone or camera dot comes from its window. If the process has no window, its parents are searched, then its systemd unit, then its process name. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/bars.rs#L907" data-at="bars.rs:907" data-find="fn bar_in_use(">bar_<wbr>in_<wbr>use</a></p>
 
 <h2 id="tabs">Window tabs</h2>
-<p>The tabs follow the layout on the screen. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/bar.rs#L65" data-at="bar.rs:65" data-find="pub fn build(">Tabs::<wbr>build</a></p>
+<p>The tabs follow the layout on the screen. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/core/src/bar.rs#L65" data-at="bar.rs:65" data-find="pub fn build(">Tabs::<wbr>build</a></p>
 <ol>
 <li>Tiled windows come first, from left to right, then from top to bottom.</li>
 <li>After a thin line comes the focused floating window, if there is one.</li>
-<li>The other floating windows share one chip that shows how many there are. Each click on it brings the next one to the front. Pinned windows are not counted. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/bar.rs#L155" data-at="bar.rs:155" data-find="pub fn cycle_stack(">cycle_<wbr>stack</a></li>
+<li>The other floating windows share one chip that shows how many there are. Each click on it brings the next one to the front. Pinned windows are not counted. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/core/src/bar.rs#L155" data-at="bar.rs:155" data-find="pub fn cycle_stack(">cycle_<wbr>stack</a></li>
 </ol>
-<p>Only the focused window shows its name. That is the name from its desktop entry, or else the window title without the app name at the end. The others show their icon. The space for the name is between 60 and 320 px and shrinks with the number of windows. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/bar.rs#L186" data-at="bar.rs:186" data-find="pub fn title_max_width(">title_<wbr>max_<wbr>width</a></p>
-<p>In a scrolling layout some windows are outside the screen. A window counts as on screen when more than 100 px of it are visible, or more than a quarter of a narrow one. If any tiled window is off screen, a frame marks the tabs that are on it, and the others are pale. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/bar.rs#L40" data-at="bar.rs:40" data-find="pub fn is_on_screen(">is_<wbr>on_<wbr>screen</a></p>
-<p>Each bar remembers the last focused window of its monitor, so its tab keeps the name while another monitor has the focus. A click on a tiled window focuses it and scrolls it into view. A click on a floating one focuses and raises it. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/bar.rs#L248" data-at="bar.rs:248" data-find="pub fn focus_window(">focus_<wbr>window</a></p>
+<p>Only the focused window shows its name. That is the name from its desktop entry, or else the window title without the app name at the end. The others show their icon. The space for the name is between 60 and 320 px and shrinks with the number of windows. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/core/src/bar.rs#L186" data-at="bar.rs:186" data-find="pub fn title_max_width(">title_<wbr>max_<wbr>width</a></p>
+<p>In a scrolling layout some windows are outside the screen. A window counts as on screen when more than 100 px of it are visible, or more than a quarter of a narrow one. If any tiled window is off screen, a frame marks the tabs that are on it, and the others are pale. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/core/src/bar.rs#L40" data-at="bar.rs:40" data-find="pub fn is_on_screen(">is_<wbr>on_<wbr>screen</a></p>
+<p>Each bar remembers the last focused window of its monitor, so its tab keeps the name while another monitor has the focus. A click on a tiled window focuses it and scrolls it into view. A click on a floating one focuses and raises it. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/core/src/bar.rs#L248" data-at="bar.rs:248" data-find="pub fn focus_window(">focus_<wbr>window</a></p>
 
 <h2 id="redraw">When it draws</h2>
 <p>Every change goes through a comparison first. A volume step that keeps the same icon, for example, draws nothing.</p>
 <table>
 <thead><tr><th>Change</th><th>Which bars draw</th><th>Code</th></tr></thead>
 <tbody>
-<tr><td>A window moves, opens, closes or gets focus</td><td>Only the bars of monitors whose tabs change</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/bar/hypr.rs#L167" data-at="hypr.rs:167" data-find="pub fn monitor_changed(">monitor_<wbr>changed</a></td></tr>
-<tr><td>A workspace dot or the keyboard layout changes</td><td>All</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/bar/hypr.rs#L109" data-at="hypr.rs:109" data-find="pub fn sync(&amp;mut self">Hypr::<wbr>sync</a></td></tr>
-<tr><td>Network, audio, bell, tray, media or update</td><td>All, if a value on the bar is different</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/bar/status.rs#L68" data-at="status.rs:68" data-find="pub fn sync_audio(">sync_<wbr>audio</a></td></tr>
-<tr><td>The music plays</td><td>All, up to 60 times a second, if a level bar moved</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/bar/media.rs#L88" data-at="media.rs:88" data-find="pub fn sync_spectrum(">sync_<wbr>spectrum</a></td></tr>
-<tr><td>The clock</td><td>All, once a minute</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/bar/mod.rs#L320" data-at="mod.rs:320" data-find="pub fn set_time(">set_<wbr>time</a></td></tr>
-<tr><td>A recording runs</td><td>All, once a second</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/bar/recording.rs#L79" data-at="recording.rs:79" data-find="pub fn seconds(">seconds</a></td></tr>
-<tr><td>The pointer enters a chip</td><td>Only that bar</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/bar/mod.rs#L126" data-at="mod.rs:126" data-find="pub fn redraws(">redraws</a></td></tr>
+<tr><td>A window moves, opens, closes or gets focus</td><td>Only the bars of monitors whose tabs change</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/hypr.rs#L167" data-at="hypr.rs:167" data-find="pub fn monitor_changed(">monitor_<wbr>changed</a></td></tr>
+<tr><td>A workspace dot or the keyboard layout changes</td><td>All</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/hypr.rs#L109" data-at="hypr.rs:109" data-find="pub fn sync(&amp;mut self">Hypr::<wbr>sync</a></td></tr>
+<tr><td>Network, audio, bell, tray, media or update</td><td>All, if a value on the bar is different</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/status.rs#L68" data-at="status.rs:68" data-find="pub fn sync_audio(">sync_<wbr>audio</a></td></tr>
+<tr><td>The music plays</td><td>All, up to 60 times a second, if a level bar moved</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/media.rs#L88" data-at="media.rs:88" data-find="pub fn sync_spectrum(">sync_<wbr>spectrum</a></td></tr>
+<tr><td>The clock</td><td>All, once a minute</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/mod.rs#L320" data-at="mod.rs:320" data-find="pub fn set_time(">set_<wbr>time</a></td></tr>
+<tr><td>A recording runs</td><td>All, once a second</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/recording.rs#L79" data-at="recording.rs:79" data-find="pub fn seconds(">seconds</a></td></tr>
+<tr><td>The pointer enters a chip</td><td>Only that bar</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/mod.rs#L126" data-at="mod.rs:126" data-find="pub fn redraws(">redraws</a></td></tr>
 </tbody></table>
-<p>An animation asks for the next frame only while something still moves. A bar under a fullscreen window gets no frames from Hyprland. Its values jump to their end, and what leaves the bar is dropped by a timer after 170 ms instead of by a frame. When the fullscreen window goes, the bar is already correct and nothing plays late. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/bars.rs#L419" data-at="bars.rs:419" data-find="fn bar_exit_timer(">bar_<wbr>exit_<wbr>timer</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/bar/anim.rs#L709" data-at="anim.rs:709" data-find="pub fn next_exit(">next_<wbr>exit</a></p>
+<p>An animation asks for the next frame only while something still moves. A bar under a fullscreen window gets no frames from Hyprland. Its values jump to their end, and what leaves the bar is dropped by a timer after 170 ms instead of by a frame. When the fullscreen window goes, the bar is already correct and nothing plays late. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/bars.rs#L419" data-at="bars.rs:419" data-find="fn bar_exit_timer(">bar_<wbr>exit_<wbr>timer</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/anim.rs#L709" data-at="anim.rs:709" data-find="pub fn next_exit(">next_<wbr>exit</a></p>
 
 <h2 id="over">Level display and tooltip</h2>
 <div class="states">
@@ -98,7 +98,7 @@
 <div><b>Over fullscreen</b>If a fullscreen window covers the bar, the level shows in a small window above everything.<span>Short text messages also show here, and only here.</span></div>
 <div><b>Tooltip</b>Opens under a tab, or under the microphone and camera dots, and follows it when it moves.<span>After 400 ms of hover. A click or the level display closes it.</span></div>
 </div>
-<p>Each new level gets a new number. The timer that hides the display carries the number it was started for, so an old timer never hides a newer level. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/bar/osd.rs#L59" data-at="osd.rs:59" data-find="pub fn hide(">Osd::<wbr>hide</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/bar/osd.rs#L76" data-at="osd.rs:76" data-find="pub fn place(">place</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/bars.rs#L1590" data-at="bars.rs:1590" data-find="fn bar_tip_due(">bar_<wbr>tip_<wbr>due</a></p>
+<p>Each new level gets a new number. The timer that hides the display carries the number it was started for, so an old timer never hides a newer level. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/osd.rs#L59" data-at="osd.rs:59" data-find="pub fn hide(">Osd::<wbr>hide</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/osd.rs#L76" data-at="osd.rs:76" data-find="pub fn place(">place</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/bars.rs#L1590" data-at="bars.rs:1590" data-find="fn bar_tip_due(">bar_<wbr>tip_<wbr>due</a></p>
 
 <h2 id="fail">When something fails</h2>
 <table>

@@ -11,7 +11,7 @@
 <a class="back" href="index.html">deskshell design</a>
 <h1>Keyboard layout</h1>
 <p class="lead">For people who type in more than one keyboard layout. deskshell remembers the layout of each window and of each panel with a text field, and sets it when that window or panel gets the keyboard. A PIN prompt always gets the first layout.</p>
-<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/deskshell/src/keyboard_layout</code>, <code>crates/deskshell/src/shell/keyboard_link.rs</code>.</p>
+<p class="about">Describes <span id="tag">v0.9.0</span>. Code: <code>crates/deskshell/src/keyboard_layout</code>, <code>crates/deskshell/src/shell/keyboard_link.rs</code>.</p>
 <nav><a href="#where">What runs where</a><a href="#who">Who gets which layout</a><a href="#look">From an event to a switch</a><a href="#user">Was it the user?</a><a href="#lock">With the lock</a><a href="#fail">Failures</a></nav>
 </header>
 <main>
@@ -48,7 +48,7 @@
 </figure>
 
 <h2 id="who">Who gets which layout</h2>
-<p>The shell knows which of its own surfaces has the keyboard, because Wayland tells it. If none has it, a window has it. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/keyboard_link.rs#L69" data-at="keyboard_link.rs:69" data-find="fn keyboard_holder(">keyboard_<wbr>holder</a> The first layout is the first one in <code>kb_layout</code> of the Hyprland config.</p>
+<p>The shell knows which of its own surfaces has the keyboard, because Wayland tells it. If none has it, a window has it. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/keyboard_link.rs#L69" data-at="keyboard_link.rs:69" data-find="fn keyboard_holder(">keyboard_<wbr>holder</a> The first layout is the first one in <code>kb_layout</code> of the Hyprland config.</p>
 <table>
 <thead><tr><th>Who has the keyboard</th><th>Layout at the start</th><th>When the user switches</th></tr></thead>
 <tbody>
@@ -59,13 +59,13 @@
 <tr><td>Other panels and menus, such as the overview</td><td>Stays as it is</td><td>Works, but is not saved</td></tr>
 <tr><td>No window, or the lock</td><td>Stays as it is</td><td>Not touched</td></tr>
 </tbody></table>
-<p>One function holds these rules. It only decides, and the module then does what it says. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/keyboard_layout/memory.rs#L180" data-at="memory.rs:180" data-find="pub fn step(&amp;mut self, look">Memory::<wbr>step</a></p>
+<p>One function holds these rules. It only decides, and the module then does what it says. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/memory.rs#L180" data-at="memory.rs:180" data-find="pub fn step(&amp;mut self, look">Memory::<wbr>step</a></p>
 
 <h2 id="look">From an event to a switch</h2>
-<p>The module does not follow the layout from event to event. Each event only makes it look, and it decides from what Hyprland says at that moment. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/keyboard_layout/mod.rs#L295" data-at="mod.rs:295" data-find="async fn look(">look</a></p>
+<p>The module does not follow the layout from event to event. Each event only makes it look, and it decides from what Hyprland says at that moment. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/mod.rs#L295" data-at="mod.rs:295" data-find="async fn look(">look</a></p>
 <ol>
-<li>Something wakes it: a new focus, a layout switch, a config reload, a reconnect, another panel, a lock or an unlock. Events that already wait are taken together. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/keyboard_layout/mod.rs#L248" data-at="mod.rs:248" data-find="fn note(&amp;mut self, notice: Notice)">note</a></li>
-<li>It asks Hyprland in one request: is the session locked, which window is active, and which layout does each keyboard have. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/keyboard_layout/mod.rs#L501" data-at="mod.rs:501" data-find="const COMMANDS: [&amp;str; 4]">COMMANDS</a></li>
+<li>Something wakes it: a new focus, a layout switch, a config reload, a reconnect, another panel, a lock or an unlock. Events that already wait are taken together. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/mod.rs#L248" data-at="mod.rs:248" data-find="fn note(&amp;mut self, notice: Notice)">note</a></li>
+<li>It asks Hyprland in one request: is the session locked, which window is active, and which layout does each keyboard have. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/mod.rs#L501" data-at="mod.rs:501" data-find="const COMMANDS: [&amp;str; 4]">COMMANDS</a></li>
 <li>If the session is locked, it stops here until the unlock.</li>
 <li>If something new came in during the request, the answer can be old. It asks again.</li>
 <li>If the keyboard went to another window or panel, it looks up that layout and sets it. Nothing is saved.</li>
@@ -78,9 +78,9 @@
 <table>
 <thead><tr><th>Reason</th><th>How it is seen</th></tr></thead>
 <tbody>
-<tr><td>A keyboard is plugged in or comes back over Bluetooth. It starts in the first layout.</td><td>Hyprland has not named it before, or it is in the first layout and the kernel made an input device with its name in the last 3 s. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/keyboard_layout/plug.rs#L45" data-at="plug.rs:45" data-find="pub fn just_plugged()">just_<wbr>plugged</a></td></tr>
-<tr><td>A device that is a keyboard only by name, such as a power button or a YubiKey</td><td>By name. It is still switched with the others, because Hyprland can give a window the layout of the device that was used last. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/keyboard_layout/memory.rs#L17" data-at="memory.rs:17" data-find="const QUIET: [&amp;str; 6]">QUIET</a></td></tr>
-<tr><td>The Hyprland config is reloaded</td><td>The event. The module waits 200 ms, because Hyprland builds the keyboards again first. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/keyboard_layout/mod.rs#L26" data-at="mod.rs:26" data-find="const RELOAD_SETTLE">RELOAD_<wbr>SETTLE</a></td></tr>
+<tr><td>A keyboard is plugged in or comes back over Bluetooth. It starts in the first layout.</td><td>Hyprland has not named it before, or it is in the first layout and the kernel made an input device with its name in the last 3 s. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/plug.rs#L45" data-at="plug.rs:45" data-find="pub fn just_plugged()">just_<wbr>plugged</a></td></tr>
+<tr><td>A device that is a keyboard only by name, such as a power button or a YubiKey</td><td>By name. It is still switched with the others, because Hyprland can give a window the layout of the device that was used last. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/memory.rs#L17" data-at="memory.rs:17" data-find="const QUIET: [&amp;str; 6]">QUIET</a></td></tr>
+<tr><td>The Hyprland config is reloaded</td><td>The event. The module waits 200 ms, because Hyprland builds the keyboards again first. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/mod.rs#L26" data-at="mod.rs:26" data-find="const RELOAD_SETTLE">RELOAD_<wbr>SETTLE</a></td></tr>
 <tr><td>An unlock, or a new connection to Hyprland</td><td>The event</td></tr>
 </tbody></table>
 <p>A virtual keyboard and a keyboard with another list of layouts are left alone. If the list in the config changes, all saved layouts are dropped, because their numbers mean other layouts then.</p>
@@ -88,22 +88,22 @@
 <h2 id="lock">With the lock</h2>
 <p>The lock runs without the shell, so it switches layouts itself. If the active layout is not English, it sets the first layout, and after the unlock the second one. Both can look like the user's switch.</p>
 <ul>
-<li>The lock makes the file <code>deskshell-lock.layout</code> before its first switch and removes it after its last one. The module waits for that, but not longer than 2 s, and then sets the layout of the window. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/keyboard_layout/mod.rs#L405" data-at="mod.rs:405" data-find="fn lock_is_busy(">lock_<wbr>is_<wbr>busy</a></li>
-<li>Each switch by the module ends with the question if the session is locked. If the lock came in between, the keyboards go back to the first layout. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/keyboard_layout/mod.rs#L421" data-at="mod.rs:421" data-find="async fn switch(&amp;mut self">switch</a></li>
+<li>The lock makes the file <code>deskshell-lock.layout</code> before its first switch and removes it after its last one. The module waits for that, but not longer than 2 s, and then sets the layout of the window. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/mod.rs#L405" data-at="mod.rs:405" data-find="fn lock_is_busy(">lock_<wbr>is_<wbr>busy</a></li>
+<li>Each switch by the module ends with the question if the session is locked. If the lock came in between, the keyboards go back to the first layout. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/mod.rs#L421" data-at="mod.rs:421" data-find="async fn switch(&amp;mut self">switch</a></li>
 </ul>
 
 <h2 id="fail">When something fails</h2>
 <table>
 <thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
 <tbody>
-<tr><td>Hyprland does not answer</td><td>The module asks again after 250 ms. The wait doubles up to 5 s. A new event makes it ask at once. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/keyboard_layout/mod.rs#L33" data-at="mod.rs:33" data-find="const RETRY: [Duration; 2]">RETRY</a></td><td>The old layout stays for that time</td></tr>
+<tr><td>Hyprland does not answer</td><td>The module asks again after 250 ms. The wait doubles up to 5 s. A new event makes it ask at once. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/mod.rs#L33" data-at="mod.rs:33" data-find="const RETRY: [Duration; 2]">RETRY</a></td><td>The old layout stays for that time</td></tr>
 <tr><td>Hyprland does not switch one keyboard</td><td>That keyboard is left alone until the next reload or reconnect. Otherwise it would look like a switch by the user each time.</td><td>That keyboard keeps its layout. The others work.</td></tr>
-<tr><td>The shell restarts</td><td>The layouts are read from <code>layouts.json</code>. Windows that closed meanwhile are dropped. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/keyboard_layout/store.rs#L24" data-at="store.rs:24" data-find="pub fn load(path">load</a></td><td>Nothing</td></tr>
+<tr><td>The shell restarts</td><td>The layouts are read from <code>layouts.json</code>. Windows that closed meanwhile are dropped. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/store.rs#L24" data-at="store.rs:24" data-find="pub fn load(path">load</a></td><td>Nothing</td></tr>
 <tr><td><code>layouts.json</code> is broken, or is from another Hyprland session</td><td>It is ignored. The active window keeps the layout that is set, all others start with the first one.</td><td>The layouts must be set once more</td></tr>
 <tr><td>The marker file of the lock stays</td><td>The module goes on after 2 s.</td><td>After an unlock the layout can be wrong for 2 s</td></tr>
 <tr><td>The user switches in the few milliseconds of a focus change</td><td>The switch can be lost.</td><td>The switch must be done again</td></tr>
 </tbody></table>
-<p><code>DESKSHELL_KEYBOARD_LAYOUT=0</code> in the environment of the shell turns the module off. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/keyboard_layout/mod.rs#L35" data-at="mod.rs:35" data-find="pub fn enabled(">enabled</a></p>
+<p><code>DESKSHELL_KEYBOARD_LAYOUT=0</code> in the environment of the shell turns the module off. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/mod.rs#L35" data-at="mod.rs:35" data-find="pub fn enabled(">enabled</a></p>
 </main>
 </body>
 </html>

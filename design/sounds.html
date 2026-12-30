@@ -11,7 +11,7 @@
 <a class="back" href="index.html">deskshell design</a>
 <h1>Sounds</h1>
 <p class="lead">The shell plays a sound for two events: the UPS needs the user, or a security key still waits for a touch. All other events are silent.</p>
-<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/media/src/sound</code>, <code>crates/deskshell/src/sounds.rs</code>, <code>crates/deskshell/src/shell/sound_link.rs</code>.</p>
+<p class="about">Describes <span id="tag">v0.9.0</span>. Code: <code>crates/media/src/sound</code>, <code>crates/deskshell/src/sounds.rs</code>, <code>crates/deskshell/src/shell/sound_link.rs</code>.</p>
 <nav><a href="#where">What runs where</a><a href="#which">Two sounds</a><a href="#touch">Late touch</a><a href="#play">Playing</a><a href="#fail">Failures</a></nav>
 </header>
 <main>
@@ -74,39 +74,39 @@
 <tr><td>Do not disturb</td><td>Plays anyway, and the toast shows too</td><td>Silent</td></tr>
 <tr><td>Session is locked</td><td>Plays</td><td>Silent</td></tr>
 <tr><td>How often</td><td>Once for each reading of the UPS that brings alarms</td><td>Once for each wait</td></tr>
-<tr><td>Code</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/bars.rs#L723" data-at="bars.rs:723" data-find="SystemEffect::Alarm { summary, body, sound } =&gt; {">SystemEffect::<wbr>Alarm</a></td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/touch/mod.rs#L84" data-at="mod.rs:84" data-find="pub const OVERDUE">OVERDUE</a></td></tr>
+<tr><td>Code</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/bars.rs#L723" data-at="bars.rs:723" data-find="SystemEffect::Alarm { summary, body, sound } =&gt; {">SystemEffect::<wbr>Alarm</a></td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/auth/src/touch/mod.rs#L84" data-at="mod.rs:84" data-find="pub const OVERDUE">OVERDUE</a></td></tr>
 </tbody></table>
 <h3>Off switch</h3>
-<p><code>DESKSHELL_SOUNDS=0</code> in the shell's environment turns both sounds off. The toasts and the touch card stay. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/services.rs#L78" data-at="services.rs:78" data-find="pub const SOUNDS_ENV">SOUNDS_<wbr>ENV</a> The alarms themselves are on the <a href="ups.html">UPS page</a>.</p>
+<p><code>DESKSHELL_SOUNDS=0</code> in the shell's environment turns both sounds off. The toasts and the touch card stay. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/services.rs#L79" data-at="services.rs:79" data-find="pub const SOUNDS_ENV">SOUNDS_<wbr>ENV</a> The alarms themselves are on the <a href="ups.html">UPS page</a>.</p>
 
 <h2 id="touch">When a touch gets a sound</h2>
 <p>Most touches are done in a second or two, so a sound for each one would only disturb. The sound is for a wait that the user did not see. These steps run in order, and a “no” ends them for this wait:</p>
 <table>
 <thead><tr><th></th><th>Check</th><th>Code</th></tr></thead>
 <tbody>
-<tr><td class="n">1</td><td>Has the key waited for 3 s? The GPG wait counts from the moment <code>deskshell-gpg</code> reports it. A FIDO wait counts from the key's first “waiting” message, and only a new such message can end the 3 s.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/touch/reader.rs#L137" data-at="reader.rs:137" data-find="state.gpg_overdue = true">read_<wbr>gpg</a><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/touch/fido.rs#L133" data-at="fido.rs:133" data-find="self.overdue |= now">Wait::<wbr>frame</a></td></tr>
-<tr><td class="n">2</td><td>Is do not disturb off, and did the wait start in an unlocked session?</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/sound_link.rs#L21" data-at="sound_link.rs:21" data-find="let silent = self.bar.dnd()">touch_<wbr>sound</a></td></tr>
-<tr><td class="n">3</td><td>Is the session still unlocked? The shell reads the state of the lock's systemd unit again. A read that fails counts as locked.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/screenshot_link.rs#L157" data-at="screenshot_link.rs:157" data-find="pub async fn locked(">locked</a><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/screenshot_link.rs#L152" data-at="screenshot_link.rs:152" data-find="pub fn unlocked(">unlocked</a></td></tr>
-<tr><td class="n">4</td><td>Does the key still wait after this read, and is it the newest read?</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/sounds.rs#L38" data-at="sounds.rs:38" data-find="pub fn answer(">TouchSound::<wbr>answer</a></td></tr>
-<tr><td class="n">5</td><td>Is do not disturb still off?</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/sound_link.rs#L36" data-at="sound_link.rs:36" data-find="pub(super) fn touch_sound_read(">touch_<wbr>sound_<wbr>read</a></td></tr>
+<tr><td class="n">1</td><td>Has the key waited for 3 s? The GPG wait counts from the moment <code>deskshell-gpg</code> reports it. A FIDO wait counts from the key's first “waiting” message, and only a new such message can end the 3 s.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/auth/src/touch/reader.rs#L137" data-at="reader.rs:137" data-find="state.gpg_overdue = true">read_<wbr>gpg</a><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/auth/src/touch/fido.rs#L133" data-at="fido.rs:133" data-find="self.overdue |= now">Wait::<wbr>frame</a></td></tr>
+<tr><td class="n">2</td><td>Is do not disturb off, and did the wait start in an unlocked session?</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/sound_link.rs#L21" data-at="sound_link.rs:21" data-find="let silent = self.bar.dnd()">touch_<wbr>sound</a></td></tr>
+<tr><td class="n">3</td><td>Is the session still unlocked? The shell reads the state of the lock's systemd unit again. A read that fails counts as locked.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/screenshot_link.rs#L157" data-at="screenshot_link.rs:157" data-find="pub async fn locked(">locked</a><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/screenshot_link.rs#L152" data-at="screenshot_link.rs:152" data-find="pub fn unlocked(">unlocked</a></td></tr>
+<tr><td class="n">4</td><td>Does the key still wait after this read, and is it the newest read?</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/sounds.rs#L38" data-at="sounds.rs:38" data-find="pub fn answer(">TouchSound::<wbr>answer</a></td></tr>
+<tr><td class="n">5</td><td>Is do not disturb still off?</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/sound_link.rs#L36" data-at="sound_link.rs:36" data-find="pub(super) fn touch_sound_read(">touch_<wbr>sound_<wbr>read</a></td></tr>
 </tbody></table>
 <h3>One sound per wait</h3>
-<p>GPG and FIDO waits are counted apart. When both are late, each one gets its own sound, unless they wait for the same lock check: then one sound covers both. A wait that was silenced in step 2 stays silent, also when do not disturb goes off while the key still waits. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/sounds.rs#L16" data-at="sounds.rs:16" data-find="pub fn follow(">TouchSound::<wbr>follow</a></p>
+<p>GPG and FIDO waits are counted apart. When both are late, each one gets its own sound, unless they wait for the same lock check: then one sound covers both. A wait that was silenced in step 2 stays silent, also when do not disturb goes off while the key still waits. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/sounds.rs#L16" data-at="sounds.rs:16" data-find="pub fn follow(">TouchSound::<wbr>follow</a></p>
 
 <h2 id="play">How a sound plays</h2>
 <ol>
-<li>Each sound opens its own connection to the sound server and creates one stream on the default output. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/sound/mod.rs#L54" data-at="mod.rs:54" data-find="async fn stream(">stream</a></li>
+<li>Each sound opens its own connection to the sound server and creates one stream on the default output. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/media/src/sound/mod.rs#L54" data-at="mod.rs:54" data-find="async fn stream(">stream</a></li>
 <li>It sends only as many bytes as the server asks for, until the file is sent.</li>
 <li>It asks the server to report when everything was heard, then closes the connection.</li>
 </ol>
-<p>The whole sound has 5 s. After that the connection is closed. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/sound/mod.rs#L15" data-at="mod.rs:15" data-find="const LIMIT">LIMIT</a></p>
-<p>The stream has the media role <code>event</code> and sets no volume. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/sound/mod.rs#L89" data-at="mod.rs:89" data-find="fn playback_stream(">playback_<wbr>stream</a> So the sound server decides how loud it is. A muted output stays muted.</p>
+<p>The whole sound has 5 s. After that the connection is closed. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/media/src/sound/mod.rs#L15" data-at="mod.rs:15" data-find="const LIMIT">LIMIT</a></p>
+<p>The stream has the media role <code>event</code> and sets no volume. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/media/src/sound/mod.rs#L89" data-at="mod.rs:89" data-find="fn playback_stream(">playback_<wbr>stream</a> So the sound server decides how loud it is. A muted output stays muted.</p>
 
 <h2 id="fail">When something fails</h2>
 <table>
 <thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
 <tbody>
-<tr><td>The sound server is down or refuses the stream</td><td>The sound is given up, with one line in the log. It is not tried again. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/sound/mod.rs#L50" data-at="mod.rs:50" data-find="cannot play a sound">play</a></td><td>The toast or the touch card, without a sound</td></tr>
+<tr><td>The sound server is down or refuses the stream</td><td>The sound is given up, with one line in the log. It is not tried again. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/media/src/sound/mod.rs#L50" data-at="mod.rs:50" data-find="cannot play a sound">play</a></td><td>The toast or the touch card, without a sound</td></tr>
 <tr><td>The sound server hangs</td><td>The sound is given up after 5 s. The shell does not wait for it.</td><td>The same</td></tr>
 <tr><td>The lock state cannot be read</td><td>It counts as locked.</td><td>The touch card, without a sound</td></tr>
 <tr><td><code>XDG_RUNTIME_DIR</code> is not set</td><td>The shell does not know the sound server's socket, so it plays nothing.</td><td>No sounds, and no volume in the bar</td></tr>
