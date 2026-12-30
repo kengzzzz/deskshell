@@ -6,8 +6,9 @@ use deskshell::bar::update::ring;
 use deskshell::panel::updates::progress::progress_bar;
 use deskshell::panel::updates::{self as popover, Updates};
 use deskshell::panel::{Effect, Sources};
+use deskshell::panels::Panel;
 use deskshell::updates::{self, Request, View};
-use deskshell_system::install::{self, Job, PamStage, Phase};
+use deskshell_system::install::{self, Job, Kind, PamStage, Phase};
 use deskshell_ui::anim::clock;
 use deskshell_ui::{Theme, fonts};
 use iced::advanced::clipboard;
@@ -305,4 +306,37 @@ fn the_popover_buttons() {
     effects.clear();
     popover.update(popover::Message::Stop, &env, &mut effects);
     assert!(effects.is_empty(), "no Stop while pacman runs");
+    popover.update(popover::Message::Review, &env, &mut effects);
+    assert_eq!(effects, [Effect::Show(Panel::AurReview)]);
+}
+
+#[test]
+fn log_opens_the_log_of_the_run_that_runs() {
+    let theme = Theme::default();
+    let sources = Sources::default();
+    for (kind, file) in
+        [(Kind::AurBuild, "aur-build-example-tool.log"), (Kind::AurInstall, "aur-install.log")]
+    {
+        let log = updates::log_dir().join(file);
+        let state = install::State {
+            unit_active: true,
+            job: Job {
+                kind,
+                phase: Some(Phase::Running),
+                log: Some(log.clone()),
+                ..Job::default()
+            },
+            ..install::State::default()
+        };
+        let mut view = View::default();
+        view.write(&state, true);
+        let mut env = sources.env(&theme);
+        env.updates = Some(&view);
+        let mut effects = Vec::new();
+        Updates.update(popover::Message::Log, &env, &mut effects);
+        assert_eq!(
+            effects,
+            [Effect::Spawn { argv: updates::log_argv(&log), cwd: None }]
+        );
+    }
 }

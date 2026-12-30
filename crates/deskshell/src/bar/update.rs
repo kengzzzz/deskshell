@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+use deskshell_system::install::Kind;
 use deskshell_ui::Leaving;
 use deskshell_ui::anim::{Easing, Tween, clock};
 use iced::advanced::image::{self as advanced_image, Allocation, Renderer as _};
@@ -24,6 +25,7 @@ pub const TURN: Duration = Duration::from_millis(1100);
 #[derive(Debug, Clone, Default)]
 pub struct Update {
     pub active: bool,
+    pub kind: Kind,
     pub auth: bool,
     pub progress: f32,
     pub indeterminate: bool,
@@ -49,11 +51,13 @@ impl Update {
         }
         self.leaving.take(&());
         let changed = self.active != view.active
+            || self.kind != view.kind
             || self.auth != view.auth_visible
             || self.progress != view.progress
             || self.indeterminate != view.indeterminate
             || (self.done, self.total) != (view.done, view.total);
         self.active = view.active;
+        self.kind = view.kind;
         self.auth = view.auth_visible;
         self.progress = view.progress;
         self.indeterminate = view.indeterminate;
@@ -67,7 +71,11 @@ impl Update {
     }
 
     pub fn label(&self) -> &'static str {
-        if self.auth { "Authorize" } else { "Updating" }
+        match (self.auth, self.kind) {
+            (true, _) => "Authorize",
+            (false, Kind::AurBuild) => "Building",
+            (false, Kind::Install | Kind::AurInstall) => "Updating",
+        }
     }
 
     pub fn shows_count(&self) -> bool {

@@ -62,7 +62,7 @@ fn may_focus(event: &Event) -> bool {
 }
 
 // Every button lets go of its press on this one, also of a mouse press.
-const LET_GO: Event =
+pub(crate) const LET_GO: Event =
     Event::Touch(touch::Event::FingerLost { id: touch::Finger(0), position: Point::ORIGIN });
 
 #[derive(Debug, Default)]

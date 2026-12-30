@@ -32,6 +32,7 @@ pub use slider::Event as SliderEvent;
 pub(super) use widgets::slot;
 
 use super::{Effect as PanelEffect, Env};
+use crate::aur::desk::Desk;
 use crate::clock;
 
 pub const CONTENT: Size = Size::new(1524.0, 608.0);
@@ -42,6 +43,7 @@ pub struct Inputs<'a> {
     pub net: &'a NetState,
     pub audio: &'a Audio,
     pub system: &'a SystemState,
+    pub aur: &'a Desk,
     pub hdr: bool,
     pub keep_awake: bool,
 }
@@ -52,6 +54,7 @@ pub struct Sources {
     pub net: NetState,
     pub audio: Audio,
     pub system: SystemState,
+    pub aur: Desk,
     pub hdr: bool,
     pub keep_awake: bool,
 }
@@ -63,6 +66,7 @@ impl Sources {
             net: &self.net,
             audio: &self.audio,
             system: &self.system,
+            aur: &self.aur,
             hdr: self.hdr,
             keep_awake: self.keep_awake,
         }
@@ -241,7 +245,11 @@ impl Hub {
         derived
             .gauges
             .update(theme, model::gauge_values(&system.stats));
-        model::update_text(&system.updates, &mut derived.update_text);
+        model::update_text(
+            &system.updates,
+            inputs.aur,
+            &mut derived.update_text,
+        );
         model::update_count(&system.updates, &mut derived.update_count);
         model::night_light_badge(
             &system.display.night_light,

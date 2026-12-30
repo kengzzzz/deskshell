@@ -53,6 +53,23 @@ fn the_pill_texts() {
     assert!(update.set(&view(Phase::Auth, 0, 12)));
     assert_eq!(update.label(), "Authorize");
     assert!(!update.shows_count());
+    let mut build = View::default();
+    let state = install::State {
+        unit_active: true,
+        job: Job {
+            kind: Kind::AurBuild,
+            phase: Some(Phase::Running),
+            item: Some(String::from("example-tool")),
+            index: 1,
+            count: 2,
+            ..Job::default()
+        },
+        ..install::State::default()
+    };
+    build.write(&state, true);
+    assert!(update.set(&build));
+    assert_eq!(update.label(), "Building");
+    assert_eq!(update.count, "1/2");
     assert!(update.set(&View::default()));
     assert!(!update.active);
 }

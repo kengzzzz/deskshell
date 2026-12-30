@@ -64,6 +64,7 @@ use crate::{EXIT_FAILED, clock, panic, probe, runtime, view};
 use crate::{bar, services};
 use crate::{pickers, screenshot};
 
+mod aur_link;
 mod auth_link;
 mod bars;
 mod clearance_link;
@@ -237,6 +238,7 @@ pub fn run() -> ExitCode {
                 shell.prewarm_launcher(),
                 shell.prewarm(Panel::Keybindings),
                 shell.bar_boot(),
+                shell.aur_read(),
                 shell.animation_query(),
             ]);
             (shell, prewarm)
@@ -566,6 +568,7 @@ pub enum Message {
     MediaPlayers,
     HubChanged(hub::Change),
     Updates(updates::Event),
+    Aur(aur_link::Event),
     Auth(window::Id, crate::auth::Message),
     AuthEvent(crate::auth::Event),
     AuthTakeKeyboard,
@@ -692,6 +695,7 @@ struct Shell {
     hub: hub::HubState,
     systemd: Option<Systemd>,
     updates: updates::Link,
+    aur: aur_link::AurLink,
     auth: auth_link::AuthLink,
     touch_sound: TouchSound,
 }
@@ -734,6 +738,7 @@ impl Shell {
         };
         let signals = boot.signals.take();
         let systemd = boot.bar.systemd.take();
+        let aur = aur_link::AurLink::new(boot.bar.pacman.take(), boot.bar.aur.take());
         // Bars open from the OutputAdded events, which the receiver replays for the outputs
         // that exist at startup.
         let hypr_feed = boot.hypr_state.clone();
@@ -811,6 +816,7 @@ impl Shell {
             media,
             hub: hub::HubState::default(),
             updates: updates::Link::start(systemd.as_ref()),
+            aur,
             systemd,
             auth: auth_link::AuthLink::new(boot.auth),
             touch_sound: TouchSound::default(),
@@ -948,6 +954,7 @@ impl Shell {
             Message::MediaPlayers => self.media_players(),
             Message::HubChanged(change) => self.hub_changed(change),
             Message::Updates(event) => self.updates_event(event),
+            Message::Aur(event) => self.aur_event(event),
             Message::Auth(id, message) => self.auth_message(id, message),
             Message::AuthEvent(event) => self.updates_auth_event(event),
             Message::TouchSound { generation, locked } => self.touch_sound_read(generation, locked),
@@ -1293,6 +1300,7 @@ impl Shell {
     }
 
     fn prewarm(&mut self, panel: Panel) -> Task<Message> {
+        let official = self.official_updates();
         let env = Env {
             theme: &self.theme,
             apps: &self.apps,
@@ -1309,6 +1317,7 @@ impl Shell {
                     .inputs(self.bar.bars.keep_awake),
             ),
             updates: Some(&self.updates.view),
+            aur: Some(self.aur.inputs(official)),
         };
         self.contents
             .prewarm(panel, &env)
@@ -1324,6 +1333,7 @@ impl Shell {
         {
             return self.panel_message(open.id, message);
         }
+        let official = self.official_updates();
         let env = Env {
             theme: &self.theme,
             apps: &self.apps,
@@ -1340,6 +1350,7 @@ impl Shell {
                     .inputs(self.bar.bars.keep_awake),
             ),
             updates: Some(&self.updates.view),
+            aur: Some(self.aur.inputs(official)),
         };
         let task = self
             .contents
@@ -1560,6 +1571,7 @@ impl Shell {
         subscriptions.push(self.media_subscription());
         subscriptions.extend(self.hub_subscriptions());
         subscriptions.extend(self.updates_subscriptions());
+        subscriptions.extend(self.aur_subscriptions());
         subscriptions.extend(self.auth_subscriptions());
         Subscription::batch(subscriptions)
     }
@@ -1882,6 +1894,7 @@ impl Shell {
     }
 
     fn env(&self) -> Env<'_> {
+        let official = self.official_updates();
         Env {
             theme: &self.theme,
             apps: &self.apps,
@@ -1898,6 +1911,7 @@ impl Shell {
                     .inputs(self.bar.bars.keep_awake),
             ),
             updates: Some(&self.updates.view),
+            aur: Some(self.aur.inputs(official)),
         }
     }
 
@@ -1906,6 +1920,7 @@ impl Shell {
             debug!(?id, "dropped a message for a panel that closed");
             return Task::none();
         }
+        let official = self.official_updates();
         let env = Env {
             theme: &self.theme,
             apps: &self.apps,
@@ -1922,6 +1937,7 @@ impl Shell {
                     .inputs(self.bar.bars.keep_awake),
             ),
             updates: Some(&self.updates.view),
+            aur: Some(self.aur.inputs(official)),
         };
         let task = self
             .contents
@@ -2006,6 +2022,7 @@ impl Shell {
             }
             Effect::Resize => self.media_resize(id),
             Effect::Updates(request) => self.updates_request(request),
+            Effect::Aur(request) => self.aur_request(request),
             Effect::Clipboard(request) => self.clipboard_request(id, request),
             Effect::Screenshot(mode) => self.screenshot_trigger(mode, None),
         }
@@ -2051,7 +2068,10 @@ impl Shell {
         if open.panel == Panel::Hub {
             self.hub_copy_all();
         }
+        // The states on the disk can have moved on since the last update check.
+        let aur = if open.panel == Panel::AurReview { self.aur_read() } else { Task::none() };
         let id = open.id;
+        let official = self.official_updates();
         let content = self
             .contents
             .opened(
@@ -2072,12 +2092,14 @@ impl Shell {
                             .inputs(self.bar.bars.keep_awake),
                     ),
                     updates: Some(&self.updates.view),
+                    aur: Some(self.aur.inputs(official)),
                 },
             )
             .map(move |message| Message::Panel(id, message));
         self.hub_effects();
         Task::batch([
             pick,
+            aur,
             self.margins.hold(
                 id,
                 Task::done(Message::NewLayerShell { settings, id }),
@@ -2796,7 +2818,8 @@ fn panel_place(
         | Panel::PowerMenu
         | Panel::Keybindings
         | Panel::Launcher
-        | Panel::SharePicker => fill,
+        | Panel::SharePicker
+        | Panel::AurReview => fill,
         Panel::Calendar => at_right(framed(theme, calendar::CONTENT), right_pill),
         Panel::Media => at_right(
             (panel::media::surface_width(theme), media_height),

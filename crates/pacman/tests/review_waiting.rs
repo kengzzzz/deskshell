@@ -4,7 +4,8 @@ mod common;
 
 use common::{Pc, Route, files};
 use deskshell_pacman::review::{
-    Approval, Digest, Failure, Files, Member, Ready, ReadyBase, Stand, Waiting, stamp, stands,
+    Approval, Digest, Failure, Files, Member, Ready, ReadyBase, Stand, Waiting, approved, stamp,
+    stands,
 };
 use deskshell_pacman::{Report, check};
 
@@ -363,6 +364,45 @@ fn an_approved_package_stays_without_the_aur() {
         [(String::from("other-tool"), Stand::ToReview)],
         "without the one that is installed since"
     );
+}
+
+/// A shell that starts between two runs goes on before its first check has an answer.
+#[test]
+fn the_approvals_alone_say_what_is_left_to_build() {
+    let pc = Pc::new("approved");
+    pc.installed(TOOL, "1-1", "");
+    pc.installed("other-tool", "2-1", "");
+    pc.installed(GIT, "r9-1", "");
+    let list = || -> Vec<(String, Stand)> {
+        approved(&pc.config)
+            .unwrap()
+            .into_iter()
+            .map(|waiting| (waiting.base, waiting.stand))
+            .collect()
+    };
+    assert_eq!(list(), []);
+    for (base, version) in [(TOOL, "2-1"), ("other-tool", "2-1"), (GIT, "r7-1"), ("gone", "2-1")] {
+        approve(
+            &pc,
+            base,
+            version,
+            2000,
+            &files(&[("PKGBUILD", base)]),
+        );
+    }
+    let entry = |base: &str, stand| (base.to_owned(), stand);
+    assert_eq!(
+        list(),
+        [entry(GIT, Stand::Approved), entry(TOOL, Stand::Approved)],
+        "not the one that is updated already or not installed at all"
+    );
+    let digest = pc.store.approval(TOOL).unwrap().digest;
+    ready(&pc, TOOL, digest);
+    assert_eq!(
+        list(),
+        [entry(GIT, Stand::Approved), entry(TOOL, Stand::Ready)]
+    );
+    assert_eq!(pc.server.take(), [], "no request");
 }
 
 #[test]

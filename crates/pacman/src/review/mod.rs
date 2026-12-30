@@ -24,7 +24,7 @@ pub use srcinfo::{SrcInfo, SrcPackage};
 pub use store::{Approval, Failure, Ready, ReadyBase, ReadyPackage, Store, stamp, valid_name};
 pub use text::{Part, parts, shown};
 pub(crate) use waiting::{Disk, by_base, from_approval};
-pub use waiting::{Member, Stand, Waiting, stands};
+pub use waiting::{Member, Stand, Waiting, approved, stands};
 
 /// Whether the version of a package comes from the state of its source repository, so the
 /// AUR's version says nothing about a newer one.

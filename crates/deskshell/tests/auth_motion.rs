@@ -42,7 +42,7 @@ const IDLE: TouchState = TouchState { u2f: Some(false), ..WAITING };
 const ARROW: Point = Point::new(644.0, 114.0);
 /// The polkit form's own Cancel.
 const FORM_CANCEL: Point = Point::new(645.0, 176.0);
-const UPDATES_ARROW: Point = Point::new(644.0, 295.0);
+const UPDATES_ARROW: Point = Point::new(644.0, 237.0);
 const KEYRING_CONTINUE: Point = Point::new(620.0, 165.0);
 /// Past every grace, fade and shake.
 const LATER: u32 = 2000;

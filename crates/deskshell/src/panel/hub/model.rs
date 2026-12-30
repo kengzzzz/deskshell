@@ -9,11 +9,14 @@ use deskshell_net::view::{self as net_view};
 use deskshell_net::{
     Addresses, Bluetooth, BtDevice, BtState, ConnState, Network, Security, WifiNetwork, WiredDevice,
 };
+use deskshell_pacman::review::Stand;
 use deskshell_system::{
     Brightness, Charge, CpuPower, NightLight, Peripheral, PeripheralKind, PowerMode, State, Stats,
     Updates, Ups,
 };
 use jiff::ZonedDateTime;
+
+use crate::aur::desk::Desk;
 
 pub const SLIDER_HEIGHT: f32 = 52.0;
 pub const WHEEL_STEP: f32 = 0.05;
@@ -240,19 +243,41 @@ pub fn mode_note(power: &CpuPower) -> Option<&'static str> {
 pub const CHECKING: &str = "Checking for updates…";
 pub const CHECK_FAILED: &str = "Update check failed";
 
-pub fn update_text(updates: &Updates, out: &mut String) {
+/// What the AUR review waits for, the part that the maintainer can end first.
+fn aur_text(desk: &Desk, out: &mut String) {
+    let ready = desk.ready_packages().count();
+    let (count, what) = [
+        (ready, "ready to install"),
+        (desk.count(Stand::ToReview), "to review"),
+        (desk.count(Stand::Approved), "approved"),
+        (desk.count(Stand::Failed), "not built"),
+    ]
+    .into_iter()
+    .find(|(count, _)| *count > 0)
+    .unwrap_or_default();
+    let _ = write!(out, "{count} {what}");
+}
+
+pub fn update_text(updates: &Updates, desk: &Desk, out: &mut String) {
     out.clear();
     if !updates.ready {
         out.push_str(if updates.error.is_some() { CHECK_FAILED } else { CHECKING });
         return;
     }
     if updates.total > 0 {
-        let plural = if updates.total == 1 { "" } else { "s" };
-        let _ = write!(
-            out,
-            "update{plural} · {} official · {} AUR",
-            updates.official, updates.aur
-        );
+        out.push_str(if updates.total == 1 { "update" } else { "updates" });
+        if updates.official > 0 {
+            let _ = write!(out, " · {} official", updates.official);
+        }
+        if !desk.is_empty() {
+            out.push_str(" · ");
+            aur_text(desk, out);
+        } else if updates.aur > 0 {
+            let _ = write!(out, " · {} AUR", updates.aur);
+        }
+    } else if !desk.is_empty() {
+        out.push_str("AUR updates · ");
+        aur_text(desk, out);
     } else {
         out.push_str("System up to date");
     }
@@ -551,6 +576,7 @@ mod tests {
     use deskshell_net::{Adapter, ConnState, PowerState, WifiDevice};
 
     use super::*;
+    use crate::aur::tests::{entry, ready};
 
     #[test]
     fn ups_texts() {
@@ -942,40 +968,76 @@ mod tests {
     #[test]
     fn update_row_texts() {
         let mut updates = Updates::default();
+        let mut desk = Desk::default();
         let (mut text, mut count) = (String::new(), String::from("x"));
-        update_text(&updates, &mut text);
+        update_text(&updates, &desk, &mut text);
         update_count(&updates, &mut count);
         assert_eq!(
             (text.as_str(), count.as_str()),
             ("Checking for updates…", "")
         );
         updates.ready = true;
-        update_text(&updates, &mut text);
+        update_text(&updates, &desk, &mut text);
         assert_eq!(text, "System up to date");
         updates.total = 1;
         updates.official = 1;
-        update_text(&updates, &mut text);
+        update_text(&updates, &desk, &mut text);
         update_count(&updates, &mut count);
         assert_eq!(
             (text.as_str(), count.as_str()),
-            ("update · 1 official · 0 AUR", "1")
+            ("update · 1 official", "1")
         );
         updates.total = 12;
         updates.official = 9;
         updates.aur = 3;
-        update_text(&updates, &mut text);
+        update_text(&updates, &desk, &mut text);
         assert_eq!(text, "updates · 9 official · 3 AUR");
         updates.error = Some(String::from("no server of core answered"));
-        update_text(&updates, &mut text);
+        update_text(&updates, &desk, &mut text);
         assert_eq!(
             text,
             "updates · 9 official · 3 AUR · last check failed"
         );
+        desk.entries = vec![
+            entry("example-tool", Stand::ToReview),
+            entry("example-lib", Stand::Approved),
+            entry("example-theme-git", Stand::Failed),
+        ];
+        updates.error = None;
+        for (gone, wanted) in [
+            (None, "updates · 9 official · 1 to review"),
+            (
+                Some(Stand::ToReview),
+                "updates · 9 official · 1 approved",
+            ),
+            (
+                Some(Stand::Approved),
+                "updates · 9 official · 1 not built",
+            ),
+        ] {
+            desk.entries
+                .retain(|entry| Some(entry.stand()) != gone);
+            update_text(&updates, &desk, &mut text);
+            assert_eq!(text, wanted);
+        }
+        desk.ready = Some(ready(&["example-tool", "example-lib"]));
+        update_text(&updates, &desk, &mut text);
+        assert_eq!(text, "updates · 9 official · 2 ready to install");
+        (updates.total, updates.official) = (3, 0);
+        update_text(&updates, &desk, &mut text);
+        assert_eq!(text, "updates · 2 ready to install");
         updates.total = 0;
-        update_text(&updates, &mut text);
+        update_text(&updates, &desk, &mut text);
+        assert_eq!(
+            text, "AUR updates · 2 ready to install",
+            "the check names none any more"
+        );
+        desk = Desk::default();
+        updates.error = Some(String::from("no server of core answered"));
+        update_text(&updates, &desk, &mut text);
         assert_eq!(text, "System up to date · last check failed");
         updates.ready = false;
-        update_text(&updates, &mut text);
+        update_text(&updates, &desk, &mut text);
         assert_eq!(text, "Update check failed");
     }
 

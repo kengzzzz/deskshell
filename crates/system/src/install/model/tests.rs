@@ -71,14 +71,16 @@ fn aur_build() -> Launch {
     Launch::AurBuild { bases: vec![base("example-tool"), base("example-theme-git")] }
 }
 
-fn ended(run_id: &str, outcome: Outcome, notice: Option<Notice>) -> Action {
-    Action::Ended(End {
-        run_id: run_id.to_owned(),
-        kind: Kind::Install,
-        outcome,
-        notice,
-        invocation: None,
-    })
+/// The run ended once, and `post` is what the service says about it.
+fn assert_ended(out: &[Action], run_id: &str, outcome: Outcome, post: Option<&Notice>) {
+    let [Action::RefreshUpdates, Action::Ended(end)] = out else {
+        panic!("not one end: {out:?}");
+    };
+    assert_eq!(
+        (end.run_id.as_str(), end.outcome),
+        (run_id, outcome)
+    );
+    assert_eq!(Notice::finish(&end.job).as_ref(), post);
 }
 
 fn notice(
@@ -191,21 +193,16 @@ fn a_whole_run() {
         r#""step":"hooks","total":12,"done":12,"reboot":["linux"],"started":100,"finished":160"#,
         &mut out,
     );
-    assert_eq!(
-        out,
-        [
-            Action::RefreshUpdates,
-            ended(
-                ID,
-                Outcome::Done,
-                Some(notice(
-                    "12 packages updated",
-                    "linux changed. Reboot to finish.",
-                    &[("reboot", "Reboot"), ("log", "View log")],
-                    true,
-                ))
-            ),
-        ]
+    assert_ended(
+        &out,
+        ID,
+        Outcome::Done,
+        Some(&notice(
+            "12 packages updated",
+            "linux changed. Reboot to finish.",
+            &[("reboot", "Reboot"), ("log", "View log")],
+            true,
+        )),
     );
     out.clear();
     model.unit_checked(Unit::Inactive, &mut out);
@@ -481,21 +478,16 @@ fn an_ended_run_is_announced_once_when_adopted() {
         r#""done":0,"started":100,"finished":105"#,
     );
     model.apply_last(Some(&done), &mut out);
-    assert_eq!(
-        out,
-        [
-            Action::RefreshUpdates,
-            ended(
-                "7",
-                Outcome::Done,
-                Some(notice(
-                    "System is up to date",
-                    "Finished in 5 s.",
-                    &[("log", "View log")],
-                    true,
-                ))
-            ),
-        ]
+    assert_ended(
+        &out,
+        "7",
+        Outcome::Done,
+        Some(&notice(
+            "System is up to date",
+            "Finished in 5 s.",
+            &[("log", "View log")],
+            true,
+        )),
     );
     out.clear();
     state(&mut model, &done, &mut out);
@@ -568,21 +560,16 @@ fn a_unit_that_stops_mid_run_posts_a_failure() {
     model.apply_last(None, &mut out);
     assert_eq!(model.state().job.phase, Some(Phase::Failed));
     assert_eq!(model.state().job.error, STOPPED_ERROR);
-    assert_eq!(
-        out,
-        [
-            Action::RefreshUpdates,
-            ended(
-                ID,
-                Outcome::Failed,
-                Some(notice(
-                    "Update needs your input",
-                    "The update stopped unexpectedly. Finish it in a terminal.",
-                    &[("terminal", "Open in terminal"), ("log", "View log")],
-                    false,
-                ))
-            ),
-        ]
+    assert_ended(
+        &out,
+        ID,
+        Outcome::Failed,
+        Some(&notice(
+            "Update needs your input",
+            "The update stopped unexpectedly. Finish it in a terminal.",
+            &[("terminal", "Open in terminal"), ("log", "View log")],
+            false,
+        )),
     );
 }
 
@@ -609,8 +596,8 @@ fn last_json_tells_how_a_run_ended() {
     assert_eq!(out.len(), 2);
     assert_matches!(
         &out[1],
-        Action::Ended(End { outcome: Outcome::Failed, notice: Some(notice), .. })
-            if notice.summary == "Update not authorized"
+        Action::Ended(End { outcome: Outcome::Failed, job, .. })
+            if job.error == "Authentication failed"
     );
     out.clear();
     model.apply_last(None, &mut out);
@@ -664,10 +651,7 @@ fn a_launch_cancelled_before_any_state_ends_from_last_json() {
     model.unit_checked(Unit::Inactive, &mut out);
     out.clear();
     model.apply_last(Some(&state_json(ID, "cancelled", "")), &mut out);
-    assert_eq!(
-        out,
-        [Action::RefreshUpdates, ended(ID, Outcome::Cancelled, None)]
-    );
+    assert_ended(&out, ID, Outcome::Cancelled, None);
 }
 
 #[test]
@@ -840,9 +824,8 @@ fn a_new_invocation_ends_the_old_run_without_an_inactive_unit() {
             Action::RefreshUpdates,
             Action::Ended(End {
                 run_id: ID.to_owned(),
-                kind: Kind::Install,
                 outcome: Outcome::Failed,
-                notice: Notice::finish(&Job {
+                job: Box::new(Job {
                     id: Some(ID.to_owned()),
                     phase: Some(Phase::Failed),
                     total: Some(12),
@@ -891,10 +874,7 @@ fn a_cancelled_run_refreshes_and_posts_nothing() {
         r#""error":"Cancelled""#,
         &mut out,
     );
-    assert_eq!(
-        out,
-        [Action::RefreshUpdates, ended(ID, Outcome::Cancelled, None)]
-    );
+    assert_ended(&out, ID, Outcome::Cancelled, None);
 }
 
 #[test]
@@ -1132,12 +1112,8 @@ fn a_build_run() {
     model.apply_last(None, &mut out);
     assert_matches!(
         &*out,
-        [Action::Ended(End {
-            kind: Kind::AurBuild,
-            outcome: Outcome::Cancelled,
-            notice: None,
-            ..
-        })]
+        [Action::Ended(End { outcome: Outcome::Cancelled, job, .. })]
+            if job.kind == Kind::AurBuild
     );
 }
 
@@ -1158,11 +1134,10 @@ fn a_runner_that_dies_in_a_build_stopped_the_build() {
     model.apply_last(None, &mut out);
     assert_matches!(
         out.last(),
-        Some(Action::Ended(End { kind: Kind::AurBuild, outcome: Outcome::Failed, notice: Some(notice), .. }))
-            if notice.summary == "The AUR build stopped"
-                && notice.body == "The build stopped unexpectedly."
-                && notice.actions == [("log", "Open log")]
-                && notice.log.as_deref() == Some(std::path::Path::new("/c/x.log")),
+        Some(Action::Ended(End { outcome: Outcome::Failed, job, .. }))
+            if job.kind == Kind::AurBuild
+                && job.error == BUILD_STOPPED_ERROR
+                && job.log.as_deref() == Some(std::path::Path::new("/c/x.log")),
         "{out:?}"
     );
 }
@@ -1181,127 +1156,50 @@ fn a_run_that_did_not_start_names_its_kind() {
     );
 }
 
-fn finished(phase: Phase, extra: &str) -> (String, String, String) {
-    let notice = Notice::finish(&job(phase, extra)).unwrap();
-    assert_eq!(notice.done, phase == Phase::Done);
-    let labels: Vec<_> = notice
-        .actions
-        .iter()
-        .map(|(_, label)| *label)
-        .collect();
-    (notice.summary, notice.body, labels.join(", "))
+#[test]
+fn an_aur_run_whose_unit_ends_before_any_state_says_so() {
+    let mut model = Model::new();
+    let mut out = Vec::new();
+    model.start(RUN, aur_build(), &mut out);
+    model.launched(true, &mut out);
+    model.unit_checked(Unit::Active, &mut out);
+    model.unit_checked(Unit::Inactive, &mut out);
+    out.clear();
+    model.apply_last(None, &mut out);
+    assert_eq!(
+        out,
+        [Action::Notify(Notice::start_failed(Kind::AurBuild))]
+    );
 }
 
 #[test]
-fn finish_texts_of_a_build() {
-    for (phase, extra, summary, body, actions) in [
-        (
-            Phase::Done,
-            r#""done":2,"started":100,"finished":225"#,
-            "2 AUR packages are ready",
-            "Finished in 2 min 5 s.",
-            "Install",
-        ),
-        (
-            Phase::Done,
-            r#""done":1,"failed":["example-tool"],"error":"Missing dependencies: example-make""#,
-            "1 AUR package is ready",
-            "example-tool was not built. Missing dependencies: example-make.",
-            "Install, Open log",
-        ),
-        (
-            Phase::Failed,
-            r#""failed":["example-tool"],"error":"A failure occurred in build().""#,
-            "example-tool was not built",
-            "A failure occurred in build().",
-            "Open log",
-        ),
-        (
-            Phase::Failed,
-            r#""failed":["example-a","example-b"],"error":"""#,
-            "example-a, example-b were not built",
-            "makepkg stopped with an error.",
-            "Open log",
-        ),
-        (
-            Phase::Failed,
-            r#""error":"The system changed during the build. Build the packages again""#,
-            "The AUR build stopped",
-            "The system changed during the build. Build the packages again.",
-            "Open log",
-        ),
-    ] {
-        let extra = format!(r#""kind":"aur-build",{extra}"#);
-        let expected = (
-            summary.to_owned(),
-            body.to_owned(),
-            actions.to_owned(),
-        );
-        assert_eq!(finished(phase, &extra), expected);
-    }
-}
-
-#[test]
-fn finish_texts_of_an_aur_install() {
-    for (phase, extra, summary, body, actions) in [
-        (
-            Phase::Done,
-            r#""done":2,"started":100,"finished":105"#,
-            "2 AUR packages updated",
-            "Finished in 5 s.",
-            "Open log",
-        ),
-        (
-            Phase::Done,
-            r#""done":1,"reboot":["linux-example"]"#,
-            "1 AUR package updated",
-            "linux-example changed. Reboot to finish.",
-            "Reboot, Open log",
-        ),
-        (
-            Phase::Failed,
-            r#""error":"unresolvable package conflicts detected","folder":"/c/aur-build""#,
-            "The AUR packages were not installed",
-            "unresolvable package conflicts detected. The built packages are in /c/aur-build.",
-            "Open log",
-        ),
-        (
-            Phase::Failed,
-            r#""error":"The update stopped unexpectedly""#,
-            "The AUR install stopped",
-            "The update stopped unexpectedly.",
-            "Open log",
-        ),
-        (
-            Phase::Failed,
-            r#""error":"Authentication failed","folder":"/c/aur-build""#,
-            "Update not authorized",
-            "The security key check failed. Nothing was installed.",
-            "Open log",
-        ),
-    ] {
-        let extra = format!(r#""kind":"aur-install",{extra}"#);
-        let expected = (
-            summary.to_owned(),
-            body.to_owned(),
-            actions.to_owned(),
-        );
-        assert_eq!(finished(phase, &extra), expected);
+fn the_end_of_an_aur_run_has_no_notice() {
+    for kind in ["aur-build", "aur-install"] {
+        for phase in [Phase::Done, Phase::Failed, Phase::Cancelled] {
+            let extra = format!(r#""kind":"{kind}","done":1,"error":"no""#);
+            assert_eq!(
+                Notice::finish(&job(phase, &extra)),
+                None,
+                "{kind} {phase:?}"
+            );
+        }
     }
 }
 
 #[test]
 fn build_tools_that_were_not_installed_are_named_beside_a_good_update() {
-    let (summary, body, actions) = finished(
-        Phase::Done,
-        r#""done":3,"started":1,"finished":6,"tools_failed":true,"flatpak_failed":true"#,
-    );
-    assert_eq!(summary, "3 packages updated");
     assert_eq!(
-        body,
-        "Finished in 5 s. The build tools were not installed. Flatpak apps were not updated."
+        Notice::finish(&job(
+            Phase::Done,
+            r#""done":3,"started":1,"finished":6,"tools_failed":true,"flatpak_failed":true"#,
+        )),
+        Some(notice(
+            "3 packages updated",
+            "Finished in 5 s. The build tools were not installed. Flatpak apps were not updated.",
+            &[("log", "View log")],
+            true,
+        ))
     );
-    assert_eq!(actions, "View log");
 }
 
 #[test]
@@ -1389,8 +1287,7 @@ fn an_adopted_run_keeps_its_invocation_for_the_next_one() {
     model.bind_invocation("cccc", &mut out);
     assert_matches!(
         out.last(),
-        Some(Action::Ended(End { notice: Some(notice), .. }))
-            if notice.body.starts_with("The update stopped unexpectedly"),
+        Some(Action::Ended(End { job, .. })) if job.error == STOPPED_ERROR,
         "B ends: {out:?}"
     );
     out.clear();
@@ -1415,8 +1312,7 @@ fn a_launching_run_retires_when_another_invocation_shows() {
     model.bind_invocation("bbbb", &mut out);
     assert_matches!(
         out.last(),
-        Some(Action::Ended(End { notice: Some(notice), .. }))
-            if notice.body.starts_with("The update stopped unexpectedly"),
+        Some(Action::Ended(End { job, .. })) if job.error == STOPPED_ERROR,
         "{out:?}"
     );
     assert!(!model.state().queued && !model.state().launching);

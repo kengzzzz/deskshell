@@ -6,7 +6,7 @@ pub mod keyring;
 pub mod polkit;
 pub mod secret;
 pub mod sheet;
-mod shown;
+pub(crate) mod shown;
 mod style;
 pub mod touch;
 

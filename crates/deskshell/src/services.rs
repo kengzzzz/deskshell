@@ -12,6 +12,7 @@ use deskshell_media::{
     Audio, AudioConfig, AudioService, Frame, Mic, MicConfig, MicService, MprisService, OsdEvent,
     Players, SpectrumConfig, SpectrumService,
 };
+use deskshell_pacman::review::Waiting;
 use deskshell_system::ddc::LinuxI2c;
 use deskshell_system::display::{DisplayControl, HyprDisplay};
 use deskshell_system::isolation::Config as IsolationConfig;
@@ -191,6 +192,9 @@ pub struct Links {
     pub recording: Option<watch::Receiver<Option<Running>>>,
     /// The pulse socket for the event sounds. `None` keeps them off.
     pub sounds: Option<PathBuf>,
+    pub pacman: Option<Arc<deskshell_pacman::Config>>,
+    /// What waits for a review or an install. `None` until an update check has an answer.
+    pub aur: Option<watch::Receiver<AurWaits>>,
 }
 
 #[derive(Default)]
@@ -377,6 +381,10 @@ pub fn start(
                 uid: rustix::process::getuid().as_raw(),
             });
         }
+        let pacman = Arc::new(pacman_config());
+        let (waiting, aur) = watch::channel(None);
+        links.pacman = Some(Arc::clone(&pacman));
+        links.aur = Some(aur);
         let backends = Backends {
             i2c: Some(Arc::new(LinuxI2c::new(PathBuf::from("/dev")))),
             display: display_control(),
@@ -385,7 +393,7 @@ pub fn start(
                 PathBuf::from("/dev"),
             ))),
             ups: ups_backend(),
-            ..Backends::new(Arc::new(PacmanUpdates::new(pacman_config())))
+            ..Backends::new(Arc::new(PacmanUpdates::new(pacman, waiting)))
         };
         let (service, state, effects) = deskshell_system::Service::start(config, backends);
         info!("system service started");
@@ -463,14 +471,17 @@ pub fn pacman_config_from(
     config
 }
 
+pub type AurWaits = Option<Arc<[Waiting]>>;
+
 pub struct PacmanUpdates {
     config: Arc<deskshell_pacman::Config>,
     last_aur: Arc<Mutex<Vec<Package>>>,
+    waiting: watch::Sender<AurWaits>,
 }
 
 impl PacmanUpdates {
-    pub fn new(config: deskshell_pacman::Config) -> Self {
-        Self { config: Arc::new(config), last_aur: Arc::default() }
+    pub fn new(config: Arc<deskshell_pacman::Config>, waiting: watch::Sender<AurWaits>) -> Self {
+        Self { config, last_aur: Arc::default(), waiting }
     }
 }
 
@@ -478,12 +489,19 @@ impl UpdateSource for PacmanUpdates {
     fn check(&self) -> UpdateRun {
         let config = Arc::clone(&self.config);
         let last_aur = Arc::clone(&self.last_aur);
+        let waiting = self.waiting.clone();
         Box::pin(async move {
             let check = move || deskshell_pacman::check(&config);
-            let report = deskshell_system::on_thread("update-check", check)
+            let mut report = deskshell_system::on_thread("update-check", check)
                 .await
                 .ok_or("the update check stopped")?
                 .map_err(|err| err.to_string())?;
+            let aur = std::mem::take(&mut report.aur);
+            let answered = report.aur_error.is_none();
+            waiting.send_modify(|waiting| {
+                let last = waiting.as_deref().unwrap_or_default();
+                *waiting = Some(still_waiting(aur, answered, last));
+            });
             let mut last_aur = last_aur
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
@@ -491,6 +509,23 @@ impl UpdateSource for PacmanUpdates {
             Ok(Checked { packages, warning })
         })
     }
+}
+
+/// Without an answer from the AUR `now` has only what is approved, and the packages of the last
+/// answer stay. The installed ones among them go when the desk is read.
+fn still_waiting(now: Vec<Waiting>, answered: bool, last: &[Waiting]) -> Arc<[Waiting]> {
+    if answered {
+        return now.into();
+    }
+    let new = now.into_iter().filter(|waiting| {
+        !last
+            .iter()
+            .any(|known| known.base == waiting.base)
+    });
+    last.iter()
+        .cloned()
+        .chain(new)
+        .collect()
 }
 
 pub fn update_packages(
@@ -563,6 +598,29 @@ mod tests {
         );
         assert_eq!(pulse_socket(None, None), None);
         assert_eq!(pulse_socket(None, Some(OsStr::new(""))), None);
+    }
+
+    #[test]
+    fn without_an_answer_from_the_aur_the_last_packages_stay() {
+        use crate::aur::tests::waiting;
+        let names = |now: &[&str], answered| {
+            let last = ["example-lib", "example-tool"].map(waiting);
+            let now = now
+                .iter()
+                .map(|base| waiting(base))
+                .collect();
+            still_waiting(now, answered, &last)
+                .iter()
+                .map(|waiting| waiting.base.clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(names(&[], true).is_empty(), "the AUR named none");
+        assert_eq!(names(&["example-font"], true), ["example-font"]);
+        assert_eq!(
+            names(&["example-tool", "example-font"], false),
+            ["example-lib", "example-tool", "example-font"],
+            "an approval is in both"
+        );
     }
 
     #[test]
@@ -698,7 +756,7 @@ mod tests {
             Some(dir.join("state").as_os_str()),
             None,
         );
-        let source = PacmanUpdates::new(config);
+        let source = PacmanUpdates::new(Arc::new(config), watch::Sender::new(None));
         assert_eq!(source.check().await, Ok(Checked::default()));
         std::fs::remove_file(&conf).unwrap();
         let error = source.check().await.unwrap_err();
@@ -724,7 +782,8 @@ mod tests {
             None,
             None,
         );
-        let check = PacmanUpdates::new(config).check();
+        let source = PacmanUpdates::new(Arc::new(config), watch::Sender::new(None));
+        let check = source.check();
         let answer =
             runtime.block_on(async { tokio::time::timeout(Duration::from_secs(10), check).await });
         drop(free);

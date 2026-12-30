@@ -94,6 +94,10 @@ name = "thai_offscreen"
 harness = false
 
 [[test]]
+name = "aur_review_offscreen"
+harness = false
+
+[[test]]
 name = "updates_offscreen"
 harness = false
 

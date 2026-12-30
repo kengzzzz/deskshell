@@ -114,6 +114,8 @@ pub struct Ended {
     pub kind: Kind,
     pub outcome: Outcome,
     pub unit_gone: bool,
+    /// Its last state, for what the shell says about it.
+    pub job: Box<Job>,
 }
 
 /// Dropping it stops the task. A running unit is left alone.
@@ -873,8 +875,9 @@ impl Task {
         if ours {
             let _ = tokio::fs::remove_file(&path).await;
         }
-        let End { run_id, kind, outcome, notice, .. } = end;
-        if let Some(notice) = notice {
+        let End { run_id, outcome, job, .. } = end;
+        let kind = job.kind;
+        if let Some(notice) = Notice::finish(&job) {
             let _ = self
                 .effects
                 .send(Effect::Notify(notice));
@@ -891,6 +894,7 @@ impl Task {
             kind,
             outcome,
             unit_gone,
+            job,
         }));
     }
 

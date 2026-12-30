@@ -229,6 +229,16 @@ pub(crate) fn from_approval(approval: Approval) -> Waiting {
     }
 }
 
+/// What is approved and not installed yet, for the time before the first check.
+pub fn approved(config: &Config) -> Result<Vec<Waiting>, Error> {
+    let approved: Vec<Waiting> = Store::new(config.state.clone())
+        .approvals()
+        .into_iter()
+        .map(from_approval)
+        .collect();
+    stands(config, &approved)
+}
+
 /// Works the stands out again without a request, after an approval or the end of a run.
 /// A base that is done is left out. Of two entries for one base the first counts, so after a
 /// check with an `aur_error` the kept entries go in front of the ones of its report.

@@ -90,6 +90,7 @@ impl Shell {
                     players: &self.media.players,
                     hub: None,
                     updates: None,
+                    aur: None,
                 };
                 self.contents
                     .prewarm(Panel::Media, &env)

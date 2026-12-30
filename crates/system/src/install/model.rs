@@ -374,14 +374,7 @@ pub struct Notice {
     pub log: Option<PathBuf>,
 }
 
-const REBOOT: (&str, &str) = ("reboot", "Reboot");
-const INSTALL_LOG: (&str, &str) = ("log", "View log");
-const AUR_LOG: (&str, &str) = ("log", "Open log");
-
-/// The error without its full stop, so that a sentence can go on after it.
-fn error_or<'a>(job: &'a Job, other: &'a str) -> &'a str {
-    if job.error.is_empty() { other } else { job.error.trim_end_matches('.') }
-}
+const LOG: (&str, &str) = ("log", "View log");
 
 impl Notice {
     pub fn cancel_failed(kind: Kind) -> Self {
@@ -419,18 +412,21 @@ impl Notice {
         }
     }
 
+    /// `None` for an AUR run, because its texts depend on what waits. The shell writes them from
+    /// the job in [`End`].
     pub fn finish(job: &Job) -> Option<Self> {
-        let (summary, body, actions) = match (job.kind, job.phase) {
-            (_, Some(Phase::Cancelled)) => return None,
-            (Kind::Install, Some(Phase::Done)) => install_done(job),
-            (Kind::AurInstall, Some(Phase::Done)) => aur_install_done(job),
-            (Kind::AurBuild, Some(Phase::Done)) => build_done(job),
-            (Kind::Install | Kind::AurInstall, _) if job.error == AUTH_ERROR => (
+        if job.kind != Kind::Install {
+            return None;
+        }
+        let (summary, body, actions) = match job.phase {
+            Some(Phase::Cancelled) => return None,
+            Some(Phase::Done) => install_done(job),
+            _ if job.error == AUTH_ERROR => (
                 String::from("Update not authorized"),
                 String::from("The security key check failed. Nothing was installed."),
-                vec![if job.kind == Kind::Install { INSTALL_LOG } else { AUR_LOG }],
+                vec![LOG],
             ),
-            (Kind::Install, _) => {
+            _ => {
                 let error = if job.error.is_empty() {
                     "pacman stopped with an error"
                 } else {
@@ -439,11 +435,9 @@ impl Notice {
                 (
                     String::from("Update needs your input"),
                     format!("{error}. Finish it in a terminal."),
-                    vec![("terminal", "Open in terminal"), INSTALL_LOG],
+                    vec![("terminal", "Open in terminal"), LOG],
                 )
             }
-            (Kind::AurInstall, _) => aur_install_failed(job),
-            (Kind::AurBuild, _) => build_failed(job),
         };
         Some(Self {
             kind: job.kind,
@@ -459,26 +453,6 @@ impl Notice {
 
 type Texts = (String, String, Vec<(&'static str, &'static str)>);
 
-fn ended_in(job: &Job) -> String {
-    let seconds = job.finished.unwrap_or(0) - job.started.unwrap_or(0);
-    format!("Finished in {}.", format_duration(seconds))
-}
-
-fn reboot_or_time(
-    job: &Job,
-    log: (&'static str, &'static str),
-) -> (String, Vec<(&'static str, &'static str)>) {
-    if job.reboot.is_empty() {
-        (ended_in(job), vec![log])
-    } else {
-        let body = format!(
-            "{} changed. Reboot to finish.",
-            job.reboot.join(", ")
-        );
-        (body, vec![REBOOT, log])
-    }
-}
-
 fn install_done(job: &Job) -> Texts {
     let count = job.done.unwrap_or(0);
     let summary = if count > 0 {
@@ -489,7 +463,17 @@ fn install_done(job: &Job) -> Texts {
     } else {
         String::from("System is up to date")
     };
-    let (mut body, actions) = reboot_or_time(job, INSTALL_LOG);
+    let (mut body, actions) = if job.reboot.is_empty() {
+        let seconds = job.finished.unwrap_or(0) - job.started.unwrap_or(0);
+        let body = format!("Finished in {}.", format_duration(seconds));
+        (body, vec![LOG])
+    } else {
+        let body = format!(
+            "{} changed. Reboot to finish.",
+            job.reboot.join(", ")
+        );
+        (body, vec![("reboot", "Reboot"), LOG])
+    };
     if job.tools_failed {
         body.push_str(" The build tools were not installed.");
     }
@@ -497,82 +481,6 @@ fn install_done(job: &Job) -> Texts {
         body.push_str(" Flatpak apps were not updated.");
     }
     (summary, body, actions)
-}
-
-fn aur_install_done(job: &Job) -> Texts {
-    let count = job.done.unwrap_or(0);
-    let summary = format!(
-        "{count} AUR package{} updated",
-        if count == 1 { "" } else { "s" }
-    );
-    let (body, actions) = reboot_or_time(job, AUR_LOG);
-    (summary, body, actions)
-}
-
-fn aur_install_failed(job: &Job) -> Texts {
-    let mut body = format!(
-        "{}.",
-        error_or(job, "pacman stopped with an error")
-    );
-    if let Some(folder) = &job.folder {
-        let _ = write!(
-            body,
-            " The built packages are in {}.",
-            folder.display()
-        );
-    }
-    let summary = if job.error == STOPPED_ERROR {
-        "The AUR install stopped"
-    } else {
-        "The AUR packages were not installed"
-    };
-    (summary.to_owned(), body, vec![AUR_LOG])
-}
-
-fn failed_names(job: &Job) -> String {
-    format!(
-        "{} {} not built",
-        job.failed.join(", "),
-        if job.failed.len() == 1 { "was" } else { "were" }
-    )
-}
-
-fn build_done(job: &Job) -> Texts {
-    let count = job.done.unwrap_or(0);
-    let summary = format!(
-        "{count} AUR package{} ready",
-        if count == 1 { " is" } else { "s are" }
-    );
-    if job.failed.is_empty() {
-        return (
-            summary,
-            ended_in(job),
-            vec![("install", "Install")],
-        );
-    }
-    let body = format!(
-        "{}. {}.",
-        failed_names(job),
-        error_or(job, "makepkg stopped with an error")
-    );
-    (
-        summary,
-        body,
-        vec![("install", "Install"), AUR_LOG],
-    )
-}
-
-fn build_failed(job: &Job) -> Texts {
-    let summary = if job.error == BUILD_STOPPED_ERROR || job.failed.is_empty() {
-        String::from("The AUR build stopped")
-    } else {
-        failed_names(job)
-    };
-    let body = format!(
-        "{}.",
-        error_or(job, "makepkg stopped with an error")
-    );
-    (summary, body, vec![AUR_LOG])
 }
 
 pub fn format_duration(seconds: i64) -> String {
@@ -602,9 +510,9 @@ pub enum Action {
 #[derive(Debug, PartialEq, Eq)]
 pub struct End {
     pub run_id: String,
-    pub kind: Kind,
     pub outcome: Outcome,
-    pub notice: Option<Notice>,
+    /// The last state of the run. The next run can have replaced it in [`State`] by then.
+    pub job: Box<Job>,
     /// The invocation of the unit that ran it, when it is known.
     pub invocation: Option<String>,
 }
@@ -875,9 +783,8 @@ impl Model {
             .clone_from(&state.run_id);
         out.push(Action::Ended(End {
             run_id: state.run_id.clone(),
-            kind: state.job.kind,
             outcome,
-            notice: Notice::finish(&state.job),
+            job: Box::new(state.job.clone()),
             invocation: self.invocation.clone(),
         }));
     }

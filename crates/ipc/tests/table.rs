@@ -4,7 +4,8 @@ use std::assert_matches;
 
 use deskshell_ipc::{
     ArgType, CallError, Command, CpuPower, CpuPowerMode, Display, Hub, Isolation, Lock, Media,
-    Notifications, Panel, ReturnType, Screenshot, SharePicker, Status, TARGETS, Updates, Windows,
+    Notifications, Panel, ReturnType, Review, Screenshot, SharePicker, Status, TARGETS, Updates,
+    Windows,
 };
 
 fn panel(target: &'static str, variant: fn(Panel) -> Command) -> Vec<Case> {
@@ -248,6 +249,13 @@ fn spec() -> Vec<Case> {
             "toggle",
             &[],
             Command::Updates(Updates::Toggle),
+            Void,
+        ),
+        case(
+            "review",
+            "toggle",
+            &[],
+            Command::Review(Review::Toggle),
             Void,
         ),
         case(

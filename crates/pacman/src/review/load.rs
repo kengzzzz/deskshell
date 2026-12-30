@@ -141,13 +141,13 @@ fn unix_now() -> i64 {
 /// Asks the AUR about the package again, fetches its files and compares them with the
 /// approved ones. Blocking, and only one download runs at a time.
 ///
+/// `kept` is an earlier answer. Its files are taken again as long as the AUR names no later date.
+///
 /// It also stores the new date of files that are approved already, so ask [`stands`] again
 /// after it.
 ///
 /// [`stands`]: super::stands
-pub fn load(config: &Config, waiting: &Waiting) -> Result<Loaded, Problem> {
-    let unanswered =
-        |error: String| Problem::Unreachable(format!("The AUR did not answer: {error}"));
+pub fn load(config: &Config, waiting: &Waiting, kept: Option<&Loaded>) -> Result<Loaded, Problem> {
     let agent = fetch::agent(config.env_proxy);
     let mut names: Vec<&str> = waiting
         .packages
@@ -161,7 +161,7 @@ pub fn load(config: &Config, waiting: &Waiting) -> Result<Loaded, Problem> {
         &names,
         Instant::now() + DEADLINE,
     )
-    .map_err(unanswered)?;
+    .map_err(|error| unanswered(&error))?;
     let fresh = by_base(infos, &names)
         .into_iter()
         .find(|fresh| fresh.base == waiting.base)
@@ -170,25 +170,12 @@ pub fn load(config: &Config, waiting: &Waiting) -> Result<Loaded, Problem> {
                 "The AUR does not have this package any more",
             ))
         })?;
-    if !fresh.url_path.starts_with('/') {
-        return Err(Problem::Refused(String::from(
-            "The AUR names no archive",
-        )));
-    }
-    let url = format!("{}{}", origin(&config.aur), fresh.url_path);
-    let archive = {
-        let _one = DOWNLOAD
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        fetch::bytes(
-            &agent,
-            &url,
-            MAX_ARCHIVE,
-            Instant::now() + DEADLINE,
-        )
-        .map_err(unanswered)?
+    let files = match kept.filter(|kept| {
+        kept.waiting.base == fresh.base && fresh.last_modified <= kept.waiting.last_modified
+    }) {
+        Some(kept) => kept.files.clone(),
+        None => download(config, &agent, &fresh)?,
     };
-    let files = Files::unpack(&fresh.base, &archive)?;
     if files.get(PKGBUILD).is_none() {
         return Err(Problem::Refused(format!("{PKGBUILD} is missing")));
     }
@@ -250,6 +237,32 @@ pub fn load(config: &Config, waiting: &Waiting) -> Result<Loaded, Problem> {
         needs,
         unix_now(),
     ))
+}
+
+fn unanswered(error: &str) -> Problem {
+    Problem::Unreachable(format!("The AUR did not answer: {error}"))
+}
+
+fn download(config: &Config, agent: &ureq::Agent, fresh: &Waiting) -> Result<Files, Problem> {
+    if !fresh.url_path.starts_with('/') {
+        return Err(Problem::Refused(String::from(
+            "The AUR names no archive",
+        )));
+    }
+    let url = format!("{}{}", origin(&config.aur), fresh.url_path);
+    let archive = {
+        let _one = DOWNLOAD
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        fetch::bytes(
+            agent,
+            &url,
+            MAX_ARCHIVE,
+            Instant::now() + DEADLINE,
+        )
+        .map_err(|error| unanswered(&error))?
+    };
+    Ok(Files::unpack(&fresh.base, &archive)?)
 }
 
 /// The scheme and the host of `url`.
