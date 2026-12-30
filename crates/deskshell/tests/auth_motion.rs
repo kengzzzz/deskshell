@@ -35,8 +35,9 @@ const UPDATES: Surface = Surface::Sheet(SheetKind::Updates);
 const POLKIT_PIN: &str = "auth-polkit-pin";
 const UPDATES_PIN: &str = "auth-updates-pin";
 const BACK: Color = Color::from_rgb8(0x3a, 0x4a, 0x6b);
-const WAITING: TouchState = TouchState { gpg: None, u2f: Some(true) };
-const IDLE: TouchState = TouchState { gpg: None, u2f: Some(false) };
+const WAITING: TouchState =
+    TouchState { gpg: None, u2f: Some(true), gpg_overdue: false, u2f_overdue: false };
+const IDLE: TouchState = TouchState { u2f: Some(false), ..WAITING };
 /// The polkit form's submit arrow, with the touch step's Cancel in the same place.
 const ARROW: Point = Point::new(644.0, 114.0);
 /// The polkit form's own Cancel.

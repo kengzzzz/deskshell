@@ -272,7 +272,8 @@ mod tests {
 
     use super::*;
 
-    const UNKNOWN: TouchState = TouchState { gpg: None, u2f: None };
+    const UNKNOWN: TouchState =
+        TouchState { gpg: None, u2f: None, gpg_overdue: false, u2f_overdue: false };
 
     fn flow(cookie: &str, stage: FlowStage) -> Flow {
         Flow {
@@ -326,7 +327,7 @@ mod tests {
             Stage::Touch,
             "no FIDO node open: the PAM guess"
         );
-        let gpg_only = TouchState { gpg: Some(false), u2f: None };
+        let gpg_only = TouchState { gpg: Some(false), u2f: None, ..UNKNOWN };
         assert_eq!(
             polkit.stage(&gpg_only),
             Stage::Touch,

@@ -149,10 +149,11 @@ mod tests {
     use super::*;
 
     fn waiting(gpg: bool, u2f: bool) -> TouchState {
-        TouchState { gpg: Some(gpg), u2f: Some(u2f) }
+        TouchState { gpg: Some(gpg), u2f: Some(u2f), ..UNKNOWN }
     }
 
-    const UNKNOWN: TouchState = TouchState { gpg: None, u2f: None };
+    const UNKNOWN: TouchState =
+        TouchState { gpg: None, u2f: None, gpg_overdue: false, u2f_overdue: false };
 
     #[test]
     fn shows_while_a_wait_is_reported() {
@@ -175,13 +176,13 @@ mod tests {
             "GPG first"
         );
         assert_eq!(prompt.detail(), GPG);
-        let u2f_only = TouchState { gpg: None, u2f: Some(true) };
+        let u2f_only = TouchState { gpg: None, u2f: Some(true), ..UNKNOWN };
         assert!(
             prompt.set(&u2f_only, false, false),
             "the text changed"
         );
         assert_eq!(prompt.detail(), U2F);
-        let gpg_only = TouchState { gpg: Some(true), u2f: None };
+        let gpg_only = TouchState { gpg: Some(true), u2f: None, ..UNKNOWN };
         assert!(prompt.set(&gpg_only, false, false));
         assert_eq!(prompt.detail(), GPG);
         assert!(prompt.set(&waiting(false, false), false, false));

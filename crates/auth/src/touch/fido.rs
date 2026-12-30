@@ -2,6 +2,8 @@
 
 use std::time::{Duration, Instant};
 
+use super::OVERDUE;
+
 const FIDO_USAGE_PAGE: u16 = 0xF1D0;
 const FIDO_USAGE_CTAPHID: u16 = 0x01;
 const LONG_ITEM: u8 = 0xFE;
@@ -111,21 +113,27 @@ pub const OTHER_HOLD: Duration = Duration::from_millis(200);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Wait {
     deadline: Option<Instant>,
+    since: Option<Instant>,
+    overdue: bool,
 }
 
 impl Wait {
     pub fn frame(&mut self, frame: Frame, now: Instant) -> bool {
-        let before = self.waiting();
+        let before = (self.waiting(), self.overdue);
         self.expire(now);
         match frame {
-            Frame::Waiting => self.deadline = Some(now + WAITING_HOLD),
+            Frame::Waiting => {
+                self.deadline = Some(now + WAITING_HOLD);
+                let since = *self.since.get_or_insert(now);
+                self.overdue |= now.duration_since(since) >= OVERDUE;
+            }
             Frame::Other => {
                 if let Some(deadline) = &mut self.deadline {
                     *deadline = now + OTHER_HOLD;
                 }
             }
         }
-        before != self.waiting()
+        before != (self.waiting(), self.overdue)
     }
 
     pub fn expire(&mut self, now: Instant) -> bool {
@@ -133,7 +141,7 @@ impl Wait {
             .deadline
             .is_some_and(|deadline| now >= deadline)
         {
-            self.deadline = None;
+            *self = Self::default();
             return true;
         }
         false
@@ -145,6 +153,12 @@ impl Wait {
 
     pub fn waiting(&self) -> bool {
         self.deadline.is_some()
+    }
+
+    /// Set by a waiting frame and never by time alone. The hold keeps a wait up for 2 s after the
+    /// key's last frame, so a timer would call a request overdue that already ended.
+    pub fn overdue(&self) -> bool {
+        self.overdue
     }
 }
 
@@ -413,6 +427,61 @@ pub(crate) mod tests {
         assert!(!wait.waiting());
     }
 
+    /// Feeds waiting frames 100 ms apart from `from` to `to`, in ms after `t0`.
+    fn feed(wait: &mut Wait, t0: Instant, from: u64, to: u64) {
+        for ms in (from..=to).step_by(100) {
+            wait.frame(Frame::Waiting, t0 + Duration::from_millis(ms));
+        }
+    }
+
+    #[test]
+    fn a_wait_is_overdue_from_its_first_frame_after_three_seconds() {
+        let t0 = Instant::now();
+        let mut wait = Wait::default();
+        feed(&mut wait, t0, 0, 2900);
+        assert!(wait.waiting() && !wait.overdue());
+        assert!(
+            wait.frame(Frame::Waiting, t0 + OVERDUE),
+            "a change"
+        );
+        assert!(wait.overdue());
+        assert!(!wait.frame(Frame::Waiting, t0 + Duration::from_millis(3100)));
+        assert!(wait.expire(t0 + Duration::from_millis(5100)));
+        assert_eq!(wait, Wait::default());
+    }
+
+    #[test]
+    fn the_hold_alone_never_makes_a_wait_overdue() {
+        let t0 = Instant::now();
+        let mut wait = Wait::default();
+        feed(&mut wait, t0, 0, 1500);
+        assert!(
+            wait.expire(t0 + Duration::from_millis(3500)),
+            "2 s after the last frame"
+        );
+        assert!(!wait.overdue());
+        let mut wait = Wait::default();
+        feed(&mut wait, t0, 0, 2800);
+        wait.frame(Frame::Other, t0 + Duration::from_millis(2900));
+        assert!(wait.expire(t0 + Duration::from_millis(3100)));
+        assert!(!wait.overdue(), "a reply at 2.9 s");
+    }
+
+    #[test]
+    fn a_new_wait_counts_from_its_own_first_frame() {
+        let t0 = Instant::now();
+        let mut wait = Wait::default();
+        feed(&mut wait, t0, 0, 3000);
+        assert!(wait.overdue());
+        feed(&mut wait, t0, 6000, 8900);
+        assert!(
+            wait.waiting() && !wait.overdue(),
+            "the frames were 3 s apart"
+        );
+        feed(&mut wait, t0, 9000, 9000);
+        assert!(wait.overdue());
+    }
+
     #[test]
     fn repeated_waiting_frames_keep_it_on() {
         let t0 = Instant::now();
@@ -421,7 +490,11 @@ pub(crate) mod tests {
         for step in 1..=50 {
             let now = t0 + Duration::from_millis(100 * step);
             assert!(!wait.expire(now));
-            assert!(!wait.frame(Frame::Waiting, now), "{step}");
+            assert_eq!(
+                wait.frame(Frame::Waiting, now),
+                step == 30,
+                "only overdue is news: {step}"
+            );
             assert!(wait.waiting());
         }
         let last = t0 + Duration::from_secs(5);

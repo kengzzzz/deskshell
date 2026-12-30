@@ -6,6 +6,7 @@ mod reader;
 
 use std::ffi::OsStr;
 use std::path::PathBuf;
+use std::time::Duration;
 
 #[cfg(feature = "async")]
 pub use reader::{HidPaths, Sources, spawn};
@@ -80,11 +81,16 @@ impl Decoder {
     }
 }
 
+pub const OVERDUE: Duration = Duration::from_secs(3);
+
 /// `u2f` is `None` while no FIDO node is open, `gpg` while `deskshell-gpg` is not connected.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TouchState {
     pub gpg: Option<bool>,
     pub u2f: Option<bool>,
+    /// The wait has lasted [`OVERDUE`] and the key still asks. Each source counts alone.
+    pub gpg_overdue: bool,
+    pub u2f_overdue: bool,
 }
 
 impl TouchState {
@@ -187,9 +193,10 @@ mod tests {
     #[test]
     fn any_wait() {
         assert!(!TouchState::default().any());
-        assert!(!TouchState { gpg: Some(false), u2f: Some(false) }.any());
-        assert!(TouchState { gpg: Some(true), u2f: None }.any());
-        assert!(TouchState { gpg: None, u2f: Some(true) }.any());
+        let state = |gpg, u2f| TouchState { gpg, u2f, ..TouchState::default() };
+        assert!(!state(Some(false), Some(false)).any());
+        assert!(state(Some(true), None).any());
+        assert!(state(None, Some(true)).any());
     }
 
     #[test]

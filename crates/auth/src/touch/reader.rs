@@ -21,7 +21,7 @@ use tokio::time::sleep;
 use tracing::{debug, trace, warn};
 
 use super::fido::{self, Wait};
-use super::{Decoder, TouchEvent, TouchState};
+use super::{Decoder, OVERDUE, TouchEvent, TouchState};
 use crate::key::HIDRAW_CLASS;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,19 +53,21 @@ const EVENTS: usize = 4096;
 pub(super) struct Timing {
     pub gpg_retry: Duration,
     pub denied_retry: Duration,
+    /// For GPG only. A FIDO wait takes [`OVERDUE`] from its frames.
+    pub gpg_overdue: Duration,
 }
 
 pub fn spawn(sources: Sources) -> watch::Receiver<TouchState> {
     spawn_with(
         sources,
-        Timing { gpg_retry: GPG_RETRY, denied_retry: DENIED_RETRY },
+        Timing { gpg_retry: GPG_RETRY, denied_retry: DENIED_RETRY, gpg_overdue: OVERDUE },
     )
 }
 
 pub(super) fn spawn_with(sources: Sources, timing: Timing) -> watch::Receiver<TouchState> {
     let (tx, rx) = watch::channel(TouchState::default());
     if let Some(socket) = sources.gpg_socket {
-        tokio::spawn(follow_gpg(socket, tx.clone(), timing.gpg_retry));
+        tokio::spawn(follow_gpg(socket, tx.clone(), timing));
     }
     if let Some(paths) = sources.fido {
         spawn_fido(paths, tx, timing.denied_retry);
@@ -97,27 +99,31 @@ fn spawn_fido(paths: HidPaths, tx: watch::Sender<TouchState>, denied_retry: Dura
     }
 }
 
-async fn follow_gpg(socket: PathBuf, tx: watch::Sender<TouchState>, retry: Duration) {
+async fn follow_gpg(socket: PathBuf, tx: watch::Sender<TouchState>, timing: Timing) {
     loop {
         match UnixStream::connect(&socket).await {
             Ok(stream) => {
                 debug!(socket = %socket.display(), "connected to deskshell-gpg");
-                read_gpg(stream, &tx).await;
-                tx.send_if_modified(|state| state.gpg.take().is_some());
+                read_gpg(stream, &tx, timing.gpg_overdue).await;
+                tx.send_if_modified(|state| {
+                    state.gpg_overdue = false;
+                    state.gpg.take().is_some()
+                });
                 debug!(socket = %socket.display(), "deskshell-gpg is gone");
             }
             Err(err) => trace!(socket = %socket.display(), %err, "no deskshell-gpg"),
         }
         tokio::select! {
             () = tx.closed() => return,
-            () = sleep(retry) => {}
+            () = sleep(timing.gpg_retry) => {}
         }
     }
 }
 
 /// Applies `GPG_` frames only. The U2F state comes from the FIDO reader.
-async fn read_gpg(mut stream: UnixStream, tx: &watch::Sender<TouchState>) {
+async fn read_gpg(mut stream: UnixStream, tx: &watch::Sender<TouchState>, overdue: Duration) {
     let mut decoder = Decoder::default();
+    let mut deadline = None;
     let mut buf = [0; 64];
     loop {
         let n = tokio::select! {
@@ -126,15 +132,23 @@ async fn read_gpg(mut stream: UnixStream, tx: &watch::Sender<TouchState>) {
                 Ok(0) | Err(_) => return,
                 Ok(n) => n,
             },
+            () = sleep_until(deadline) => {
+                deadline = None;
+                tx.send_modify(|state| state.gpg_overdue = true);
+                continue;
+            }
         };
         tx.send_if_modified(|state| {
-            let mut changed = false;
+            let before = *state;
             decoder.push(&buf[..n], |event| {
-                if let TouchEvent::Gpg(waiting) = event {
-                    changed |= state.gpg.replace(waiting) != Some(waiting);
+                if let TouchEvent::Gpg(waiting) = event
+                    && state.gpg.replace(waiting) != Some(waiting)
+                {
+                    state.gpg_overdue = false;
+                    deadline = waiting.then(|| Instant::now() + overdue);
                 }
             });
-            changed
+            before != *state
         });
     }
 }
@@ -144,6 +158,7 @@ enum NodeEvent {
     Waiting {
         id: u64,
         waiting: bool,
+        overdue: bool,
     },
     /// `error` is `None` for a 0-byte read.
     Closed {
@@ -156,6 +171,7 @@ enum NodeEvent {
 struct Node {
     id: u64,
     waiting: bool,
+    overdue: bool,
     task: AbortHandle,
 }
 
@@ -239,9 +255,14 @@ impl Fido {
                 .values()
                 .any(|node| node.waiting)
         });
+        let overdue = self
+            .nodes
+            .values()
+            .any(|node| node.overdue);
         self.tx.send_if_modified(|state| {
-            let changed = state.u2f != u2f;
+            let changed = (state.u2f, state.u2f_overdue) != (u2f, overdue);
             state.u2f = u2f;
+            state.u2f_overdue = overdue;
             changed
         });
     }
@@ -349,8 +370,10 @@ impl Fido {
                 let task = self
                     .tasks
                     .spawn(read_node(fd, id, self.events.clone()));
-                self.nodes
-                    .insert(name.into(), Node { id, waiting: false, task });
+                self.nodes.insert(
+                    name.into(),
+                    Node { id, waiting: false, overdue: false, task },
+                );
                 debug!(node = name, "opened");
             }
             Err(err) if err.raw_os_error() == Some(libc::EACCES) => {
@@ -386,13 +409,14 @@ impl Fido {
 
     fn node_event(&mut self, event: NodeEvent) {
         match event {
-            NodeEvent::Waiting { id, waiting } => {
+            NodeEvent::Waiting { id, waiting, overdue } => {
                 if let Some(node) = self
                     .nodes
                     .values_mut()
                     .find(|node| node.id == id)
                 {
                     node.waiting = waiting;
+                    node.overdue = overdue;
                 }
             }
             NodeEvent::Closed { id, error } => {
@@ -462,7 +486,11 @@ async fn read_node(fd: AsyncFd<File>, id: u64, events: mpsc::UnboundedSender<Nod
                         if let Some(frame) = fido::classify(&buf[..n])
                             && wait.frame(frame, Instant::now())
                         {
-                            let _ = events.send(NodeEvent::Waiting { id, waiting: wait.waiting() });
+                            let _ = events.send(NodeEvent::Waiting {
+                                id,
+                                waiting: wait.waiting(),
+                                overdue: wait.overdue(),
+                            });
                         }
                     }
                     Ok(Err(err)) => break Some(err),
@@ -471,7 +499,7 @@ async fn read_node(fd: AsyncFd<File>, id: u64, events: mpsc::UnboundedSender<Nod
             }
             () = sleep_until(wait.deadline()) => {
                 if wait.expire(Instant::now()) {
-                    let _ = events.send(NodeEvent::Waiting { id, waiting: false });
+                    let _ = events.send(NodeEvent::Waiting { id, waiting: false, overdue: false });
                 }
             }
         }

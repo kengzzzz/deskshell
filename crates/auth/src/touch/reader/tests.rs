@@ -19,8 +19,11 @@ use crate::touch::TouchState;
 use crate::touch::fido::tests::{FIDO_DESCRIPTOR, KEYBOARD_DESCRIPTOR, frame, keepalive};
 
 const WAIT: Duration = Duration::from_secs(5);
-const TIMING: Timing =
-    Timing { gpg_retry: Duration::from_millis(50), denied_retry: Duration::from_secs(1) };
+const TIMING: Timing = Timing {
+    gpg_retry: Duration::from_millis(50),
+    denied_retry: Duration::from_secs(1),
+    gpg_overdue: Duration::from_millis(300),
+};
 
 struct Tree {
     dir: TempDir,
@@ -464,7 +467,7 @@ async fn both_sources_share_the_state() {
     send(&mut key, &keepalive(2));
     timeout(
         WAIT,
-        rx.wait_for(|s| *s == TouchState { gpg: Some(true), u2f: Some(true) }),
+        rx.wait_for(|s| s.gpg == Some(true) && s.u2f == Some(true)),
     )
     .await
     .unwrap()
@@ -472,9 +475,113 @@ async fn both_sources_share_the_state() {
     drop(conn);
     timeout(
         WAIT,
-        rx.wait_for(|s| *s == TouchState { gpg: None, u2f: Some(true) }),
+        rx.wait_for(|s| s.gpg.is_none() && s.u2f == Some(true)),
     )
     .await
     .unwrap()
     .unwrap();
+}
+
+async fn overdue(rx: &mut watch::Receiver<TouchState>, gpg: bool, u2f: bool) {
+    timeout(
+        WAIT,
+        rx.wait_for(|s| (s.gpg_overdue, s.u2f_overdue) == (gpg, u2f)),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("never became gpg {gpg}, u2f {u2f}"))
+    .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_long_gpg_wait_is_overdue_until_it_ends() {
+    let dir = TempDir::new("touch-overdue");
+    let path = dir.path().join("deskshell-gpg.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let sources = Sources { fido: None, gpg_socket: Some(path) };
+    let mut rx = spawn_with(sources, TIMING);
+    let (mut conn, _) = timeout(WAIT, listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+
+    conn.write_all(b"GPG_1").await.unwrap();
+    sleep(TIMING.gpg_overdue / 2).await;
+    conn.write_all(b"GPG_0GPG_1")
+        .await
+        .unwrap();
+    let again = Instant::now();
+    overdue(&mut rx, true, false).await;
+    assert!(
+        again.elapsed() >= TIMING.gpg_overdue - Duration::from_millis(20),
+        "the second wait counts from its own start"
+    );
+    assert_eq!(rx.borrow().gpg, Some(true));
+    conn.write_all(b"GPG_0").await.unwrap();
+    overdue(&mut rx, false, false).await;
+    sleep(TIMING.gpg_overdue * 2).await;
+    assert!(!rx.borrow().gpg_overdue, "no timer is left");
+
+    conn.write_all(b"GPG_1").await.unwrap();
+    overdue(&mut rx, true, false).await;
+    drop(conn);
+    overdue(&mut rx, false, false).await;
+    assert_eq!(rx.borrow().gpg, None);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_fido_wait_and_a_gpg_wait_never_add_up() {
+    let tree = Tree::new("touch-overlap");
+    let path = tree
+        .dir
+        .path()
+        .join("deskshell-gpg.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    tree.descriptor("hidraw0", &FIDO_DESCRIPTOR);
+    let mut key = tree.plug("hidraw0", 0o600);
+    let sources = Sources { fido: Some(tree.paths.clone()), gpg_socket: Some(path) };
+    let timing = Timing { gpg_overdue: Duration::from_millis(2500), ..TIMING };
+    let mut rx = spawn_with(sources, timing);
+    let (mut conn, _) = timeout(WAIT, listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    wait_for(&mut rx, Some(false)).await;
+
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1500) {
+        send(&mut key, &keepalive(2));
+        sleep(Duration::from_millis(100)).await;
+    }
+    conn.write_all(b"GPG_1").await.unwrap();
+    let gpg = Instant::now();
+    send(&mut key, &keepalive(2));
+    while gpg.elapsed() < Duration::from_millis(2300) {
+        let state = *rx.borrow();
+        assert!(
+            !state.gpg_overdue && !state.u2f_overdue,
+            "{state:?} after {:?}",
+            start.elapsed()
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+    overdue(&mut rx, true, false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_key_that_keeps_asking_is_overdue_until_it_answers() {
+    let tree = Tree::new("touch-asks");
+    tree.descriptor("hidraw0", &FIDO_DESCRIPTOR);
+    let mut key = tree.plug("hidraw0", 0o600);
+    let mut rx = spawn_with(tree.sources(), TIMING);
+    wait_for(&mut rx, Some(false)).await;
+    let start = Instant::now();
+    while !rx.borrow().u2f_overdue {
+        assert!(start.elapsed() < WAIT, "never overdue");
+        send(&mut key, &keepalive(2));
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert!(start.elapsed() >= super::OVERDUE - Duration::from_millis(20));
+    send(&mut key, &frame(0x83, 2, &[0x90, 0x00]));
+    overdue(&mut rx, false, false).await;
+    assert_eq!(rx.borrow().u2f, Some(false));
 }
