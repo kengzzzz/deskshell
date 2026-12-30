@@ -77,6 +77,7 @@ pub fn is_fido(report_descriptor: &[u8]) -> bool {
 
 const INIT: u8 = 0x80;
 const CTAPHID_MSG: u8 = INIT | 0x03;
+const CTAPHID_CBOR: u8 = INIT | 0x10;
 const CTAPHID_KEEPALIVE: u8 = INIT | 0x3B;
 const STATUS_UPNEEDED: u8 = 2;
 /// U2F's `SW_CONDITIONS_NOT_SATISFIED`.
@@ -86,10 +87,13 @@ const MIN_FRAME: usize = 9;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Frame {
     Waiting,
+    /// The reply that ends a request.
+    Answer,
     Other,
 }
 
-/// CTAP2 `KEEPALIVE` with `UPNEEDED`, or CTAP1 `MSG` with status 0x6985, waits.
+/// CTAP2 `KEEPALIVE` with `UPNEEDED`, or CTAP1 `MSG` with status 0x6985, waits. A CTAP1 `MSG` with
+/// only another status is no answer, since a poll over several key handles mixes them in.
 /// Frames shorter than 9 bytes are `None`.
 pub fn classify(frame: &[u8]) -> Option<Frame> {
     if frame.len() < MIN_FRAME {
@@ -97,12 +101,13 @@ pub fn classify(frame: &[u8]) -> Option<Frame> {
     }
     let command = frame[4];
     let length = u16::from_be_bytes([frame[5], frame[6]]);
-    let waiting = match command {
-        CTAPHID_KEEPALIVE => length == 1 && frame[7] == STATUS_UPNEEDED,
-        CTAPHID_MSG => length == 2 && frame[7..9] == SW_NOT_SATISFIED,
-        _ => false,
-    };
-    Some(if waiting { Frame::Waiting } else { Frame::Other })
+    Some(match command {
+        CTAPHID_KEEPALIVE if length == 1 && frame[7] == STATUS_UPNEEDED => Frame::Waiting,
+        CTAPHID_MSG if length == 2 && frame[7..9] == SW_NOT_SATISFIED => Frame::Waiting,
+        CTAPHID_CBOR => Frame::Answer,
+        CTAPHID_MSG if length > 2 => Frame::Answer,
+        _ => Frame::Other,
+    })
 }
 
 pub const WAITING_HOLD: Duration = Duration::from_secs(2);
@@ -127,9 +132,14 @@ impl Wait {
                 let since = *self.since.get_or_insert(now);
                 self.overdue |= now.duration_since(since) >= OVERDUE;
             }
-            Frame::Other => {
+            Frame::Answer | Frame::Other => {
                 if let Some(deadline) = &mut self.deadline {
                     *deadline = now + OTHER_HOLD;
+                }
+                // The next request can come within the hold, and counts from its own start.
+                if frame == Frame::Answer {
+                    self.since = None;
+                    self.overdue = false;
                 }
             }
         }
@@ -355,7 +365,7 @@ pub(crate) mod tests {
                 0x4d,
                 &[0x69, 0x85, 0x01, 0x02]
             )),
-            Some(Frame::Other),
+            Some(Frame::Answer),
             "a reply with data whose first bytes match"
         );
     }
@@ -374,8 +384,8 @@ pub(crate) mod tests {
         continuation[5..7].copy_from_slice(&[0, 2]);
         assert_eq!(classify(&continuation), Some(Frame::Other));
         assert_eq!(
-            classify(&frame(0x90, 1, &[2])),
-            Some(Frame::Other),
+            classify(&frame(CTAPHID_CBOR, 1, &[2])),
+            Some(Frame::Answer),
             "CBOR"
         );
         assert_eq!(
@@ -479,6 +489,34 @@ pub(crate) mod tests {
             "the frames were 3 s apart"
         );
         feed(&mut wait, t0, 9000, 9000);
+        assert!(wait.overdue());
+    }
+
+    #[test]
+    fn requests_answered_in_time_never_add_up() {
+        let t0 = Instant::now();
+        let mut wait = Wait::default();
+        feed(&mut wait, t0, 0, 2800);
+        wait.frame(Frame::Answer, t0 + Duration::from_millis(2900));
+        assert!(wait.waiting(), "the card's hold");
+        feed(&mut wait, t0, 3000, 5900);
+        assert!(wait.waiting() && !wait.overdue());
+        feed(&mut wait, t0, 6000, 6000);
+        assert!(wait.overdue(), "3 s of the second request");
+        assert!(wait.frame(Frame::Answer, t0 + Duration::from_millis(6050)));
+        assert!(wait.waiting() && !wait.overdue(), "answered");
+    }
+
+    #[test]
+    fn other_replies_between_the_waiting_ones_keep_the_count() {
+        let t0 = Instant::now();
+        let mut wait = Wait::default();
+        for ms in (0..3000).step_by(200) {
+            wait.frame(Frame::Waiting, t0 + Duration::from_millis(ms));
+            wait.frame(Frame::Other, t0 + Duration::from_millis(ms + 100));
+            assert!(!wait.overdue(), "{ms}");
+        }
+        wait.frame(Frame::Waiting, t0 + OVERDUE);
         assert!(wait.overdue());
     }
 
