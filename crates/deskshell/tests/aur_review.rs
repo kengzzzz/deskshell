@@ -527,7 +527,8 @@ fn a_later_answer_of_the_aur_goes_to_the_shell() {
 fn an_archive_is_asked_for_only_once() {
     let pc = Pc::new();
     pc.installed("example-tool", "1.1-1");
-    let aur = Aur::start(*NOW - 100);
+    // The files of a newer change are not kept, because the AUR can still send older ones.
+    let aur = Aur::start(*NOW - 1000);
     let mut rig = Rig::new(desk([]));
     rig.config = Some(Arc::new(Config {
         aur: aur.url.clone(),
@@ -549,7 +550,7 @@ fn an_archive_is_asked_for_only_once() {
     let requests = rig.requests();
     assert!(
         matches!(&requests[..], [Request::Heard(Some(waiting))]
-            if waiting.last_modified == *NOW - 100),
+            if waiting.last_modified == *NOW - 1000),
         "{requests:?}"
     );
 

@@ -498,6 +498,12 @@ fn where_a_package_stands_comes_from_the_disk() {
         "a result without its approval counts for nothing"
     );
     pc.approve("example-tool");
+    assert_eq!(
+        pc.stands(&all),
+        [Stand::Approved],
+        "the result went with the approval"
+    );
+    pc.build(&["example-tool"]);
     assert_eq!(pc.stands(&all), [Stand::Ready]);
     pc.installed("glibc", "2.40-1");
     assert_eq!(
@@ -514,10 +520,17 @@ fn a_result_of_older_files_is_dropped_as_a_whole() {
     let pc = Pc::with(&["example-tool", "example-lib"]);
     pc.approve("example-tool");
     pc.approve("example-lib");
-    pc.build(&["example-tool", "example-lib"]);
+    let old = pc.build(&["example-tool", "example-lib"]);
     let all = [waiting("example-tool"), waiting("example-lib")];
     assert_eq!(pc.stands(&all), [Stand::Ready, Stand::Ready]);
     pc.approve_with("example-tool", "\turl = https://example.org\n");
+    assert_eq!(
+        pc.stands(&all),
+        [Stand::Ready, Stand::Approved],
+        "an approval takes only its own result away"
+    );
+    // As a build run writes it that did not see the new approval.
+    pc.store.write_ready(&old).unwrap();
     assert_eq!(
         pc.stands(&all),
         [Stand::Approved, Stand::Approved],

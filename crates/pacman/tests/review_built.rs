@@ -487,7 +487,7 @@ fn only_entries_that_makepkg_writes() {
         assert!(read(&tar).is_ok(), "{kind:?}");
     }
 
-    for kind in [b'3', b'4', b'6', b'7', b'A', b'V', b'X', b'g'] {
+    for kind in *b"3467AVXg" {
         let tar = with(&[entry(EntryType::new(kind), b"")]);
         assert_eq!(
             read(&tar).unwrap_err(),
