@@ -244,17 +244,21 @@ pub fn approved(config: &Config) -> Result<Vec<Waiting>, Error> {
 
 /// Works the stands out again without a request, after an approval or the end of a run.
 /// A base that is done is left out. Of two entries for one base the first counts, so after a
-/// check with an `aur_error` the kept entries go in front of the ones of its report.
+/// check with an `aur_error` the kept entries go in front of the ones of its report. Without an
+/// entry it does not read the packages.
 pub fn stands<'a>(
     config: &Config,
     last: impl IntoIterator<Item = &'a Waiting>,
 ) -> Result<Vec<Waiting>, Error> {
+    let mut last = last.into_iter().peekable();
+    if last.peek().is_none() {
+        return Ok(Vec::new());
+    }
     let (conf, local) = crate::read_system(config)?;
     let store = Store::new(config.state.clone());
     let disk = Disk::new(&store, &local, &conf);
     let mut seen = HashSet::new();
     let mut waiting: Vec<Waiting> = last
-        .into_iter()
         .filter(|waiting| seen.insert(waiting.base.as_str()))
         .filter_map(|waiting| disk.settle(waiting.clone()))
         .collect();

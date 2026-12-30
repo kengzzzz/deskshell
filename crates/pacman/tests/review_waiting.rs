@@ -406,6 +406,25 @@ fn the_approvals_alone_say_what_is_left_to_build() {
 }
 
 #[test]
+fn without_a_package_from_the_aur_nothing_is_read() {
+    let pc = Pc::new("no-aur");
+    std::fs::remove_dir_all(pc.dir.path.join("db/local")).unwrap();
+    assert_eq!(stands(&pc.config, []).unwrap(), []);
+    assert_eq!(approved(&pc.config).unwrap(), []);
+    approve(
+        &pc,
+        TOOL,
+        "2-1",
+        2000,
+        &files(&[("PKGBUILD", TOOL)]),
+    );
+    assert!(
+        approved(&pc.config).is_err(),
+        "now a read is needed, and it fails"
+    );
+}
+
+#[test]
 fn an_impossible_base_is_left_out() {
     let mut pc = Pc::new("base");
     pc.installed(TOOL, "1-1", "");
