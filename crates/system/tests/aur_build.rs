@@ -1136,6 +1136,22 @@ async fn no_run_goes_on_beside_a_build_that_stays() {
     assert_eq!(world.calls(), ["stop"]);
 }
 
+#[tokio::test]
+async fn nothing_builds_beside_a_unit_that_does_not_end() {
+    let units = Units { lose_reply: true, stubborn: true, ..Units::default() };
+    let world = World::new(units).await;
+    let digest = world.approve("example-tool", "exec sleep 60\n", "");
+    let bases = vec![(String::from("example-tool"), digest), world.good("example-other")];
+    let (code, job) = world
+        .run(Launch::AurBuild { bases })
+        .await;
+    assert_eq!(code, 1);
+    assert_eq!(job.failed, ["example-tool"]);
+    assert_eq!(job.error, "systemd did not end the build");
+    assert_eq!(world.calls(), ["start", "unref", "stop"]);
+    assert_eq!(world.store().ready(), None);
+}
+
 /// Nobody can then say that no build runs.
 #[tokio::test]
 async fn a_run_that_cannot_ask_systemd_shows_no_prompt() {
