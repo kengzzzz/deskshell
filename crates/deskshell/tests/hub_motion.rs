@@ -970,9 +970,9 @@ fn a_tile_that_changes_under_a_press_does_not_flash() {
         };
         over(&mut rig, icon.center());
         rig.events(&[press()]);
-        // A release fades from the real time.
-        rig.now = Instant::now();
         rig.events(&[release()]);
+        // A release fades from the real time, so a clock read before it can be too early.
+        rig.now = Instant::now();
         assert!(matches!(
             clicks(&mut rig).as_slice(),
             [Message::Controls(_)]
