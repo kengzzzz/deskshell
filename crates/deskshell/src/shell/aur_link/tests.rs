@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use deskshell_notify::{Post, State as NotifyState};
-use deskshell_pacman::review::{Digest, Failure, Files, Loaded, SrcInfo, Stand, needs};
+use deskshell_pacman::review::{Digest, Failure, Files, Loaded, Ready, SrcInfo, Stand, needs};
 use deskshell_system::install::{self, Effect, Job, Notice, Outcome, PamStage, Phase};
+use deskshell_ui::focus_grab;
 use iced_exwlshell::reexport::KeyboardInteractivity;
 use iced_test::runtime::Action;
 use iced_test::runtime::task::into_stream;
@@ -240,6 +241,32 @@ impl Rig {
         )
     }
 
+    /// The review opens and gets the keyboard, as a panel does.
+    fn open_review(&mut self) -> window::Id {
+        let id = open(&mut self.shell, Panel::AurReview);
+        self.keyboard(id, true);
+        id
+    }
+
+    fn keyboard(&mut self, id: window::Id, has: bool) {
+        let _ = self
+            .shell
+            .update(Message::KeyboardFocus(id, has));
+    }
+
+    async fn lock(&mut self, locked: bool) {
+        let event = focus_grab::Event::LockChanged(locked);
+        let task = self.shell.update(Message::Grab(event));
+        self.settle(task).await;
+    }
+
+    /// The build of one approved package that the review started is done.
+    async fn built(&mut self) -> Ready {
+        let ready = self.pc.build(&["example-tool"]);
+        self.done(Kind::AurBuild).await;
+        ready
+    }
+
     fn open_panel(&self) -> Option<Panel> {
         self.shell
             .panels
@@ -291,7 +318,7 @@ fn actions(post: &Post) -> Vec<&str> {
 async fn an_approval_is_on_the_disk_before_the_panel_hears_of_it() {
     let mut rig = Rig::new(&["example-tool"]).await;
     assert_eq!(rig.stand("example-tool"), Some(Stand::ToReview));
-    open(&mut rig.shell, Panel::AurReview);
+    rig.open_review();
 
     let loaded = loaded(&rig.pc, "example-tool", files("example-tool"));
     let request = Request::Approve { token: 7, loaded: Arc::clone(&loaded) };
@@ -322,7 +349,7 @@ async fn an_approval_is_on_the_disk_before_the_panel_hears_of_it() {
 #[tokio::test]
 async fn a_press_is_answered_without_a_store() {
     let mut rig = Rig::new(&["example-tool"]).await;
-    open(&mut rig.shell, Panel::AurReview);
+    rig.open_review();
     rig.shell.aur.config = None;
     let loaded = loaded(&rig.pc, "example-tool", files("example-tool"));
     let request = Request::Approve { token: 7, loaded };
@@ -402,7 +429,7 @@ async fn what_the_panel_hears_counts_until_a_check_knows_it_too() {
 async fn one_press_leads_through_the_whole_update() {
     let mut rig = Rig::new(&["example-tool"]).await;
     rig.pc.official(&["example-cc"]);
-    open(&mut rig.shell, Panel::AurReview);
+    rig.open_review();
     let loaded = loaded(
         &rig.pc,
         "example-tool",
@@ -633,7 +660,7 @@ async fn a_stopped_build_starts_again_after_the_next_update() {
     let mut rig = Rig::new(&["example-tool"]).await;
     rig.pc.approve("example-tool");
     rig.read().await;
-    open(&mut rig.shell, Panel::AurReview);
+    rig.open_review();
     rig.request(Request::Run(Step::Build))
         .await;
     rig.started().await.unwrap();
@@ -658,7 +685,7 @@ async fn files_that_are_approved_during_a_build_wait_for_the_next_one() {
         rig.pc.approve(base);
     }
     rig.read().await;
-    open(&mut rig.shell, Panel::AurReview);
+    rig.open_review();
     rig.request(Request::Run(Step::Build))
         .await;
     rig.started().await.unwrap();
@@ -748,6 +775,65 @@ async fn a_closed_review_gets_a_toast_and_no_sheet() {
     );
 }
 
+/// The review is open with the keyboard, and it started a build.
+async fn building() -> (Rig, window::Id) {
+    let mut rig = Rig::new(&["example-tool"]).await;
+    rig.pc.approve("example-tool");
+    rig.read().await;
+    let review = rig.open_review();
+    rig.request(Request::Run(Step::Build))
+        .await;
+    rig.started().await.unwrap();
+    (rig, review)
+}
+
+/// The toast offers the install, and nothing else happens.
+fn assert_offered_once(rig: &mut Rig) {
+    assert_eq!(rig.starts(), []);
+    let posts = rig.posts();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(actions(&posts[0]), [toast::INSTALL]);
+}
+
+#[tokio::test]
+async fn a_review_without_the_keyboard_gets_a_toast_and_no_sheet() {
+    let (mut rig, review) = building().await;
+    rig.keyboard(review, false);
+    rig.built().await;
+    assert_offered_once(&mut rig);
+    rig.keyboard(review, true);
+    rig.read().await;
+    assert_eq!(
+        rig.starts(),
+        [],
+        "a click on the review is no press"
+    );
+    assert_eq!(rig.posts(), []);
+}
+
+#[tokio::test]
+async fn no_sheet_opens_by_itself_under_the_lock() {
+    let (mut rig, _) = building().await;
+    rig.lock(true).await;
+    rig.built().await;
+    assert_offered_once(&mut rig);
+    rig.lock(false).await;
+    rig.read().await;
+    assert_eq!(rig.starts(), [], "the toast says it already");
+    assert_eq!(rig.posts(), []);
+
+    let (mut rig, _) = building().await;
+    rig.lock(true).await;
+    rig.lock(false).await;
+    let ready = rig.built().await;
+    assert_eq!(
+        rig.starts(),
+        [Launch::AurInstall { id: ready.id(), total: 1 }],
+        "the lock ended before the build"
+    );
+    assert_eq!(rig.posts(), []);
+}
+
 #[tokio::test]
 async fn nothing_starts_until_the_unit_of_the_run_before_is_gone() {
     let mut rig = Rig::new(&["example-tool"]).await;
@@ -770,7 +856,7 @@ async fn a_run_that_started_in_between_leaves_the_next_step_to_the_toast() {
     rig.pc.approve("example-tool");
     rig.pc.build(&["example-tool"]);
     rig.read().await;
-    open(&mut rig.shell, Panel::AurReview);
+    rig.open_review();
     rig.job
         .send_modify(|job| job.launching = true);
     let job = Box::new(Job { kind: Kind::AurBuild, ..Job::default() });

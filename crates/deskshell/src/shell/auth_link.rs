@@ -97,6 +97,10 @@ impl AuthLink {
             .map(|open| open.id)
     }
 
+    pub(super) fn session_locked(&self) -> bool {
+        self.claim.is_locked()
+    }
+
     pub(super) fn surface_of(&self, id: window::Id) -> Option<Surface> {
         Surface::ALL
             .into_iter()

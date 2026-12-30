@@ -86,9 +86,9 @@ pub struct Next {
     pub post: Option<Post>,
 }
 
-/// The second PIN sheet opens by itself only over the open review. A run starts only when the unit
-/// of the one before is gone, and otherwise the toast offers it.
-pub fn after(ended: &Ended, desk: &Desk, review_open: bool) -> Next {
+/// The second PIN sheet opens by itself only when the review has the keyboard. A run starts only
+/// when the unit of the one before is gone, and otherwise the toast offers it.
+pub fn after(ended: &Ended, desk: &Desk, review_has_keyboard: bool) -> Next {
     match (ended.kind, ended.outcome) {
         (_, Outcome::Cancelled) | (Kind::Install, Outcome::Failed) => Next::default(),
         (Kind::Install, Outcome::Done) => {
@@ -102,7 +102,7 @@ pub fn after(ended: &Ended, desk: &Desk, review_open: bool) -> Next {
             }
         }
         (Kind::AurBuild, Outcome::Done | Outcome::Failed) => {
-            let opens = desk.ready.is_some() && review_open && ended.unit_gone;
+            let opens = desk.ready.is_some() && review_has_keyboard && ended.unit_gone;
             Next {
                 step: opens.then_some(Step::Install),
                 post: toast::built(desk, &ended.job, opens),
