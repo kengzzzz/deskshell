@@ -5,17 +5,27 @@ mod common;
 use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::{Pc, Route, Server, snapshot, srcinfo};
-use deskshell_pacman::check;
 use deskshell_pacman::review::{
-    Failure, Label, Loaded, Problem, Row, Stand, Waiting, load, stands,
+    self, Failure, Label, Loaded, Problem, Row, Stand, Waiting, stands,
 };
+use deskshell_pacman::{Config, check};
 use jiff::Timestamp;
 
 const TOOL: &str = "example-tool";
 const GIT: &str = "example-theme-git";
+
+/// The dates of these tests are long ago, apart from the ones that use [`load_at`].
+fn load(config: &Config, waiting: &Waiting, kept: Option<&Loaded>) -> Result<Loaded, Problem> {
+    review::load(config, waiting, kept, SystemTime::now())
+}
+
+fn load_at(pc: &Pc, waiting: &Waiting, kept: Option<&Loaded>, now: i64) -> Result<Loaded, Problem> {
+    let now = UNIX_EPOCH + Duration::from_secs(now.unsigned_abs());
+    review::load(&pc.config, waiting, kept, now)
+}
 
 fn waiting(pc: &Pc) -> Waiting {
     let mut aur = check(&pc.config).unwrap().aur;
@@ -237,6 +247,146 @@ fn other_files_under_the_approved_date() {
     assert_eq!(names(&loaded), ["PKGBUILD"]);
     assert_eq!(loaded.waiting.stand, Stand::ToReview);
     assert_eq!(waiting(&pc).stand, Stand::ToReview);
+}
+
+const NEW: i64 = 10_000;
+/// The server can send older files until then.
+const SURE: i64 = NEW + 15 * 60;
+
+fn stored(pc: &Pc) -> i64 {
+    pc.store
+        .approval(GIT)
+        .unwrap()
+        .last_modified
+}
+
+/// A theme with files from long ago that are approved and installed.
+fn theme(name: &str) -> Pc {
+    let mut pc = Pc::new(name);
+    pc.installed(GIT, "r96.abc-1", "");
+    publish(&mut pc, GIT, "r75.bbb-1", 900, "old\n");
+    let loaded = load(&pc.config, &waiting(&pc), None).unwrap();
+    pc.store
+        .approve(&loaded.approval(), &loaded.files)
+        .unwrap();
+    pc.store
+        .set_installed(GIT, &loaded.digest)
+        .unwrap();
+    assert_eq!(check(&pc.config).unwrap().aur, []);
+    pc
+}
+
+#[test]
+fn the_old_archive_under_a_new_date() {
+    let mut pc = theme("cached");
+    pc.aur(GIT, GIT, "r75.bbb-1", NEW);
+    for now in [NEW - 100, NEW, NEW + 60, SURE - 1] {
+        assert_eq!(
+            load_at(&pc, &waiting(&pc), None, now).unwrap_err(),
+            Problem::NotPublished,
+            "{now}"
+        );
+        assert_eq!(stored(&pc), 900);
+        assert_eq!(waiting(&pc).stand, Stand::ToReview);
+    }
+    let last = waiting(&pc);
+    publish(&mut pc, GIT, "r75.bbb-1", NEW, "new\n");
+    let loaded = load_at(&pc, &last, None, NEW + 60).unwrap();
+    assert_eq!(
+        names(&loaded),
+        ["PKGBUILD"],
+        "new files wait for nothing"
+    );
+
+    publish(&mut pc, GIT, "r75.bbb-1", NEW, "old\n");
+    assert_eq!(
+        load_at(&pc, &last, None, SURE).unwrap_err(),
+        Problem::Done
+    );
+    assert_eq!(stored(&pc), NEW);
+    assert_eq!(check(&pc.config).unwrap().aur, []);
+}
+
+#[test]
+fn an_approval_that_can_be_of_the_old_archive() {
+    let mut pc = theme("early");
+    publish(&mut pc, GIT, "r75.bbb-1", NEW, "between\n");
+    let first = load_at(&pc, &waiting(&pc), None, SURE - 1).unwrap();
+    assert_eq!(first.approval().last_modified, NEW - 1);
+    pc.store
+        .approve(&first.approval(), &first.files)
+        .unwrap();
+    assert_eq!(
+        waiting(&pc).stand,
+        Stand::Approved,
+        "it is built at once"
+    );
+    for kept in [None, Some(&first)] {
+        let again = load_at(&pc, &waiting(&pc), kept, SURE - 1).unwrap();
+        assert_eq!(again.changes, []);
+        assert_eq!(again.waiting.stand, Stand::Approved);
+        assert_eq!(stored(&pc), NEW - 1);
+    }
+
+    pc.store
+        .set_installed(GIT, &first.digest)
+        .unwrap();
+    let last = waiting(&pc);
+    assert_eq!(
+        last.stand,
+        Stand::ToReview,
+        "it is asked for again"
+    );
+    assert_eq!(
+        load_at(&pc, &last, Some(&first), SURE - 1).unwrap_err(),
+        Problem::NotPublished
+    );
+    publish(&mut pc, GIT, "r75.bbb-1", NEW, "new\n");
+    let next = load_at(&pc, &last, Some(&first), SURE).unwrap();
+    assert_eq!(
+        names(&next),
+        ["PKGBUILD"],
+        "files from before that time are not taken again"
+    );
+    assert_eq!(next.approval().last_modified, NEW);
+    publish(&mut pc, GIT, "r75.bbb-1", NEW, "between\n");
+    assert_eq!(
+        load_at(&pc, &last, None, SURE).unwrap_err(),
+        Problem::Done
+    );
+    assert_eq!(check(&pc.config).unwrap().aur, []);
+}
+
+#[test]
+fn the_new_files_after_an_early_approval() {
+    let mut pc = theme("corrected");
+    publish(&mut pc, GIT, "r75.bbb-1", NEW, "between\n");
+    let first = load_at(&pc, &waiting(&pc), None, NEW + 60).unwrap();
+    pc.store
+        .approve(&first.approval(), &first.files)
+        .unwrap();
+    publish(&mut pc, GIT, "r75.bbb-1", NEW, "new\n");
+    let next = load_at(&pc, &waiting(&pc), Some(&first), NEW + 90).unwrap();
+    assert_eq!(names(&next), ["PKGBUILD"]);
+    assert_eq!(next.waiting.stand, Stand::ToReview);
+    assert_eq!(waiting(&pc).stand, Stand::ToReview);
+}
+
+/// Its version says that it is done, so the date is not needed.
+#[test]
+fn an_early_approval_of_a_package_with_a_version() {
+    let mut pc = setup("version");
+    publish(&mut pc, TOOL, "3-1", NEW, "pkgver=3\npkgrel=1\n");
+    let loaded = load_at(&pc, &waiting(&pc), None, NEW + 60).unwrap();
+    pc.store
+        .approve(&loaded.approval(), &loaded.files)
+        .unwrap();
+    assert_eq!(waiting(&pc).stand, Stand::Approved);
+    pc.store
+        .set_installed(TOOL, &loaded.digest)
+        .unwrap();
+    pc.installed(TOOL, "3-1", "");
+    assert_eq!(check(&pc.config).unwrap().aur, []);
 }
 
 #[test]

@@ -14,11 +14,13 @@ use super::labels::{Before, Label, is_script, labels};
 use super::needs::{Needs, needs};
 use super::srcinfo::{self, SrcInfo};
 use super::store::{Approval, Store};
-use super::waiting::{Disk, Waiting, by_base};
+use super::waiting::{Disk, Stand, Waiting, by_base};
 use crate::vercmp::vercmp;
 use crate::{Config, aur, fetch};
 
 const DEADLINE: Duration = Duration::from_secs(30);
+/// The AUR's server can send an archive again for some minutes after a change. In seconds.
+const CACHED: i64 = 15 * 60;
 
 /// The AUR packs an archive on demand and fails when several are asked for together.
 static DOWNLOAD: Mutex<()> = Mutex::new(());
@@ -33,6 +35,8 @@ pub struct Loaded {
     pub changes: Vec<FileChange>,
     pub labels: Vec<Label>,
     pub needs: Needs,
+    /// Fetched so soon after the change that they can be the files from before it.
+    pub early: bool,
 }
 
 /// Display is the text for the panel.
@@ -102,7 +106,8 @@ impl Loaded {
             now,
         );
         let digest = files.digest();
-        Self { waiting, files, digest, srcinfo, changes, labels, needs }
+        let early = early(&waiting, now);
+        Self { waiting, files, digest, srcinfo, changes, labels, needs, early }
     }
 
     /// Whether every new file can be shown, so an approval is possible at all.
@@ -113,7 +118,8 @@ impl Loaded {
             .any(|change| change.binary)
     }
 
-    /// The approval of exactly these files, for [`Store::approve`].
+    /// The approval of exactly these files, for [`Store::approve`]. An early one has a date one
+    /// second before the AUR's, so the files are asked for again after the install.
     pub fn approval(&self) -> Approval {
         Approval {
             base: self.waiting.base.clone(),
@@ -126,28 +132,38 @@ impl Loaded {
                 .map(|member| member.name.clone())
                 .collect(),
             maintainer: self.waiting.maintainer.clone(),
-            last_modified: self.waiting.last_modified,
-            time: unix_now(),
+            last_modified: self.waiting.last_modified - i64::from(self.early),
+            time: unix(SystemTime::now()),
         }
     }
 }
 
-fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+fn early(waiting: &Waiting, now: i64) -> bool {
+    now.saturating_sub(waiting.last_modified) < CACHED
+}
+
+fn unix(time: SystemTime) -> i64 {
+    time.duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs() as i64)
 }
 
 /// Asks the AUR about the package again, fetches its files and compares them with the
 /// approved ones. Blocking, and only one download runs at a time.
 ///
-/// `kept` is an earlier answer. Its files are taken again as long as the AUR names no later date.
+/// `kept` is an earlier answer. Its files are taken again as long as the AUR names no later date,
+/// apart from early ones.
 ///
 /// It also stores the new date of files that are approved already, so ask [`stands`] again
 /// after it.
 ///
 /// [`stands`]: super::stands
-pub fn load(config: &Config, waiting: &Waiting, kept: Option<&Loaded>) -> Result<Loaded, Problem> {
+pub fn load(
+    config: &Config,
+    waiting: &Waiting,
+    kept: Option<&Loaded>,
+    now: SystemTime,
+) -> Result<Loaded, Problem> {
+    let now = unix(now);
     let agent = fetch::agent(config.env_proxy);
     let mut names: Vec<&str> = waiting
         .packages
@@ -171,7 +187,9 @@ pub fn load(config: &Config, waiting: &Waiting, kept: Option<&Loaded>) -> Result
             ))
         })?;
     let files = match kept.filter(|kept| {
-        kept.waiting.base == fresh.base && fresh.last_modified <= kept.waiting.last_modified
+        !kept.early
+            && kept.waiting.base == fresh.base
+            && fresh.last_modified <= kept.waiting.last_modified
     }) {
         Some(kept) => kept.files.clone(),
         None => download(config, &agent, &fresh)?,
@@ -191,16 +209,19 @@ pub fn load(config: &Config, waiting: &Waiting, kept: Option<&Loaded>) -> Result
     }
 
     let digest = files.digest();
+    let early = early(&fresh, now);
     let store = Store::new(config.state.clone());
     let approval = store.approval(&fresh.base);
     if let Some(approval) = &approval {
         if approval.digest != digest && approval.last_modified > fresh.last_modified {
             return Err(Problem::NotPublished);
         }
-        let noted = if approval.digest == digest {
-            store.seen(&fresh.base, fresh.last_modified)
-        } else {
+        let noted = if approval.digest != digest {
             store.unseen(&fresh.base, fresh.last_modified)
+        } else if early {
+            Ok(())
+        } else {
+            store.seen(&fresh.base, fresh.last_modified)
         };
         if let Err(err) = noted {
             warn!(base = fresh.base, %err, "cannot store the date of the approved files");
@@ -211,6 +232,14 @@ pub fn load(config: &Config, waiting: &Waiting, kept: Option<&Loaded>) -> Result
     let fresh = Disk::new(&store, &local, &conf)
         .settle(fresh)
         .ok_or(Problem::Done)?;
+    if early
+        && fresh.stand == Stand::ToReview
+        && approval
+            .as_ref()
+            .is_some_and(|approval| approval.digest == digest)
+    {
+        return Err(Problem::NotPublished);
+    }
     // Without its files an approval is nothing to compare with, so everything is new.
     let before = approval.as_ref().and_then(|approval| {
         let files = store
@@ -235,7 +264,7 @@ pub fn load(config: &Config, waiting: &Waiting, kept: Option<&Loaded>) -> Result
             .as_ref()
             .map(|(approval, files)| (*approval, files)),
         needs,
-        unix_now(),
+        now,
     ))
 }
 

@@ -281,14 +281,15 @@ impl Store {
     }
 
     /// The files on the AUR are other ones than the approved, although their date is the
-    /// same. The server had sent an old archive under the new date.
+    /// same. The server had sent an old archive under the new date. Two seconds less, because
+    /// one second less is an early approval.
     pub(super) fn unseen(&self, base: &str, last_modified: i64) -> io::Result<()> {
         let _lock = self.lock()?;
         match self.approval(base) {
-            Some(approval) if approval.last_modified == last_modified => self.write(
+            Some(approval) if approval.last_modified >= last_modified - 1 => self.write(
                 base,
                 APPROVAL,
-                &Approval { last_modified: last_modified - 1, ..approval },
+                &Approval { last_modified: last_modified - 2, ..approval },
             ),
             _ => Ok(()),
         }

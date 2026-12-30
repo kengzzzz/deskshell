@@ -147,7 +147,10 @@ impl<'a> Disk<'a> {
             return Some(Stand::Ready);
         }
         let later = match &approval {
-            Some(approval) => waiting.last_modified > approval.last_modified,
+            // One second is an early approval. It is built, and asked for again after the install.
+            Some(approval) => {
+                waiting.last_modified > approval.last_modified + i64::from(open.is_some())
+            }
             None => waiting.last_modified > built,
         };
         let update = waiting.newer(&waiting.version) || (vcs && later);
