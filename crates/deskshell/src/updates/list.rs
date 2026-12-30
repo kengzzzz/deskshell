@@ -73,8 +73,8 @@ pub struct List {
     error: String,
     empty: &'static str,
     rows: Vec<Row>,
-    /// The build tools come after so many updates.
-    updates: usize,
+    /// So many of the first rows are build tools. Below the updates they would be out of sight.
+    tools: usize,
 }
 
 fn write_row(name: &str, old: &str, new: &str, out: &mut Row) {
@@ -116,19 +116,19 @@ impl List {
         if let Some(error) = &updates.error {
             let _ = write!(self.error, "The last check failed: {error}");
         }
-        self.updates = official.len();
+        self.tools = tools.len();
         self.rows
-            .resize_with(official.len() + tools.len(), Row::default);
-        let (first, rest) = self.rows.split_at_mut(official.len());
-        for (package, out) in official.into_iter().zip(first) {
-            write_row(&package.name, &package.old, &package.new, out);
-            out.reboot = package.reboot;
-        }
-        for (tool, out) in tools.iter().zip(rest) {
+            .resize_with(tools.len() + official.len(), Row::default);
+        let (first, rest) = self.rows.split_at_mut(tools.len());
+        for (tool, out) in tools.iter().zip(first) {
             write_row(&tool.name, "", "", out);
             out.from.clear();
             tool.version.clone_into(&mut out.rest);
             out.reboot = false;
+        }
+        for (package, out) in official.into_iter().zip(rest) {
+            write_row(&package.name, &package.old, &package.new, out);
+            out.reboot = package.reboot;
         }
     }
 
@@ -150,7 +150,7 @@ impl List {
             }
             None => self.rows.clear(),
         }
-        self.updates = self.rows.len();
+        self.tools = 0;
     }
 
     pub fn header(&self) -> &str {
@@ -175,8 +175,17 @@ impl List {
         if self.rows.is_empty() {
             return ROW;
         }
-        let header = if self.rows.len() > self.updates { HEADER_ROW } else { 0.0 };
-        self.rows.len() as f32 * ROW + header
+        let headings = self.headings().iter().flatten().count();
+        self.rows.len() as f32 * ROW + headings as f32 * HEADER_ROW
+    }
+
+    /// The rows with a heading above them. Without build tools the updates need none.
+    fn headings(&self) -> [Option<(usize, &'static str)>; 2] {
+        let updates = self.tools > 0 && self.rows.len() > self.tools;
+        [
+            (self.tools > 0).then_some((0, "Build tools for the AUR packages")),
+            updates.then_some((self.tools, "System updates")),
+        ]
     }
 
     pub fn view<'a, M: 'a>(&'a self, theme: &'a Theme) -> Element<'a, M> {
@@ -208,9 +217,14 @@ impl List {
                 .center_y(ROW),
             );
         }
+        let headings = self.headings();
         for (index, entry) in self.rows.iter().enumerate() {
-            if index == self.updates {
-                rows = rows.push(tools_header(theme));
+            if let Some((_, title)) = headings
+                .iter()
+                .flatten()
+                .find(|(first, _)| *first == index)
+            {
+                rows = rows.push(heading(theme, title));
             }
             rows = rows.push(package_row(theme, entry));
         }
@@ -254,12 +268,12 @@ impl List {
     }
 }
 
-fn tools_header<'a, M: 'a>(theme: &Theme) -> Element<'a, M> {
+fn heading<'a, M: 'a>(theme: &Theme, title: &'static str) -> Element<'a, M> {
     let colors = &theme.colors;
     let line = colors.border_muted;
     row![
         Space::new().width(10),
-        text("Build tools for the AUR packages")
+        text(title)
             .font(theme.font(Weight::Semibold))
             .size(11)
             .style(inked(colors.text_muted)),

@@ -8,13 +8,14 @@ use deskshell_ui::{
 };
 use iced::font::Weight;
 use iced::widget::text::{LineHeight, Wrapping};
-use iced::widget::{Column, Row, Space, column, container, keyed_column, row, text};
+use iced::widget::{Column, Row, Space, column, container, row, text};
 use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding};
 
 use super::diff::Diff;
+use super::fresh::Fresh;
 use super::gate::Gate;
 use super::texts::{FileText, Hue, ListRow, Need};
-use super::{Action, AurReview, DIFF, Fetched, Message, inputs_of};
+use super::{Action, AurReview, Fetched, Message, inputs_of};
 use crate::aur::desk::Entry;
 use crate::aur::step;
 use crate::panel::clipboard::row::{Colors as RowColors, Row as PackageRow};
@@ -217,8 +218,10 @@ impl AurReview {
         column![
             head(theme, texts, files),
             labels(theme, files),
-            facts(theme, files),
-            self.well(theme, entry, fetched),
+            Fresh::new(
+                self.showing,
+                column![facts(theme, files), self.well(theme, entry, fetched)].spacing(GAP),
+            ),
             self.foot(theme, entry, files),
         ]
         .spacing(GAP)
@@ -296,26 +299,19 @@ impl AurReview {
                     None,
                 ),
             },
-            // The key gives each package a new scroll place, so its first frame never shows the
-            // place of the one before.
-            Some(Ok(files)) => keyed_column([(
+            Some(Ok(files)) => scroll(Diff::new(
+                theme,
+                &files.loaded.changes,
+                &files.document,
+                &files.seen,
                 self.showing,
-                scroll(Diff::new(
-                    theme,
-                    &files.loaded.changes,
-                    &files.document,
-                    &files.seen,
-                    self.showing,
-                ))
-                .id(DIFF)
-                .on_scroll(|viewport| Message::Scrolled {
-                    offset: viewport.absolute_offset().y,
-                    height: viewport.bounds().height,
-                })
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into(),
-            )])
+            ))
+            .id(self.diff.0.clone())
+            .on_scroll(|viewport| Message::Scrolled {
+                showing: self.showing,
+                offset: viewport.absolute_offset().y,
+                height: viewport.bounds().height,
+            })
             .width(Length::Fill)
             .height(Length::Fill)
             .into(),

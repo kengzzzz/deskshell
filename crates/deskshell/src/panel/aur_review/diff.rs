@@ -216,7 +216,9 @@ fn paragraph(content: &str, font: Font, shaping: Shaping) -> Paragraph {
     })
 }
 
+#[derive(Default)]
 struct State {
+    showing: u64,
     font: &'static str,
     cell: f32,
     asked: Option<usize>,
@@ -240,13 +242,20 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Diff<'_> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(State {
-            font: "",
-            cell: 0.0,
-            asked: None,
-            pressed: None,
-            rows: RefCell::default(),
-        })
+        tree::State::new(State { showing: self.showing, ..State::default() })
+    }
+
+    // What A approves must be what is drawn, so this does not rely on a new state for each showing.
+    fn diff(&self, tree: &mut Tree) {
+        let state = tree.state.downcast_mut::<State>();
+        if state.showing != self.showing {
+            *state = State {
+                showing: self.showing,
+                font: state.font,
+                cell: state.cell,
+                ..State::default()
+            };
+        }
     }
 
     fn size(&self) -> Size<Length> {
@@ -420,5 +429,38 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Diff<'_> {
 impl<'a> From<Diff<'a>> for Element<'a, Message> {
     fn from(diff: Diff<'a>) -> Self {
         Element::new(diff)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_showing_drops_what_the_one_before_left() {
+        let theme = Theme::default();
+        let document = Document::default();
+        let show = |showing| Diff::new(&theme, &[], &document, &[], showing);
+        let mut tree = Tree::new(&show(1) as &dyn Widget<_, _, _>);
+        let leave = |tree: &mut Tree| {
+            let state = tree.state.downcast_mut::<State>();
+            state.asked = Some(80);
+            state.pressed = Some((0, 3));
+            state
+                .rows
+                .get_mut()
+                .kept
+                .push((0, Vec::new()));
+        };
+        let left = |tree: &Tree| {
+            let state = tree.state.downcast_ref::<State>();
+            let rows = state.rows.borrow();
+            (state.asked, state.pressed, rows.kept.len())
+        };
+        leave(&mut tree);
+        show(1).diff(&mut tree);
+        assert_eq!(left(&tree), (Some(80), Some((0, 3)), 1));
+        show(2).diff(&mut tree);
+        assert_eq!(left(&tree), (None, None, 0));
     }
 }

@@ -205,7 +205,7 @@ pub struct Link {
     pub view: View,
     scratch: View,
     /// A start went out and the job has not answered it.
-    starting: bool,
+    starting: Option<Kind>,
     _service: Option<install::Service>,
 }
 
@@ -219,7 +219,7 @@ impl Default for Link {
             touch: TouchState::default(),
             view: View::default(),
             scratch: View::default(),
-            starting: false,
+            starting: None,
             _service: None,
         }
     }
@@ -294,18 +294,24 @@ impl Link {
             .is_some_and(|receiver| sheet.set_job(&receiver.borrow()))
     }
 
-    /// From the job itself, because the view can be one event behind.
     pub fn busy(&self) -> bool {
-        self.starting
-            || self
-                .receiver
-                .as_ref()
-                .is_some_and(|receiver| receiver.borrow().active())
+        self.running().is_some()
     }
 
-    pub fn launch(&mut self, start: install::Command) -> bool {
-        self.starting = self.send(start);
-        self.starting
+    /// From the job itself, because the view can be one event behind.
+    pub fn running(&self) -> Option<Kind> {
+        self.starting.or_else(|| {
+            let state = self.receiver.as_ref()?.borrow();
+            state.active().then_some(state.job.kind)
+        })
+    }
+
+    pub fn launch(&mut self, launch: install::Launch) -> bool {
+        let kind = launch.kind();
+        self.starting = self
+            .send(install::Command::Start(launch))
+            .then_some(kind);
+        self.starting.is_some()
     }
 
     pub fn send(&self, command: install::Command) -> bool {
@@ -324,7 +330,7 @@ impl Link {
         let Some(receiver) = &self.receiver else {
             return false;
         };
-        self.starting = false;
+        self.starting = None;
         let fido = fido_waiting(&self.touch, true);
         self.scratch
             .write(&receiver.borrow(), fido);

@@ -58,6 +58,10 @@ impl Claim {
         }
     }
 
+    pub(super) fn is_locked(&self) -> bool {
+        self.locked
+    }
+
     /// The clock runs.
     pub(super) fn asking(&self) -> bool {
         self.asking

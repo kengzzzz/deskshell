@@ -600,5 +600,11 @@ fn the_missing_tools_come_from_the_approved_files() {
 fn without_the_data_of_pacman_there_is_no_desk() {
     let pc = Pc::with(&["example-tool"]);
     std::fs::remove_dir_all(pc.dir.join("db")).unwrap();
-    assert!(Desk::read(&pc.config, &[], Some(&[])).is_err());
+    let last = [waiting("example-tool")];
+    assert!(Desk::read(&pc.config, &[], Some(&last)).is_err());
+    assert_eq!(
+        Desk::read(&pc.config, &[], Some(&[])).unwrap(),
+        Desk::default(),
+        "nothing waits, so nothing is read"
+    );
 }

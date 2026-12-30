@@ -107,9 +107,22 @@ fn list(names: &[String], last: &str) -> String {
     out
 }
 
+/// Four lines fit without a scroll, so what the approval installs comes first.
 fn needs(needs: &Needs) -> Vec<Need> {
     let mut out = Vec::new();
     let mut add = |symbol, text, key| out.push(Need { symbol, text, key });
+    if !needs.tools.is_empty() {
+        let names: Vec<_> = needs
+            .tools
+            .iter()
+            .map(|tool| tool.name.clone())
+            .collect();
+        add(
+            "download",
+            format!("Installs {} too", list(&names, " and ")),
+            None,
+        );
+    }
     if let Some(reason) = &needs.unknown {
         add(
             "warning",
@@ -153,18 +166,6 @@ fn needs(needs: &Needs) -> Vec<Need> {
             "key",
             format!("Needs key {}", shown(key)),
             key_command(key).map(|_| index),
-        );
-    }
-    if !needs.tools.is_empty() {
-        let names: Vec<_> = needs
-            .tools
-            .iter()
-            .map(|tool| tool.name.clone())
-            .collect();
-        add(
-            "download",
-            format!("Installs {} too", list(&names, " and ")),
-            None,
         );
     }
     out
@@ -384,13 +385,13 @@ mod tests {
         assert_eq!(
             texts(&all),
             [
+                "Installs example-cc and example-make too",
                 "The check for missing packages failed: core is not there",
                 "Needs example-base 2 first",
                 "Needs example-lib, which is only in the AUR",
                 "Needs example-tool>=4. The repository has example-tool 3-1",
                 "Needs example-runtime. Install example-a, example-b or example-c first",
                 "Needs key nokey",
-                "Installs example-cc and example-make too",
             ]
         );
         assert_eq!(

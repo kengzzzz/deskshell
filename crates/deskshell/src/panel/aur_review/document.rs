@@ -2,10 +2,13 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use deskshell_pacman::review::{FileChange, Part, Row, parts};
 
 pub const TAB: usize = 4;
+/// One count for all documents, so two of them never have the same version.
+static VERSION: AtomicU64 = AtomicU64::new(1);
 /// The counts stand at the right end of a file's first row.
 const COUNTS: usize = 24;
 const FEWEST: usize = 40;
@@ -56,7 +59,7 @@ impl Document {
         self.columns
     }
 
-    /// Changes with every new cut.
+    /// Another one for every cut of every document.
     pub fn version(&self) -> u64 {
         self.version
     }
@@ -95,7 +98,7 @@ impl Document {
     }
 
     fn cut(&mut self, changes: &[FileChange]) {
-        self.version += 1;
+        self.version = VERSION.fetch_add(1, Ordering::Relaxed);
         self.lines.clear();
         self.starts.clear();
         for (file, change) in (0u32..).zip(changes) {
@@ -316,6 +319,16 @@ mod tests {
         );
         let last = document.lines().last().unwrap();
         assert_eq!(last.to as usize, line.len());
+    }
+
+    #[test]
+    fn no_two_documents_have_the_same_version() {
+        let versions = ["a", "b"].map(|name| {
+            let changes = changes(None, &files(&[(name, "x\n")]), |_| false);
+            Document::new(&changes, 100).version()
+        });
+        assert_ne!(versions[0], versions[1]);
+        assert!(!versions.contains(&Document::default().version()));
     }
 
     #[test]
