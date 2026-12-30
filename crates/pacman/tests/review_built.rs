@@ -2,10 +2,8 @@
 
 mod common;
 
-use std::cell::RefCell;
 use std::fs;
-use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use common::{Entry, TempDir, entries_tar, gzip, plain, srcinfo, zstd};
 use deskshell_pacman::review::{Approval, Digest, File, Files, ReadyPackage, check_built};
@@ -17,10 +15,8 @@ struct Setup {
     dir: TempDir,
     files: Files,
     approval: Approval,
-    installed: Vec<(&'static str, &'static str)>,
-    /// What `pacman -T` finds nowhere.
-    absent: Vec<&'static str>,
-    asked: RefCell<Vec<String>>,
+    /// Name, version and one of its `provides`.
+    installed: Vec<(&'static str, &'static str, &'static str)>,
 }
 
 impl Setup {
@@ -52,9 +48,11 @@ impl Setup {
             dir: TempDir::new("built"),
             files,
             approval,
-            installed: vec![("example-tool", "1.0-1"), ("example-tool-git", "r96.abc-1")],
-            absent: Vec::new(),
-            asked: RefCell::default(),
+            installed: vec![
+                (TOOL, "1.0-1", ""),
+                ("example-tool-git", "r96.abc-1", ""),
+                ("glibc", "2.40-1", ""),
+            ],
         }
     }
 
@@ -75,6 +73,20 @@ impl Setup {
     }
 
     fn check(&self) -> Result<Vec<ReadyPackage>, String> {
+        let db = self.dir.path.join("db");
+        let _ = fs::remove_dir_all(&db);
+        fs::create_dir_all(db.join("local")).unwrap();
+        for (name, version, provides) in &self.installed {
+            let dir = db.join(format!("local/{name}-{version}"));
+            fs::create_dir(&dir).unwrap();
+            let text =
+                format!("%NAME%\n{name}\n\n%VERSION%\n{version}\n\n%PROVIDES%\n{provides}\n\n");
+            fs::write(dir.join("desc"), text).unwrap();
+        }
+        self.check_with(&db)
+    }
+
+    fn check_with(&self, db: &Path) -> Result<Vec<ReadyPackage>, String> {
         check_built(
             &self.dir.path,
             &self.files,
@@ -82,19 +94,10 @@ impl Setup {
             &|name| {
                 self.installed
                     .iter()
-                    .find(|(own, _)| *own == name)
-                    .map(|(_, version)| (*version).to_owned())
+                    .find(|(own, ..)| *own == name)
+                    .map(|(_, version, _)| (*version).to_owned())
             },
-            &|depends| {
-                self.asked
-                    .borrow_mut()
-                    .extend_from_slice(depends);
-                Ok(depends
-                    .iter()
-                    .filter(|dep| self.absent.contains(&dep.as_str()))
-                    .cloned()
-                    .collect())
-            },
+            db,
         )
     }
 
@@ -132,7 +135,10 @@ const TOOL: &str = "example-tool";
 
 #[test]
 fn a_good_result() {
-    let setup = Setup::new(TOOL, "");
+    let mut setup = Setup::new(TOOL, "");
+    setup
+        .installed
+        .push(("example-lib", "2.1-1", ""));
     let file = setup.package(
         TOOL,
         "2.0-1",
@@ -158,7 +164,6 @@ fn a_good_result() {
         }],
         "a package that the approval does not name is left out"
     );
-    assert_eq!(*setup.asked.borrow(), ["glibc", "example-lib>=2"]);
 }
 
 #[test]
@@ -333,10 +338,10 @@ fn a_pkginfo_that_pacman_reads_in_another_way() {
         assert_eq!(built[0].name, "example-tool-git");
         assert_eq!(built[0].version, "r97.def-1");
     }
-    setup.absent = vec!["glibc"];
+    let glibc = setup.installed.pop().unwrap();
     put(&setup, &fine);
     setup.fails("It needs glibc, which is not installed");
-    setup.absent.clear();
+    setup.installed.push(glibc);
     for (from, to) in [
         ("tool-git\n", "tool-git \n"),
         ("tool-git\n", "tool-git\t\n"),
@@ -540,7 +545,9 @@ fn only_entries_that_makepkg_writes() {
 #[test]
 fn a_dependency_that_only_the_package_names() {
     let mut setup = Setup::new(TOOL, "");
-    setup.absent = vec!["example-hidden", "example-lib>=3"];
+    setup
+        .installed
+        .push(("example-lib", "2.1-1", ""));
     setup.package(
         TOOL,
         "2.0-1",
@@ -558,8 +565,7 @@ fn packages_of_one_result_satisfy_each_other() {
         .push(String::from("example-docs"));
     setup
         .installed
-        .push(("example-docs", "1.0-1"));
-    setup.absent = vec!["example-docs=2.0-1", "libexample.so=2-64", "example-docs=3.0"];
+        .push(("example-docs", "1.0-1", ""));
     setup.package(
         TOOL,
         "2.0-1",
@@ -571,26 +577,49 @@ fn packages_of_one_result_satisfy_each_other() {
         "provides = libexample.so=2-64\ndepend = libexample.so=2-64\n",
     );
     assert_eq!(setup.check().unwrap().len(), 2);
-    assert_eq!(*setup.asked.borrow(), ["glibc"]);
     setup.package(TOOL, "2.0-1", "depend = example-docs=3.0\n");
     setup.fails("It needs example-docs=3.0, which is not installed");
+}
+
+/// `pacman -U` removes the installed versions first and takes what is then missing from the
+/// repositories.
+#[test]
+fn the_versions_that_the_result_replaces_satisfy_nothing() {
+    let mut setup = Setup::new(TOOL, "");
+    setup
+        .approval
+        .packages
+        .push(String::from("example-docs"));
+    setup.installed = vec![(TOOL, "1.0-1", "example-api=1"), ("example-docs", "1.0-1", "")];
+    setup.package("example-docs", "2.0-1", "");
+    for depend in ["example-api", "example-api=1", "example-docs=1.0", "example-tool<2"] {
+        setup.package(TOOL, "2.0-1", &format!("depend = {depend}\n"));
+        setup.fails(&format!(
+            "It needs {depend}, which is not installed"
+        ));
+    }
+    setup.package(TOOL, "2.0-1", "");
+    setup.package("example-docs", "2.0-1", "depend = example-api\n");
+    setup.fails("It needs example-api, which is not installed");
+    setup
+        .installed
+        .push(("example-api-tools", "3.0-1", "example-api=3"));
+    assert!(
+        setup.check().is_ok(),
+        "another package provides it"
+    );
 }
 
 #[test]
 fn a_failed_question_is_a_failed_check() {
     let setup = Setup::new(TOOL, "");
     setup.package(TOOL, "2.0-1", "depend = glibc\n");
-    let error = check_built(
-        &setup.dir.path,
-        &setup.files,
-        &setup.approval,
-        &|_| Some(String::from("1.0-1")),
-        &|_| Err(io::Error::other("no pacman")),
-    )
-    .unwrap_err();
+    let error = setup
+        .check_with(&setup.dir.path.join("nowhere"))
+        .unwrap_err();
     assert_eq!(
         error,
-        "The dependencies were not checked: no pacman"
+        "The dependencies were not checked: No such file or directory (os error 2)"
     );
 }
 

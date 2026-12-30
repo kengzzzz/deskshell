@@ -80,7 +80,11 @@ fn depends(
         .filter(|text| {
             let dep = Dep::parse(text);
             !local.iter().any(|package| {
-                dep.fits(&package.name, &package.version) || dep.provided(package.provides.lines())
+                dep.met_by(
+                    &package.name,
+                    &package.version,
+                    package.provides.lines(),
+                )
             })
         })
         .collect();
@@ -169,13 +173,14 @@ fn wanted<'a>(srcinfo: &'a SrcInfo, packages: &[String]) -> Vec<&'a str> {
     let together = |text: &str| {
         let dep = Dep::parse(text);
         covered.iter().any(|package| {
-            dep.fits(&package.name, &srcinfo.version)
-                || dep.provided(
-                    package
-                        .provides
-                        .iter()
-                        .map(String::as_str),
-                )
+            dep.met_by(
+                &package.name,
+                &srcinfo.version,
+                package
+                    .provides
+                    .iter()
+                    .map(String::as_str),
+            )
         })
     };
     let own = covered
@@ -239,8 +244,7 @@ fn official(
                     found.push(Found {
                         name: desc.name.to_owned(),
                         version: desc.version.to_owned(),
-                        fits: dep.fits(desc.name, desc.version)
-                            || dep.provided(desc.provides.lines()),
+                        fits: dep.met_by(desc.name, desc.version, desc.provides.lines()),
                         ignored: conf.ignored(desc.name, desc.groups),
                     });
                 }

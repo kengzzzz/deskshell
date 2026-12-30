@@ -16,7 +16,8 @@ use super::files::Files;
 use super::from_vcs;
 use super::srcinfo::SrcInfo;
 use super::store::{Approval, ReadyPackage, valid_name};
-use crate::db::{Format, ReadError, unpacked};
+use crate::PacmanConf;
+use crate::db::{Format, ReadError, read_local, unpacked};
 use crate::vercmp::vercmp;
 
 /// For `.PKGINFO` and `.INSTALL` each.
@@ -25,13 +26,13 @@ const MAX_UNPACKED: u64 = 64 << 30;
 const DEADLINE: Duration = Duration::from_mins(10);
 
 /// Checks the package files in `out` against the approval and its files. `installed` gives
-/// the installed version of a package, and `missing` is `pacman -T`.
+/// the installed version of a package, and `db` is pacman's own folder.
 pub fn check_built(
     out: &Path,
     files: &Files,
     approval: &Approval,
     installed: &dyn Fn(&str) -> Option<String>,
-    missing: &dyn Fn(&[String]) -> io::Result<Vec<String>>,
+    db: &Path,
 ) -> Result<Vec<ReadyPackage>, String> {
     let srcinfo = SrcInfo::of(files, std::env::consts::ARCH)?;
     let built = read_out(out, &approval.packages)?;
@@ -91,34 +92,60 @@ pub fn check_built(
             sha256: package.sha256,
         });
     }
-    let depends: Vec<String> = built
+    let missing =
+        missing(&built, db).map_err(|err| format!("The dependencies were not checked: {err}"))?;
+    if !missing.is_empty() {
+        return Err(format!(
+            "It needs {}, which is not installed",
+            missing.join(", ")
+        ));
+    }
+    Ok(ready)
+}
+
+/// The dependencies that neither `built` nor another installed package satisfies. An installed
+/// version that `built` replaces does not count, because `pacman -U` removes it.
+fn missing<'a>(built: &'a [Built], db: &Path) -> io::Result<Vec<&'a str>> {
+    let mut missing: Vec<&str> = built
         .iter()
         .flat_map(|package| &package.depends)
+        .map(String::as_str)
         .filter(|text| {
             let dep = Dep::parse(text);
             !built.iter().any(|package| {
-                dep.fits(&package.name, &package.version)
-                    || dep.provided(
-                        package
-                            .provides
-                            .iter()
-                            .map(String::as_str),
-                    )
+                dep.met_by(
+                    &package.name,
+                    &package.version,
+                    package
+                        .provides
+                        .iter()
+                        .map(String::as_str),
+                )
             })
         })
-        .cloned()
         .collect();
-    if !depends.is_empty() {
-        let missing =
-            missing(&depends).map_err(|err| format!("The dependencies were not checked: {err}"))?;
-        if !missing.is_empty() {
-            return Err(format!(
-                "It needs {}, which is not installed",
-                missing.join(", ")
-            ));
-        }
+    if missing.is_empty() {
+        return Ok(missing);
     }
-    Ok(ready)
+    let local = read_local(&db.join("local"), &PacmanConf::default())?;
+    missing.retain(|text| {
+        let dep = Dep::parse(text);
+        !local
+            .iter()
+            .filter(|package| {
+                !built
+                    .iter()
+                    .any(|built| built.name == package.name)
+            })
+            .any(|package| {
+                dep.met_by(
+                    &package.name,
+                    &package.version,
+                    package.provides.lines(),
+                )
+            })
+    });
+    Ok(missing)
 }
 
 struct Built {

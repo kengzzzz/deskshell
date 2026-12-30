@@ -498,7 +498,6 @@ flag=$1; shift 2
 case $flag in
 -Q) while [ -e hold-query ]; do sleep 0.02; done
     grep \"^$1 \" installed ;;
--T) for name; do grep -x -- \"$name\" absent; done | grep . && exit 127; exit 0 ;;
 *) exit 9 ;;
 esac
 ",
@@ -516,9 +515,7 @@ printf 'public keys'
                 root.display()
             ),
         );
-        for name in ["installed", "absent"] {
-            fs::write(root.join(name), "").unwrap();
-        }
+        fs::write(root.join("installed"), "").unwrap();
         let units = Arc::new(Mutex::new(units));
         let bus = PrivateBus::start();
         let server = bus.connect().await;
@@ -1559,7 +1556,6 @@ exit 8
 #[tokio::test]
 async fn a_package_that_is_not_the_approved_one_fails() {
     let world = World::new(Units::default()).await;
-    world.append("absent", "example-lib");
     let put = |name: &str, version: &str, info: &str, script| {
         let made = world.made(name, version, info, script);
         let digest = Digest::of(&fs::read(&made).unwrap());
@@ -1592,7 +1588,7 @@ async fn a_package_that_is_not_the_approved_one_fails() {
             put(
                 "example-tool",
                 "2-1",
-                "depend = example-lib\ndepend = sh\n",
+                "depend = example-lib\n",
                 None,
             ),
             "It needs example-lib, which is not installed",
