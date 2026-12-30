@@ -11,6 +11,7 @@ use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{Column, Row, Space, column, container, row, text};
 use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding};
 
+use super::cut::Cut;
 use super::diff::Diff;
 use super::fresh::Fresh;
 use super::gate::Gate;
@@ -41,7 +42,7 @@ const EMPTY: f32 = 120.0;
 const PACKAGE: f32 = 70.0;
 
 /// Plex's line box is 1.3 em.
-const PLEX: f32 = 1.3;
+pub(super) const PLEX: f32 = 1.3;
 
 fn line<'a>(
     theme: &Theme,
@@ -113,7 +114,7 @@ impl AurReview {
                     .width(LIST)
                     .padding(PAD),
                 divider::vertical(theme),
-                container(shown.map(|(entry, texts)| self.package(theme, entry, texts)))
+                container(shown.map(|(entry, texts)| self.package(env, entry, texts)))
                     .width(Length::Fill)
                     .padding(PAD),
             ]
@@ -194,7 +195,11 @@ impl AurReview {
         if run.active {
             return note(&run.hub_text);
         }
-        match step::next(inputs_of(env)) {
+        let inputs = inputs_of(env);
+        if let Some(text) = step::between(run, inputs.desk) {
+            return note(text);
+        }
+        match step::next(inputs) {
             Some(step) => pill_button(theme, "", &self.button)
                 .base(colors.accent)
                 .ink(colors.accent_text)
@@ -203,16 +208,19 @@ impl AurReview {
                 .fade_out(FULL_OUTPUT_FADE)
                 .on_press(Message::Run(step))
                 .into(),
-            None => note("Nothing is approved to build yet"),
+            None => note(step::idle(inputs.desk)),
         }
     }
 
     fn package<'a>(
         &'a self,
-        theme: &'a Theme,
+        env: &Env<'a>,
         entry: &'a Entry,
         texts: &'a ListRow,
     ) -> Element<'a, Message> {
+        let theme = env.theme;
+        let again = (entry.stand() == Stand::Failed)
+            .then(|| step::again_waits(entry, inputs_of(env).desk, view_of(env)));
         let fetched = self.packages.get(&entry.waiting.base);
         let files = fetched.and_then(|fetched| fetched.as_ref().ok());
         column![
@@ -222,7 +230,7 @@ impl AurReview {
                 self.showing,
                 column![facts(theme, files), self.well(theme, entry, fetched)].spacing(GAP),
             ),
-            self.foot(theme, entry, files),
+            self.foot(theme, entry, files, again),
         ]
         .spacing(GAP)
         .into()
@@ -303,15 +311,9 @@ impl AurReview {
                 theme,
                 &files.loaded.changes,
                 &files.document,
-                &files.seen,
                 self.showing,
             ))
             .id(self.diff.0.clone())
-            .on_scroll(|viewport| Message::Scrolled {
-                showing: self.showing,
-                offset: viewport.absolute_offset().y,
-                height: viewport.bounds().height,
-            })
             .width(Length::Fill)
             .height(Length::Fill)
             .into(),
@@ -327,18 +329,23 @@ impl AurReview {
         .into()
     }
 
+    /// `again` is for a failed package, with the reason why it cannot be built again now.
     fn foot<'a>(
         &'a self,
         theme: &'a Theme,
         entry: &'a Entry,
         files: Option<&'a Fetched>,
+        again: Option<Option<&'static str>>,
     ) -> Element<'a, Message> {
         let colors = &theme.colors;
         let action = self
             .decision
             .as_ref()
             .map(|decision| decision.action);
-        let (reason, ink) = self.reason(theme, entry, files, action);
+        let (reason, ink) = self
+            .reason(theme, entry, files, action)
+            .or_else(|| Some((again??.into(), colors.text_muted)))
+            .unwrap_or(("".into(), colors.text_muted));
         let mut buttons = Row::with_capacity(5)
             .spacing(8)
             .align_y(Alignment::Center);
@@ -354,7 +361,7 @@ impl AurReview {
             .padding([0, 4])
             .width(Length::Fill),
         ));
-        if entry.stand() == Stand::Failed {
+        if let Some(waits) = again {
             buttons = buttons
                 .push(
                     pill_button(theme, "article", "Open log")
@@ -367,7 +374,7 @@ impl AurReview {
                         .height(FOOT)
                         .fade_out(FULL_OUTPUT_FADE)
                         .on_press_maybe(
-                            self.storing
+                            waits
                                 .is_none()
                                 .then_some(Message::BuildAgain),
                         ),
@@ -413,20 +420,20 @@ impl AurReview {
         entry: &Entry,
         files: Option<&'a Fetched>,
         action: Option<Action>,
-    ) -> (std::borrow::Cow<'a, str>, Color) {
+    ) -> Option<(std::borrow::Cow<'a, str>, Color)> {
         let colors = &theme.colors;
         if let Some(error) = &self.error {
-            return (
+            return Some((
                 format!("Not saved: {error}").into(),
                 colors.danger,
-            );
+            ));
         }
         if let (Some(files), Some(Action::Approve)) = (files, action) {
             if let Some(name) = files.binary() {
-                return (
+                return Some((
                     format!("{name} is no text, so this package stays by hand").into(),
                     colors.warning,
-                );
+                ));
             }
             let left = files
                 .seen
@@ -439,20 +446,19 @@ impl AurReview {
                 } else {
                     format!("Scroll to the end of {left} files to approve").into()
                 };
-                return (reason, colors.text_muted);
+                return Some((reason, colors.text_muted));
             }
         }
         let blocks = match action {
             Some(Action::TakeBack) => entry.needs.blocks(),
             _ => files.is_some_and(|files| files.loaded.needs.blocks()),
         };
-        if blocks {
-            return (
+        blocks.then(|| {
+            (
                 "It is not built while something is missing".into(),
                 colors.warning,
-            );
-        }
-        ("".into(), colors.text_muted)
+            )
+        })
     }
 }
 
@@ -465,29 +471,22 @@ fn package_row<'a>(
     let colors = &theme.colors;
     let fade = if package.skipped { 0.6 } else { 1.0 };
     let (ink, _) = hue(theme, package.hue);
-    let cut = |content| clip_x(container(content).width(Length::Fill));
+    let cut =
+        |content, size, weight, ink| Cut::new(content, theme.font(weight), size, dim(ink, fade));
     let texts = column![
-        cut(line(
-            theme,
+        cut(
             &package.base,
             14.0,
             Weight::Semibold,
-            dim(colors.text_primary, fade),
-        )),
-        cut(line(
-            theme,
+            colors.text_primary
+        ),
+        cut(
             &package.change,
             12.0,
             Weight::Normal,
-            dim(colors.text_secondary, fade),
-        )),
-        cut(line(
-            theme,
-            &package.label,
-            12.0,
-            Weight::Normal,
-            dim(ink, fade)
-        )),
+            colors.text_secondary
+        ),
+        cut(&package.label, 12.0, Weight::Normal, ink),
     ]
     .width(Length::Fill);
     let content = row![

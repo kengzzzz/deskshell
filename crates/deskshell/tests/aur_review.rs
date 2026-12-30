@@ -4,20 +4,29 @@ mod aur_common;
 #[path = "aur_common/rig.rs"]
 mod rig;
 
+use std::ops::Add as _;
 use std::sync::Arc;
 
 use aur_common::pc::{Aur, Pc, files_of};
 use aur_common::{NOW, desk, entry, unchanged, waiting};
 use deskshell::aur::Request;
+use deskshell::aur::step::Step;
+use deskshell::panel::Effect;
 use deskshell::panel::aur_review::Message;
+use deskshell::updates::{Gap, View};
 use deskshell_pacman::Config;
 use deskshell_pacman::review::{Loaded, Member, Problem, Stand, Waiting};
+use deskshell_system::install::Kind;
+use deskshell_ui::Theme;
+use iced::advanced::text::{self, Paragraph as _};
+use iced::alignment::Vertical;
+use iced::font::Weight;
 use iced::keyboard::{self, Modifiers};
 use iced::mouse;
-use iced::{Event, window};
-use rig::{FRAME, HOLD, LET_GO, MS, Rig, down, page_down, press, release, up};
+use iced::{Event, Size, window};
+use rig::{FRAME, HOLD, LET_GO, MS, Rig, down, page_down, page_up, press, release, space, up};
 
-fn text(base: &str, lines: usize) -> String {
+fn lines_of(base: &str, lines: usize) -> String {
     let mut text = format!("pkgname={base}\n");
     for line in 1..lines {
         text.push_str(&format!("{base} line {line}\n"));
@@ -29,7 +38,7 @@ fn text(base: &str, lines: usize) -> String {
 fn loaded(base: &str, files: &[(&str, usize)]) -> Loaded {
     let texts: Vec<_> = files
         .iter()
-        .map(|(name, lines)| (*name, text(base, *lines)))
+        .map(|(name, lines)| (*name, lines_of(base, *lines)))
         .collect();
     let files: Vec<_> = texts
         .iter()
@@ -405,7 +414,7 @@ fn a_late_message_of_the_package_before_approves_nothing() {
 fn a_file_that_is_no_text_blocks_the_approval() {
     let mut rig = Rig::new(desk([entry("example-tool", Stand::ToReview)]));
     let files = files_of(&[
-        ("PKGBUILD", text("example-tool", 3).as_bytes()),
+        ("PKGBUILD", lines_of("example-tool", 3).as_bytes()),
         ("icon.png", &[0x89, 0x50, 0, 0xff]),
     ]);
     let waiting = waiting("example-tool", Stand::ToReview);
@@ -730,6 +739,340 @@ fn a_scroll_of_the_package_before_moves_nothing() {
     rig.now += FRAME;
     let redraw = Event::Window(window::Event::RedrawRequested(rig.now));
     rig.batch(&[down(), wheel, redraw]);
+    rig.frame(FRAME);
     rig.batch(&[page_down()]);
     assert_eq!(places(&mut rig)[1], 21.0 * ROW);
+}
+
+#[test]
+fn one_press_shows_its_page_in_the_next_frame() {
+    let mut rig = pair();
+    assert!(!rig.asks, "at rest it draws nothing");
+    let mut before = package(&mut rig);
+    for (event, row) in [(page_down(), 21.0), (space(), 42.0), (page_up(), 21.0)] {
+        rig.batch(&[event]);
+        assert!(rig.asks, "nothing draws the page at row {row}");
+        rig.frame(FRAME);
+        assert_eq!(places(&mut rig)[1], row * ROW);
+        let after = package(&mut rig);
+        assert!(after != before, "row {row}");
+        before = after;
+        rig.read();
+        assert!(!rig.asks, "at rest again");
+    }
+    rig.point_at("example-lib-a.patch");
+    rig.batch(&[HOLD, LET_GO]);
+    assert!(rig.asks, "nothing draws the start of the file");
+    rig.frame(FRAME);
+    assert_eq!(places(&mut rig)[1], 66.0 * ROW);
+}
+
+#[test]
+fn no_press_goes_over_a_page_that_was_not_drawn() {
+    let mut rig = pair();
+    rig.batch(&[page_down(), page_down()]);
+    rig.batch(&[space()]);
+    assert_eq!(places(&mut rig)[1], 21.0 * ROW);
+    rig.lost_frame(FRAME);
+    rig.batch(&[page_down()]);
+    assert_eq!(
+        places(&mut rig)[1],
+        21.0 * ROW,
+        "that frame was lost"
+    );
+    rig.frame(FRAME);
+    rig.batch(&[page_down()]);
+    assert_eq!(
+        places(&mut rig)[1],
+        42.0 * ROW,
+        "one frame is enough"
+    );
+
+    rig.batch(&[down()]);
+    rig.batch(&[page_down()]);
+    assert_eq!(
+        places(&mut rig)[1],
+        0.0,
+        "its first page was not drawn"
+    );
+}
+
+#[test]
+fn an_end_counts_only_when_it_was_drawn() {
+    let left = "Scroll to the end of the file to approve";
+    let mut rig = Rig::new(desk([entry("example-tool", Stand::ToReview)]));
+    rig.fetched(Ok(loaded("example-tool", &[("PKGBUILD", 3)])));
+    for _ in 0..80 {
+        rig.lost_frame(FRAME);
+    }
+    tap(&mut rig);
+    assert_eq!(approved(&mut rig), [""; 0]);
+    assert!(rig.find(left).is_some());
+    rig.play(2 * FRAME);
+    tap(&mut rig);
+    assert_eq!(approved(&mut rig), ["example-tool"]);
+
+    let mut rig = Rig::new(desk([entry("example-tool", Stand::ToReview)]));
+    rig.fetched(Ok(loaded(
+        "example-tool",
+        &[("PKGBUILD", 40), ("config", 60)],
+    )));
+    rig.read();
+    rig.send(Message::Jump(1));
+    rig.lost_frame(FRAME);
+    rig.send(Message::Jump(0));
+    rig.read();
+    assert!(
+        rig.find("Scroll to the end of 2 files to approve")
+            .is_some(),
+        "the end of the first file was above a page that nobody saw"
+    );
+}
+
+#[test]
+fn what_a_frame_showed_counts_without_another_event() {
+    let mut rig = Rig::new(desk([entry("example-tool", Stand::ToReview)]));
+    rig.fetched(Ok(loaded("example-tool", &[("PKGBUILD", 40)])));
+    rig.rest();
+    rig.batch(&[page_down()]);
+    rig.rest();
+    assert!(
+        rig.find("Scroll to the end of the file to approve")
+            .is_none()
+    );
+    tap(&mut rig);
+    assert_eq!(approved(&mut rig), ["example-tool"]);
+}
+
+#[test]
+fn a_late_word_of_a_frame_counts_only_for_what_it_showed() {
+    let mut rig = pair();
+    rig.batch(&[page_down()]);
+    rig.frame(FRAME);
+    let late = rig.messages(&[release('a')], false);
+    assert_eq!(late.len(), 1, "{late:?}");
+    rig.send(Message::Select(1));
+    rig.send(Message::Select(0));
+    for message in late {
+        rig.send(message);
+    }
+    rig.batch(&[page_down()]);
+    assert_eq!(
+        places(&mut rig)[1],
+        0.0,
+        "it came from the showing before"
+    );
+}
+
+/// `lines` lines that are one row each at 100 columns and three at 40.
+fn wide(lines: usize) -> Rig {
+    let text = "#".repeat(99).add("\n").repeat(lines);
+    let mut rig = Rig::new(desk([entry("example-tool", Stand::ToReview)]));
+    rig.fetched(Ok(aur_common::loaded(
+        waiting("example-tool", Stand::ToReview),
+        None,
+        files_of(&[("PKGBUILD", text.as_bytes())]),
+    )));
+    rig.send(Message::Columns(40));
+    rig.frame(FRAME);
+    rig
+}
+
+#[test]
+fn the_rows_of_another_width_do_not_count() {
+    let mut rig = wide(15);
+    let late = rig.messages(&[release('a')], false);
+    assert_eq!(late.len(), 1, "{late:?}");
+    rig.send(Message::Columns(100));
+    for message in late {
+        rig.send(message);
+    }
+    assert!(
+        rig.find("Scroll to the end of the file to approve")
+            .is_some(),
+        "no frame showed the end at this width"
+    );
+
+    let mut rig = wide(90);
+    rig.rest();
+    rig.batch(&[release('a')]);
+    rig.send(Message::Columns(40));
+    rig.batch(&[page_down()]);
+    assert_eq!(
+        places(&mut rig)[1],
+        0.0,
+        "no frame showed the rows of this width"
+    );
+}
+
+#[test]
+fn a_window_that_the_review_opens_is_not_behind_it() {
+    let mut rig = Rig::new(desk([entry("example-tool", Stand::Failed)]));
+    rig.fetched(Ok(unchanged("example-tool")));
+    let files = files_of(&[("PKGBUILD", &[0, 0xff])]);
+    let mut by_hand = Rig::new(desk([entry("example-tool", Stand::ToReview)]));
+    by_hand.fetched(Ok(aur_common::loaded(
+        waiting("example-tool", Stand::ToReview),
+        None,
+        files,
+    )));
+    let log = "aur-build-example-tool.log";
+    let page = "https://aur.archlinux.org/pkgbase/example-tool";
+    for (rig, button, target) in
+        [(&mut rig, "Open log", log), (&mut by_hand, "Open the AUR page", page)]
+    {
+        rig.effects.clear();
+        rig.point_at(button);
+        rig.batch(&[HOLD, LET_GO]);
+        let effects = std::mem::take(&mut rig.effects);
+        let [Effect::Close, Effect::Spawn { argv, .. }] = &effects[..] else {
+            panic!("{button}: {effects:?}");
+        };
+        assert!(argv.last().unwrap().ends_with(target), "{argv:?}");
+    }
+}
+
+#[test]
+fn an_approval_ends_the_skip_of_its_package() {
+    let mut rig = rig(3);
+    rig.read();
+    rig.batch(&[press('s', false), release('s')]);
+    rig.batch(&[press('s', false), release('s')]);
+    rig.send(Message::Select(0));
+    rig.read();
+    tap(&mut rig);
+    let Some(Request::Approve { token, .. }) = rig.requests().pop() else {
+        panic!("no approval");
+    };
+    let result = Err(String::from("no"));
+    rig.send(Message::Stored { token, result });
+    assert_eq!(
+        rig.find_all("Skipped").len(),
+        2,
+        "nothing was stored"
+    );
+    tap(&mut rig);
+    assert_eq!(stored(&mut rig), ["example-lib"]);
+    assert_eq!(rig.find_all("Skipped").len(), 1);
+}
+
+/// A press on this button, and what it asks for.
+fn click(rig: &mut Rig, button: &str) -> Vec<Request> {
+    rig.requests();
+    rig.point_at(button);
+    rig.batch(&[HOLD, LET_GO]);
+    rig.requests()
+}
+
+#[test]
+fn build_again_waits_for_a_result_and_for_another_run() {
+    let base = "example-tool";
+    let again = [Request::BuildAgain(base.to_owned())];
+    let mut rig = Rig::new(desk([
+        entry(base, Stand::Failed),
+        entry("example-lib", Stand::Ready),
+    ]));
+    rig.fetched(Ok(unchanged(base)));
+    assert_eq!(click(&mut rig, "Build again"), []);
+    assert!(
+        rig.find("Install the ready packages first")
+            .is_some()
+    );
+
+    rig.desk = desk([entry(base, Stand::Failed)]);
+    rig.send(Message::Refresh);
+    assert!(
+        rig.find("Build again starts a failed package")
+            .is_some()
+    );
+    assert_eq!(click(&mut rig, "Build again"), again);
+    let started = Gap::Starts(Kind::AurBuild);
+    for run in
+        [View { gap: Some(started), ..View::default() }, View { active: true, ..View::default() }]
+    {
+        rig.run = run;
+        assert_eq!(click(&mut rig, "Build again"), []);
+        assert!(
+            rig.find("Another run is active")
+                .is_some()
+        );
+    }
+    rig.run = View::default();
+    assert_eq!(click(&mut rig, "Build again"), again);
+}
+
+#[test]
+fn the_main_button_is_gone_between_two_runs() {
+    let mut rig = Rig::new(desk([entry("example-tool", Stand::Approved)]));
+    assert_eq!(
+        click(&mut rig, "Build and install 1"),
+        [Request::Run(Step::Build)]
+    );
+    let gap = Gap::Over { kind: Kind::Install, done: true };
+    rig.run = View { gap: Some(gap), ..View::default() };
+    assert!(
+        rig.find("Build and install 1")
+            .is_none()
+    );
+    assert_eq!(click(&mut rig, "Starting the build"), []);
+}
+
+fn width(theme: &Theme, content: &str, size: f32, weight: Weight) -> f32 {
+    <iced::Renderer as text::Renderer>::Paragraph::with_text(text::Text {
+        content,
+        bounds: Size::INFINITE,
+        size: size.into(),
+        line_height: text::LineHeight::default(),
+        font: theme.font(weight),
+        align_x: text::Alignment::Left,
+        align_y: Vertical::Top,
+        shaping: text::Shaping::default(),
+        wrapping: text::Wrapping::None,
+    })
+    .min_width()
+}
+
+#[test]
+fn a_long_text_in_the_list_ends_with_an_ellipsis() {
+    let name = "example-tool-with-a-name-that-is-longer-than-the-list";
+    let version = "2.5.0.r1234.gabcdef0.really.long-1";
+    let mut long = entry(name, Stand::ToReview);
+    long.waiting.version = version.to_owned();
+    let mut rig = Rig::new(desk([
+        entry("example-lib", Stand::ToReview),
+        long,
+    ]));
+    let list = rig.lists()[0].0;
+    let texts: Vec<_> = rig
+        .texts()
+        .into_iter()
+        .filter(|(_, bounds)| bounds.x < list.x + list.width)
+        .collect();
+    for whole in ["example-lib", "2.4.1-1 → 2.5.0-1", "Fetching the files…"] {
+        assert!(
+            texts
+                .iter()
+                .any(|(text, _)| text == whole),
+            "{whole}: {texts:?}"
+        );
+    }
+    let change = format!("2.4.1-1 → {version}");
+    for (whole, size, weight) in
+        [(name, 14.0, Weight::Semibold), (change.as_str(), 12.0, Weight::Normal)]
+    {
+        let (shown, bounds) = texts
+            .iter()
+            .rfind(|(text, _)| text.starts_with(&whole[..12]))
+            .unwrap_or_else(|| panic!("{whole}: {texts:?}"));
+        let start = shown
+            .strip_suffix('…')
+            .unwrap_or_else(|| panic!("{shown}"));
+        assert!(whole.starts_with(start), "{shown}");
+        assert!(width(&rig.theme, shown, size, weight) <= bounds.width);
+        let more = format!("{}…", &whole[..=start.len()]);
+        assert!(
+            width(&rig.theme, &more, size, weight) > bounds.width,
+            "{shown} has room for more"
+        );
+    }
 }

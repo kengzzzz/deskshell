@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use common::{PrivateBus, tar, write_script};
-use deskshell_pacman::review::{Approval, Digest, File, Files, ReadyBase, Store, stamp};
+use deskshell_pacman::review::{Approval, Digest, Failure, File, Files, ReadyBase, Store, stamp};
 use deskshell_system::install::aur::Places;
 use deskshell_system::install::closed::UNIT;
 use deskshell_system::install::fake::Scenario;
@@ -1498,6 +1498,50 @@ async fn one_failed_package_does_not_stop_the_others() {
             .log("aur-build-example-c.log")
             .contains("A failure occurred")
     );
+}
+
+#[tokio::test]
+async fn a_failure_counts_until_the_next_build_of_its_package_starts() {
+    let key = "\tvalidpgpkeys = 0123456789ABCDEF0123456789ABCDEF01234567";
+    for cancelled in [false, true] {
+        let world = World::new(Units::default()).await;
+        let made = world.made("example-a", "2-1", "", None);
+        let copy = format!("cp '{}' \"$PKGDEST\"\n", made.display());
+        let first = world.approve("example-a", &copy, key);
+        let bases = vec![(String::from("example-a"), first), world.good("example-b")];
+        for (base, digest) in &bases {
+            let failure = Failure { digest: *digest, error: String::from("cc") };
+            world
+                .store()
+                .set_failed(base, &failure)
+                .unwrap();
+        }
+        let failed = |world: &World| {
+            ["example-a", "example-b"].map(|base| world.store().failed(base).is_some())
+        };
+        world.hold("hold-gpg");
+        let task = world.spawn(Launch::AurBuild { bases });
+        let mut shell = world.shell().await;
+        shell
+            .until(|report| report.job.index == 1)
+            .await;
+        assert_eq!(
+            failed(&world),
+            [false, true],
+            "the shell reads it when it hears of the build"
+        );
+        world
+            .until("the first build", |world| {
+                world.root.join("gpg.log").exists()
+            })
+            .await;
+        if cancelled {
+            shell.cancel().await;
+        }
+        world.release("hold-gpg");
+        task.await.unwrap();
+        assert_eq!(failed(&world), [false, cancelled]);
+    }
 }
 
 #[tokio::test]

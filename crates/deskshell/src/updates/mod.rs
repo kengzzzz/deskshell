@@ -13,7 +13,7 @@ use deskshell_auth::touch::{TouchState, fido_waiting};
 use deskshell_core::terminal::{self, Exit, Window};
 use deskshell_notify::{Post, Urgency};
 use deskshell_system::Updates;
-use deskshell_system::install::{self, AuthStage, Kind, Notice, StepState};
+use deskshell_system::install::{self, AuthStage, Kind, Notice, Phase, StepState};
 use deskshell_system::systemd::Systemd;
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
@@ -44,12 +44,22 @@ pub enum Event {
     Tick,
 }
 
+/// No run is active, but one goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gap {
+    /// The job has not answered the start yet.
+    Starts(Kind),
+    /// The run is over, and the shell has not decided yet what follows.
+    Over { kind: Kind, done: bool },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct View {
     pub kind: Kind,
     /// The AUR package that a build run works on.
     pub item: String,
     pub active: bool,
+    pub gap: Option<Gap>,
     pub auth_visible: bool,
     pub can_stop: bool,
     pub progress: f32,
@@ -77,6 +87,7 @@ impl Default for View {
             kind: Kind::Install,
             item: String::new(),
             active: false,
+            gap: None,
             auth_visible: false,
             can_stop: false,
             progress: 0.0,
@@ -196,6 +207,17 @@ impl View {
     }
 }
 
+/// A run that has a phase gets one end from the service, also when its runner died. A run that
+/// did not start has none.
+fn gap(starting: Option<&(Kind, String)>, settled: &str, state: &install::State) -> Option<Gap> {
+    if let Some((kind, _)) = starting {
+        return Some(Gap::Starts(*kind));
+    }
+    let phase = state.job.phase?;
+    (!state.active() && state.run_id != settled)
+        .then(|| Gap::Over { kind: state.job.kind, done: phase == Phase::Done })
+}
+
 pub struct Link {
     commands: Option<mpsc::UnboundedSender<install::Command>>,
     receiver: Option<watch::Receiver<install::State>>,
@@ -204,8 +226,10 @@ pub struct Link {
     touch: TouchState,
     pub view: View,
     scratch: View,
-    /// A start went out and the job has not answered it.
-    starting: Option<Kind>,
+    /// A start went out and the job has not answered it. The text is the run ID of before.
+    starting: Option<(Kind, String)>,
+    /// The run whose end was the last to be followed up.
+    settled: String,
     _service: Option<install::Service>,
 }
 
@@ -220,6 +244,7 @@ impl Default for Link {
             view: View::default(),
             scratch: View::default(),
             starting: None,
+            settled: String::new(),
             _service: None,
         }
     }
@@ -300,17 +325,49 @@ impl Link {
 
     /// From the job itself, because the view can be one event behind.
     pub fn running(&self) -> Option<Kind> {
-        self.starting.or_else(|| {
-            let state = self.receiver.as_ref()?.borrow();
-            state.active().then_some(state.job.kind)
-        })
+        if let Some((kind, _)) = &self.starting {
+            return Some(*kind);
+        }
+        let state = self.receiver.as_ref()?.borrow();
+        state.active().then_some(state.job.kind)
+    }
+
+    fn write_gap(&mut self) {
+        let Some(receiver) = &self.receiver else {
+            return;
+        };
+        self.view.gap = gap(
+            self.starting.as_ref(),
+            &self.settled,
+            &receiver.borrow(),
+        );
+    }
+
+    /// The shell knows now what follows the end of this run. The end of an earlier run can be read
+    /// later than the one of the current run.
+    pub fn settle(&mut self, run_id: &str) {
+        let current = self
+            .receiver
+            .as_ref()
+            .is_some_and(|receiver| receiver.borrow().run_id == run_id);
+        if current {
+            run_id.clone_into(&mut self.settled);
+            self.write_gap();
+        }
     }
 
     pub fn launch(&mut self, launch: install::Launch) -> bool {
         let kind = launch.kind();
+        let before = self
+            .receiver
+            .as_ref()
+            .map_or_else(String::new, |receiver| {
+                receiver.borrow().run_id.clone()
+            });
         self.starting = self
             .send(install::Command::Start(launch))
-            .then_some(kind);
+            .then_some((kind, before));
+        self.write_gap();
         self.starting.is_some()
     }
 
@@ -330,10 +387,12 @@ impl Link {
         let Some(receiver) = &self.receiver else {
             return false;
         };
-        self.starting = None;
+        let state = receiver.borrow();
+        self.starting
+            .take_if(|(_, before)| state.active() || state.run_id != *before);
         let fido = fido_waiting(&self.touch, true);
-        self.scratch
-            .write(&receiver.borrow(), fido);
+        self.scratch.write(&state, fido);
+        self.scratch.gap = gap(self.starting.as_ref(), &self.settled, &state);
         if self.scratch == self.view {
             return false;
         }

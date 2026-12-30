@@ -18,7 +18,7 @@ use crate::aur::tests::waiting;
 use crate::aur::toast;
 use crate::shell::NotifyLink;
 use crate::shell::tests::{known_output, one_output_with, open};
-use crate::updates;
+use crate::updates::{self, Gap};
 
 const TOOL: &str = "\tmakedepends = example-cc\n";
 
@@ -37,6 +37,10 @@ struct Rig {
     job: watch::Sender<install::State>,
     commands: mpsc::UnboundedReceiver<Command>,
     notify: mpsc::UnboundedReceiver<NotifyCommand>,
+    /// How many runs the runner took. The last one has this number.
+    runs: u32,
+    /// How often the review was told to look again.
+    refreshed: u32,
 }
 
 fn found(bases: &[&str]) -> AurWaits {
@@ -79,7 +83,7 @@ impl Rig {
         let (sender, commands) = mpsc::unbounded_channel();
         let (job, install) = watch::channel(install::State::default());
         shell.updates = updates::Link::with_channels(sender, install);
-        Self { pc, shell, waits, counts, job, commands, notify }
+        Self { pc, shell, waits, counts, job, commands, notify, runs: 0, refreshed: 0 }
     }
 
     async fn read(&mut self) {
@@ -119,6 +123,15 @@ impl Rig {
                     | Message::LayoutChange { .. }
                     | Message::RemoveWindow(_) => {}
                     message => {
+                        if matches!(
+                            message,
+                            Message::Panel(
+                                _,
+                                panel::Message::AurReview(aur_review::Message::Refresh)
+                            )
+                        ) {
+                            self.refreshed += 1;
+                        }
                         if let Message::Panel(
                             _,
                             panel::Message::AurReview(aur_review::Message::Stored {
@@ -157,11 +170,13 @@ impl Rig {
         let mut launches = self.starts();
         assert!(launches.len() < 2, "{launches:?}");
         let launch = launches.pop()?;
+        self.runs += 1;
+        let run_id = self.runs.to_string();
         self.job.send_replace(install::State {
-            run_id: String::from("1"),
+            run_id: run_id.clone(),
             unit_active: true,
             job: Job {
-                id: Some(String::from("1")),
+                id: Some(run_id),
                 kind: launch.kind(),
                 phase: Some(Phase::Running),
                 ..Job::default()
@@ -186,8 +201,9 @@ impl Rig {
         self.settle(task).await
     }
 
-    /// The runner ends, and `job` is what it says about the run.
-    async fn ended(&mut self, outcome: Outcome, unit_gone: bool, job: Job) -> Vec<Seen> {
+    /// The runner says that the run is over, and `job` is what it says about it. Its unit is still
+    /// there.
+    async fn over(&mut self, outcome: Outcome, job: &Job) {
         self.job.send_modify(|state| {
             let phase = match outcome {
                 Outcome::Done => Phase::Done,
@@ -199,9 +215,13 @@ impl Rig {
             state.ended = Some(Instant::now());
         });
         self.changed().await;
+    }
+
+    async fn ended(&mut self, outcome: Outcome, unit_gone: bool, job: Job) -> Vec<Seen> {
+        self.over(outcome, &job).await;
+        let run_id = self.job.borrow().run_id.clone();
         let kind = job.kind;
-        let ended =
-            Ended { run_id: String::from("1"), kind, outcome, unit_gone, job: Box::new(job) };
+        let ended = Ended { run_id, kind, outcome, unit_gone, job: Box::new(job) };
         self.effects(vec![Effect::RefreshUpdates, Effect::Ended(ended)])
             .await
     }
@@ -602,10 +622,25 @@ async fn a_failed_build_starts_again_only_by_its_button() {
     assert_eq!(rig.starts(), []);
     assert_eq!(rig.button(), None);
 
-    let request = Request::BuildAgain { token: 3, base: String::from("example-lib") };
+    let request = Request::BuildAgain(String::from("example-lib"));
     rig.request(request).await;
-    assert_eq!(rig.pc.store.failed("example-lib"), None);
-    assert_eq!(rig.starts(), [build("example-lib", digest)]);
+    assert_eq!(
+        rig.started().await,
+        Some(build("example-lib", digest))
+    );
+    assert_eq!(
+        rig.stand("example-lib"),
+        Some(Stand::Failed),
+        "its build has not started yet"
+    );
+    rig.pc
+        .store
+        .clear_failed("example-lib")
+        .unwrap();
+    rig.job
+        .send_modify(|state| state.job.item = Some(String::from("example-lib")));
+    rig.changed().await;
+    assert_eq!(rig.stand("example-lib"), Some(Stand::Approved));
 }
 
 #[tokio::test]
@@ -623,15 +658,39 @@ async fn a_failed_build_does_not_replace_a_result_that_waits() {
     rig.read().await;
     assert_eq!(rig.button(), Some(Step::Install));
 
-    let request = Request::BuildAgain { token: 3, base: String::from("example-lib") };
-    rig.request(request).await;
+    let again = || Request::BuildAgain(String::from("example-lib"));
+    rig.request(again()).await;
     assert_eq!(rig.starts(), []);
     assert_eq!(rig.stand("example-tool"), Some(Stand::Ready));
-    assert_eq!(rig.stand("example-lib"), Some(Stand::Approved));
+    assert_eq!(rig.stand("example-lib"), Some(Stand::Failed));
+
+    rig.pc
+        .installed("example-tool", "2.5.0-1");
+    rig.pc.store.drop_ready().unwrap();
+    rig.read().await;
+    rig.job
+        .send_modify(|job| job.launching = true);
+    rig.changed().await;
+    rig.request(again()).await;
+    assert_eq!(rig.starts(), [], "another run is active");
+    rig.job
+        .send_modify(|job| job.launching = false);
+    rig.changed().await;
+    for _ in 0..2 {
+        rig.request(again()).await;
+    }
+    let digest = files("example-lib").digest();
+    assert_eq!(
+        rig.starts(),
+        [build("example-lib", digest)],
+        "two presses start one build"
+    );
+    rig.read().await;
+    assert_eq!(rig.stand("example-lib"), Some(Stand::Failed));
 }
 
 #[tokio::test]
-async fn a_failed_build_waits_for_its_missing_tool() {
+async fn a_failed_build_starts_with_its_missing_tool() {
     let mut rig = Rig::new(&["example-tool"]).await;
     rig.pc.official(&["example-cc"]);
     let loaded = loaded(
@@ -639,9 +698,13 @@ async fn a_failed_build_waits_for_its_missing_tool() {
         "example-tool",
         files_with("example-tool", TOOL),
     );
-    let failure = Failure { digest: loaded.digest, error: String::from("cc") };
+    let digest = loaded.digest;
+    let failure = Failure { digest, error: String::from("cc") };
     rig.request(Request::Approve { token: 1, loaded })
         .await;
+    let again = || Request::BuildAgain(String::from("example-tool"));
+    rig.request(again()).await;
+    assert_eq!(rig.starts(), [], "it has not failed");
     rig.pc
         .store
         .set_failed("example-tool", &failure)
@@ -649,10 +712,14 @@ async fn a_failed_build_waits_for_its_missing_tool() {
     rig.read().await;
     assert_eq!(rig.stand("example-tool"), Some(Stand::Failed));
 
-    let request = Request::BuildAgain { token: 3, base: String::from("example-tool") };
-    rig.request(request).await;
-    assert_eq!(rig.starts(), []);
-    assert_eq!(rig.button(), Some(Step::Update));
+    rig.request(again()).await;
+    assert_eq!(
+        rig.started().await,
+        Some(Launch::Install { total: 12, tools: vec![String::from("example-cc")] })
+    );
+    rig.pc.installed("example-cc", "3.0-1");
+    rig.done(Kind::Install).await;
+    assert_eq!(rig.starts(), [build("example-tool", digest)]);
 }
 
 #[tokio::test]
@@ -973,4 +1040,123 @@ async fn the_first_sheet_names_the_missing_build_tools() {
     rig.asks_for_a_pin().await;
     let title = &rig.sheet().text().title;
     assert!(title.contains("example-cc"), "{title}");
+}
+
+/// Until the shell has taken the next step, a press does not take it too.
+#[tokio::test]
+async fn nothing_starts_by_hand_between_two_runs() {
+    let mut rig = Rig::new(&["example-tool"]).await;
+    rig.pc.approve("example-tool");
+    rig.read().await;
+    rig.open_review();
+    rig.request(Request::Run(Step::Update))
+        .await;
+    rig.started().await.unwrap();
+
+    let gap = |rig: &Rig| rig.shell.updates.view.gap;
+    assert_eq!(gap(&rig), None);
+    rig.over(Outcome::Done, &Job::default())
+        .await;
+    assert_eq!(
+        gap(&rig),
+        Some(Gap::Over { kind: Kind::Install, done: true })
+    );
+    for step in [Step::Update, Step::Build] {
+        rig.request(Request::Run(step)).await;
+        assert_eq!(rig.starts(), [], "{step:?}");
+    }
+    let task = rig.shell.updates_action(toast::BUILD);
+    rig.settle(task).await;
+    assert_eq!(rig.starts(), []);
+
+    rig.done(Kind::Install).await;
+    let digest = files("example-tool").digest();
+    assert_eq!(gap(&rig), Some(Gap::Starts(Kind::AurBuild)));
+    let touch = rig
+        .shell
+        .updates
+        .set_touch(Default::default());
+    assert!(!touch, "a touch is no answer to the start");
+    assert_eq!(gap(&rig), Some(Gap::Starts(Kind::AurBuild)));
+    rig.request(Request::Run(Step::Build))
+        .await;
+    assert_eq!(
+        rig.started().await,
+        Some(build("example-tool", digest))
+    );
+    assert_eq!(gap(&rig), None);
+    let ready = rig.pc.build(&["example-tool"]);
+    let job = Job { kind: Kind::AurBuild, ..Job::default() };
+    rig.over(Outcome::Done, &job).await;
+    rig.read().await;
+    rig.request(Request::Run(Step::Install))
+        .await;
+    assert_eq!(rig.starts(), []);
+    rig.done(Kind::AurBuild).await;
+    assert_eq!(
+        rig.starts(),
+        [Launch::AurInstall { id: ready.id(), total: 1 }]
+    );
+}
+
+#[tokio::test]
+async fn the_button_comes_back_when_nothing_follows_a_run() {
+    let mut rig = Rig::new(&["example-tool"]).await;
+    rig.pc.approve("example-tool");
+    rig.read().await;
+    rig.open_review();
+    for (outcome, kind) in [
+        (Outcome::Cancelled, Kind::Install),
+        (Outcome::Failed, Kind::Install),
+        (Outcome::Cancelled, Kind::AurBuild),
+    ] {
+        rig.request(Request::Run(Step::Update))
+            .await;
+        assert!(
+            rig.started().await.is_some(),
+            "{outcome:?} {kind:?}"
+        );
+        let job = Job { kind, ..Job::default() };
+        rig.ended(outcome, true, job).await;
+        assert_eq!(rig.shell.updates.view.gap, None);
+    }
+
+    // A run whose start failed has no end.
+    rig.request(Request::Run(Step::Build))
+        .await;
+    assert_eq!(rig.starts().len(), 1);
+    rig.job
+        .send_replace(install::State { run_id: String::from("9"), ..install::State::default() });
+    rig.changed().await;
+    assert_eq!(rig.shell.updates.view.gap, None);
+    assert!(rig.button().is_some());
+}
+
+#[tokio::test]
+async fn a_late_end_of_an_earlier_run_does_not_bring_the_last_one_back() {
+    let mut rig = Rig::new(&["example-tool"]).await;
+    rig.open_review();
+    let ended = |run_id: &str| Ended {
+        run_id: run_id.to_owned(),
+        kind: Kind::Install,
+        outcome: Outcome::Done,
+        unit_gone: true,
+        job: Box::default(),
+    };
+    rig.job
+        .send_modify(|state| state.run_id = String::from("2"));
+    rig.over(Outcome::Done, &Job::default())
+        .await;
+    let refreshed = rig.refreshed;
+    for run in ["2", "1"] {
+        let event = Event::Ended { ended: ended(run), read: None };
+        let task = rig.shell.aur_event(event);
+        rig.settle(task).await;
+        assert_eq!(rig.shell.updates.view.gap, None, "{run}");
+    }
+    assert_eq!(rig.refreshed, refreshed + 2);
+
+    rig.request(Request::Run(Step::Update))
+        .await;
+    assert_eq!(rig.refreshed, refreshed + 3);
 }

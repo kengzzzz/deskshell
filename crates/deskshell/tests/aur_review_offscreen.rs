@@ -9,10 +9,12 @@ use std::{env, fs};
 
 use aur_common::pc::files_of;
 use aur_common::{HOUR, NOW, desk, entry, unchanged, waiting};
-use deskshell::updates::View;
+use deskshell::panel::aur_review::Message;
+use deskshell::updates::{Gap, View};
 use deskshell_pacman::review::{
     Choice, File, Files, Loaded, Member, Needs, Problem, Stand, Tool, Waiting,
 };
+use deskshell_system::install::Kind;
 use rig::{MS, Rig, page_down};
 
 const SUM: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
@@ -54,8 +56,24 @@ fn main() {
         entry("example-theme-git", Stand::ToReview),
     ]));
     rig.fetched(Ok(unchanged("example-tool")));
-    rig.send(deskshell::panel::aur_review::Message::Select(0));
+    rig.send(Message::Select(0));
     shoot(&mut rig, "failed-build");
+
+    rig.desk =
+        desk([entry("example-tool", Stand::Failed), entry("example-theme-git", Stand::Ready)]);
+    rig.send(Message::Refresh);
+    shoot(&mut rig, "failed-beside-a-result");
+
+    rig.desk =
+        desk([entry("example-tool", Stand::Failed), entry("example-theme-git", Stand::Approved)]);
+    let gap = Gap::Over { kind: Kind::Install, done: true };
+    rig.run = View { gap: Some(gap), ..View::default() };
+    rig.send(Message::Refresh);
+    shoot(&mut rig, "between-two-runs");
+
+    let mut nightly = normal();
+    nightly.waiting.version = String::from("2.5.0.r1234.gabcdef0123.nightly-1");
+    shoot(&mut list([nightly]), "long-version");
 
     let mut rig = Rig::new(desk([
         entry("example-tool", Stand::Ready),

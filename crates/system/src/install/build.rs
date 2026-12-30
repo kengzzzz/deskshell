@@ -98,10 +98,15 @@ pub async fn run(order: Order, steps: mpsc::Sender<Step>, mut stop: Stop) -> Bui
     let mut built = Vec::new();
     for (index, (base, digest)) in (1..).zip(&*bases) {
         let path = logs.join(log_name(base));
+        let log = Log::open(&path);
+        if log.is_ok() && !stop.is_set() {
+            let (places, base) = (Arc::clone(&places), base.clone());
+            blocking(move || forget_failure(&places, &base)).await;
+        }
         let _ = steps
             .send(Step::Building { index, base: base.clone(), log: path.clone() })
             .await;
-        let mut log = match Log::open(&path) {
+        let mut log = match log {
             Ok(log) => log,
             Err(err) => {
                 warn!(%err, log = %path.display(), "cannot open the log");
@@ -379,6 +384,13 @@ fn keep_only(folder: &Path, packages: &[ReadyPackage]) -> io::Result<()> {
     Ok(())
 }
 
+/// Before the shell hears of the build, because it reads the packages again then.
+fn forget_failure(places: &Places, base: &str) {
+    if let Err(err) = places.store().clear_failed(base) {
+        warn!(%err, base, "cannot remove failed.json");
+    }
+}
+
 /// Files that are not approved any more did not fail, so nothing is noted for them.
 fn give_up(places: &Places, base: &str, failure: &review::Failure) {
     let store = places.store();
@@ -438,11 +450,6 @@ fn settle(
     if let Err(err) = written {
         places.drop_ready(&ready);
         return Err(format!("The result cannot be written: {err}"));
-    }
-    for base in &ready.bases {
-        if let Err(err) = store.clear_failed(&base.base) {
-            warn!(%err, base = base.base, "cannot remove failed.json");
-        }
     }
     let dropped = dropped
         .into_iter()
