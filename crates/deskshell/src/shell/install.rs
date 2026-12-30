@@ -139,7 +139,7 @@ impl Shell {
             return Task::none();
         }
         if visible && let Some(kind) = link.wants_plan() {
-            link.set_plan(self.aur.plan(kind));
+            link.adopt_plan(self.aur.plan(kind), self.aur.was_read());
         }
         if visible && let Some((_, receiver)) = &self.bar.links().system {
             link.set_updates(&receiver.borrow().updates, SystemTime::now());

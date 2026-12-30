@@ -504,6 +504,39 @@ async fn a_shell_that_starts_between_two_runs_takes_the_next_step_once() {
 }
 
 #[tokio::test]
+async fn a_shell_that_starts_during_the_second_pin_shows_what_it_installs() {
+    let pc = Pc::with(&["example-tool"]);
+    pc.approve("example-tool");
+    pc.build(&["example-tool"]);
+    let mut rig = Rig::start(pc, None);
+    rig.job.send_modify(|state| {
+        state.run_id = String::from("1");
+        state.unit_active = true;
+        state.job = Job {
+            id: Some(String::from("1")),
+            kind: Kind::AurInstall,
+            total: Some(1),
+            ..Job::default()
+        };
+    });
+    rig.asks_for_a_pin().await;
+    assert_eq!(rig.sheet().text().title, "Install 1 AUR package");
+    assert_eq!(rig.sheet().list().highlights().count(), 0);
+    rig.read().await;
+    assert_eq!(rig.sheet().list().highlights().count(), 1);
+    rig.pc
+        .store
+        .take_back("example-tool")
+        .unwrap();
+    rig.read().await;
+    assert_eq!(
+        rig.sheet().list().highlights().count(),
+        1,
+        "the run was started with it"
+    );
+}
+
+#[tokio::test]
 async fn a_failed_build_starts_again_only_by_its_button() {
     let mut rig = Rig::new(&["example-tool", "example-lib"]).await;
     for base in ["example-tool", "example-lib"] {

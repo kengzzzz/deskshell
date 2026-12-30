@@ -111,6 +111,8 @@ pub struct Link {
     commands: Option<mpsc::UnboundedSender<install::Command>>,
     job: install::State,
     plan: Option<Plan>,
+    /// The plan is a guess from before the first read of the disk.
+    guess: bool,
     count: u32,
     text: Text,
     list: List,
@@ -122,6 +124,7 @@ impl Default for Link {
             commands: None,
             job: install::State::default(),
             plan: None,
+            guess: false,
             count: 0,
             text: Text::default(),
             list: List::default(),
@@ -155,7 +158,14 @@ impl Link {
     /// Of the run that starts now.
     pub fn set_plan(&mut self, plan: Plan) {
         self.plan = Some(plan);
+        self.guess = false;
         self.write_text();
+    }
+
+    /// Of a run that was started by a shell before this one.
+    pub fn adopt_plan(&mut self, plan: Plan, read: bool) {
+        self.set_plan(plan);
+        self.guess = !read;
     }
 
     /// The run was started by a shell before this one, so its plan has to be read from the disk.
@@ -165,7 +175,7 @@ impl Link {
             .plan
             .as_ref()
             .is_some_and(|plan| plan.is_for(kind));
-        (!known).then_some(kind)
+        (!known || self.guess).then_some(kind)
     }
 
     pub fn set_updates(&mut self, updates: &Updates, now: SystemTime) {

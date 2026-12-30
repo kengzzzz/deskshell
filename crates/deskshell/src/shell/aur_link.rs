@@ -139,6 +139,10 @@ impl AurLink {
         self.heard.push(waiting);
     }
 
+    pub(super) fn was_read(&self) -> bool {
+        self.turn > 0
+    }
+
     pub(super) fn plan(&self, kind: Kind) -> Plan {
         match kind {
             Kind::AurInstall => Plan::Aur(self.desk.ready.clone()),
@@ -269,7 +273,11 @@ impl Shell {
 
     fn aur_take(&mut self, read: Option<Read>) -> Task<Message> {
         if read.is_some_and(|read| self.aur.take(read)) {
-            Task::batch([self.aur_changed(), self.hub_changed(hub::Change::Aur)])
+            Task::batch([
+                self.aur_changed(),
+                self.hub_changed(hub::Change::Aur),
+                self.updates_sheet_sync(true),
+            ])
         } else {
             Task::none()
         }
