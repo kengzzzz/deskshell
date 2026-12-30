@@ -8,6 +8,7 @@ use std::path::Path;
 use rustix::fs::OFlags;
 
 use super::parse::clean_line;
+use super::runner::make_dir;
 
 /// The file is private, so nothing gets around [`clean_line`].
 pub struct LogFile(BufWriter<File>);
@@ -16,7 +17,7 @@ impl LogFile {
     /// Truncated, mode 0600 also when it existed with another mode, never through a symlink.
     pub fn open(path: &Path) -> io::Result<Self> {
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+            make_dir(parent)?;
         }
         let file = OpenOptions::new()
             .write(true)

@@ -1861,6 +1861,26 @@ async fn read_only_folders_are_removed() {
     assert!(!world.folder("example-tool").exists());
 }
 
+#[tokio::test]
+async fn folders_that_others_could_read_become_private() {
+    let world = World::new(Units::default()).await;
+    let ours = [world.places.builds.clone(), world.root.join("logs")];
+    for folder in &ours {
+        fs::create_dir_all(folder).unwrap();
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let base = world.good("example-tool");
+    world.build(&[base]).await;
+    let modes = ours.map(|folder| {
+        fs::metadata(folder)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    });
+    assert_eq!(modes, [0o700, 0o700]);
+}
+
 /// What the run deletes and offers must be in the build folder itself.
 #[tokio::test]
 async fn an_output_folder_that_is_a_link_is_refused() {

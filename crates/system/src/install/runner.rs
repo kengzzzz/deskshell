@@ -193,7 +193,7 @@ fn now() -> i64 {
 }
 
 /// Makes `dir` a 0700 dir of this user, also when it exists with another mode.
-fn make_dir(dir: &Path) -> io::Result<()> {
+pub(super) fn make_dir(dir: &Path) -> io::Result<()> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
