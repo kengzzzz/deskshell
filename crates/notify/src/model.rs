@@ -114,6 +114,8 @@ pub enum Command {
 pub struct Extra {
     pub image_path: Option<String>,
     pub resident: bool,
+    /// Pops up under do not disturb too. A notification from the bus never can.
+    pub through_dnd: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

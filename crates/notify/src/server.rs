@@ -100,6 +100,7 @@ impl Server {
             body: body.to_owned(),
             actions: parse_actions(&actions),
             hints,
+            through_dnd: false,
         };
         let (reply, id) = oneshot::channel();
         self.requests

@@ -40,7 +40,11 @@ pub fn saved(path: &Path, copied: bool) -> (Post, Extra) {
             actions,
         )
     };
-    let extra = Extra { image_path: Some(path.to_string_lossy().into_owned()), resident: true };
+    let extra = Extra {
+        image_path: Some(path.to_string_lossy().into_owned()),
+        resident: true,
+        ..Extra::default()
+    };
     (post, extra)
 }
 

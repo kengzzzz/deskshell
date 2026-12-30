@@ -75,6 +75,7 @@ pub(crate) struct Incoming {
     pub body: String,
     pub actions: Option<(Vec<Action>, Option<String>)>,
     pub hints: Hints,
+    pub through_dnd: bool,
 }
 
 struct Live {
@@ -109,8 +110,16 @@ impl Store {
         now: i64,
     ) -> (u32, Outcome) {
         let mut outcome = Outcome::default();
-        let Incoming { app_name: raw_name, replaces_id, app_icon, summary, body, actions, hints } =
-            n;
+        let Incoming {
+            app_name: raw_name,
+            replaces_id,
+            app_icon,
+            summary,
+            body,
+            actions,
+            hints,
+            through_dnd,
+        } = n;
         let app_name =
             if raw_name.is_empty() { FALLBACK_NAME.to_owned() } else { raw_name.clone() };
         let summary = if summary.is_empty() { app_name.clone() } else { summary };
@@ -185,7 +194,7 @@ impl Store {
                 outcome.persist = true;
                 placed = true;
             }
-            if !state.dnd {
+            if !state.dnd || through_dnd {
                 state
                     .popups
                     .insert(0, Arc::clone(&entry));
@@ -288,6 +297,7 @@ impl Store {
             body,
             actions: Some((actions, None)),
             hints,
+            through_dnd: extra.through_dnd,
         };
         let (id, posted) = self.notify(state, incoming, now);
         if let Some(live) = self.live.get_mut(&id) {
@@ -576,7 +586,7 @@ mod tests {
             &state,
             Command::PostWith(
                 post(),
-                Extra { image_path: Some("/state/shot.png".into()), resident: false },
+                Extra { image_path: Some("/state/shot.png".into()), ..Extra::default() },
             ),
             1000,
         );
@@ -620,7 +630,7 @@ mod tests {
     fn a_resident_post_keeps_its_action_after_an_invoke() {
         let (state, rx) = watch::channel(State::default());
         let mut store = Store::new();
-        let extra = Extra { image_path: None, resident: true };
+        let extra = Extra { resident: true, ..Extra::default() };
         store.command(&state, Command::PostWith(post(), extra), 1000);
         let uid = rx.borrow().history[0].uid.clone();
         for now in [1001, 1002] {
@@ -650,5 +660,21 @@ mod tests {
         assert!(outcome.signals.is_empty());
         assert_eq!(rx.borrow().history.len(), 1);
         assert!(rx.borrow().popups.is_empty());
+    }
+
+    #[test]
+    fn only_a_post_that_asks_for_it_pops_up_under_dnd() {
+        let (state, rx) = watch::channel(State { dnd: true, ..State::default() });
+        let mut store = Store::new();
+        let critical = Post { urgency: crate::Urgency::Critical, ..post() };
+        store.command(&state, Command::Post(critical.clone()), 1000);
+        assert!(
+            rx.borrow().popups.is_empty(),
+            "critical is not enough"
+        );
+        let extra = Extra { through_dnd: true, ..Extra::default() };
+        store.command(&state, Command::PostWith(critical, extra), 1001);
+        assert_eq!(rx.borrow().popups.len(), 1);
+        assert_eq!(rx.borrow().history.len(), 2);
     }
 }
