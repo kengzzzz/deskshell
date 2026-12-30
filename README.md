@@ -12,7 +12,7 @@ It is one person's daily desktop, built around one machine with Arch Linux, Hypr
 - **Launcher**: apps, a calculator, web search with DuckDuckGo bangs, and quick actions like screenshots, the color picker and keep awake.
 - **Hub**: notifications, Wi-Fi, Bluetooth, volume, brightness, night light, power profiles and system stats.
 - **Panels**: a calendar with holidays, media controls, clipboard history with image and link previews, an overview of every window, a power menu and a screen share picker.
-- **Updates**: checks for package updates and installs them from the Hub, asking for a PIN. AUR updates open a terminal with `paru`, which shows each change before it builds.
+- **Updates**: checks for package updates and installs them from the Hub, asking for a PIN. AUR updates open a panel that shows each change first. Approved ones are built in a closed systemd unit and need a second PIN.
 - **Lock screen and greeter**: unlock with a PIN and a YubiKey touch.
 - **Prompts**: a polkit agent, the keyring prompt, and touch prompts for GPG, SSH and sudo.
 - **Second user**: runs apps such as games as another user in the same session.

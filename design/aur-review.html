@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>AUR review · deskshell design</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a class="back" href="index.html">deskshell design</a>
+<h1>AUR review</h1>
+<p class="lead">An AUR package is a build script that anyone can upload. So deskshell first shows what changed in it, and builds only the files that you approved. The build runs in a closed systemd unit without sudo and without your files. Your PIN comes at the end, when the built packages are checked. No AUR helper takes part. deskshell fetches the files, <code>makepkg</code> builds and <code>pacman</code> installs.</p>
+<p class="about">Describes <span id="tag">v0.9.0</span>. Code: <code>crates/pacman/src/review</code>, <code>crates/system/src/install</code>, <code>crates/deskshell/src/aur</code>, <code>crates/deskshell/src/panel/aur_review</code>.</p>
+<nav><a href="#flow">The flow</a><a href="#files">The files</a><a href="#panel">The panel</a><a href="#stands">Where a package stands</a><a href="#build">The closed build</a><a href="#install">The install</a><a href="#hand">By hand</a><a href="#limits">Limits</a><a href="#fail">Failures</a></nav>
+</header>
+<main>
+
+<h2 id="flow">The flow</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1060 416" role="img" aria-label="In the shell, the files come from the AUR as one archive, the review panel shows the difference and an approval is stored on disk. Then come three runs of system-update.service, one after the other. The first installs official packages and build tools after the first PIN. The second builds the approved files in a closed unit and checks the packages. The third installs them after the second PIN.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="200" y="16" width="640" height="122" rx="12"/>
+<rect class="group" x="200" y="186" width="850" height="214" rx="12"/>
+<rect class="box" x="10" y="56" width="130" height="62" rx="8"/>
+<rect class="box" x="220" y="56" width="170" height="62" rx="8"/>
+<rect class="main" x="435" y="56" width="170" height="62" rx="8"/>
+<rect class="box" x="650" y="56" width="170" height="62" rx="8"/>
+<rect class="main" x="10" y="226" width="130" height="62" rx="8"/>
+<rect class="box" x="220" y="226" width="170" height="62" rx="8"/>
+<rect class="box" x="435" y="226" width="170" height="62" rx="8"/>
+<rect class="box" x="650" y="226" width="170" height="62" rx="8"/>
+<rect class="box" x="435" y="322" width="170" height="62" rx="8"/>
+<rect class="main" x="650" y="322" width="170" height="62" rx="8"/>
+<rect class="box" x="865" y="322" width="170" height="62" rx="8"/>
+<path class="flow" d="M140 87H217"/><path class="flow" d="M390 87H432"/><path class="flow" d="M605 87H647"/>
+<path class="flow" d="M735 118V162H75V223"/>
+<path class="flow" d="M140 257H217"/><path class="flow" d="M390 257H432"/><path class="flow" d="M605 257H647"/>
+<path class="flow" d="M735 288V319"/><path class="flow" d="M820 353H862"/>
+<path class="flow" d="M500 288V319"/><path class="flow" d="M540 322V291"/>
+<text class="name start" x="216" y="42">deskshell, the shell process. No PIN at any time.</text>
+<text class="name start" x="216" y="212">system-update.service, one run after the other</text>
+<text class="name" x="75" y="83">AUR</text><text class="note" x="75" y="102">one archive</text>
+<text class="name" x="305" y="83">Fetch and compare</text><text class="note" x="305" y="102">runs no package code</text>
+<text class="name" x="520" y="83">Review panel</text><text class="note" x="520" y="102">you approve</text>
+<text class="name" x="735" y="83">Approval</text><text class="note" x="735" y="102">files and digest on disk</text>
+<text class="name" x="75" y="253">First PIN</text><text class="note" x="75" y="272">after Install</text>
+<text class="name" x="305" y="253">Official packages</text><text class="note" x="305" y="272">build tools, Flatpak</text>
+<text class="name" x="520" y="253">Build run</text><text class="note" x="520" y="272">starts by itself</text>
+<text class="name" x="735" y="253">Check</text><text class="note" x="735" y="272">name, version, script</text>
+<text class="name" x="520" y="349">Closed unit</text><text class="note" x="520" y="368">makepkg</text>
+<text class="name" x="735" y="349">Second PIN</text><text class="note" x="735" y="368">for these packages</text>
+<text class="name" x="950" y="349">pacman -U</text><text class="note" x="950" y="368">installs them</text>
+</svg>
+</div>
+<figcaption>sudo is not logged in while code from the AUR runs. The first run drops its login before it ends, and the build run never has one.</figcaption>
+</figure>
+<table>
+<thead><tr><th></th><th>Step</th><th>Why</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td>You review and approve. This can be days before the update.</td><td>Reading needs no root rights, so it needs no PIN.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/aur_review/mod.rs#L462" data-at="mod.rs:462" data-find="fn act(&amp;mut self, token">act</a></td></tr>
+<tr><td class="n">2</td><td>Install starts the first run. It updates the official packages and Flatpak, and installs the missing build tools. Without an official update and without a missing tool, this run and its PIN are left out.</td><td>AUR packages are built against the newest libraries. A tool stays installed, so it costs a PIN only once.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/runner.rs#L50" data-at="runner.rs:50" data-find="pub const CHILD_SCRIPT">CHILD_<wbr>SCRIPT</a></td></tr>
+<tr><td class="n">3</td><td>When that run ended well, the build run starts by itself. It builds the approved packages one after the other.</td><td>A package that was built against older libraries may not start after the update.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/aur/step.rs#L91" data-at="step.rs:91" data-find="pub fn after(">after</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/build.rs#L81" data-at="build.rs:81" data-find="pub async fn run(">run</a></td></tr>
+<tr><td class="n">4</td><td>If the review panel is open and has the keyboard, the second PIN sheet opens by itself. Otherwise a toast with an Install button says that the packages are ready.</td><td>The sheet never takes the keyboard from another program.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/aur/toast.rs#L98" data-at="toast.rs:98" data-find="pub fn built(">built</a></td></tr>
+<tr><td class="n">5</td><td>After the second PIN, <code>pacman -U</code> installs them.</td><td>The PIN is for the packages that the sheet names, and for nothing else.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/runner.rs#L68" data-at="runner.rs:68" data-find="pub const AUR_INSTALL_SCRIPT">AUR_<wbr>INSTALL_<wbr>SCRIPT</a></td></tr>
+</tbody></table>
+<p>The three runs use the same unit, so two of them never run together. The next one starts only when systemd reports the old one as gone. The shell reads the next step from the end of the last run and from the disk, so a restart of the shell does not lose it. How a run, its PIN and its cancel work is on the <a href="updates.html">page about package updates</a>. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/launch.rs#L6" data-at="launch.rs:6" data-find="pub enum Kind">Kind</a></p>
+
+<h2 id="files">The files</h2>
+<p>The AUR offers all files of a package as one archive. deskshell reads this archive and does not use git. The build later uses the same files, so a file that is missing in the review is missing in the build too.</p>
+<table>
+<thead><tr><th>Part</th><th>Rule</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td>Download</td><td>One at a time, from <code>aur.archlinux.org</code>, at most 1 MiB. It starts when the panel opens and stays in memory.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/load.rs#L160" data-at="load.rs:160" data-find="pub fn load(">load</a></td></tr>
+<tr><td>Content</td><td>One folder with normal files. A link, a special file, a path that leads out of the folder or a repeated name ends the review.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/files.rs#L58" data-at="files.rs:58" data-find="pub fn unpack(">unpack</a></td></tr>
+<tr><td>Digest</td><td>One SHA-256 over the names, the executable bits and the bytes of all files.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/files.rs#L167" data-at="files.rs:167" data-find="pub fn digest(">digest</a></td></tr>
+<tr><td>Approval</td><td>The digest, the version, the package names that it covers and a copy of the files, in <code>~/.local/state/deskshell/aur</code>.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/store.rs#L169" data-at="store.rs:169" data-find="pub fn approve(">approve</a></td></tr>
+</tbody></table>
+<p>An approval covers only packages that are installed already and that no official repository has. So a build script that says it makes <code>sudo</code> gives nothing. If the files on the AUR change after an approval, the new change needs its own approval. The old one stays valid for its own files.</p>
+
+<h2 id="panel">The panel</h2>
+<p>It opens from the Hub, from the update list or with <code>deskshell ipc review toggle</code>. On the left are the packages, on the right is what changed since your last approval. A package that was never approved is shown in full. The build tools that it needs stand above the diff.</p>
+<h3>Labels</h3>
+<p>Labels say where to look. None says that a package is safe, and none approves by itself. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/labels.rs#L65" data-at="labels.rs:65" data-find="pub fn labels(">labels</a></p>
+<table>
+<thead><tr><th>Label</th><th>When</th></tr></thead>
+<tbody>
+<tr><td>Version and checksums only</td><td>Every changed line sets the version, the release number or a checksum to a plain value. One other line, or anything more on such a line, removes the label.</td></tr>
+<tr><td>Install script changed</td><td>An install script or a pacman hook is new or different. These run as root.</td></tr>
+<tr><td>New download address</td><td>A source points to another server or project than before.</td></tr>
+<tr><td>Checksum turned off</td><td>A source that had a checksum now has none.</td></tr>
+<tr><td>New maintainer</td><td>The AUR names another maintainer than at your last approval.</td></tr>
+<tr><td>5 hours old</td><td>The last change is younger than 3 days, so few people have seen it.</td></tr>
+<tr><td>Never reviewed</td><td>There is no approval to compare with.</td></tr>
+<tr><td>Large change, 12,431 lines</td><td>More than 1,000 lines changed.</td></tr>
+</tbody></table>
+<h3>Nothing is hidden</h3>
+<table>
+<thead><tr><th>What could hide</th><th>What the panel does</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td>A letter that looks like another one</td><td>Everything outside plain ASCII is marked. Invisible characters and those that turn the direction of the text are drawn as codes, such as <code>U+202E</code>.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/text.rs#L33" data-at="text.rs:33" data-find="pub fn parts(">parts</a></td></tr>
+<tr><td>A small change beside a large one</td><td>The PKGBUILD comes first, then install scripts, then the other files from the smallest change to the largest. A list above names each file with its number of changed lines.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/diff.rs#L100" data-at="diff.rs:100" data-find="pub fn changes(">changes</a></td></tr>
+<tr><td>A change that has no text</td><td>A changed executable bit, a changed line end and an empty new file each have a row.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/diff.rs#L54" data-at="diff.rs:54" data-find="pub enum Note">Note</a></td></tr>
+<tr><td>The end of a long line</td><td>Long lines wrap. Nothing is cut.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/aur_review/document.rs#L187" data-at="document.rs:187" data-find="fn wrap(">wrap</a></td></tr>
+</tbody></table>
+<h3>Approve</h3>
+<p>Approve works after the diff was on the screen for one second and the end of each file was visible. A held key counts once. A press that began on another package is dropped. So a quick second press cannot approve a package that you have not seen. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/aur_review/gate.rs#L18" data-at="gate.rs:18" data-find="pub const READING">READING</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/aur_review/mod.rs#L482" data-at="mod.rs:482" data-find="fn may_act(">may_<wbr>act</a></p>
+<table>
+<thead><tr><th>Key</th><th>Does</th></tr></thead>
+<tbody>
+<tr><td><code>Up</code> <code>Down</code></td><td>Chooses a package</td></tr>
+<tr><td><code>Page Up</code> <code>Page Down</code> <code>Space</code></td><td>Scrolls the diff</td></tr>
+<tr><td><code>A</code></td><td>Approves, or takes an approval back that is not installed yet</td></tr>
+<tr><td><code>S</code></td><td>Skips the package until the panel opens again</td></tr>
+<tr><td><code>Esc</code></td><td>Closes the panel</td></tr>
+</tbody></table>
+
+<h2 id="stands">Where a package stands</h2>
+<p>The state of a package comes from the files on disk and the last update check. It is worked out again after each check and each run. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/waiting.rs#L126" data-at="waiting.rs:126" data-find="fn stand(&amp;self">stand</a></p>
+<div class="states">
+<div><b>To review</b>The AUR has an update, and its files are not approved.<span>You approve or skip.</span></div>
+<div><b>Approved</b>The approved files are not installed yet.<span>The next build takes them.</span></div>
+<div><b>Build failed</b>The build of exactly these files failed.<span>Only “Build again” starts it again.</span></div>
+<div><b>Ready</b>The package is built and checked.<span>It waits for the second PIN.</span></div>
+</div>
+<p>A package that is built from the newest commit of a project, such as a <code>-git</code> package, often has a higher version than the AUR shows. For these the date of the AUR files counts and not the version. New commits of the project alone do not start a build. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/waiting.rs#L47" data-at="waiting.rs:47" data-find="pub fn from_vcs(">from_<wbr>vcs</a></p>
+
+<h2 id="build">The closed build</h2>
+<p>For each package the build run copies the approved files to a new folder and checks their digest. Then it asks systemd for a transient unit that runs <code>makepkg</code> once, from the download to the finished package. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/closed.rs#L91" data-at="closed.rs:91" data-find="pub async fn build(">build</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/systemd.rs#L230" data-at="systemd.rs:230" data-find="fn closed_properties">closed_<wbr>properties</a></p>
+<table>
+<thead><tr><th>The build wants to</th><th>Result</th><th>Set by</th></tr></thead>
+<tbody>
+<tr><td>Become root, with sudo or another way</td><td>Not possible. The kernel keeps this for every child process too.</td><td><code>NoNewPrivileges</code>, <code>PrivateUsers</code></td></tr>
+<tr><td>Read your home</td><td>It is empty. Only the build folder is there.</td><td><code>TemporaryFileSystem</code>, <code>BindPaths</code></td></tr>
+<tr><td>Reach the session bus or the compositor</td><td>Their sockets are not there, and the build cannot open unix sockets.</td><td><code>TemporaryFileSystem</code>, <code>RestrictAddressFamilies</code></td></tr>
+<tr><td>Go around the rule for sockets</td><td>32-bit system calls and <code>io_uring</code> are off, because the rule does not cover them.</td><td><code>SystemCallArchitectures</code>, <code>SystemCallFilter</code></td></tr>
+<tr><td>See or stop your programs</td><td>It sees only its own processes.</td><td><code>PrivatePIDs</code></td></tr>
+<tr><td>Change the system</td><td><code>/usr</code> and <code>/etc</code> are read only.</td><td><code>BindReadOnlyPaths</code></td></tr>
+<tr><td>Use the network</td><td>Allowed for the whole build.</td><td></td></tr>
+<tr><td>Go on in the background</td><td>systemd ends all its processes together with the run.</td><td><code>BindsTo</code></td></tr>
+</tbody></table>
+<p>The network stays on, because many Go, Node and Rust packages download parts while they build. If systemd refuses one of these settings, the build fails. It never runs with fewer.</p>
+<p>A package may name a key that signs its source. The run copies this public key from your GnuPG into the build folder. If you do not have it, the panel names the key and the package waits. deskshell does not fetch keys, because you decide which key you trust.</p>
+
+<h2 id="install">The install</h2>
+<p>The build run reads each finished package before it offers it. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/built.rs#L29" data-at="built.rs:29" data-find="pub fn check_built(">check_<wbr>built</a></p>
+<table>
+<thead><tr><th>Checked</th><th>Must be</th></tr></thead>
+<tbody>
+<tr><td>Name</td><td>A name that the approval covers, once each. Other packages from the same build are left out.</td></tr>
+<tr><td>Version</td><td>The approved one. For a <code>-git</code> package it is the installed one or a newer one.</td></tr>
+<tr><td>Install script</td><td>The approved file, byte for byte.</td></tr>
+<tr><td>Dependencies</td><td>All installed, or part of the same result. Otherwise pacman would install more than the PIN sheet names.</td></tr>
+</tbody></table>
+<p>The result lists each package file with its SHA-256. The second PIN is for this list. Before pacman starts, the run checks the list, the files and the approvals again. If the installed packages changed since the build, the result is dropped and the packages are built again. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/aur.rs#L170" data-at="aur.rs:170" data-find="pub fn check_ready(">check_<wbr>ready</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/store.rs#L79" data-at="store.rs:79" data-find="pub fn stamp(">stamp</a></p>
+
+<h2 id="hand">What stays by hand</h2>
+<p>deskshell never opens a terminal for an AUR package. For these cases the panel says why and links to the page of the package:</p>
+<table>
+<thead><tr><th>Case</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>A new package</td><td>The review is only for packages that are installed.</td></tr>
+<tr><td>It needs another package that only the AUR has</td><td>That one was not reviewed. If it is an update in the same list, the panel says which one comes first.</td></tr>
+<tr><td>Several official packages fit a need</td><td>You choose one and install it.</td></tr>
+<tr><td>A binary file or a link among its AUR files</td><td>A person cannot read it here.</td></tr>
+<tr><td>It runs 32-bit programs while it builds</td><td>They do not run in the closed build.</td></tr>
+<tr><td>pacman has a question, for example about a conflict</td><td>The run answers no questions. The built files stay, and the toast names their folder.</td></tr>
+</tbody></table>
+
+<h2 id="limits">What a review does not cover</h2>
+<ul>
+<li>You review the build script and not the program. If the project behind it is attacked, the diff can be only a new version and a new checksum.</li>
+<li>An approved package becomes part of the system. Its install script runs as root, and its files go to <code>/usr</code>. The closed build protects your files and your login only while it builds.</li>
+<li>The build has the network, so it can reach the internet and your home network. It has none of your files to send.</li>
+</ul>
+
+<h2 id="fail">When something fails</h2>
+<table>
+<thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
+<tbody>
+<tr><td>The AUR does not answer</td><td>Nothing changes. Approved packages can still be built.</td><td>The reason and a button to try again</td></tr>
+<tr><td>The archive is older than the version on the AUR</td><td>The AUR keeps old archives for some minutes. The next check tries again.</td><td>“The AUR has not published the files yet”</td></tr>
+<tr><td>The first run fails or is cancelled</td><td>No build starts. The packages stay approved.</td><td>As for each update</td></tr>
+<tr><td>One build fails</td><td>The others go on. The failed one is not built again by itself.</td><td>“Build failed”, with “Open log” and “Build again”</td></tr>
+<tr><td>A build takes more than 3 hours</td><td>It is stopped and counts as failed.</td><td>The same</td></tr>
+<tr><td>You cancel a build</td><td>The closed unit is stopped. The packages stay approved.</td><td>The button to build them</td></tr>
+<tr><td>The run dies during a build</td><td>systemd ends the closed unit with it. The packages stay approved.</td><td>A toast that the build stopped</td></tr>
+<tr><td>The shell restarts</td><td>The run goes on. The new shell shows it and takes the next step once.</td><td>The progress again</td></tr>
+<tr><td>pacman refuses the packages</td><td>Nothing is installed. The built files stay.</td><td>The last error line and “Open log”</td></tr>
+</tbody></table>
+</main>
+</body>
+</html>
