@@ -361,9 +361,9 @@ async fn a_reload_after_delete_takes_only_the_latest_list() {
     let mut harness = Harness::new(Some(store.clone()));
     harness.opened(&store).await;
     let stale = clipboard::list(store.clone()).await;
-    assert!(store.delete(String::from("4")).await);
-    assert!(store.delete(String::from("2")).await);
-    assert!(store.delete(String::from("1")).await);
+    assert_eq!(store.delete(String::from("4")).await, None);
+    assert_eq!(store.delete(String::from("2")).await, None);
+    assert_eq!(store.delete(String::from("1")).await, None);
     harness.send(Message::Reload);
     harness.send(Message::Listed { sequence: 1, entries: stale });
     assert_eq!(harness.ids().len(), 5, "an older list is dropped");

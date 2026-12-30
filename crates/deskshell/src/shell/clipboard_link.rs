@@ -35,6 +35,11 @@ pub const COPY_MARKER: &str = wl_clipboard::COPY_MARKER;
 pub enum Change {
     Watcher(Event),
     Changed,
+    Deleted {
+        panel: window::Id,
+        /// The clipboard holds the deleted entry, as the selection with this serial.
+        selection: Option<u64>,
+    },
     Notice(&'static str),
 }
 
@@ -144,7 +149,7 @@ pub enum CopyError {
 impl Shell {
     pub(super) fn clipboard_change(&self, change: Change) -> Task<Message> {
         match change {
-            Change::Watcher(Event::Selection { epoch, types, data, reservation }) => {
+            Change::Watcher(Event::Selection { epoch, serial, types, data, reservation }) => {
                 let requested = *self.clipboard_link.requested.borrow();
                 if !admit(requested, epoch, &types) {
                     debug!(
@@ -159,7 +164,7 @@ impl Shell {
                 };
                 Task::future(async move {
                     store
-                        .add(epoch, data, reservation)
+                        .add(serial, epoch, data, reservation)
                         .await
                 })
                 .then(|added| {
@@ -191,6 +196,15 @@ impl Shell {
                 )),
                 _ => Task::none(),
             },
+            Change::Deleted { panel, selection } => {
+                if let (Some(serial), Some(watcher)) = (selection, &self.clipboard_link.watcher) {
+                    watcher.clear_selection(serial);
+                }
+                Task::done(Message::Panel(
+                    panel,
+                    Then::ReloadClipboard.message(),
+                ))
+            }
             Change::Notice(summary) => {
                 self.send_notify(NotifyCommand::Post(post(summary)));
                 Task::none()
@@ -268,8 +282,9 @@ impl Shell {
                 let Some(store) = self.clipboard.store.clone() else {
                     return Task::none();
                 };
-                Task::future(async move { store.delete(entry).await })
-                    .map(move |_| Message::Panel(id, Then::ReloadClipboard.message()))
+                Task::future(async move { store.delete(entry).await }).map(move |selection| {
+                    Message::Clipboard(Change::Deleted { panel: id, selection })
+                })
             }
             Request::Clear => {
                 self.send_notify(NotifyCommand::Post(post(CLEARED)));

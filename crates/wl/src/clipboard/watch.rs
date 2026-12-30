@@ -41,9 +41,11 @@ pub struct Limits {
 /// `Debug` shows types and sizes, never the bytes.
 pub enum Event {
     /// `epoch` is that of the last clear carried out when the read started, so a reader can
-    /// drop a selection read before a clear. `reservation` holds its bytes in the [`Budget`].
+    /// drop a selection read before a clear. `serial` names the selection for
+    /// [`Watcher::clear_selection`]. `reservation` holds its bytes in the [`Budget`].
     Selection {
         epoch: u64,
+        serial: u64,
         types: Vec<String>,
         data: Vec<(String, Vec<u8>)>,
         reservation: Reservation,
@@ -78,6 +80,8 @@ impl fmt::Debug for Event {
 enum Command {
     /// Reads that start after the clear get this epoch.
     Clear(u64),
+    /// Only while the selection still has this serial.
+    ClearSelection(u64),
     Shutdown,
 }
 
@@ -197,6 +201,9 @@ struct Context {
     budget: Arc<Budget>,
     /// Only the watcher thread writes it.
     applied: Arc<AtomicU64>,
+    /// Counts every change of the selection, over reconnects too. Only the watcher thread
+    /// writes it.
+    serial: Arc<AtomicU64>,
     cleared: Arc<AtomicBool>,
     marks: Arc<Marks>,
 }
@@ -224,6 +231,7 @@ impl Watcher {
             limits,
             budget,
             applied: Arc::new(AtomicU64::new(0)),
+            serial: Arc::new(AtomicU64::new(0)),
             cleared: Arc::clone(&cleared),
             marks: Arc::clone(&marks),
         };
@@ -240,6 +248,11 @@ impl Watcher {
     /// clear went out, so dropping every [`Event::Selection`] older than `epoch` drops all of them.
     pub fn clear(&self, epoch: u64) {
         self.send(Command::Clear(epoch));
+    }
+
+    /// Empties the selection unless another one came after `serial`. The primary one stays.
+    pub fn clear_selection(&self, serial: u64) {
+        self.send(Command::ClearSelection(serial));
     }
 
     fn send(&self, command: Command) {
@@ -315,6 +328,9 @@ fn wait(context: &Context, delay: Option<Duration>) -> bool {
                         .fetch_max(epoch, Ordering::AcqRel);
                     debug!("the clipboard watcher has no connection, only the epoch moved");
                 }
+                Ok(Command::ClearSelection(_)) => {
+                    debug!("the clipboard watcher has no connection, the selection stays");
+                }
                 Ok(Command::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => return true,
                 Err(mpsc::TryRecvError::Empty) => break,
             }
@@ -357,6 +373,7 @@ struct Read {
 struct Current {
     offer: Offer,
     epoch: u64,
+    serial: u64,
     types: Vec<String>,
     wanted: Vec<String>,
     /// `wanted` starts with [`SOURCE_URL`], read only to check the source.
@@ -377,6 +394,7 @@ struct State {
     events: UnboundedSender<Event>,
     budget: Arc<Budget>,
     applied: Arc<AtomicU64>,
+    serial: Arc<AtomicU64>,
     cleared: Arc<AtomicBool>,
     marks: Arc<Marks>,
     scratch: Box<[u8]>,
@@ -420,6 +438,7 @@ impl State {
         self.current = Some(Current {
             offer,
             epoch: self.applied.load(Ordering::Acquire),
+            serial: self.serial.load(Ordering::Acquire),
             types,
             wanted,
             source,
@@ -456,6 +475,7 @@ impl State {
                             .events
                             .unbounded_send(Event::Selection {
                                 epoch: current.epoch,
+                                serial: current.serial,
                                 types: current.types,
                                 data: current.data,
                                 reservation,
@@ -574,6 +594,11 @@ impl State {
 
 impl Handler for State {
     fn device_event(&mut self, event: DeviceEvent) {
+        // Unreadable and empty selections count too, or a removal could empty one of them.
+        if matches!(event, DeviceEvent::Selection(_)) {
+            self.serial
+                .fetch_add(1, Ordering::AcqRel);
+        }
         match event {
             DeviceEvent::Selection(Some(offer)) => self.selection(offer),
             DeviceEvent::Selection(None) => {
@@ -636,6 +661,7 @@ impl Session {
                 events: context.events.clone(),
                 budget: Arc::clone(&context.budget),
                 applied: Arc::clone(&context.applied),
+                serial: Arc::clone(&context.serial),
                 cleared: Arc::clone(&context.cleared),
                 marks: Arc::clone(&context.marks),
                 scratch: vec![0u8; 64 << 10].into_boxed_slice(),
@@ -656,6 +682,15 @@ impl Session {
                             .applied
                             .fetch_max(epoch, Ordering::AcqRel);
                         debug!(epoch, "selection and primary cleared");
+                    }
+                    Ok(Command::ClearSelection(serial)) => {
+                        let now = context.serial.load(Ordering::Acquire);
+                        if serial == now {
+                            self.state.device.clear_selection();
+                            debug!(serial, "selection cleared");
+                        } else {
+                            debug!(serial, now, "a newer selection came, not cleared");
+                        }
                     }
                     Ok(Command::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => {
                         self.state.drop_current("shutdown");
@@ -756,6 +791,7 @@ mod tests {
         let budget = Budget::new(1 << 20);
         let event = Event::Selection {
             epoch: 0,
+            serial: 1,
             types: vec![String::from("text/plain")],
             data: vec![(
                 String::from("text/plain"),

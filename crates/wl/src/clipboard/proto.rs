@@ -87,18 +87,22 @@ impl Device {
         }
     }
 
-    pub fn clear(&self) {
+    pub fn clear_selection(&self) {
         match self {
-            Self::Ext(device) => {
-                device.set_selection(None);
+            Self::Ext(device) => device.set_selection(None),
+            Self::Wlr(device) => device.set_selection(None),
+        }
+    }
+
+    /// Empties the primary selection too.
+    pub fn clear(&self) {
+        self.clear_selection();
+        match self {
+            Self::Ext(device) => device.set_primary_selection(None),
+            Self::Wlr(device) if device.version() >= WLR_PRIMARY => {
                 device.set_primary_selection(None);
             }
-            Self::Wlr(device) => {
-                device.set_selection(None);
-                if device.version() >= WLR_PRIMARY {
-                    device.set_primary_selection(None);
-                }
-            }
+            Self::Wlr(_) => {}
         }
     }
 

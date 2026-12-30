@@ -128,6 +128,11 @@ impl Added {
     pub fn changed(self) -> bool {
         matches!(self, Self::New | Self::Moved)
     }
+
+    /// The selection is the top entry now.
+    fn on_top(self) -> bool {
+        matches!(self, Self::New | Self::Moved | Self::Unchanged)
+    }
 }
 
 pub struct Store {
@@ -138,6 +143,8 @@ pub struct Store {
     doomed: Vec<Blobs>,
     committed: HashSet<u64>,
     epoch: u64,
+    /// The id of the entry the clipboard holds and the watcher's serial of that selection.
+    current: Option<(u64, u64)>,
 }
 
 impl fmt::Debug for Store {
@@ -260,6 +267,7 @@ impl Store {
             doomed: Vec::new(),
             committed: HashSet::new(),
             epoch: 0,
+            current: None,
         };
         store.load();
         store.remove_strays();
@@ -638,6 +646,23 @@ impl Store {
         }
     }
 
+    /// [`Store::add`] for a selection of the watcher, which stays known until it is deleted.
+    pub fn add_selection(
+        &mut self,
+        serial: u64,
+        epoch: u64,
+        data: Vec<(String, Vec<u8>)>,
+    ) -> Added {
+        let added = self.add(epoch, data);
+        if added.on_top() {
+            self.current = self
+                .items
+                .first()
+                .map(|item| (item.entry.id, serial));
+        }
+        added
+    }
+
     pub fn list(&self) -> Vec<String> {
         self.items
             .iter()
@@ -706,8 +731,19 @@ impl Store {
         true
     }
 
+    /// The serial of the selection to clear when the clipboard holds the deleted entry. The
+    /// watcher would record it again after a restart otherwise.
+    pub fn delete_selection(&mut self, id: &str) -> Option<u64> {
+        let deleted = self.find(id)?.entry.id;
+        self.delete(id);
+        self.current
+            .take_if(|(current, _)| *current == deleted)
+            .map(|(_, serial)| serial)
+    }
+
     pub fn clear(&mut self, epoch: u64) {
         self.epoch = self.epoch.max(epoch);
+        self.current = None;
         for item in std::mem::take(&mut self.items) {
             self.doom(&item);
         }
@@ -770,12 +806,13 @@ impl StoreHandle {
     /// `reservation` holds the bytes in the watcher's budget until the store is done.
     pub async fn add(
         &self,
+        serial: u64,
         epoch: u64,
         data: Vec<(String, Vec<u8>)>,
         reservation: Reservation,
     ) -> Added {
         self.call(move |store| {
-            let added = store.add(epoch, data);
+            let added = store.add_selection(serial, epoch, data);
             drop(reservation);
             added
         })
@@ -801,10 +838,11 @@ impl StoreHandle {
             .flatten()
     }
 
-    pub async fn delete(&self, id: String) -> bool {
-        self.call(move |store| store.delete(&id))
+    /// See [`Store::delete_selection`].
+    pub async fn delete(&self, id: String) -> Option<u64> {
+        self.call(move |store| store.delete_selection(&id))
             .await
-            .unwrap_or(false)
+            .flatten()
     }
 
     pub async fn clear(&self, epoch: u64) {

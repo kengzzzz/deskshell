@@ -182,6 +182,63 @@ fn delete_and_clear_remove_blobs() {
 }
 
 #[test]
+fn deleting_what_the_clipboard_holds_names_its_selection() {
+    let dir = Dir::new("current");
+    let mut store = Store::open(&dir.0);
+    assert_eq!(
+        store.add_selection(1, 0, text(b"one")),
+        Added::New
+    );
+    assert_eq!(
+        store.add_selection(2, 0, text(b"two")),
+        Added::New
+    );
+    assert_eq!(
+        store.delete_selection("1"),
+        None,
+        "an older entry is not on the clipboard"
+    );
+    assert_eq!(store.delete_selection("2"), Some(2));
+    assert_eq!(store.delete_selection("2"), None);
+
+    store.add_selection(3, 0, text(b"three"));
+    store.add_selection(4, 0, text(b"four"));
+    assert_eq!(
+        store.add_selection(5, 0, text(b"three")),
+        Added::Moved
+    );
+    assert_eq!(
+        store.add_selection(6, 0, text(b"three")),
+        Added::Unchanged
+    );
+    assert_eq!(
+        store.add_selection(7, 0, text(b" ")),
+        Added::Rejected,
+        "the watcher keeps this one, because its serial is newer"
+    );
+    assert_eq!(
+        store.delete_selection("3"),
+        Some(6),
+        "the last copy counts"
+    );
+
+    drop(store);
+    let mut store = Store::open(&dir.0);
+    assert_eq!(
+        store.add_selection(1, 0, text(b"four")),
+        Added::Unchanged
+    );
+    assert_eq!(
+        store.delete_selection("4"),
+        Some(1),
+        "the replay after a restart counts too"
+    );
+    store.add_selection(2, 0, text(b"five"));
+    store.clear(1);
+    assert_eq!(store.delete_selection("5"), None);
+}
+
+#[test]
 fn eviction_removes_the_oldest_blobs() {
     let dir = Dir::new("evict");
     let mut store = Store::open(&dir.0);
@@ -645,7 +702,7 @@ async fn the_budget_comes_back_once_the_store_is_done() {
         "one selection fills it"
     );
     store
-        .add(0, text(b"made-up"), reservation)
+        .add(1, 0, text(b"made-up"), reservation)
         .await;
     assert_eq!(budget.in_flight(), 0);
 }
