@@ -147,6 +147,11 @@ impl Store {
         };
         let mut approvals: Vec<Approval> = entries
             .flatten()
+            .filter(|entry| {
+                entry
+                    .file_type()
+                    .is_ok_and(|kind| kind.is_dir())
+            })
             .filter_map(|entry| self.approval(entry.file_name().to_str()?))
             .collect();
         approvals.sort_unstable_by(|a, b| a.base.cmp(&b.base));

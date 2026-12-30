@@ -5,12 +5,16 @@ mod common;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::{TempDir, local};
 use deskshell_pacman::review::{
     Approval, Digest, Failure, File, Files, Ready, ReadyBase, ReadyPackage, Store, stamp,
     valid_name,
 };
+use tracing::span::{Attributes, Id, Record};
+use tracing::{Event, Metadata, Subscriber};
 
 fn files(text: &str) -> Files {
     let mut files = Files::default();
@@ -617,4 +621,58 @@ fn the_stamp_changes_with_the_installed_packages() {
     pause();
     fs::remove_dir_all(dir.path.join("local/bash-5.3-1")).unwrap();
     assert_ne!(stamp(&dir.path).unwrap(), third, "a removal");
+}
+
+/// Counts the lines of the log.
+#[derive(Clone, Default)]
+struct Lines(Arc<AtomicUsize>);
+
+impl Subscriber for Lines {
+    fn enabled(&self, _: &Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+
+    fn event(&self, _: &Event<'_>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn enter(&self, _: &Id) {}
+
+    fn exit(&self, _: &Id) {}
+}
+
+#[test]
+fn only_a_broken_approval_is_worth_a_warning() {
+    let dir = TempDir::new("store-list");
+    let store = Store::new(dir.path.join("aur"));
+    let files = files("a");
+    let approval = approval("example-tool", &files);
+    store
+        .approve(&approval, &files)
+        .unwrap();
+    store
+        .write_ready(&ready(&[("example-tool", files.digest())]))
+        .unwrap();
+    let lines = Lines::default();
+    let list = || tracing::subscriber::with_default(lines.clone(), || store.approvals());
+    assert_eq!(list(), [approval.clone()]);
+    assert_eq!(
+        lines.0.load(Ordering::Relaxed),
+        0,
+        "ready.json is no package"
+    );
+
+    let broken = dir.path.join("aur/example-lib");
+    fs::create_dir(&broken).unwrap();
+    fs::write(broken.join("approval.json"), "{").unwrap();
+    assert_eq!(list(), [approval]);
+    assert_eq!(lines.0.load(Ordering::Relaxed), 1);
 }
