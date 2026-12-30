@@ -110,7 +110,13 @@ impl Shell {
                     match effect {
                         install::Effect::RefreshUpdates => self.bar_refresh_updates(),
                         install::Effect::Notify(notice) => {
-                            self.send_notify(NotifyCommand::Post(updates::post(notice)));
+                            let aur = self
+                                .bar
+                                .links()
+                                .system
+                                .as_ref()
+                                .map_or(0, |(_, state)| state.borrow().updates.aur);
+                            self.send_notify(NotifyCommand::Post(updates::post(notice, aur)));
                         }
                     }
                 }
@@ -219,7 +225,7 @@ impl Shell {
                     .as_ref()
                     .map_or(0, |(_, state)| {
                         let updates = &state.borrow().updates;
-                        if self.updates.view.count_is_old(updates) { 0 } else { updates.total }
+                        if self.updates.view.count_is_old(updates) { 0 } else { updates.official }
                     });
                 install::Command::Start { total }
             }
@@ -438,7 +444,9 @@ mod tests {
         let ended = begin + Duration::from_secs(5);
         let mut state = SystemState::default();
         state.updates.ready = true;
-        state.updates.total = 12;
+        state.updates.total = 15;
+        state.updates.official = 12;
+        state.updates.aur = 3;
         state.updates.counted = Some(begin);
         let (counts, receiver) = watch::channel(state);
         let mut boot = Boot::inert();

@@ -666,20 +666,25 @@ fn updates<'a>(
         .clip(true),
     );
     if pending && !active {
-        content = content
-            .push(round_button(
+        // The install leaves AUR packages out, so with nothing else pending there is only the review.
+        let (terminal, action, message) = if updates.official > 0 {
+            let terminal = round_button(
                 "terminal",
                 Round::new(theme, 40.0),
                 Some(Message::Terminal),
-            ))
-            .push(
-                pill_button(theme, "", "Install")
-                    .base(colors.accent)
-                    .ink(colors.accent_text)
-                    .height(40.0)
-                    .width(86.0)
-                    .on_press(Message::Install),
             );
+            (Some(terminal), "Install", Message::Install)
+        } else {
+            (None, "Review", Message::Terminal)
+        };
+        content = content.push(terminal).push(
+            pill_button(theme, "", action)
+                .base(colors.accent)
+                .ink(colors.accent_text)
+                .height(40.0)
+                .width(86.0)
+                .on_press(message),
+        );
     } else {
         let details = active.then(|| {
             pill_button(theme, "chevron_right", "Details")

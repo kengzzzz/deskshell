@@ -9,6 +9,11 @@ use crate::{EXIT_FAILED, usage_error};
 
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// `sudo -k COMMAND` asks every time and stores no login, so no AUR build runs beside a live one.
+/// The review and no sudo loop are given here because the user's `paru.conf` may say otherwise.
+const PACMAN: [&str; 3] = ["-k", "pacman", "-Syu"];
+const PARU: [&str; 5] = ["-Sua", "--review", "--nosudoloop", "--batchinstall", "--sudoflags=-k"];
+
 pub fn main(args: &[OsString]) -> ExitCode {
     if !args.is_empty() {
         return usage_error(Some(&"update-terminal takes no arguments"));
@@ -17,11 +22,11 @@ pub fn main(args: &[OsString]) -> ExitCode {
     let mut input = stdin.lock();
     let mut out = io::stdout();
     let _ = writeln!(out, "System updates");
-    let _ = writeln!(
-        out,
-        "{}",
-        pending(&crate::services::pacman_config())
-    );
+    let pending = pending(&crate::services::pacman_config());
+    let _ = match &pending {
+        Ok(pending) => writeln!(out, "{}", pending.line),
+        Err(error) => writeln!(out, "The update check failed: {error}."),
+    };
     let _ = write!(out, "Start the update now? [y/N] ");
     let _ = out.flush();
     let mut answer = String::new();
@@ -30,60 +35,73 @@ pub fn main(args: &[OsString]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let code = match run("paru", &["-Syu"]) {
-        Ok(status) => {
-            let _ = writeln!(out, "\npacman and the AUR: {}", describe(status));
-            let mut done = status.success();
-            if let Ok(status) = run("flatpak", &["update", "-y"]) {
-                let _ = writeln!(out, "\nFlatpak: {}", describe(status));
-                done &= status.success();
-            }
-            refresh();
-            let end = if done { "Update complete" } else { "The update did not finish" };
-            let _ = writeln!(out, "\n{end}. Press Enter to close.");
-            if done { ExitCode::SUCCESS } else { ExitCode::from(EXIT_FAILED) }
-        }
-        Err(err) => {
-            let _ = writeln!(
-                out,
-                "\nCannot run paru: {err}. Press Enter to close."
-            );
-            ExitCode::from(EXIT_FAILED)
-        }
+    // With no official update pending, pacman would ask for the PIN and do nothing.
+    let official = match &pending {
+        Ok(Pending { official: 0, .. }) => true,
+        _ => part(&mut out, "pacman", run("sudo", &PACMAN)),
     };
+    let mut done = official;
+    if official {
+        match run("paru", &PARU) {
+            Err(_) if matches!(&pending, Ok(Pending { aur: 0, .. })) => {}
+            result => done &= part(&mut out, "AUR", result),
+        }
+    } else {
+        let _ = writeln!(
+            out,
+            "\nAUR: not started, since pacman did not finish"
+        );
+    }
+    if let Ok(status) = run("flatpak", &["update", "-y"]) {
+        done &= part(&mut out, "Flatpak", Ok(status));
+    }
+    refresh();
+    let end = if done { "Update complete" } else { "The update did not finish" };
+    let _ = writeln!(out, "\n{end}. Press Enter to close.");
     let _ = out.flush();
     answer.clear();
     let _ = input.read_line(&mut answer);
-    code
+    if done { ExitCode::SUCCESS } else { ExitCode::from(EXIT_FAILED) }
 }
 
-fn pending(config: &deskshell_pacman::Config) -> String {
-    match deskshell_pacman::check(config) {
-        Ok(report) => {
-            let total = report.updates.len();
-            let aur = report
-                .updates
-                .iter()
-                .filter(|update| update.aur)
-                .count();
-            let mut line = format!(
-                "{total} pending update{}: {} official, {aur} AUR.",
-                if total == 1 { "" } else { "s" },
-                total - aur,
-            );
-            if let Some(error) = report.aur_error {
-                line.push_str(&format!(" The AUR check failed: {error}."));
-            }
-            line
-        }
-        Err(error) => format!("The update check failed: {error}."),
+struct Pending {
+    line: String,
+    official: usize,
+    aur: usize,
+}
+
+fn pending(config: &deskshell_pacman::Config) -> Result<Pending, deskshell_pacman::Error> {
+    let report = deskshell_pacman::check(config)?;
+    let total = report.updates.len();
+    let aur = report
+        .updates
+        .iter()
+        .filter(|update| update.aur)
+        .count();
+    let official = total - aur;
+    let mut line = format!(
+        "{total} pending update{}: {official} official, {aur} AUR.",
+        if total == 1 { "" } else { "s" },
+    );
+    if let Some(error) = report.aur_error {
+        line.push_str(&format!(" The AUR check failed: {error}."));
     }
+    Ok(Pending { line, official, aur })
 }
 
 fn run(program: &str, args: &[&str]) -> io::Result<ExitStatus> {
     Command::new(program)
         .args(args)
         .status()
+}
+
+/// Says how a part ended, and is true when it ended well.
+fn part(out: &mut impl Write, name: &str, result: io::Result<ExitStatus>) -> bool {
+    let _ = match &result {
+        Ok(status) => writeln!(out, "\n{name}: {}", describe(*status)),
+        Err(err) => writeln!(out, "\n{name}: could not start: {err}"),
+    };
+    result.is_ok_and(|status| status.success())
 }
 
 fn describe(status: ExitStatus) -> String {

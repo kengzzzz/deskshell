@@ -1188,6 +1188,10 @@ impl Rig {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         let updates = Updates {
             total: packages.len() as u32,
+            official: packages
+                .iter()
+                .filter(|package| !package.aur)
+                .count() as u32,
             packages,
             checked_at: Some(now),
             error,

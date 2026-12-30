@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use super::pin::Pin;
 use super::protocol::{AuthView, Report};
 
-pub const STEPS: [&str; 6] = ["sync", "download", "install", "hooks", "build", "flatpak"];
+pub const STEPS: [&str; 5] = ["sync", "download", "install", "hooks", "flatpak"];
 
 const START_FAILED_SUMMARY: &str = "Couldn't start the update";
 const START_FAILED_BODY: &str = "An update job is already running or systemd-run failed.";
@@ -52,6 +52,7 @@ pub struct Job {
     pub download: Option<i64>,
     pub error: String,
     pub reboot: Vec<String>,
+    pub flatpak_failed: bool,
     pub started: Option<i64>,
     pub finished: Option<i64>,
 }
@@ -103,6 +104,10 @@ impl Job {
                         .collect()
                 })
                 .unwrap_or_default(),
+            flatpak_failed: object
+                .get("flatpak_failed")
+                .and_then(Value::as_bool)
+                .unwrap_or_default(),
             started: number(object.get("started")),
             finished: number(object.get("finished")),
         }
@@ -153,7 +158,7 @@ pub struct State {
     pub furthest_step: i32,
     /// Set when the unit reads `activating` with no run known, as during another shell's launch.
     pub unit_pending: bool,
-    /// sudo may have taken the PIN and paru may be starting, so the run must not be stopped.
+    /// sudo may have taken the PIN and pacman may be starting, so the run must not be stopped.
     pub pin_sent: bool,
     pub runner_can_stop: bool,
     /// The sheet takes a cancel again when this changes.
@@ -217,7 +222,7 @@ impl State {
                 .is_some_and(|attempt| attempt > 1)
     }
 
-    /// Never once a PIN went out, because sudo may accept it and paru start.
+    /// Never once a PIN went out, because sudo may accept it and pacman start.
     pub fn can_stop(&self) -> bool {
         self.active()
             && (self.launching || (self.job.phase == Some(Phase::Auth) && self.runner_can_stop))
@@ -277,10 +282,6 @@ impl State {
                 let _ = write!(out, "Upgrading {}", job.current);
             }
             "hooks" => out.push_str("Running hooks"),
-            "build" if job.current.is_empty() => out.push_str("Building AUR packages"),
-            "build" => {
-                let _ = write!(out, "Building {}", job.current);
-            }
             "flatpak" => out.push_str("Updating Flatpak apps"),
             _ => out.push_str("Starting"),
         }
@@ -303,6 +304,8 @@ pub struct Notice {
     pub summary: String,
     pub body: String,
     pub actions: Vec<(&'static str, &'static str)>,
+    /// The run ended well, so the poster may add what the run left out.
+    pub done: bool,
 }
 
 impl Notice {
@@ -314,6 +317,7 @@ impl Notice {
                 "The update did not answer. It goes on until it ends or its PIN wait runs out.",
             ),
             actions: Vec::new(),
+            done: false,
         }
     }
 
@@ -323,6 +327,7 @@ impl Notice {
             summary: START_FAILED_SUMMARY.to_owned(),
             body: START_FAILED_BODY.to_owned(),
             actions: Vec::new(),
+            done: false,
         }
     }
 
@@ -340,17 +345,21 @@ impl Notice {
                 } else {
                     String::from("System is up to date")
                 };
-                if job.reboot.is_empty() {
+                let (mut body, actions) = if job.reboot.is_empty() {
                     let seconds = job.finished.unwrap_or(0) - job.started.unwrap_or(0);
                     let body = format!("Finished in {}.", format_duration(seconds));
-                    (summary, body, vec![LOG])
+                    (body, vec![LOG])
                 } else {
                     let body = format!(
                         "{} changed. Reboot to finish.",
                         job.reboot.join(", ")
                     );
-                    (summary, body, vec![("reboot", "Reboot"), LOG])
+                    (body, vec![("reboot", "Reboot"), LOG])
+                };
+                if job.flatpak_failed {
+                    body.push_str(" Flatpak apps were not updated.");
                 }
+                (summary, body, actions)
             }
             _ if job.error == AUTH_ERROR => (
                 String::from("Update not authorized"),
@@ -359,7 +368,7 @@ impl Notice {
             ),
             _ => {
                 let error = if job.error.is_empty() {
-                    "paru stopped with an error"
+                    "pacman stopped with an error"
                 } else {
                     job.error.as_str()
                 };
@@ -370,7 +379,8 @@ impl Notice {
                 )
             }
         };
-        Some(Self { icon: "system-software-update", summary, body, actions })
+        let done = job.phase == Some(Phase::Done);
+        Some(Self { icon: "system-software-update", summary, body, actions, done })
     }
 }
 

@@ -89,7 +89,7 @@ fn parse_run(args: &[OsString]) -> Result<RunArgs, String> {
                         .and_then(|name| name.to_str())
                         .and_then(Scenario::parse)
                         .ok_or(
-                            "--test-fake needs a scenario: ok, late-auth, pkg-fail or long-lines",
+                            "--test-fake needs a scenario: ok, late-auth, pkg-fail, flatpak-fail or long-lines",
                         )?,
                 );
             }

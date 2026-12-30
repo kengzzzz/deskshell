@@ -102,7 +102,7 @@ fn long_lines_keep_their_start() {
     assert_eq!(got[0].0.len(), MAX_LINE);
 }
 
-/// Hand-written paru and pacman output, as read with `LC_ALL=C.UTF-8` and `--color never`.
+/// Hand-written pacman output, as read with `LC_ALL=C.UTF-8` and `--color never`.
 const RUN: &str = "::system-update-auth-ok
 :: Synchronizing package databases...
  core downloading...
@@ -129,8 +129,7 @@ Total ( 3/3)          150.0 MiB  20.0 MiB/s 00:00 [######################] 100%
 (3/3) upgrading linux-headers                      [######################] 100%
 :: Running post-transaction hooks...
 (1/2) Arming ConditionNeedsUpdate...
-==> Making package: beta-git 1.0-1 (Sat 15 Nov 2026)
-(1/1) installing beta-git                          [######################] 100%
+:: Updating Flatpak apps...
 ";
 
 #[test]
@@ -156,11 +155,11 @@ fn a_whole_run_moves_through_the_steps() {
     }
     assert_eq!(
         steps,
-        ["sync", "download", "install", "hooks", "build", "install"]
+        ["sync", "download", "install", "hooks", "flatpak"]
     );
     assert_eq!(progress.state.phase, "running");
-    assert_eq!(progress.state.done, 4);
-    assert_eq!(progress.state.current, "beta-git");
+    assert_eq!(progress.state.done, 3);
+    assert_eq!(progress.state.current, "");
     assert_eq!(progress.state.download, -1);
     let blank = RUN
         .lines()
@@ -186,6 +185,21 @@ fn the_marker_is_not_logged_and_forces_a_publish() {
     assert!(handled.marker && handled.force && handled.changed && !handled.log);
     let again = progress.handle(" :: Synchronizing package databases...", false);
     assert!(again.force && !again.changed && !again.log);
+}
+
+#[test]
+fn a_failed_flatpak_leaves_the_run_done() {
+    let mut progress = Progress::new(RunState::new("7", 1, 100));
+    for line in ["(1/1) upgrading linux", ":: Updating Flatpak apps...", "error: no network"] {
+        progress.handle(line, true);
+    }
+    let handled = progress.handle(FLATPAK_MARKER, true);
+    assert!(handled.changed && !handled.log);
+    progress.finish(0, false, None, false, 110);
+    assert_eq!(progress.state.phase, "done");
+    assert_eq!(progress.state.error, "");
+    assert_eq!(progress.state.reboot, ["linux"]);
+    assert!(progress.state.flatpak_failed);
 }
 
 #[test]
@@ -216,7 +230,10 @@ fn errors() {
 
     let mut progress = Progress::new(RunState::new("7", 0, 100));
     progress.finish(4, false, None, false, 110);
-    assert_eq!(progress.state.error, "paru exited with status 4");
+    assert_eq!(
+        progress.state.error,
+        "pacman exited with status 4"
+    );
 
     let mut progress = Progress::new(RunState::new("7", 0, 100));
     progress.handle("error: target not found: x", true);
@@ -296,7 +313,7 @@ fn the_reboot_rule() {
 }
 
 #[test]
-fn the_state_json_has_the_old_fields() {
+fn the_state_json_fields() {
     let state = RunState::new("1763000000000", 3, 100);
     let json = state.to_json();
     let object = json.as_object().unwrap();
@@ -308,8 +325,19 @@ fn the_state_json_has_the_old_fields() {
     assert_eq!(
         keys,
         [
-            "current", "done", "download", "error", "finished", "id", "phase", "rc", "reboot",
-            "started", "step", "total"
+            "current",
+            "done",
+            "download",
+            "error",
+            "finished",
+            "flatpak_failed",
+            "id",
+            "phase",
+            "rc",
+            "reboot",
+            "started",
+            "step",
+            "total"
         ]
     );
     assert_eq!(object["rc"], Value::Null);

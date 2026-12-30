@@ -2042,6 +2042,42 @@ fn the_updates_card_shows_a_check_mark_only_after_a_good_check() {
 }
 
 #[test]
+fn aur_updates_alone_offer_the_review_in_place_of_the_install() {
+    let _motion = motion::isolate(State::DEFAULT);
+    let mut rig = Rig::new(full());
+    // The network card has a terminal icon of its own.
+    let terminals = |found: &Found| {
+        found
+            .texts
+            .iter()
+            .filter(|(text, _)| text == "terminal")
+            .count()
+    };
+    let found = rig.found();
+    assert!(found.text("Install").is_some() && found.text("Review").is_none());
+    assert_eq!(terminals(&found), 2);
+    rig.change(MS, |rig| {
+        let updates = &mut rig.sources.system.updates;
+        (updates.total, updates.official, updates.aur) = (3, 0, 3);
+        rig.refresh();
+    });
+    rig.play(rig.now);
+    let found = rig.found();
+    assert!(found.text("Install").is_none());
+    assert_eq!(terminals(&found), 1);
+    let review = found.text("Review").unwrap();
+    over(&mut rig, review.center());
+    rig.messages.clear();
+    rig.events(&[press()]);
+    rig.events(&[release()]);
+    let sent = clicks(&mut rig);
+    assert!(
+        matches!(sent[..], [Message::Controls(Ctl::Terminal)]),
+        "{sent:?}"
+    );
+}
+
+#[test]
 fn a_run_that_ended_offers_no_install_until_a_later_check_answered() {
     let _motion = motion::isolate(State::DEFAULT);
     let mut rig = Rig::new(full());

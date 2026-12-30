@@ -1,4 +1,4 @@
-//! Runs the install job in a VM guest, with the real sudo and paru, and prints its state.
+//! Runs the install job in a VM guest, with the real sudo and pacman, and prints its state.
 
 use std::io::BufRead as _;
 use std::path::PathBuf;

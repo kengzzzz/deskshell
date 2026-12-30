@@ -161,6 +161,7 @@ fn a_whole_run() {
                 summary: String::from("12 packages updated"),
                 body: String::from("linux changed. Reboot to finish."),
                 actions: vec![("reboot", "Reboot"), ("log", "View log")],
+                done: true,
             }),
         ]
     );
@@ -418,7 +419,7 @@ fn run_ids() {
     assert!(idle.state().run_id.is_empty(), "no id, no run");
     state(
         &mut idle,
-        &state_json("7", "running", r#""step":"build""#),
+        &state_json("7", "running", r#""step":"hooks""#),
         &mut out,
     );
     assert_eq!(idle.state().run_id, "7");
@@ -445,6 +446,7 @@ fn an_ended_run_is_announced_once_when_adopted() {
                 summary: String::from("System is up to date"),
                 body: String::from("Finished in 5 s."),
                 actions: vec![("log", "View log")],
+                done: true,
             }),
         ]
     );
@@ -529,6 +531,7 @@ fn a_unit_that_stops_mid_run_posts_a_failure() {
                 summary: String::from("Update needs your input"),
                 body: String::from("The update stopped unexpectedly. Finish it in a terminal."),
                 actions: vec![("terminal", "Open in terminal"), ("log", "View log")],
+                done: false,
             }),
         ]
     );
@@ -844,8 +847,6 @@ fn step_labels() {
         ("install", "", None, "Installing"),
         ("install", "mesa", None, "Upgrading mesa"),
         ("hooks", "x", None, "Running hooks"),
-        ("build", "", None, "Building AUR packages"),
-        ("build", "paru-bin", None, "Building paru-bin"),
         ("flatpak", "", None, "Updating Flatpak apps"),
         ("bogus", "", None, "Starting"),
     ];
@@ -869,7 +870,7 @@ fn indeterminate_and_progress() {
     state.job.done = Some(5);
     assert!(state.indeterminate(), "not running");
     state.job.phase = Some(Phase::Running);
-    state.job.step = "build".into();
+    state.job.step = "hooks".into();
     assert!(!state.indeterminate());
     assert!((state.progress() - 0.5).abs() < 1e-6);
     state.job.done = Some(0);
@@ -890,10 +891,10 @@ fn indeterminate_and_progress() {
 }
 
 #[test]
-fn steps_stay_done_when_aur_installs_follow() {
+fn passed_steps_stay_done() {
     let mut model = at_pin();
     let mut out = Vec::new();
-    for step in ["sync", "download", "install", "hooks", "build", "install"] {
+    for step in ["sync", "download", "install", "hooks", "install"] {
         state(
             &mut model,
             &state_json(ID, "running", &format!(r#""step":"{step}""#)),
@@ -901,10 +902,9 @@ fn steps_stay_done_when_aur_installs_follow() {
         );
     }
     let state = model.state();
-    assert_eq!(state.furthest_step, 4);
+    assert_eq!(state.furthest_step, 3);
     assert_eq!(state.step_state("install"), StepState::Active);
     assert_eq!(state.step_state("hooks"), StepState::Done);
-    assert_eq!(state.step_state("build"), StepState::Done);
     assert_eq!(state.step_state("flatpak"), StepState::Todo);
 }
 
@@ -968,6 +968,17 @@ fn finish_texts() {
     assert_eq!(notice.body, "Finished in 0 s.");
 
     let notice = Notice::finish(&job(
+        Phase::Done,
+        r#""done":2,"reboot":["linux"],"flatpak_failed":true"#,
+    ))
+    .unwrap();
+    assert_eq!(
+        notice.body,
+        "linux changed. Reboot to finish. Flatpak apps were not updated."
+    );
+    assert!(notice.done);
+
+    let notice = Notice::finish(&job(
         Phase::Failed,
         r#""error":"Authentication failed""#,
     ))
@@ -997,7 +1008,7 @@ fn finish_texts() {
     let notice = Notice::finish(&job(Phase::Failed, r#""error":"""#)).unwrap();
     assert_eq!(
         notice.body,
-        "paru stopped with an error. Finish it in a terminal."
+        "pacman stopped with an error. Finish it in a terminal."
     );
     assert_eq!(Notice::finish(&job(Phase::Cancelled, "")), None);
 }

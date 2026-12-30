@@ -24,13 +24,8 @@ use crate::runtime;
 pub const OWNER: &str = "updates";
 pub const APP_NAME: &str = "System updates";
 
-pub const STEP_CHIPS: [(&str, &str); 5] = [
-    ("sync", "Sync"),
-    ("download", "Download"),
-    ("install", "Install"),
-    ("hooks", "Hooks"),
-    ("build", "AUR"),
-];
+pub const STEP_CHIPS: [(&str, &str); 4] =
+    [("sync", "Sync"), ("download", "Download"), ("install", "Install"), ("hooks", "Hooks")];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request {
@@ -60,7 +55,7 @@ pub struct View {
     pub subtitle: String,
     pub count: String,
     pub percent: String,
-    pub steps: [StepState; 5],
+    pub steps: [StepState; 4],
     pub auth_stage: AuthStage,
     pub auth_failed: bool,
     pub queued: bool,
@@ -84,7 +79,7 @@ impl Default for View {
             subtitle: String::new(),
             count: String::new(),
             percent: String::new(),
-            steps: [StepState::Todo; 5],
+            steps: [StepState::Todo; 4],
             auth_stage: AuthStage::Idle,
             auth_failed: false,
             queued: false,
@@ -284,7 +279,24 @@ impl Link {
     }
 }
 
-pub fn post(notice: Notice) -> Post {
+/// `aur` is how many AUR updates wait. A run leaves them out, so its end says where they go.
+pub fn post(mut notice: Notice, aur: u32) -> Post {
+    if notice.done && aur > 0 {
+        let _ = write!(
+            notice.body,
+            " {aur} AUR update{} for you to review.",
+            if aur == 1 { " waits" } else { "s wait" }
+        );
+        if !notice
+            .actions
+            .iter()
+            .any(|(key, _)| *key == "reboot")
+        {
+            notice
+                .actions
+                .insert(0, ("terminal", "Review in terminal"));
+        }
+    }
     Post {
         owner: OWNER.to_owned(),
         app_name: APP_NAME.to_owned(),

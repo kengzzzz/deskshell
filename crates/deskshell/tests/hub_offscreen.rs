@@ -116,6 +116,7 @@ fn main() {
         "{messages:?}"
     );
     cancel_buttons(&dir, &env, &full);
+    aur_only(&dir, &env, &full);
     let messages = clicks(&hub, &env, full.inputs(), "Fullscreen");
     assert_matches!(
         messages.as_slice(),
@@ -554,6 +555,23 @@ fn roomy(dir: &Path, panel_sources: &deskshell::panel::Sources, hub: &Hub, input
         "a roomier padding grows the surface, so the content keeps its layout"
     );
     render(dir, "roomy", &roomy, &env, inputs, size.width);
+}
+
+/// With only AUR updates pending, the review takes the place of the install.
+fn aur_only(dir: &Path, env: &Env<'_>, full: &Sources) {
+    let mut sources = full.clone();
+    let updates = &mut sources.system.updates;
+    (updates.total, updates.official, updates.aur) = (2, 0, 2);
+    let mut hub = Hub::default();
+    open(&mut hub, env, sources.inputs());
+    render(
+        dir,
+        "aur-only",
+        &hub,
+        env,
+        sources.inputs(),
+        env.theme.frame_size(CONTENT).width,
+    );
 }
 
 /// A connecting row has a button that stops it.

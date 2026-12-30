@@ -82,7 +82,7 @@ fn the_install_phase() {
     assert_eq!(view.percent, "25");
     assert_eq!(
         view.steps,
-        [StepState::Done, StepState::Done, StepState::Active, StepState::Todo, StepState::Todo]
+        [StepState::Done, StepState::Done, StepState::Active, StepState::Todo]
     );
 }
 
@@ -220,6 +220,8 @@ fn the_sheet_hook() {
 
     let pending = Updates {
         total: 2,
+        official: 1,
+        aur: 1,
         packages: vec![
             package("glibc", "2.42-1", "2.42-2", false),
             package("paru", "2.1.0-1", "2.1.0-2", true),
@@ -228,7 +230,11 @@ fn the_sheet_hook() {
         ..Updates::default()
     };
     link.set_updates(&pending, SystemTime::now());
-    assert_eq!(link.text().title, "Install 2 updates");
+    assert_eq!(
+        link.text().title,
+        "Install 1 update",
+        "the AUR one is not installed"
+    );
     let theme = deskshell_ui::Theme::default();
     assert!(
         updates_sheet(&link, &TouchState::default(), Some(&theme))
@@ -255,12 +261,16 @@ fn the_sheet_hook() {
 
 #[test]
 fn notifications_carry_the_owner() {
-    let post = post(Notice {
-        icon: "system-software-update",
-        summary: "2 packages updated".into(),
-        body: "linux changed. Reboot to finish.".into(),
-        actions: vec![("reboot", "Reboot"), ("log", "View log")],
-    });
+    let post = post(
+        Notice {
+            icon: "system-software-update",
+            summary: "2 packages updated".into(),
+            body: "linux changed. Reboot to finish.".into(),
+            actions: vec![("reboot", "Reboot"), ("log", "View log")],
+            done: true,
+        },
+        0,
+    );
     assert_eq!(post.owner, "updates");
     assert_eq!(post.app_name, "System updates");
     assert_eq!(post.app_icon, "system-software-update");
@@ -269,6 +279,60 @@ fn notifications_carry_the_owner() {
         [("reboot".to_owned(), "Reboot".to_owned()), ("log".to_owned(), "View log".to_owned())]
     );
     assert_eq!(post.urgency, Urgency::Normal);
+}
+
+#[test]
+fn a_finished_run_names_the_aur_updates_it_left_out() {
+    let notice = |done, first| Notice {
+        icon: "system-software-update",
+        summary: String::new(),
+        body: "Finished in 5 s.".into(),
+        actions: vec![first, ("log", "View log")],
+        done,
+    };
+    let texts = |post: Post| {
+        let keys: Vec<_> = post
+            .actions
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
+        (post.body, keys.join(" "))
+    };
+    let finished = Notice { actions: vec![("log", "View log")], ..notice(true, ("", "")) };
+    assert_eq!(
+        texts(post(finished.clone(), 0)),
+        ("Finished in 5 s.".into(), "log".into())
+    );
+    assert_eq!(
+        texts(post(finished.clone(), 1)),
+        (
+            "Finished in 5 s. 1 AUR update waits for you to review.".into(),
+            "terminal log".into()
+        )
+    );
+    assert_eq!(
+        texts(post(finished, 2)),
+        (
+            "Finished in 5 s. 2 AUR updates wait for you to review.".into(),
+            "terminal log".into()
+        )
+    );
+    assert_eq!(
+        texts(post(notice(true, ("reboot", "Reboot")), 2)),
+        (
+            "Finished in 5 s. 2 AUR updates wait for you to review.".into(),
+            "reboot log".into()
+        ),
+        "the reboot comes first"
+    );
+    assert_eq!(
+        texts(post(
+            notice(false, ("terminal", "Open in terminal")),
+            2
+        )),
+        ("Finished in 5 s.".into(), "terminal log".into()),
+        "a failed run"
+    );
 }
 
 #[test]
@@ -406,7 +470,11 @@ fn the_list_texts() {
     };
     let mut list = List::default();
     list.sync(&updates, checked + Duration::from_secs(300));
-    assert_eq!(list.header(), "3 packages · checked 5 min ago");
+    assert_eq!(
+        list.header(),
+        "2 packages · checked 5 min ago",
+        "without the AUR one"
+    );
     let rows: Vec<_> = list.highlights().collect();
     assert_eq!(
         rows,

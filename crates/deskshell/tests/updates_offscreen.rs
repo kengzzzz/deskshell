@@ -70,9 +70,8 @@ fn main() {
     let mut installing = job(Phase::Running, "install", 5, 12);
     installing.job.current = "mesa".into();
     installing.furthest_step = 2;
-    let mut build = job(Phase::Running, "build", 11, 12);
-    build.job.current = "paru-bin".into();
-    build.furthest_step = 4;
+    let mut hooks = job(Phase::Running, "hooks", 12, 12);
+    hooks.furthest_step = 3;
 
     let popovers = [
         ("popover-launch", &launch),
@@ -80,7 +79,7 @@ fn main() {
         ("popover-touch", &touch),
         ("popover-sync", &sync),
         ("popover-install", &installing),
-        ("popover-build", &build),
+        ("popover-hooks", &hooks),
     ];
     for (name, state) in popovers {
         let view = view_of(state);

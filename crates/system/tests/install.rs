@@ -195,6 +195,7 @@ fn run_tests() -> ExitCode {
         an_askpass_outside_the_child_tree_gets_nothing,
         a_late_askpass_fails_the_run,
         a_failing_install_fails_the_run,
+        a_failed_flatpak_keeps_the_run_done,
         no_pin_in_time_cancels_before_sudo,
         a_runner_that_dies_mid_run_shows_a_failure,
         a_silent_runner_is_never_stopped,
@@ -1362,9 +1363,28 @@ async fn a_failing_install_fails_the_run() {
                 "failed to commit transaction (conflicting files). Finish it in a terminal."
             ),
             actions: vec![("terminal", "Open in terminal"), ("log", "View log")],
+            done: false,
         }))
     );
     assert_eq!(fake.exit().await, 1);
+}
+
+async fn a_failed_flatpak_keeps_the_run_done() {
+    let mut fake = fake(|units, _| units.scenario = "flatpak-fail").await;
+    fake.service
+        .send(install::Command::Start { total: 1 });
+    fake.until("the PIN prompt", at_pin)
+        .await;
+    fake.pin(RIGHT_PIN);
+    let effects = fake.end_effects().await;
+    assert_matches!(
+        effects.last(),
+        Some(Effect::Notify(notice)) if notice.done
+            && notice.summary == "2 packages updated"
+            && notice.body.contains("linux")
+            && notice.body.ends_with("Reboot to finish. Flatpak apps were not updated.")
+    );
+    assert_eq!(fake.exit().await, 0);
 }
 
 async fn no_pin_in_time_cancels_before_sudo() {
@@ -1669,6 +1689,7 @@ async fn last_json_at_startup_posts_the_end_once() {
                 summary: String::from("Update not authorized"),
                 body: String::from("The security key check failed. Nothing was installed."),
                 actions: vec![("log", "View log")],
+                done: false,
             }),
         ]
     );

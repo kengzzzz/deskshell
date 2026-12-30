@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 use crate::helpers::is_reboot_package;
 
 pub const AUTH_MARKER: &str = "::system-update-auth-ok";
+/// A failed Flatpak update after a good system update.
+pub const FLATPAK_MARKER: &str = "::system-update-flatpak-failed";
 pub const AUTH_FAILED: i32 = 97;
 pub const AUTH_ERROR: &str = "Authentication failed";
 /// Longer escapes are cut off and the rest of them shows as text.
@@ -177,6 +179,7 @@ pub struct RunState {
     pub download: i64,
     pub error: String,
     pub reboot: Vec<String>,
+    pub flatpak_failed: bool,
     pub rc: Option<i32>,
     pub started: i64,
     pub finished: Option<i64>,
@@ -194,13 +197,14 @@ impl RunState {
             download: -1,
             error: String::new(),
             reboot: Vec::new(),
+            flatpak_failed: false,
             rc: None,
             started,
             finished: None,
         }
     }
 
-    /// The JSON object with the fields `state.json` had.
+    /// The JSON object the shell reads.
     pub fn to_json(&self) -> Value {
         json!({
             "id": self.id,
@@ -212,6 +216,7 @@ impl RunState {
             "download": self.download,
             "error": self.error,
             "reboot": self.reboot,
+            "flatpak_failed": self.flatpak_failed,
             "rc": self.rc,
             "started": self.started,
             "finished": self.finished,
@@ -253,7 +258,7 @@ impl Progress {
             return handled;
         }
         let state = &mut self.state;
-        if is_final && text != AUTH_MARKER {
+        if is_final && text != AUTH_MARKER && text != FLATPAK_MARKER {
             handled.log = true;
         }
         let set_step = |state: &mut RunState, step: &'static str, handled: &mut Handled| {
@@ -300,16 +305,6 @@ impl Progress {
             }
             let done = self.packages.len() as i64;
             set_number(&mut state.done, done, &mut handled);
-        } else if let Some(name) = text
-            .strip_prefix("==> Making package: ")
-            .and_then(first_word)
-        {
-            set_step(state, "build", &mut handled);
-            let name = clip(name, NAME_BYTES);
-            if state.current != name {
-                name.clone_into(&mut state.current);
-                handled.changed = true;
-            }
         } else if text.starts_with(":: Running post-transaction hooks") {
             set_step(state, "hooks", &mut handled);
         } else if text.starts_with(":: Updating Flatpak") {
@@ -318,6 +313,9 @@ impl Progress {
                 state.current.clear();
                 handled.changed = true;
             }
+        } else if text == FLATPAK_MARKER {
+            state.flatpak_failed = true;
+            handled.changed = true;
         } else if let Some(error) = text.strip_prefix("error:") {
             set_text(
                 &mut state.error,
@@ -330,7 +328,7 @@ impl Progress {
         handled
     }
 
-    /// `forced` is an error the runner set itself. It wins over anything paru printed.
+    /// `forced` is an error the runner set itself. It wins over anything pacman printed.
     pub fn finish(
         &mut self,
         rc: i32,
@@ -356,7 +354,7 @@ impl Progress {
         } else if rc != 0 {
             if state.error.is_empty() {
                 let mut error = String::new();
-                let _ = write!(error, "paru exited with status {rc}");
+                let _ = write!(error, "pacman exited with status {rc}");
                 error
             } else {
                 std::mem::take(&mut state.error)

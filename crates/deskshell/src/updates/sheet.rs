@@ -100,9 +100,9 @@ impl Link {
     }
 
     pub fn set_updates(&mut self, updates: &Updates, now: SystemTime) {
-        if self.count != Some(updates.total) {
-            self.count = Some(updates.total);
-            text(updates.total, &mut self.text);
+        if self.count != Some(updates.official) {
+            self.count = Some(updates.official);
+            text(updates.official, &mut self.text);
         }
         self.list.sync(updates, now);
     }

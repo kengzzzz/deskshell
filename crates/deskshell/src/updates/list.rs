@@ -85,13 +85,14 @@ fn row_of(package: &Package, out: &mut Row) {
 
 impl List {
     pub fn sync(&mut self, updates: &Updates, now: SystemTime) {
+        let (official, aur) = deskshell_system::split_updates(&updates.packages);
         self.checking = updates.checking;
         self.header.clear();
         if updates.checking {
             self.header
                 .push_str("Checking for updates…");
         } else {
-            let count = updates.packages.len();
+            let count = official.len();
             let _ = write!(
                 self.header,
                 "{count} package{} · checked ",
@@ -107,7 +108,6 @@ impl List {
         if let Some(error) = &updates.error {
             let _ = write!(self.error, "The last check failed: {error}");
         }
-        let (official, aur) = deskshell_system::split_updates(&updates.packages);
         self.official = official.len();
         self.rows
             .resize_with(updates.packages.len(), Row::default);
@@ -231,7 +231,7 @@ fn aur_header<'a, M: 'a>(theme: &Theme) -> Element<'a, M> {
     let line = colors.border_muted;
     row![
         Space::new().width(10),
-        text("AUR")
+        text("AUR · not in this install")
             .font(theme.font(Weight::Semibold))
             .size(11)
             .style(inked(colors.text_muted)),

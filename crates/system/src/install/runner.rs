@@ -33,14 +33,16 @@ use super::protocol::{
     AuthView, FromClient, LineReader, Secret, answer_line, ok_line, refused_line, state_line,
 };
 
-/// `sudo -v` in the pty sets the tty timestamp that paru's own sudo calls then use.
+/// `sudo -v` in the pty sets the tty timestamp that the pacman call then uses. Nothing here may
+/// build a package, since the build would run beside that login.
 pub const CHILD_SCRIPT: &str = r#"
 sudo -A -v || exit 97
 echo "::system-update-auth-ok"
-paru -Syu --noconfirm --skipreview --sudoloop --sudoflags=-A --color never || exit $?
+sudo -A pacman -Syu --noconfirm --color never || exit $?
+sudo -k
 if command -v flatpak >/dev/null; then
     echo ":: Updating Flatpak apps..."
-    flatpak update -y --noninteractive
+    flatpak update -y --noninteractive || echo "::system-update-flatpak-failed"
 fi
 "#;
 /// A script, since `SUDO_ASKPASS` takes no arguments.
@@ -308,7 +310,7 @@ pub async fn run(config: Config) -> u8 {
         ChildScript::Fake(scenario) => {
             info!(
                 scenario = scenario.name(),
-                "the fake child runs in place of sudo and paru"
+                "the fake child runs in place of sudo and pacman"
             );
         }
     }
@@ -895,7 +897,7 @@ impl Runner {
             let _ = writeln!(self.log, "{}", text.trim());
         }
         if handled.marker {
-            info!("sudo took the PIN, paru runs");
+            info!("sudo took the PIN, pacman runs");
             debug_assert_eq!(text.trim(), AUTH_MARKER);
             self.gate.login_ok();
             self.refuse_askpass("the login succeeded");

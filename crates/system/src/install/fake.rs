@@ -1,11 +1,11 @@
-//! A built-in fake child for tests that stands in for the sudo and paru script.
+//! A built-in fake child for tests that stands in for the sudo and pacman script.
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use super::parse::AUTH_MARKER;
+use super::parse::{AUTH_MARKER, FLATPAK_MARKER};
 
 pub const CHILD_ARG: &str = "--fake-child-run";
 pub const DIR_ENV: &str = "DESKSHELL_UPDATE_FAKE_DIR";
@@ -17,6 +17,7 @@ pub enum Scenario {
     Ok,
     LateAuth,
     PkgFail,
+    FlatpakFail,
     LongLines,
 }
 
@@ -26,6 +27,7 @@ impl Scenario {
             "ok" => Some(Self::Ok),
             "late-auth" => Some(Self::LateAuth),
             "pkg-fail" => Some(Self::PkgFail),
+            "flatpak-fail" => Some(Self::FlatpakFail),
             "long-lines" => Some(Self::LongLines),
             _ => None,
         }
@@ -36,6 +38,7 @@ impl Scenario {
             Self::Ok => "ok",
             Self::LateAuth => "late-auth",
             Self::PkgFail => "pkg-fail",
+            Self::FlatpakFail => "flatpak-fail",
             Self::LongLines => "long-lines",
         }
     }
@@ -67,7 +70,7 @@ fn note(dir: &Path, line: &[u8]) {
     }
 }
 
-/// Execs only this binary, so a test never reaches sudo, paru or pacman.
+/// Execs only this binary, so a test never reaches sudo or pacman.
 fn askpass(prompt: &str) -> Option<Vec<u8>> {
     let output = Command::new("/proc/self/exe")
         .arg("update-askpass")
@@ -144,6 +147,11 @@ pub fn child(scenario: Scenario) -> u8 {
         println!("error: failed to commit transaction (conflicting files)");
         return 1;
     }
+    if scenario == Scenario::FlatpakFail {
+        println!(":: Updating Flatpak apps...");
+        println!("error: Unable to load summary from remote flathub");
+        println!("{FLATPAK_MARKER}");
+    }
     0
 }
 
@@ -153,7 +161,13 @@ mod tests {
 
     #[test]
     fn scenario_names() {
-        for scenario in [Scenario::Ok, Scenario::LateAuth, Scenario::PkgFail, Scenario::LongLines] {
+        for scenario in [
+            Scenario::Ok,
+            Scenario::LateAuth,
+            Scenario::PkgFail,
+            Scenario::FlatpakFail,
+            Scenario::LongLines,
+        ] {
             assert_eq!(Scenario::parse(scenario.name()), Some(scenario));
         }
         assert_eq!(Scenario::parse("/usr/bin/sudo"), None);
