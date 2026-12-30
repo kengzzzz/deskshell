@@ -5,7 +5,6 @@ use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -18,16 +17,6 @@ const APPROVAL: &str = "approval.json";
 const INSTALLED: &str = "installed.json";
 const FAILED: &str = "failed.json";
 const READY: &str = "ready.json";
-
-/// [`Store::seen`] runs beside [`Store::approve`] in the shell, and must not write the old
-/// approval back over the new one.
-static APPROVALS: Mutex<()> = Mutex::new(());
-
-fn lock_approvals() -> MutexGuard<'static, ()> {
-    APPROVALS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Approval {
@@ -51,6 +40,8 @@ pub struct Failure {
 #[derive(Serialize, Deserialize)]
 struct Installed {
     digest: Digest,
+    /// Missing when the approval changed while pacman ran.
+    approval: Option<Approval>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +116,15 @@ impl Store {
         }
     }
 
+    /// Held while something is read and written back, because threads of the shell and the
+    /// update runner do that at the same time. A second one in the same thread waits forever.
+    fn lock(&self) -> io::Result<fs::File> {
+        create_private(&self.root)?;
+        let root = fs::File::open(&self.root)?;
+        root.lock()?;
+        Ok(root)
+    }
+
     fn read<T: DeserializeOwned>(&self, base: &str, name: &str) -> Option<T> {
         read_json(&self.dir(base).ok()?.join(name))
     }
@@ -165,7 +165,7 @@ impl Store {
         Ok(files)
     }
 
-    /// Writes the files, then the approval in one step, then removes the older files.
+    /// Writes the files, then the approval in one step. The files of the installed approval stay.
     pub fn approve(&self, approval: &Approval, files: &Files) -> io::Result<()> {
         let invalid = |reason: &str| io::Error::new(io::ErrorKind::InvalidInput, reason);
         if files.digest() != approval.digest {
@@ -179,9 +179,9 @@ impl Store {
                 "a file that cannot be shown cannot be approved",
             ));
         }
-        let _lock = lock_approvals();
         let base = &approval.base;
         let dir = self.dir(base)?;
+        let _lock = self.lock()?;
         create_private(&dir)?;
         let name = approval.digest.to_string();
         if self
@@ -203,27 +203,73 @@ impl Store {
         {
             self.clear_failed(base)?;
         }
-        remove_folders(&dir, Some(&name))
+        self.leave_out(base, Some(&approval.digest))?;
+        self.clean(base)
     }
 
-    /// An installed approval stays, because the next diff starts from it.
+    /// Puts the installed approval back, because the next diff starts from it. That one cannot
+    /// be taken back.
     pub fn take_back(&self, base: &str) -> io::Result<()> {
-        let _lock = lock_approvals();
         let dir = self.dir(base)?;
-        let approval = self.approval(base);
-        if approval.is_some_and(|approval| self.installed(base) == Some(approval.digest)) {
+        let _lock = self.lock()?;
+        let installed: Option<Installed> = self.read(base, INSTALLED);
+        if let (Some(approval), Some(installed)) = (self.approval(base), &installed)
+            && approval.digest == installed.digest
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("{base} is installed already"),
             ));
         }
-        remove_file(&dir.join(APPROVAL))?;
-        remove_folders(&dir, None)
+        match installed
+            .and_then(|installed| installed.approval)
+            .filter(|approval| {
+                self.files(base, &approval.digest)
+                    .is_ok()
+            }) {
+            Some(approval) => self.write(base, APPROVAL, &approval)?,
+            None => remove_file(&dir.join(APPROVAL))?,
+        }
+        self.leave_out(base, None)?;
+        self.clean(base)
+    }
+
+    /// Takes a base out of `ready.json`, unless `digest` is what it was built from. The bytes
+    /// of the file are the ID of the result, so it is written only when it changes.
+    fn leave_out(&self, base: &str, digest: Option<&Digest>) -> io::Result<()> {
+        let Some(mut ready) = self.ready() else {
+            return Ok(());
+        };
+        let count = ready.bases.len();
+        ready
+            .bases
+            .retain(|ready| ready.base != base || Some(&ready.digest) == digest);
+        if ready.bases.len() == count {
+            Ok(())
+        } else if ready.bases.is_empty() {
+            remove_file(&self.root.join(READY))
+        } else {
+            self.save_ready(&ready)
+        }
+    }
+
+    /// Removes the files that no approval names, also what a crash left.
+    fn clean(&self, base: &str) -> io::Result<()> {
+        let approved = self.approval(base);
+        let installed = self
+            .read(base, INSTALLED)
+            .and_then(|installed: Installed| installed.approval);
+        let named = [approved, installed].map(|approval| {
+            approval.map_or_else(String::new, |approval| {
+                approval.digest.to_string()
+            })
+        });
+        remove_folders(&self.dir(base)?, &named)
     }
 
     /// The AUR has the approved files under a later date. An earlier date changes nothing.
     pub fn seen(&self, base: &str, last_modified: i64) -> io::Result<()> {
-        let _lock = lock_approvals();
+        let _lock = self.lock()?;
         match self.approval(base) {
             Some(approval) if approval.last_modified < last_modified => self.write(
                 base,
@@ -237,7 +283,7 @@ impl Store {
     /// The files on the AUR are other ones than the approved, although their date is the
     /// same. The server had sent an old archive under the new date.
     pub(super) fn unseen(&self, base: &str, last_modified: i64) -> io::Result<()> {
-        let _lock = lock_approvals();
+        let _lock = self.lock()?;
         match self.approval(base) {
             Some(approval) if approval.last_modified == last_modified => self.write(
                 base,
@@ -254,8 +300,19 @@ impl Store {
             .map(|installed: Installed| installed.digest)
     }
 
+    /// Keeps the approval too, for [`Store::take_back`] of a later one.
     pub fn set_installed(&self, base: &str, digest: &Digest) -> io::Result<()> {
-        self.write(base, INSTALLED, &Installed { digest: *digest })
+        self.dir(base)?;
+        let _lock = self.lock()?;
+        let approval = self
+            .approval(base)
+            .filter(|approval| approval.digest == *digest);
+        self.write(
+            base,
+            INSTALLED,
+            &Installed { digest: *digest, approval },
+        )?;
+        self.clean(base)
     }
 
     pub fn failed(&self, base: &str) -> Option<Failure> {
@@ -275,11 +332,16 @@ impl Store {
     }
 
     pub fn write_ready(&self, ready: &Ready) -> io::Result<()> {
-        create_private(&self.root)?;
+        let _lock = self.lock()?;
+        self.save_ready(ready)
+    }
+
+    fn save_ready(&self, ready: &Ready) -> io::Result<()> {
         write_atomic(&self.root, READY, &serde_json::to_vec(ready)?)
     }
 
     pub fn drop_ready(&self) -> io::Result<()> {
+        let _lock = self.lock()?;
         remove_file(&self.root.join(READY))
     }
 }
@@ -341,15 +403,18 @@ fn gone(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
-/// Removes the approved files of a base, also what a crash left, apart from `keep`.
-fn remove_folders(dir: &Path, keep: Option<&str>) -> io::Result<()> {
+fn remove_folders(dir: &Path, keep: &[String]) -> io::Result<()> {
     let entries = match fs::read_dir(dir) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
         entries => entries?,
     };
     for entry in entries {
         let entry = entry?;
-        if entry.file_type()?.is_dir() && keep.is_none_or(|keep| entry.file_name() != keep) {
+        if entry.file_type()?.is_dir()
+            && !keep
+                .iter()
+                .any(|keep| entry.file_name() == **keep)
+        {
             remove_dir(&entry.path())?;
         }
     }
