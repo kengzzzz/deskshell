@@ -2,6 +2,7 @@
 
 mod diff;
 mod document;
+mod fresh;
 mod gate;
 mod texts;
 mod view;
@@ -27,7 +28,6 @@ use crate::aur::step::{self, Step};
 use crate::aur::{Inputs, Request};
 use crate::updates;
 
-const DIFF: Id = Id::new("aur-review-diff");
 /// What fits at the full width of the card. The diff cuts itself again where it has less.
 const COLUMNS: usize = 114;
 
@@ -89,6 +89,7 @@ pub enum Message {
     Select(usize),
     Page(i32),
     Scrolled {
+        showing: u64,
         offset: f32,
         height: f32,
     },
@@ -133,6 +134,15 @@ enum Action {
     TakeBack,
 }
 
+#[derive(Debug)]
+struct DiffId(Id);
+
+impl Default for DiffId {
+    fn default() -> Self {
+        Self(Id::unique())
+    }
+}
+
 /// What a press on the main button of a package would decide.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Decision {
@@ -158,8 +168,10 @@ pub struct AurReview {
     /// The files of the last openings. The AUR takes seconds to pack an archive.
     kept: HashMap<String, Arc<Loaded>>,
     fetching: Option<String>,
-    /// Counts what the diff showed, so its place starts new for each package.
+    /// Counts what the diff showed. Its place, its rows and the seen ends start new with it.
     showing: u64,
+    /// Of this showing alone, so a scroll that was asked for before a change moves nothing after it.
+    diff: DiffId,
     /// Counts the decisions, so a press on an old one is known.
     token: u64,
     decision: Option<Decision>,
@@ -207,9 +219,11 @@ impl AurReview {
     ) -> Task<Message> {
         let desk = inputs_of(env).desk;
         match message {
-            Message::Scrolled { offset, height } => {
-                self.scroll = offset;
-                self.viewport = height;
+            Message::Scrolled { showing, offset, height } => {
+                if showing == self.showing {
+                    self.scroll = offset;
+                    self.viewport = height;
+                }
                 return Task::none();
             }
             Message::Page(pages) => return self.page(pages),
@@ -387,8 +401,12 @@ impl AurReview {
 
     fn shows_anew(&mut self) {
         self.showing += 1;
+        self.diff = DiffId::default();
         self.scroll = 0.0;
         self.error = None;
+        if let Some(fetched) = self.shown_mut() {
+            fetched.seen.fill(false);
+        }
     }
 
     fn position(&self, desk: &Desk) -> Option<usize> {
@@ -452,7 +470,7 @@ impl AurReview {
     fn scroll_to(&mut self, target: f32) -> Task<Message> {
         self.scroll = target;
         operation::scroll_to(
-            DIFF,
+            self.diff.0.clone(),
             scrollable::AbsoluteOffset { x: None, y: Some(target) },
         )
     }

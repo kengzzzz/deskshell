@@ -19,7 +19,7 @@ use deskshell_ui::anim::clock;
 use deskshell_ui::{Theme, fonts};
 use iced::advanced::graphics::text::font_system;
 use iced::advanced::renderer::Headless as _;
-use iced::advanced::widget::operation::Outcome;
+use iced::advanced::widget::operation::{Outcome, Scrollable};
 use iced::advanced::widget::{Id, Operation};
 use iced::advanced::{clipboard, mouse};
 use iced::futures::executor::block_on;
@@ -27,7 +27,7 @@ use iced::futures::{FutureExt as _, StreamExt as _};
 use iced::keyboard::key::{Code, Named, Physical};
 use iced::keyboard::{self, Key, Location, Modifiers};
 use iced::window;
-use iced::{Event, Pixels, Point, Rectangle, Size, Task};
+use iced::{Event, Pixels, Point, Rectangle, Size, Task, Vector};
 use iced_test::runtime::Action;
 use iced_test::runtime::task::into_stream;
 use iced_test::runtime::user_interface::{self, UserInterface};
@@ -193,8 +193,12 @@ impl Rig {
         self.operate(task);
     }
 
+    fn update(&mut self, message: Message) -> Task<Message> {
+        self.with_env(|review, env, effects| review.update(message, env, effects))
+    }
+
     pub fn send(&mut self, message: Message) {
-        let task = self.with_env(|review, env, effects| review.update(message, env, effects));
+        let task = self.update(message);
         self.operate(task);
     }
 
@@ -277,7 +281,7 @@ impl Rig {
     }
 
     /// Everything that came since the last frame goes into one view, as in the shell. Only then do
-    /// the messages change anything.
+    /// the messages change anything, and what they do to the widgets comes last.
     pub fn batch(&mut self, events: &[Event]) {
         let cursor = self.cursor;
         let mut messages = Vec::new();
@@ -290,11 +294,17 @@ impl Rig {
                 &mut messages,
             );
         });
-        for message in messages {
-            let panel::Message::AurReview(message) = message else {
-                panic!("a message of another panel");
-            };
-            self.send(message);
+        let tasks: Vec<_> = messages
+            .into_iter()
+            .map(|message| {
+                let panel::Message::AurReview(message) = message else {
+                    panic!("a message of another panel");
+                };
+                self.update(message)
+            })
+            .collect();
+        for task in tasks {
+            self.operate(task);
         }
     }
 
@@ -346,9 +356,47 @@ impl Rig {
     }
 }
 
+#[derive(Default)]
+struct Offsets(Vec<(Rectangle, f32)>);
+
+impl Operation for Offsets {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        _id: Option<&Id>,
+        bounds: Rectangle,
+        _content_bounds: Rectangle,
+        translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        self.0.push((bounds, translation.y));
+    }
+}
+
 impl Rig {
+    /// Every list on the panel with its place, the packages first and the diff last.
+    pub fn lists(&mut self) -> Vec<(Rectangle, f32)> {
+        let mut offsets = Offsets::default();
+        self.with_ui(|ui, renderer| ui.operate(renderer, &mut offsets));
+        offsets.0
+    }
+
     pub fn shoot(&mut self, file: &std::path::Path) {
-        const SCALE: f32 = 2.0;
+        let (width, height, rgba) = self.pixels(2.0);
+        image::save_buffer(
+            file,
+            &rgba,
+            width,
+            height,
+            image::ColorType::Rgba8,
+        )
+        .expect("write PNG");
+    }
+
+    pub fn pixels(&mut self, scale: f32) -> (u32, u32, Vec<u8>) {
         let cursor = self.cursor;
         let theme = self.theme.clone();
         self.with_ui(|ui, renderer| {
@@ -360,20 +408,13 @@ impl Rig {
             );
         });
         let (width, height) = (
-            (SIZE.width * SCALE) as u32,
-            (SIZE.height * SCALE) as u32,
+            (SIZE.width * scale) as u32,
+            (SIZE.height * scale) as u32,
         );
         let back = iced::Color::from_rgb8(0x3a, 0x4a, 0x6b);
         let rgba = self
             .renderer
-            .screenshot(Size::new(width, height), SCALE, back);
-        image::save_buffer(
-            file,
-            &rgba,
-            width,
-            height,
-            image::ColorType::Rgba8,
-        )
-        .expect("write PNG");
+            .screenshot(Size::new(width, height), scale, back);
+        (width, height, rgba)
     }
 }

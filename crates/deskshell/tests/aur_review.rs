@@ -13,13 +13,14 @@ use deskshell::panel::aur_review::Message;
 use deskshell_pacman::Config;
 use deskshell_pacman::review::{Loaded, Member, Problem, Stand, Waiting};
 use iced::keyboard::{self, Modifiers};
+use iced::mouse;
 use iced::{Event, window};
-use rig::{HOLD, LET_GO, MS, Rig, down, page_down, press, release, up};
+use rig::{FRAME, HOLD, LET_GO, MS, Rig, down, page_down, press, release, up};
 
 fn text(base: &str, lines: usize) -> String {
     let mut text = format!("pkgname={base}\n");
     for line in 1..lines {
-        text.push_str(&format!("line {line}\n"));
+        text.push_str(&format!("{base} line {line}\n"));
     }
     text
 }
@@ -571,4 +572,164 @@ fn an_archive_is_asked_for_only_once() {
     rig.review.release();
     rig.open_and_fetch();
     assert_eq!(aur.asked(), ["/rpc", "/example-tool.tar.gz"]);
+}
+
+const ROW: f32 = deskshell::panel::aur_review::ROW;
+const PAIR: [&str; 2] = ["example-lib", "example-tool"];
+
+/// Six files with 66 rows each, and no name or line is in the other package too.
+fn long(base: &str) -> Loaded {
+    let names = ["PKGBUILD", "a", "b", "c", "d", "e"].map(|name| match name {
+        "PKGBUILD" => name.to_owned(),
+        name => format!("{base}-{name}.patch"),
+    });
+    let files: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), 64))
+        .collect();
+    loaded(base, &files)
+}
+
+fn pair() -> Rig {
+    let mut rig = Rig::new(desk(
+        PAIR.map(|base| entry(base, Stand::ToReview)),
+    ));
+    for base in PAIR {
+        rig.fetched(Ok(long(base)));
+    }
+    rig.read();
+    rig
+}
+
+/// The right side of the card, where one package is.
+fn package(rig: &mut Rig) -> Vec<u8> {
+    let left = rig.lists()[0].0;
+    let from = (left.x + left.width) as usize + 20;
+    let (width, _, rgba) = rig.pixels(1.0);
+    rgba.chunks(width as usize * 4)
+        .flat_map(|row| &row[from * 4..])
+        .copied()
+        .collect()
+}
+
+/// Every list beside the packages.
+fn places(rig: &mut Rig) -> Vec<f32> {
+    rig.lists()[1..]
+        .iter()
+        .map(|(_, offset)| *offset)
+        .collect()
+}
+
+fn scroll_to_the_end(rig: &mut Rig) {
+    let files = rig.lists()[1].0.center();
+    rig.point(files);
+    rig.batch(&[Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Lines { x: 0.0, y: -9.0 },
+    })]);
+    for _ in 0..25 {
+        rig.batch(&[page_down()]);
+        rig.play(40 * MS);
+    }
+    let places = places(rig);
+    assert!(
+        places.iter().all(|place| *place > 0.0),
+        "{places:?}"
+    );
+    rig.read();
+}
+
+/// `base` came on the screen just now, after another package was read to its end.
+fn assert_starts_new(rig: &mut Rig, base: &str, how: &str) {
+    let mut alone = Rig::new(desk([entry(base, Stand::ToReview)]));
+    alone.fetched(Ok(long(base)));
+    let drawn = package(rig);
+    assert!(
+        drawn == package(&mut alone),
+        "{how}: another picture than of {base} alone"
+    );
+    assert_eq!(places(rig), [0.0, 0.0], "{how}");
+    rig.frame(MS);
+    rig.read();
+    assert!(
+        rig.find("Scroll to the end of 6 files to approve")
+            .is_some(),
+        "{how}: no end of {base} was on the screen"
+    );
+    tap(rig);
+    assert_eq!(approved(rig), [""; 0], "{how}");
+    rig.batch(&[page_down()]);
+    assert_eq!(places(rig)[1], 21.0 * ROW, "{how}");
+    scroll_to_the_end(rig);
+    tap(rig);
+    let [Request::Approve { token, loaded }] = &rig.requests()[..] else {
+        panic!("{how}: no approval of {base}");
+    };
+    assert_eq!(loaded.waiting.base, base, "{how}");
+    let result = Err(String::from("no"));
+    rig.send(Message::Stored { token: *token, result });
+}
+
+#[test]
+fn the_next_package_starts_new_after_an_approval() {
+    let mut rig = pair();
+    scroll_to_the_end(&mut rig);
+    tap(&mut rig);
+    assert_eq!(stored(&mut rig), ["example-lib"]);
+    assert_starts_new(&mut rig, "example-tool", "approved");
+}
+
+#[test]
+fn a_package_starts_new_each_time_it_is_chosen() {
+    for how in ["down", "skip", "click"] {
+        let mut rig = pair();
+        scroll_to_the_end(&mut rig);
+        match how {
+            "down" => rig.batch(&[down()]),
+            "skip" => rig.batch(&[press('s', false), release('s')]),
+            _ => {
+                rig.point_at("example-tool");
+                rig.batch(&[HOLD, LET_GO]);
+            }
+        }
+        assert_starts_new(&mut rig, "example-tool", how);
+        rig.batch(&[up()]);
+        assert_starts_new(&mut rig, "example-lib", "back");
+    }
+}
+
+#[test]
+fn files_that_come_after_the_choice_start_new() {
+    let mut rig = Rig::new(desk(
+        PAIR.map(|base| entry(base, Stand::ToReview)),
+    ));
+    rig.fetched(Ok(long("example-lib")));
+    rig.read();
+    scroll_to_the_end(&mut rig);
+    rig.batch(&[down()]);
+    rig.read();
+    rig.fetched(Ok(long("example-tool")));
+    assert_starts_new(&mut rig, "example-tool", "fetched later");
+}
+
+#[test]
+fn a_scroll_of_the_package_before_moves_nothing() {
+    let mut rig = pair();
+    rig.batch(&[page_down(), down()]);
+    assert_eq!(
+        places(&mut rig),
+        [0.0, 0.0],
+        "the key came before the change"
+    );
+    rig.batch(&[up()]);
+    rig.read();
+    let diff = rig.lists()[2].0.center();
+    rig.point(diff);
+    let wheel = Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Lines { x: 0.0, y: -9.0 },
+    });
+    rig.now += FRAME;
+    let redraw = Event::Window(window::Event::RedrawRequested(rig.now));
+    rig.batch(&[down(), wheel, redraw]);
+    rig.batch(&[page_down()]);
+    assert_eq!(places(&mut rig)[1], 21.0 * ROW);
 }
