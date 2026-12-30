@@ -291,7 +291,7 @@ impl<R: Read> Read for Bounded<R> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Format {
+pub enum Format {
     Gzip,
     Zstd,
     Tar,
@@ -299,7 +299,18 @@ enum Format {
 }
 
 impl Format {
-    fn of(head: &[u8]) -> Self {
+    /// How the name of a package ends. `None` for a format that is not read.
+    pub fn ending(&self) -> Option<&'static [u8]> {
+        match self {
+            Self::Gzip => Some(b".pkg.tar.gz"),
+            Self::Zstd => Some(b".pkg.tar.zst"),
+            Self::Tar => Some(b".pkg.tar"),
+            Self::Other(_) => None,
+        }
+    }
+
+    /// A tar can start with the magic of a compression too, and libarchive goes by that one.
+    pub fn of(head: &[u8]) -> Self {
         const MAGIC: &[(&[u8], &str)] = &[
             (b"\xfd7zXZ\0", "xz"),
             (b"BZh", "bzip2"),
@@ -323,12 +334,6 @@ impl Format {
             Self::Other("an unknown")
         }
     }
-}
-
-/// Whether libarchive takes a stream for a plain tar. Its first bytes can name a compression
-/// too, and then it is unpacked once more.
-pub fn is_tar(head: &[u8]) -> bool {
-    Format::of(head) == Format::Tar
 }
 
 /// ruzstd's `StreamingDecoder` reads one frame only.

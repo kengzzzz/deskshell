@@ -306,7 +306,7 @@ fn names_that_pacman_reads_in_another_way_are_refused() {
             &zstd(&builder.into_inner().unwrap()),
         );
         let error = setup.check().unwrap_err();
-        let odd = "x.pkg.tar.zst cannot be read: an entry has an odd name";
+        let odd = "x.pkg.tar.zst cannot be read: it has an odd entry";
         let changed = "The install script of example-tool is not the approved one";
         let wanted = if value == b".INSTALL" && key == "path" { changed } else { odd };
         assert_eq!(error, wanted, "{key}");
@@ -378,33 +378,163 @@ fn a_pkginfo_that_pacman_reads_in_another_way() {
     }
 }
 
+/// Takes the magic out of a header, as it was before POSIX.
+fn unmark(header: &mut [u8]) {
+    header[257..265].fill(0);
+    header[148..156].fill(b' ');
+    let sum: u32 = header
+        .iter()
+        .map(|byte| u32::from(*byte))
+        .sum();
+    header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+}
+
 /// libarchive picks the format from the first bytes, once more after each decompression.
 #[test]
 fn a_stream_that_pacman_can_take_for_another_format() {
     let setup = Setup::new(TOOL, "");
     let info = info(TOOL, "2.0-1", "");
     let good = package(&[(".PKGINFO", &info)]);
-    let mut old_header = good.clone();
-    old_header[257..265].fill(0);
-    let sum: u32 = old_header[..512]
-        .iter()
-        .enumerate()
-        .map(|(at, byte)| if (148..156).contains(&at) { 32 } else { u32::from(*byte) })
-        .sum();
-    old_header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let mut unmarked = good.clone();
+    unmark(&mut unmarked[..512]);
     let named = |name: &str| entries_tar(&[plain(name, b"x"), plain(".PKGINFO", info.as_bytes())]);
-    for tar in [old_header, named("BZh91AY"), named("LZIP"), gzip(&good)] {
-        for bytes in [zstd(&tar), gzip(&tar)] {
-            setup.put("x.pkg.tar.zst", &bytes);
-            setup.fails("x.pkg.tar.zst cannot be read: it holds no tar archive");
+    for tar in [unmarked, named("BZh91AY"), named("LZIP"), gzip(&good)] {
+        for (name, bytes) in [("x.pkg.tar.zst", zstd(&tar)), ("x.pkg.tar.gz", gzip(&tar))] {
+            let path = setup.put(name, &bytes);
+            setup.fails(&format!(
+                "{name} cannot be read: it holds no tar archive"
+            ));
+            fs::remove_file(path).unwrap();
         }
     }
-    setup.put("x.pkg.tar.zst", &named("BZh91AY"));
-    setup.fails("x.pkg.tar.zst cannot be read: bzip2 compression is not supported");
-    for bytes in [zstd(&good), gzip(&good), good] {
-        setup.put("x.pkg.tar.zst", &bytes);
-        assert!(setup.check().is_ok());
+    setup.put("x.pkg.tar", &named("BZh91AY"));
+    setup.fails("x.pkg.tar cannot be read: bzip2 compression is not supported");
+}
+
+#[test]
+fn the_name_of_a_package_says_its_format() {
+    let setup = Setup::new(TOOL, "");
+    let good = package(&[(".PKGINFO", &info(TOOL, "2.0-1", ""))]);
+    let forms =
+        [(".pkg.tar", good.clone()), (".pkg.tar.gz", gzip(&good)), (".pkg.tar.zst", zstd(&good))];
+    for (own, bytes) in &forms {
+        for ending in forms
+            .iter()
+            .map(|(ending, _)| *ending)
+            .chain([".pkg.tar.xz", ".pkg.tar.zst.1", ".pkg.tarx"])
+        {
+            let name = format!("x{ending}");
+            let path = setup.put(&name, bytes);
+            if *own == ending {
+                assert!(setup.check().is_ok(), "{name}");
+            } else {
+                setup.fails(&format!(
+                    "{name} cannot be read: its name says another format"
+                ));
+            }
+            fs::remove_file(path).unwrap();
+        }
     }
+}
+
+fn pax(key: &str, value: &str) -> String {
+    let rest = key.len() + value.len() + 3;
+    let len = (rest..)
+        .find(|len| rest + len.to_string().len() == *len)
+        .unwrap();
+    format!("{len} {key}={value}\n")
+}
+
+fn entry(kind: EntryType, bytes: &[u8]) -> Entry<'_> {
+    Entry { kind, name: "usr/x", mode: 0o644, bytes }
+}
+
+/// Archives one behind the other, with the end of the last one only.
+fn joined(parts: &[&[Entry<'_>]]) -> Vec<u8> {
+    let mut tar = Vec::new();
+    for part in parts {
+        tar.truncate(tar.len().saturating_sub(1024));
+        tar.extend(entries_tar(part));
+    }
+    tar
+}
+
+#[test]
+fn only_entries_that_makepkg_writes() {
+    let setup = Setup::new(TOOL, "");
+    let info = info(TOOL, "2.0-1", "");
+    let read = |tar: &[u8]| {
+        setup.put("x.pkg.tar.zst", &zstd(tar));
+        setup.check()
+    };
+    let odd = "x.pkg.tar.zst cannot be read: it has an odd entry";
+    let with = |entries: &[Entry<'_>]| joined(&[&[plain(".PKGINFO", info.as_bytes())], entries]);
+
+    for kind in [EntryType::Regular, EntryType::Directory, EntryType::Symlink, EntryType::Link] {
+        assert!(
+            read(&with(&[entry(kind, b"")])).is_ok(),
+            "{kind:?}"
+        );
+    }
+    let long = "x".repeat(150);
+    let good = pax("path", &long) + &pax("mtime", "1.5") + &pax("size", "1");
+    for (kind, body) in [
+        (EntryType::GNULongName, &long),
+        (EntryType::GNULongLink, &long),
+        (EntryType::XHeader, &good),
+    ] {
+        let tar = with(&[entry(kind, body.as_bytes()), entry(EntryType::Regular, b"x")]);
+        assert!(read(&tar).is_ok(), "{kind:?}");
+    }
+
+    for kind in [b'3', b'4', b'6', b'7', b'A', b'V', b'X', b'g'] {
+        let tar = with(&[entry(EntryType::new(kind), b"")]);
+        assert_eq!(
+            read(&tar).unwrap_err(),
+            odd,
+            "{}",
+            char::from(kind)
+        );
+    }
+    assert!(read(&with(&[entry(EntryType::GNUSparse, b"")])).is_err());
+    // libarchive skips no bytes behind these, so it reads them as the next entry.
+    for kind in [EntryType::Directory, EntryType::Symlink, EntryType::Link] {
+        let tar = with(&[entry(kind, &[1; 512])]);
+        assert_eq!(read(&tar).unwrap_err(), odd, "{kind:?}");
+    }
+    let zero = pax("size", "0");
+    let tar =
+        with(&[entry(EntryType::XHeader, zero.as_bytes()), entry(EntryType::Link, &[1; 512])]);
+    assert_eq!(read(&tar).unwrap_err(), odd, "two sizes");
+    let mut tar = with(&[entry(EntryType::Regular, b"")]);
+    let last = tar.len() - 1024 - 512;
+    unmark(&mut tar[last..last + 512]);
+    assert_eq!(read(&tar).unwrap_err(), odd, "no magic");
+
+    for body in [
+        // The tar crate takes the first value and libarchive the last.
+        pax("path", "a") + &pax("path", ".INSTALL"),
+        pax("size", "1") + &pax("size", "0"),
+        // The tar crate ends a value at the line end, and libarchive at its length.
+        pax("comment", "a\n") + &pax("path", ".INSTALL"),
+        String::from("x path=a\n"),
+        pax("size", "1x"),
+        pax("GNU.sparse.name", "a"),
+        pax("SUN.holesdata", " 0 1"),
+    ] {
+        let tar =
+            with(&[entry(EntryType::XHeader, body.as_bytes()), entry(EntryType::Regular, b"x")]);
+        assert_eq!(read(&tar).unwrap_err(), odd, "{body:?}");
+    }
+    let tar = with(&[
+        entry(
+            EntryType::XHeader,
+            pax("path", ".INSTALL").as_bytes(),
+        ),
+        entry(EntryType::GNULongName, b"a"),
+        entry(EntryType::Regular, b"x"),
+    ]);
+    assert_eq!(read(&tar).unwrap_err(), odd, "two names");
 }
 
 #[test]
