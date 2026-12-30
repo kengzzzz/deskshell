@@ -281,7 +281,7 @@ impl Link {
 
 /// `aur` is how many AUR updates wait. A run leaves them out, so its end says where they go.
 pub fn post(mut notice: Notice, aur: u32) -> Post {
-    if notice.done && aur > 0 {
+    if notice.kind == install::Kind::Install && notice.done && aur > 0 {
         let _ = write!(
             notice.body,
             " {aur} AUR update{} for you to review.",

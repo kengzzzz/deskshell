@@ -175,6 +175,18 @@ pub fn state_line(state: &RunState, auth: AuthView) -> String {
         } else {
             vec![format!("{} packages", state.reboot.len())]
         },
+        item: state
+            .item
+            .as_deref()
+            .map(|item| clip(item, 64).to_owned()),
+        failed: state
+            .failed
+            .iter()
+            .take(8)
+            .map(|name| clip(name, 64).to_owned())
+            .collect(),
+        log: state.log.clone(),
+        folder: state.folder.clone(),
         ..*state
     };
     encode_state(&short, auth)

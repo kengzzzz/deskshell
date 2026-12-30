@@ -118,6 +118,7 @@ impl Shell {
                                 .map_or(0, |(_, state)| state.borrow().updates.aur);
                             self.send_notify(NotifyCommand::Post(updates::post(notice, aur)));
                         }
+                        install::Effect::Ended(_) => {}
                     }
                 }
                 Task::none()
@@ -227,7 +228,7 @@ impl Shell {
                         let updates = &state.borrow().updates;
                         if self.updates.view.count_is_old(updates) { 0 } else { updates.official }
                     });
-                install::Command::Start { total }
+                install::Command::Start(install::Launch::Install { total, tools: Vec::new() })
             }
             Request::Cancel => {
                 install::Command::Cancel { run_id: self.updates.view.run_id.clone() }
@@ -386,10 +387,7 @@ mod tests {
         let (client, task) = ipc.call(&mut shell, "start").await;
         run(task).await;
         assert_matches!(client.await.unwrap(), Ok(Reply::Unit));
-        assert_matches!(
-            sent.try_recv(),
-            Ok(install::Command::Start { .. })
-        );
+        assert_matches!(sent.try_recv(), Ok(install::Command::Start(_)));
         let (client, task) = ipc.call(&mut shell, "cancel").await;
         cancel_current(&mut sent)
             .send(install::CancelReply::Cancelled)
@@ -457,7 +455,7 @@ mod tests {
         let mut total = |shell: &Shell| {
             let _ = shell.updates_request(Request::Start);
             match sent.try_recv() {
-                Ok(install::Command::Start { total }) => total,
+                Ok(install::Command::Start(launch)) => launch.total(),
                 other => panic!("expected a start, got {other:?}"),
             }
         };

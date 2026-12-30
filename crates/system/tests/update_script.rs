@@ -1,4 +1,4 @@
-//! The runner's real script with fake `sudo`, `pacman`, `paru` and `flatpak` on a `PATH` of their own.
+//! The runner's real scripts with fake `sudo`, `pacman`, `paru` and `flatpak` on a `PATH` of their own.
 
 use std::fs;
 use std::io::Write as _;
@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use deskshell_system::install::parse::{AUTH_FAILED, AUTH_MARKER, FLATPAK_MARKER};
-use deskshell_system::install::runner::CHILD_SCRIPT;
+use deskshell_system::install::parse::{
+    AUTH_FAILED, AUTH_MARKER, FLATPAK_MARKER, TOOLS_FAILED_MARKER, TOOLS_MARKER,
+};
+use deskshell_system::install::runner::{AUR_INSTALL_SCRIPT, CHILD_SCRIPT};
 
 struct TestDir {
     path: PathBuf,
@@ -31,6 +33,8 @@ impl TestDir {
             "sudo",
             "[ \"$1\" = -A ] && [ \"$2\" != -v ] && shift && exec \"$@\"; exit 0",
         );
+        // The script names `sh` alone, and this `PATH` holds nothing but the fakes.
+        std::os::unix::fs::symlink("/bin/sh", dir.path.join("bin/sh")).unwrap();
         dir
     }
 
@@ -47,8 +51,13 @@ impl TestDir {
     }
 
     fn run(&self) -> Output {
+        self.run_with(CHILD_SCRIPT, &[])
+    }
+
+    fn run_with(&self, script: &str, args: &[&str]) -> Output {
         Command::new("/bin/sh")
-            .args(["-c", CHILD_SCRIPT])
+            .args(["-c", script, "sh"])
+            .args(args)
             .env_clear()
             .env("PATH", self.path.join("bin"))
             .stdin(Stdio::null())
@@ -129,4 +138,118 @@ fn a_refused_login_runs_nothing() {
     assert_eq!(output.status.code(), Some(AUTH_FAILED));
     assert_eq!(dir.ran(), "sudo -A -v\n");
     assert_eq!(stdout(&output), "");
+}
+
+/// The log has one line for each line of the text that the one sudo call carries.
+fn calls(dir: &TestDir) -> Vec<String> {
+    dir.ran()
+        .lines()
+        .filter(|line| {
+            ["sudo -", "pacman ", "flatpak ", "paru "]
+                .iter()
+                .any(|name| line.starts_with(name))
+        })
+        .map(|line| {
+            line.split(" -c ")
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn build_tools_go_into_the_one_sudo_call_of_the_update() {
+    let dir = TestDir::new();
+    let output = dir.run_with(CHILD_SCRIPT, &["example-make", "libexample"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        calls(&dir),
+        [
+            "sudo -A -v",
+            "sudo -A sh",
+            "pacman -Syu --noconfirm --color never",
+            "pacman -S --asdeps --needed --noconfirm --color never -- example-make libexample",
+            "sudo -k",
+            "flatpak update -y --noninteractive",
+        ]
+    );
+    let markers: Vec<_> = stdout(&output)
+        .lines()
+        .filter(|line| line.starts_with("::"))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        markers,
+        [AUTH_MARKER, TOOLS_MARKER, ":: Updating Flatpak apps..."]
+    );
+}
+
+#[test]
+fn a_tool_that_fails_is_a_marker_and_no_failure() {
+    let dir = TestDir::new();
+    dir.fake("pacman", "[ \"$1\" = -Syu ]");
+    let output = dir.run_with(CHILD_SCRIPT, &["example-make"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout(&output).contains(&format!(
+        "\n{TOOLS_MARKER}\n{TOOLS_FAILED_MARKER}\n"
+    )));
+    assert_eq!(
+        calls(&dir)[4..],
+        ["sudo -k", "flatpak update -y --noninteractive"]
+    );
+}
+
+#[test]
+fn a_failed_update_installs_no_tools() {
+    let dir = TestDir::new();
+    dir.fake("pacman", "exit 3");
+    let output = dir.run_with(CHILD_SCRIPT, &["example-make"]);
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(
+        calls(&dir),
+        ["sudo -A -v", "sudo -A sh", "pacman -Syu --noconfirm --color never"]
+    );
+    assert!(!stdout(&output).contains(TOOLS_MARKER));
+}
+
+/// The names reach pacman as arguments, so none is read as a part of the script.
+#[test]
+fn package_files_are_arguments_and_never_text() {
+    let dir = TestDir::new();
+    dir.fake(
+        "pacman",
+        "for file; do echo \"[$file]\"; done; exit 0",
+    );
+    let odd = "/tmp/a b;$(echo x)/example-tool-2.0-1-any.pkg.tar.zst";
+    let plain = "/tmp/example-theme-1-1-any.pkg.tar.zst";
+    let output = dir.run_with(AUR_INSTALL_SCRIPT, &[odd, plain]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "{AUTH_MARKER}\n[-U]\n[--noconfirm]\n[--color]\n[never]\n[--]\n[{odd}]\n[{plain}]\n"
+        )
+    );
+    assert_eq!(
+        dir.ran(),
+        format!(
+            "sudo -A -v\nsudo -A pacman -U --noconfirm --color never -- {odd} {plain}\npacman -U --noconfirm --color never -- {odd} {plain}\nsudo -k\n"
+        )
+    );
+}
+
+#[test]
+fn a_failed_aur_install_keeps_its_status_and_drops_the_login() {
+    let dir = TestDir::new();
+    dir.fake("pacman", "exit 1");
+    let output = dir.run_with(AUR_INSTALL_SCRIPT, &["/tmp/x.pkg.tar.zst"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(dir.ran().ends_with("\nsudo -k\n"));
+
+    let dir = TestDir::new();
+    dir.fake("sudo", "exit 1");
+    let output = dir.run_with(AUR_INSTALL_SCRIPT, &["/tmp/x.pkg.tar.zst"]);
+    assert_eq!(output.status.code(), Some(AUTH_FAILED));
+    assert_eq!(dir.ran(), "sudo -A -v\n");
 }

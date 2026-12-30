@@ -4,12 +4,13 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::io;
+use std::os::fd::BorrowedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::time::Duration;
 
 use zbus::Connection;
 use zbus::export::futures_core::Stream;
-use zbus::{OwnedObjectPath, OwnedVariant, Variant};
+use zbus::{Fd, OwnedObjectPath, OwnedVariant, Variant};
 
 pub const SERVICE: &str = "org.freedesktop.systemd1";
 pub const PATH: &str = "/org/freedesktop/systemd1";
@@ -21,6 +22,8 @@ const SLICE_INTERFACE: &str = "org.freedesktop.systemd1.Slice";
 const NO_SUCH_UNIT: &str = "org.freedesktop.systemd1.NoSuchUnit";
 const NO_SUCH_PROCESS: &str = "org.freedesktop.systemd1.NoSuchProcess";
 const ALREADY_SUBSCRIBED: &str = "org.freedesktop.systemd1.AlreadySubscribed";
+/// systemd's flag for a recursive bind mount.
+const MS_REC: u64 = 0x4000;
 const STATE_READS: usize = 3;
 const STATE_READ_PAUSE: Duration = Duration::from_millis(10);
 pub const EARLY_ENDS: usize = 16;
@@ -54,6 +57,7 @@ trait Manager {
     async fn restart_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
     async fn reset_failed_unit(&self, name: &str) -> zbus::Result<()>;
     async fn kill_unit(&self, name: &str, whom: &str, signal: i32) -> zbus::Result<()>;
+    async fn unref_unit(&self, name: &str) -> zbus::Result<()>;
     async fn get_unit(&self, name: &str) -> zbus::Result<OwnedObjectPath>;
     async fn set_environment(&self, assignments: &[&str]) -> zbus::Result<()>;
     async fn unset_environment(&self, names: &[&str]) -> zbus::Result<()>;
@@ -183,6 +187,140 @@ fn transient_properties<'a>(
         properties.push(("LimitCORE", Variant::from(0_u64)));
     }
     Ok(properties)
+}
+
+/// Where [`ClosedBuild::folder`] is in the unit.
+pub const BUILD_DIR: &str = "/tmp/build";
+/// The folders of a build. `pkg` holds the approved files and is the working folder.
+pub const BUILD_FOLDERS: [&str; 7] = ["pkg", "home", "work", "out", "src", "tmp", "gnupg"];
+pub const BUILD_LIMIT: Duration = Duration::from_secs(3 * 60 * 60);
+
+/// Runs `makepkg` with no way to sudo, the home, the session or another process. All of it was
+/// tried with real packages, and each part is needed.
+#[derive(Debug, Clone)]
+pub struct ClosedBuild<'a> {
+    pub name: &'a str,
+    pub description: &'a str,
+    pub folder: &'a str,
+    pub output: BorrowedFd<'a>,
+    /// The unit that starts the build. systemd ends the build with it.
+    pub owner: &'a str,
+}
+
+/// A user unit gets the variables of the session, and `Environment=` only adds to them, so
+/// `env -i` sets all of them. fakeroot needs its switch, or each `chown` in `package()` fails
+/// under `PrivateUsers`.
+const CLOSED_ARGV: [&str; 14] = [
+    "/usr/bin/env",
+    "-i",
+    "PATH=/usr/bin:/usr/bin/core_perl",
+    "LANG=C.UTF-8",
+    "HOME=/tmp/build/home",
+    "TMPDIR=/tmp/build/tmp",
+    "GNUPGHOME=/tmp/build/gnupg",
+    "BUILDDIR=/tmp/build/work",
+    "PKGDEST=/tmp/build/out",
+    "SRCDEST=/tmp/build/src",
+    "FAKEROOTDONTTRYCHOWN=1",
+    "/usr/bin/makepkg",
+    "--nocolor",
+    "--noconfirm",
+];
+
+fn closed_properties<'a>(build: &ClosedBuild<'a>) -> Vec<(&'static str, Variant<'a>)> {
+    let read_only: Vec<(&str, &str, bool, u64)> = [
+        ("/usr", false),
+        ("/etc", false),
+        ("/opt", false),
+        ("/lib", false),
+        ("/lib64", false),
+        ("/bin", false),
+        ("/sbin", false),
+        ("/var/lib/pacman", false),
+        // Not their folder, which also holds sockets.
+        ("/run/systemd/resolve/resolv.conf", true),
+        ("/run/systemd/resolve/stub-resolv.conf", true),
+    ]
+    .into_iter()
+    .map(|(path, may_miss)| (path, path, may_miss, MS_REC))
+    .collect();
+    vec![
+        ("Description", Variant::from(build.description)),
+        ("Type", Variant::from("exec")),
+        (
+            "ExecStart",
+            Variant::from(vec![(
+                CLOSED_ARGV[0],
+                CLOSED_ARGV.to_vec(),
+                false,
+            )]),
+        ),
+        ("CollectMode", Variant::from("inactive-or-failed")),
+        // Keeps the ended unit in memory until the caller has read its result.
+        ("AddRef", Variant::from(true)),
+        ("BindsTo", Variant::from(vec![build.owner])),
+        ("After", Variant::from(vec![build.owner])),
+        ("Slice", Variant::from("app.slice")),
+        ("NoNewPrivileges", Variant::from(true)),
+        ("PrivateUsers", Variant::from(true)),
+        ("PrivateIPC", Variant::from(true)),
+        ("PrivatePIDs", Variant::from("yes")),
+        ("PrivateDevices", Variant::from(true)),
+        // The unit shares the network of the PC, and so the abstract sockets of the session. The
+        // address rule does not hold for 32-bit calls, so those are off.
+        (
+            "RestrictAddressFamilies",
+            Variant::from((true, vec!["AF_INET", "AF_INET6", "AF_NETLINK"])),
+        ),
+        (
+            "SystemCallArchitectures",
+            Variant::from(vec!["native"]),
+        ),
+        (
+            "TemporaryFileSystem",
+            Variant::from(vec![
+                ("/", "ro"),
+                ("/tmp", ""),
+                ("/home", ""),
+                ("/run", ""),
+            ]),
+        ),
+        ("BindReadOnlyPaths", Variant::from(read_only)),
+        (
+            "BindPaths",
+            Variant::from(vec![(build.folder, BUILD_DIR, false, MS_REC)]),
+        ),
+        (
+            "WorkingDirectory",
+            Variant::from("/tmp/build/pkg"),
+        ),
+        ("LimitCORE", Variant::from(0_u64)),
+        ("LimitCORESoft", Variant::from(0_u64)),
+        ("TasksMax", Variant::from(8192_u64)),
+        (
+            "RuntimeMaxUSec",
+            Variant::from(BUILD_LIMIT.as_micros() as u64),
+        ),
+        ("TimeoutStopUSec", Variant::from(5_000_000_u64)),
+        (
+            "StandardOutputFileDescriptor",
+            Variant::from(Fd::from(build.output)),
+        ),
+        (
+            "StandardErrorFileDescriptor",
+            Variant::from(Fd::from(build.output)),
+        ),
+    ]
+}
+
+/// How the main process of a service ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceEnd {
+    pub result: String,
+    /// `SIGCHLD`'s `si_code`: 1 for an exit, 2 and 3 for a signal.
+    pub code: i32,
+    /// The exit status or the signal.
+    pub status: i32,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -641,11 +779,94 @@ impl Systemd {
         .await
     }
 
+    /// The unit stays in memory after its end, until [`Systemd::unref_unit`]. systemd refuses the
+    /// start when it cannot apply a setting, so the build never runs with fewer.
+    pub async fn start_closed_wait(
+        &self,
+        build: &ClosedBuild<'_>,
+        timeout: Duration,
+    ) -> Result<(), StartError> {
+        let properties = closed_properties(build);
+        self.wait_for_job(
+            build.name,
+            timeout,
+            self.manager
+                .start_transient_unit(build.name, "fail", &properties, &[]),
+        )
+        .await
+    }
+
+    /// Fails when this connection holds no reference.
+    pub async fn unref_unit(&self, name: &str) -> zbus::Result<()> {
+        self.manager.unref_unit(name).await
+    }
+
+    pub async fn service_end(&self, name: &str) -> zbus::Result<ServiceEnd> {
+        let path = self.manager.get_unit(name).await?;
+        let mut properties = self
+            .properties(&path, SERVICE_INTERFACE)
+            .await?;
+        Ok(ServiceEnd {
+            result: take(&mut properties, "Result")?,
+            code: take(&mut properties, "ExecMainCode")?,
+            status: take(&mut properties, "ExecMainStatus")?,
+        })
+    }
+
+    /// Stops the unit and waits until systemd has dropped it. Ok(false) when it is still there
+    /// after `limit`.
+    pub async fn stop_until_gone(&self, name: &str, limit: Duration) -> zbus::Result<bool> {
+        const POLL: Duration = Duration::from_millis(50);
+        if self.loaded(name).await?.is_none() {
+            return Ok(true);
+        }
+        match self
+            .manager
+            .stop_unit(name, "replace")
+            .await
+        {
+            Err(zbus::Error::MethodError(error, _, _)) if error.as_str() == NO_SUCH_UNIT => {}
+            other => drop(other?),
+        }
+        let gone = async {
+            while self.loaded(name).await?.is_some() {
+                tokio::time::sleep(POLL).await;
+            }
+            Ok(true)
+        };
+        tokio::time::timeout(limit, gone)
+            .await
+            .unwrap_or(Ok(false))
+    }
+
     pub async fn active_state(&self, name: &str) -> zbus::Result<ActiveState> {
         Ok(self
             .loaded_state(name)
             .await?
             .unwrap_or(ActiveState::Inactive))
+    }
+
+    /// `None` when systemd has no unit of this name in memory, so that the name is free.
+    async fn loaded(&self, name: &str) -> zbus::Result<Option<OwnedObjectPath>> {
+        match self.manager.get_unit(name).await {
+            Ok(path) => Ok(Some(path)),
+            Err(zbus::Error::MethodError(error, _, _)) if error.as_str() == NO_SUCH_UNIT => {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// `None` when the name is free. Empty for a unit that never ran.
+    pub async fn loaded_invocation(&self, name: &str) -> zbus::Result<Option<String>> {
+        let Some(path) = self.loaded(name).await? else {
+            return Ok(None);
+        };
+        let id: Vec<u8> = self
+            .property(&path, UNIT_INTERFACE, "InvocationID")
+            .await?
+            .try_into()?;
+        Ok(Some(invocation_hex(&id).unwrap_or_default()))
     }
 
     pub async fn invocation_id(&self, name: &str) -> zbus::Result<String> {

@@ -375,6 +375,8 @@ async fn sigterm_cancels_the_run() {
 #[tokio::test]
 async fn the_runner_refuses_what_could_reach_the_real_installers() {
     let root = Root::new();
+    let digest = "0123456789abcdef".repeat(4);
+    let base = format!("example-tool={digest}");
     for args in [
         vec!["--id", RUN_ID, "--total", "1", "--test-child", "/tmp/x/child.sh"],
         vec!["--id", RUN_ID, "--total", "1", "--test-askpass", "/tmp/x"],
@@ -382,6 +384,9 @@ async fn the_runner_refuses_what_could_reach_the_real_installers() {
         vec!["--id", "../x", "--total", "1"],
         vec!["--total", "1"],
         vec!["--id", RUN_ID, "--total", "1", "--bogus"],
+        vec!["--id", RUN_ID, "--aur-build", "example-tool"],
+        vec!["--id", RUN_ID, "--total", "1", "--aur-build", &base],
+        vec!["--id", RUN_ID, "--total", "1", "--aur-install", "x"],
     ] {
         let output = command(&root, "update-run")
             .args(&args)
@@ -390,13 +395,21 @@ async fn the_runner_refuses_what_could_reach_the_real_installers() {
             .unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}");
     }
-    // The real script runs only inside system-update.service, which a test is not in.
-    let output = command(&root, "update-run")
-        .args(["--id", RUN_ID, "--total", "1"])
-        .output()
-        .await
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    // Each kind runs only inside system-update.service, which a test is not in.
+    for args in [
+        &["--total", "1"][..],
+        &["--total", "1", "--tools", "example-make"],
+        &["--aur-build", &base],
+        &["--total", "1", "--aur-install", &digest],
+    ] {
+        let output = command(&root, "update-run")
+            .args(["--id", RUN_ID])
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+    }
     assert!(
         !root.0.join(RUNTIME_SUBDIR).exists(),
         "nothing was made"

@@ -268,6 +268,8 @@ fn notifications_carry_the_owner() {
             body: "linux changed. Reboot to finish.".into(),
             actions: vec![("reboot", "Reboot"), ("log", "View log")],
             done: true,
+            kind: install::Kind::Install,
+            log: None,
         },
         0,
     );
@@ -289,6 +291,8 @@ fn a_finished_run_names_the_aur_updates_it_left_out() {
         body: "Finished in 5 s.".into(),
         actions: vec![first, ("log", "View log")],
         done,
+        kind: install::Kind::Install,
+        log: None,
     };
     let texts = |post: Post| {
         let keys: Vec<_> = post

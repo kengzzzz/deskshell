@@ -4,11 +4,15 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 
+use super::launch::Kind;
 use crate::helpers::is_reboot_package;
 
 pub const AUTH_MARKER: &str = "::system-update-auth-ok";
 /// A failed Flatpak update after a good system update.
 pub const FLATPAK_MARKER: &str = "::system-update-flatpak-failed";
+/// The system update is done and pacman installs the build tools now. They are not counted.
+pub const TOOLS_MARKER: &str = "::system-update-tools";
+pub const TOOLS_FAILED_MARKER: &str = "::system-update-tools-failed";
 pub const AUTH_FAILED: i32 = 97;
 pub const AUTH_ERROR: &str = "Authentication failed";
 /// Longer escapes are cut off and the rest of them shows as text.
@@ -171,6 +175,7 @@ fn blank(text: &[u8]) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunState {
     pub id: String,
+    pub kind: Kind,
     pub phase: &'static str,
     pub step: &'static str,
     pub total: i64,
@@ -180,6 +185,16 @@ pub struct RunState {
     pub error: String,
     pub reboot: Vec<String>,
     pub flatpak_failed: bool,
+    pub tools_failed: bool,
+    /// The package that builds now, which is `index` of `count`.
+    pub item: Option<String>,
+    pub index: u32,
+    pub count: u32,
+    /// The packages that a build run could not build. `error` is about the first one.
+    pub failed: Vec<String>,
+    pub log: String,
+    /// Where the built packages of a failed AUR install still are.
+    pub folder: Option<String>,
     pub rc: Option<i32>,
     pub started: i64,
     pub finished: Option<i64>,
@@ -189,6 +204,7 @@ impl RunState {
     pub fn new(id: &str, total: i64, started: i64) -> Self {
         Self {
             id: id.to_owned(),
+            kind: Kind::Install,
             phase: "auth",
             step: "",
             total,
@@ -198,6 +214,13 @@ impl RunState {
             error: String::new(),
             reboot: Vec::new(),
             flatpak_failed: false,
+            tools_failed: false,
+            item: None,
+            index: 0,
+            count: 0,
+            failed: Vec::new(),
+            log: String::new(),
+            folder: None,
             rc: None,
             started,
             finished: None,
@@ -208,6 +231,7 @@ impl RunState {
     pub fn to_json(&self) -> Value {
         json!({
             "id": self.id,
+            "kind": self.kind.name(),
             "phase": self.phase,
             "step": self.step,
             "total": self.total,
@@ -217,6 +241,13 @@ impl RunState {
             "error": self.error,
             "reboot": self.reboot,
             "flatpak_failed": self.flatpak_failed,
+            "tools_failed": self.tools_failed,
+            "item": self.item,
+            "index": self.index,
+            "count": self.count,
+            "failed": self.failed,
+            "log": self.log,
+            "folder": self.folder,
             "rc": self.rc,
             "started": self.started,
             "finished": self.finished,
@@ -240,11 +271,12 @@ pub struct Handled {
 pub struct Progress {
     pub state: RunState,
     packages: Vec<String>,
+    tools: bool,
 }
 
 impl Progress {
     pub fn new(state: RunState) -> Self {
-        Self { state, packages: Vec::new() }
+        Self { state, packages: Vec::new(), tools: false }
     }
 
     pub fn packages(&self) -> &[String] {
@@ -258,9 +290,11 @@ impl Progress {
             return handled;
         }
         let state = &mut self.state;
-        if is_final && text != AUTH_MARKER && text != FLATPAK_MARKER {
-            handled.log = true;
-        }
+        let marker = matches!(
+            text,
+            AUTH_MARKER | FLATPAK_MARKER | TOOLS_MARKER | TOOLS_FAILED_MARKER
+        );
+        handled.log = is_final && !marker;
         let set_step = |state: &mut RunState, step: &'static str, handled: &mut Handled| {
             if state.step != step {
                 state.step = step;
@@ -286,10 +320,11 @@ impl Progress {
             set_step(state, "install", &mut handled);
             set_number(&mut state.download, -1, &mut handled);
         } else if let Some(name) = package_op(text) {
-            if !self
-                .packages
-                .iter()
-                .any(|known| known == name)
+            if !self.tools
+                && !self
+                    .packages
+                    .iter()
+                    .any(|known| known == name)
             {
                 self.packages.push(name.to_owned());
             }
@@ -315,6 +350,11 @@ impl Progress {
             }
         } else if text == FLATPAK_MARKER {
             state.flatpak_failed = true;
+            handled.changed = true;
+        } else if text == TOOLS_MARKER {
+            self.tools = true;
+        } else if text == TOOLS_FAILED_MARKER {
+            state.tools_failed = true;
             handled.changed = true;
         } else if let Some(error) = text.strip_prefix("error:") {
             set_text(
@@ -359,8 +399,10 @@ impl Progress {
             } else {
                 std::mem::take(&mut state.error)
             }
-        } else {
+        } else if state.failed.is_empty() {
             String::new()
+        } else {
+            std::mem::take(&mut state.error)
         };
         state.rc = Some(rc);
         state.reboot = if state.phase == "done" {
@@ -370,6 +412,7 @@ impl Progress {
         };
         state.finished = Some(now);
         state.download = -1;
+        state.item = None;
     }
 }
 
