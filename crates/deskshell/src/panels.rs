@@ -50,16 +50,17 @@ impl Panel {
 
     pub fn namespace(self) -> &'static str {
         match self {
-            Self::Overview | Self::Clipboard | Self::PowerMenu | Self::Keybindings => {
-                "deskshell-overlay"
-            }
+            Self::Overview
+            | Self::Clipboard
+            | Self::PowerMenu
+            | Self::Keybindings
+            | Self::AurReview => "deskshell-overlay",
             Self::Launcher => "deskshell-launcher",
             Self::Calendar => "deskshell-calendar",
             Self::Media => "deskshell-media",
             Self::Hub => "deskshell-hub",
             Self::Updates => "deskshell-updates",
             Self::SharePicker => "deskshell-share-picker",
-            Self::AurReview => "deskshell-aur-review",
         }
     }
 
