@@ -39,6 +39,7 @@ fn each_kind_reads_back_from_a_state_line() {
             failed: vec![String::from("example-theme-git")],
             log: String::from("/cache/aur-build-example-tool.log"),
             folder: Some(String::from("/cache/aur-build")),
+            tools: 2,
             tools_failed: true,
             ..RunState::new("7", 3, 100)
         };
@@ -59,6 +60,7 @@ fn each_kind_reads_back_from_a_state_line() {
             job.folder.as_deref(),
             Some(Path::new("/cache/aur-build"))
         );
+        assert_eq!(job.tools, 2);
         assert!(job.tools_failed);
     }
 }

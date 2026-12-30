@@ -227,6 +227,20 @@ fn build_tools_are_not_updates() {
     }
 }
 
+/// `pacman -U` has no databases to sync.
+#[test]
+fn an_aur_install_starts_with_the_install_step() {
+    for (kind, step) in [(Kind::Install, "sync"), (Kind::AurInstall, "install")] {
+        let state = RunState { kind, ..RunState::new("7", 1, 100) };
+        let mut progress = Progress::new(state);
+        let handled = progress.handle(AUTH_MARKER, true);
+        assert!(handled.marker && handled.force);
+        assert_eq!(progress.state.step, step);
+        progress.handle("loading packages...", true);
+        assert_eq!(progress.state.step, step);
+    }
+}
+
 #[test]
 fn a_build_that_lost_a_package_keeps_the_reason() {
     let mut state = RunState { kind: Kind::AurBuild, ..RunState::new("7", 2, 100) };
@@ -386,6 +400,7 @@ fn the_state_json_fields() {
             "reboot",
             "started",
             "step",
+            "tools",
             "tools_failed",
             "total"
         ]

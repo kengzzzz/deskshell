@@ -1203,6 +1203,50 @@ fn build_tools_that_were_not_installed_are_named_beside_a_good_update() {
 }
 
 #[test]
+fn a_run_that_installed_only_build_tools_says_so() {
+    for (extra, summary) in [
+        (r#""tools":1"#, "1 build tool installed"),
+        (r#""tools":2"#, "2 build tools installed"),
+        (r#""tools":2,"done":3"#, "3 packages updated"),
+        (
+            r#""tools":2,"tools_failed":true"#,
+            "System is up to date",
+        ),
+        (r#""tools":0"#, "System is up to date"),
+    ] {
+        let notice = Notice::finish(&job(Phase::Done, extra)).unwrap();
+        assert_eq!(notice.summary, summary, "{extra}");
+    }
+}
+
+#[test]
+fn a_sentence_gets_one_end() {
+    for (error, body) in [
+        ("no space left", "no space left."),
+        ("no space left.", "no space left."),
+        (
+            "PGP signatures could not be verified!",
+            "PGP signatures could not be verified!",
+        ),
+        ("what now?", "what now?"),
+        ("waiting...", "waiting..."),
+        ("waiting…", "waiting…"),
+        ("in build() ", "in build()."),
+    ] {
+        assert_eq!(sentence(error), body);
+        let notice = Notice::finish(&job(
+            Phase::Failed,
+            &format!(r#""error":"{error}""#),
+        ))
+        .unwrap();
+        assert_eq!(
+            notice.body,
+            format!("{body} Finish it in a terminal.")
+        );
+    }
+}
+
+#[test]
 fn a_state_without_a_kind_is_an_install() {
     assert_eq!(job(Phase::Running, "").kind, Kind::Install);
     assert_eq!(

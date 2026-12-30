@@ -296,6 +296,8 @@ fn the_toasts_of_a_build() {
         "a log line is no markup"
     );
     assert_eq!(keys(&over), [log]);
+    let error = "One or more PGP signatures could not be verified!";
+    assert_eq!(post(&part, &failed, error, true).body, error);
 
     let old = desk([entry("example-lib", Stand::Failed)], None);
     let stopped = post(&old, &[], "The build stopped", false);
@@ -384,6 +386,10 @@ fn the_toasts_of_an_aur_install() {
     assert_eq!(
         failed("The system changed", None).body,
         "The system changed. The packages stay approved."
+    );
+    assert_eq!(
+        failed("No space left!", None).body,
+        "No space left! The packages stay approved."
     );
     assert_eq!(
         failed("", Some("/made-up")).body,

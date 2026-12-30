@@ -35,7 +35,9 @@ use super::closed::{self, Stop};
 use super::fake::{self, Scenario};
 use super::gate::{CancelTaken, Gate, PinTaken, Turn};
 use super::launch::{Kind, Launch};
-use super::parse::{AUTH_MARKER, Progress, RunState, Splitter, Stripper};
+use super::parse::{
+    AUTH_MARKER, NO_ANSWER_ERROR, OLD_BUILD_ERROR, Progress, RunState, Splitter, Stripper,
+};
 use super::protocol::{
     AuthView, FromClient, LineReader, Secret, answer_line, ok_line, refused_line, state_line,
 };
@@ -431,8 +433,13 @@ pub async fn run(config: Config) -> u8 {
     };
     let (events_tx, mut events) = mpsc::channel(EVENT_QUEUE);
     let total = config.launch.total();
+    let tools = match &config.launch {
+        Launch::Install { tools, .. } => tools.len() as u32,
+        Launch::AurBuild { .. } | Launch::AurInstall { .. } => 0,
+    };
     let state = RunState {
         kind,
+        tools,
         phase: if kind.asks_pin() { "auth" } else { "running" },
         count: if kind == Kind::AurBuild { total } else { 0 },
         log: log_path.map_or_else(String::new, |path| {
@@ -535,14 +542,13 @@ impl Runner {
         let clear = async {
             let systemd = connect(&self.config.bus)
                 .await
-                .map_err(|err| format!("systemd cannot be asked for an old build: {err}"))?;
+                .map_err(|err| {
+                    warn!(%err, "systemd cannot be asked for an old build");
+                    NO_ANSWER_ERROR
+                })?;
             match &systemd {
-                Some(systemd) if !closed::clear(systemd).await => Err(String::from(
-                    "An AUR build still runs and could not be stopped",
-                )),
-                None if self.config.child == ChildScript::Real => Err(String::from(
-                    "There is no bus to ask for an old build",
-                )),
+                Some(systemd) if !closed::clear(systemd).await => Err(OLD_BUILD_ERROR),
+                None if self.config.child == ChildScript::Real => Err(NO_ANSWER_ERROR),
                 _ => Ok(systemd),
             }
         };
@@ -552,7 +558,8 @@ impl Runner {
         };
         cleared.map_err(|why| {
             warn!("{why}");
-            self.forced = Some(Cow::Owned(why));
+            self.log_line(why);
+            self.forced = Some(Cow::Borrowed(why));
             End::Early { cancelled: false }
         })
     }

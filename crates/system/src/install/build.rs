@@ -173,7 +173,8 @@ pub async fn run(order: Order, steps: mpsc::Sender<Step>, mut stop: Stop) -> Bui
             result.ready = ready;
             for base in changed {
                 let error = format!("{base} was approved again or taken back during its build");
-                result.fail(&base, error, None);
+                let log = logs.join(log_name(&base));
+                result.fail(&base, error, Some(log));
             }
         }
         Some(Err(error)) => result.error = error,
@@ -425,7 +426,7 @@ fn settle(
         approved
     };
     let (built, dropped): (Vec<_>, Vec<_>) = built.into_iter().partition(approved);
-    let count = built.len();
+    let none_built = built.is_empty();
     let mut bases: Vec<ReadyBase> = earlier
         .into_iter()
         .filter(approved)
@@ -447,8 +448,13 @@ fn settle(
         .into_iter()
         .map(|ready| ready.base)
         .collect();
+    let packages: usize = ready
+        .bases
+        .iter()
+        .map(|base| base.packages.len())
+        .sum();
     Ok((
-        if count == 0 { 0 } else { ready.bases.len() as u32 },
+        if none_built { 0 } else { packages as u32 },
         dropped,
     ))
 }

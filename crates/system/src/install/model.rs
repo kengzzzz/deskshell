@@ -1,5 +1,6 @@
 //! The update service's state machine with no I/O, fed by the runner's socket.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -7,6 +8,7 @@ use std::time::Instant;
 use serde_json::{Map, Value};
 
 use super::launch::{Kind, Launch};
+use super::parse::{NO_ANSWER_ERROR, OLD_BUILD_ERROR};
 use super::pin::Pin;
 use super::protocol::{AuthView, Report};
 
@@ -56,6 +58,8 @@ pub struct Job {
     pub error: String,
     pub reboot: Vec<String>,
     pub flatpak_failed: bool,
+    /// How many build tools an Install run installs after the update.
+    pub tools: u32,
     pub tools_failed: bool,
     /// The AUR package that builds now, which is `index` of `count`.
     pub item: Option<String>,
@@ -146,6 +150,7 @@ impl Job {
             error: string(object.get("error")),
             reboot: strings(object.get("reboot")),
             flatpak_failed: flag(object.get("flatpak_failed")),
+            tools: small(object.get("tools")),
             tools_failed: flag(object.get("tools_failed")),
             item: object
                 .get("item")
@@ -376,6 +381,16 @@ pub struct Notice {
 
 const LOG: (&str, &str) = ("log", "View log");
 
+/// `text` with a full stop, when it does not end as a sentence already.
+pub fn sentence(text: &str) -> Cow<'_, str> {
+    let text = text.trim_end();
+    if text.ends_with(['.', '!', '?', '…']) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(format!("{text}."))
+    }
+}
+
 impl Notice {
     pub fn cancel_failed(kind: Kind) -> Self {
         let (summary, body) = match kind {
@@ -426,6 +441,12 @@ impl Notice {
                 String::from("The security key check failed. Nothing was installed."),
                 vec![LOG],
             ),
+            // A terminal would ask for the PIN beside the build.
+            _ if [OLD_BUILD_ERROR, NO_ANSWER_ERROR].contains(&job.error.as_str()) => (
+                String::from("The update did not start"),
+                sentence(&job.error).into_owned(),
+                vec![("log", "Open log")],
+            ),
             _ => {
                 let error = if job.error.is_empty() {
                     "pacman stopped with an error"
@@ -434,7 +455,7 @@ impl Notice {
                 };
                 (
                     String::from("Update needs your input"),
-                    format!("{error}. Finish it in a terminal."),
+                    format!("{} Finish it in a terminal.", sentence(error)),
                     vec![("terminal", "Open in terminal"), LOG],
                 )
             }
@@ -459,6 +480,12 @@ fn install_done(job: &Job) -> Texts {
         format!(
             "{count} package{} updated",
             if count == 1 { "" } else { "s" }
+        )
+    } else if job.tools > 0 && !job.tools_failed {
+        format!(
+            "{} build tool{} installed",
+            job.tools,
+            if job.tools == 1 { "" } else { "s" }
         )
     } else {
         String::from("System is up to date")

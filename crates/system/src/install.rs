@@ -17,7 +17,7 @@ mod service;
 pub use launch::{Kind, Launch};
 pub use model::{
     Action, AuthStage, End, Job, Model, Notice, Outcome, PamStage, Phase, Rejected, STEPS,
-    STOPPED_ERROR, State, StepState, Unit, Written, format_duration,
+    STOPPED_ERROR, State, StepState, Unit, Written, format_duration, sentence,
 };
 pub use pin::{MAX_PIN, Pin, line_fits};
 pub use protocol::{AuthView, Report};

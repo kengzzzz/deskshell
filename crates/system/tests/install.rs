@@ -2546,6 +2546,7 @@ async fn the_build_tools_reach_the_child_and_a_failed_one_fails_nothing() {
     .await;
     assert_eq!(child_args(&fake), tools);
     let state = fake.state.borrow().clone();
+    assert_eq!(state.job.tools, 2);
     assert!(state.job.tools_failed);
     assert_eq!(state.job.phase, Some(Phase::Done));
     assert_eq!(

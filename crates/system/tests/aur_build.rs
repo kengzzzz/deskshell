@@ -20,7 +20,7 @@ use deskshell_system::install::closed::UNIT;
 use deskshell_system::install::fake::Scenario;
 use deskshell_system::install::protocol::{FromRunner, LineReader, Report, cancel_line, pin_line};
 use deskshell_system::install::runner::{self, Bus, ChildScript};
-use deskshell_system::install::{Job, Kind, LAST_FILE, Launch, Phase};
+use deskshell_system::install::{Job, Kind, LAST_FILE, Launch, Notice, Phase};
 use deskshell_system::systemd::unit_path;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::UnixStream;
@@ -1125,6 +1125,17 @@ async fn no_run_goes_on_beside_a_build_that_stays() {
         assert_eq!(first.auth.prompt, None, "a prompt beside a build");
         assert_eq!(first.job.phase, Some(Phase::Failed));
         assert_eq!(task.await.unwrap(), 1);
+        assert_eq!(
+            other.log("system-update.log"),
+            format!("{}\n", first.job.error)
+        );
+        let notice = Notice::finish(&first.job).unwrap();
+        assert_eq!(notice.summary, "The update did not start");
+        assert_eq!(
+            notice.body,
+            "An AUR build still runs and could not be stopped."
+        );
+        assert_eq!(notice.actions, [("log", "Open log")]);
         first.job.error
     };
     let (error, (code, job)) = tokio::join!(watch, world.run(build));
@@ -1170,12 +1181,12 @@ async fn a_run_that_cannot_ask_systemd_shows_no_prompt() {
     assert_eq!(code, 1);
     let job = world.last();
     assert_eq!(job.phase, Some(Phase::Failed));
-    assert!(
-        job.error
-            .starts_with("systemd cannot be asked for an old build"),
-        "{}",
-        job.error
+    assert_eq!(
+        job.error,
+        "systemd did not say whether an AUR build still runs"
     );
+    let notice = Notice::finish(&job).unwrap();
+    assert_eq!(notice.actions, [("log", "Open log")]);
 }
 
 #[tokio::test]
@@ -1630,6 +1641,40 @@ async fn a_package_that_the_approval_does_not_name_is_thrown_away() {
     );
 }
 
+#[tokio::test]
+async fn the_packages_of_a_base_are_counted_one_by_one() {
+    let world = World::new(Units::default()).await;
+    let mut copy = String::new();
+    for name in ["example-tool", "example-tool-docs"] {
+        let made = world.made(name, "2-1", "", None);
+        copy.push_str(&format!("cp '{}' \"$PKGDEST\"\n", made.display()));
+    }
+    let digest = world.approve("example-tool", &copy, "");
+    let store = world.store();
+    let mut approval = store.approval("example-tool").unwrap();
+    approval
+        .packages
+        .push(String::from("example-tool-docs"));
+    let files = store
+        .files("example-tool", &digest)
+        .unwrap();
+    store
+        .approve(&approval, &files)
+        .unwrap();
+    world.append("installed", "example-tool-docs 1-1");
+
+    let split = (String::from("example-tool"), digest);
+    let (_, job) = world.build(&[split]).await;
+    assert_eq!(job.done, Some(2));
+    let other = world.good("example-other");
+    let (_, job) = world.build(&[other]).await;
+    assert_eq!(
+        job.done,
+        Some(3),
+        "with the ones of the run before"
+    );
+}
+
 /// Only files with the approved digest reach a build unit.
 #[tokio::test]
 async fn files_that_are_not_approved_are_not_built() {
@@ -1686,7 +1731,12 @@ async fn an_approval_that_changes_during_the_build_drops_the_result() {
         "example-tool was approved again or taken back during its build"
     );
     assert_eq!(
-        job.log, None,
+        job.log,
+        Some(
+            world
+                .root
+                .join("logs/aur-build-example-tool.log")
+        ),
         "not the log of the package after it"
     );
     world.assert_only_approved("example-tool", new);

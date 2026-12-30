@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use deskshell_notify::{Post, Urgency};
-use deskshell_system::install::Job;
+use deskshell_system::install::{Job, sentence};
 
 use super::desk::Desk;
 use crate::updates::{APP_NAME, OWNER};
@@ -89,10 +89,9 @@ fn missing_tools(desk: &Desk, failed: &[String]) -> String {
     }
 }
 
-/// The error without its full stop, so that a sentence can go on after it.
 fn error_or(job: &Job, other: &str) -> String {
     let error = if job.error.is_empty() { other } else { &job.error };
-    plain(error.trim_end_matches('.'))
+    plain(&sentence(error))
 }
 
 /// None when the PIN sheet opens and every package was built.
@@ -128,10 +127,7 @@ pub fn built(desk: &Desk, job: &Job, sheet_opens: bool) -> Option<Post> {
     }
     if let Some(summary) = failure {
         let mut body = match &job.failed[..] {
-            [_] => format!(
-                "{}.",
-                error_or(job, "makepkg stopped with an error")
-            ),
+            [_] => error_or(job, "makepkg stopped with an error"),
             several => names(several.iter().map(String::as_str)),
         };
         body.push_str(&missing_tools(desk, &job.failed));
@@ -145,7 +141,7 @@ pub fn built(desk: &Desk, job: &Job, sheet_opens: bool) -> Option<Post> {
         return None;
     }
     let reason =
-        if job.error.is_empty() { String::new() } else { format!("{}. ", error_or(job, "")) };
+        if job.error.is_empty() { String::new() } else { format!("{} ", error_or(job, "")) };
     let mut actions = vec![(REVIEW.to_owned(), "Review")];
     actions.extend(log_action(job));
     Some(post(
@@ -183,7 +179,7 @@ pub fn not_installed(job: &Job) -> Post {
     post(
         String::from("The AUR packages were not installed"),
         format!(
-            "{}. {after}",
+            "{} {after}",
             error_or(job, "pacman stopped with an error")
         ),
         log_action(job).into_iter().collect(),

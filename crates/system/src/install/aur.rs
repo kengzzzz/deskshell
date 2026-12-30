@@ -120,6 +120,7 @@ pub fn packages(
         &|depends| missing(places, depends),
     )
 }
+
 /// What `ready.json` says, when nothing that it is about has changed. This is quick, so it also
 /// comes before the PIN. An old result is removed, other than one that the sheet did not show.
 pub fn still_ready(places: &Places, id: &Digest) -> Result<Ready, String> {

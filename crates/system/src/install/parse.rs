@@ -15,6 +15,9 @@ pub const TOOLS_MARKER: &str = "::system-update-tools";
 pub const TOOLS_FAILED_MARKER: &str = "::system-update-tools-failed";
 pub const AUTH_FAILED: i32 = 97;
 pub const AUTH_ERROR: &str = "Authentication failed";
+/// The two errors of a run that ends before its prompt, because a build may still run.
+pub const OLD_BUILD_ERROR: &str = "An AUR build still runs and could not be stopped";
+pub const NO_ANSWER_ERROR: &str = "systemd did not say whether an AUR build still runs";
 /// Longer escapes are cut off and the rest of them shows as text.
 const MAX_ESCAPE: usize = 4096;
 pub const MAX_LINE: usize = 8192;
@@ -185,6 +188,8 @@ pub struct RunState {
     pub error: String,
     pub reboot: Vec<String>,
     pub flatpak_failed: bool,
+    /// How many build tools the run installs after the update.
+    pub tools: u32,
     pub tools_failed: bool,
     /// The package that builds now, which is `index` of `count`.
     pub item: Option<String>,
@@ -214,6 +219,7 @@ impl RunState {
             error: String::new(),
             reboot: Vec::new(),
             flatpak_failed: false,
+            tools: 0,
             tools_failed: false,
             item: None,
             index: 0,
@@ -241,6 +247,7 @@ impl RunState {
             "error": self.error,
             "reboot": self.reboot,
             "flatpak_failed": self.flatpak_failed,
+            "tools": self.tools,
             "tools_failed": self.tools_failed,
             "item": self.item,
             "index": self.index,
@@ -308,7 +315,9 @@ impl Progress {
                 state.phase = "running";
                 handled.changed = true;
             }
-            set_step(state, "sync", &mut handled);
+            // `pacman -U` syncs and downloads nothing.
+            let first = if state.kind == Kind::AurInstall { "install" } else { "sync" };
+            set_step(state, first, &mut handled);
         } else if text.starts_with(":: Synchronizing package databases") {
             set_step(state, "sync", &mut handled);
         } else if text.starts_with(":: Retrieving packages") {
