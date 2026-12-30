@@ -2002,8 +2002,8 @@ pub fn bar_settings(theme: &deskshell_ui::Theme, output: u32) -> NewLayerShellSe
     }
 }
 
-/// Overlay, not Top: Hyprland 0.57.2 draws only the fullscreen window while one covers the
-/// output, unless an Overlay layer shows, so a Top popup never appears there.
+/// Overlay, not Top: stock Hyprland 0.57.2 draws only the fullscreen window while one covers the
+/// output, unless an Overlay layer shows. A fullscreen window also hides the Top layers before it.
 pub fn osd_settings(output: Option<u32>, top: i32) -> NewLayerShellSettings {
     NewLayerShellSettings {
         size: LayerSize::px(osd::POPUP_WIDTH as u32, osd::POPUP_HEIGHT),

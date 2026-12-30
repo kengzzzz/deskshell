@@ -541,7 +541,7 @@ impl Bars {
         }
     }
 
-    /// Whether a fullscreen window covers the focused bar, and with it every toast.
+    /// Whether a fullscreen window covers the focused bar, and on stock Hyprland every toast.
     pub fn covered(&self) -> bool {
         self.hypr
             .focused()

@@ -261,7 +261,7 @@ pub enum Effect {
         body: String,
         sound: bool,
     },
-    /// One line over a fullscreen window, which hides toasts.
+    /// One line over a fullscreen window. Stock Hyprland draws no toast there.
     Popup {
         icon: &'static str,
         text: &'static str,
