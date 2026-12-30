@@ -657,7 +657,12 @@ impl Runner {
 
     fn view(&self) -> AuthView {
         if self.config.launch.kind().asks_pin() {
-            return self.gate.view();
+            let view = self.gate.view();
+            if self.ended {
+                // A run that ends beside an old build never opened its first prompt.
+                return AuthView { prompt: None, can_stop: false, ..view };
+            }
+            return view;
         }
         AuthView {
             prompt: None,

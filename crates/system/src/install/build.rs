@@ -261,7 +261,10 @@ fn prepare(
         .approval(base)
         .filter(|approval| approval.digest == *digest)
         .ok_or("These files are not approved any more")?;
-    let files = copy(places, base, digest)
+    let files = store
+        .files(base, digest)
+        .map_err(|err| format!("The approved files cannot be read: {err}"))?;
+    let files = copy(places, base, &files)
         .map_err(|err| format!("The build folder cannot be made: {err}"))?;
     if files.digest() != *digest {
         return Err(String::from(
@@ -272,7 +275,7 @@ fn prepare(
     Ok((approval, files, srcinfo.keys))
 }
 
-fn copy(places: &Places, base: &str, digest: &Digest) -> io::Result<Files> {
+fn copy(places: &Places, base: &str, files: &Files) -> io::Result<Files> {
     let folder = places.folder(base);
     let mut private = DirBuilder::new();
     private.recursive(true).mode(0o700);
@@ -280,7 +283,6 @@ fn copy(places: &Places, base: &str, digest: &Digest) -> io::Result<Files> {
     aur::remove_tree(&folder)?;
     private.recursive(false);
     private.create(&folder)?;
-    let files = places.store().files(base, digest)?;
     for name in BUILD_FOLDERS {
         let path = folder.join(name);
         if name == "pkg" {
