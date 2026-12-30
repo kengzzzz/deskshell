@@ -83,7 +83,9 @@ struct Live {
     /// As sent, without the fallback, for the focus grant.
     app_name: String,
     resident: bool,
+    /// Only the shell's own posts have one. The bus can neither replace nor close those.
     owner: Option<String>,
+    through_dnd: bool,
 }
 
 pub(crate) struct Store {
@@ -131,6 +133,7 @@ impl Store {
 
         if replaces_id != 0
             && let Some(live) = self.live.get_mut(&replaces_id)
+            && live.owner.is_none()
         {
             let old = &live.entry;
             let (actions, inline_reply) =
@@ -208,7 +211,7 @@ impl Store {
         if placed {
             self.live.insert(
                 id,
-                Live { entry, app_name: raw_name, resident, owner: None },
+                Live { entry, app_name: raw_name, resident, owner: None, through_dnd },
             );
         } else {
             // Transient under DnD: nothing can show it, so it ends at once.
@@ -222,7 +225,13 @@ impl Store {
     /// An unknown id does nothing.
     pub fn close_notification(&mut self, state: &watch::Sender<State>, id: u32) -> Outcome {
         let mut outcome = Outcome::default();
-        self.close(state, id, reason::CLOSED, &mut outcome);
+        if self
+            .live
+            .get(&id)
+            .is_some_and(|live| live.owner.is_none())
+        {
+            self.close(state, id, reason::CLOSED, &mut outcome);
+        }
         outcome
     }
 
@@ -236,7 +245,14 @@ impl Store {
                 state.send_modify(|state| {
                     state.dnd.toggle();
                     if state.dnd {
-                        let gone = std::mem::take(&mut state.popups);
+                        let gone: Vec<_> = state
+                            .popups
+                            .extract_if(.., |entry| {
+                                self.live
+                                    .get(&entry.server_id)
+                                    .is_none_or(|live| !live.through_dnd)
+                            })
+                            .collect();
                         orphans = orphaned(&self.live, state, &gone);
                     }
                 });
@@ -676,5 +692,58 @@ mod tests {
         store.command(&state, Command::PostWith(critical, extra), 1001);
         assert_eq!(rx.borrow().popups.len(), 1);
         assert_eq!(rx.borrow().history.len(), 2);
+    }
+
+    #[test]
+    fn turning_dnd_on_leaves_a_post_that_ignores_it() {
+        let (state, rx) = watch::channel(State::default());
+        let mut store = Store::new();
+        let extra = Extra { through_dnd: true, ..Extra::default() };
+        store.command(&state, Command::PostWith(post(), extra), 1000);
+        store.command(&state, Command::Post(post()), 1001);
+        let kept = rx.borrow().popups[1].uid.clone();
+        store.command(&state, Command::ToggleDnd, 1002);
+        let state = rx.borrow();
+        let left: Vec<_> = state
+            .popups
+            .iter()
+            .map(|entry| &entry.uid)
+            .collect();
+        assert_eq!(left, [&kept]);
+    }
+
+    #[test]
+    fn the_bus_cannot_touch_the_shells_own_posts() {
+        let (state, rx) = watch::channel(State { dnd: true, ..State::default() });
+        let mut store = Store::new();
+        let extra = Extra { through_dnd: true, ..Extra::default() };
+        store.command(&state, Command::PostWith(post(), extra), 1000);
+        let id = rx.borrow().popups[0].server_id;
+        let stale = Incoming {
+            app_name: "app".into(),
+            replaces_id: id,
+            app_icon: String::new(),
+            summary: "an old id".into(),
+            body: String::new(),
+            actions: None,
+            hints: Hints::default(),
+            through_dnd: false,
+        };
+        let (new, _) = store.notify(&state, stale, 1001);
+        assert_ne!(new, id, "it becomes one of its own");
+        assert!(
+            store
+                .close_notification(&state, id)
+                .signals
+                .is_empty()
+        );
+        let state = rx.borrow();
+        assert_eq!(
+            state.popups.len(),
+            1,
+            "do not disturb hides the app's"
+        );
+        assert_eq!(state.popups[0].summary, "2 packages updated");
+        assert_eq!(state.history.len(), 2);
     }
 }
