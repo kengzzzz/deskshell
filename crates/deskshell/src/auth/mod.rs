@@ -445,7 +445,8 @@ impl Auth {
     pub fn event(&mut self, event: Event, requests: &mut Vec<Request>) -> bool {
         let changed = match event {
             Event::Touch(touch) => {
-                let changed = self.touch != touch;
+                // An overdue wait looks the same.
+                let changed = (self.touch.gpg, self.touch.u2f) != (touch.gpg, touch.u2f);
                 self.touch = touch;
                 changed
             }

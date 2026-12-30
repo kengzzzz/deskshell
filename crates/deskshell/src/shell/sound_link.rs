@@ -37,6 +37,7 @@ impl Shell {
         if self
             .touch_sound
             .answer(generation, locked)
+            && !self.bar.dnd()
         {
             self.play(Sound::Attention)
         } else {
@@ -221,6 +222,19 @@ mod tests {
                 "dnd {dnd}, locked {locked}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn do_not_disturb_during_the_lock_read_silences_the_touch() {
+        let speaker = Speaker::new("late-dnd");
+        let (mut shell, _posts) = shell(&speaker, false);
+        began(&mut shell, false);
+        touch(&mut shell, OVERDUE);
+        let (_, state) = watch::channel(NotifyState { dnd: true, ..NotifyState::default() });
+        let links = Links { sounds: Some(speaker.dir.join("pulse")), ..Links::default() };
+        shell.bar = BarState::new(links, None, Some(&state), None);
+        let task = shell.update(Message::TouchSound { generation: 1, locked: false });
+        assert_eq!(speaker.plays(task).await, 0);
     }
 
     #[tokio::test]
