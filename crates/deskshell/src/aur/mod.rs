@@ -30,10 +30,8 @@ pub enum Request {
         token: u64,
         base: String,
     },
-    BuildAgain {
-        token: u64,
-        base: String,
-    },
+    /// The failed package of this name.
+    BuildAgain(String),
     /// The panel asked the AUR, and the package is not what the list says. `None` when nothing is
     /// left to do for it.
     Heard(Option<Box<Waiting>>),
@@ -52,7 +50,7 @@ impl std::fmt::Debug for Request {
                 )
             }
             Self::TakeBack { token, base } => write!(f, "TakeBack({token}, {base})"),
-            Self::BuildAgain { token, base } => write!(f, "BuildAgain({token}, {base})"),
+            Self::BuildAgain(base) => write!(f, "BuildAgain({base})"),
             Self::Heard(waiting) => write!(f, "Heard({waiting:?})"),
             Self::Run(step) => write!(f, "Run({step:?})"),
         }

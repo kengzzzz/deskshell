@@ -12,6 +12,7 @@ use self::pc::{Pc, files, files_with};
 use super::Inputs;
 use super::desk::{Desk, Entry};
 use super::step::{self, Step, after};
+use crate::updates::{Gap, View};
 
 #[path = "../../tests/aur_common/pc.rs"]
 pub(crate) mod pc;
@@ -146,6 +147,84 @@ fn the_main_button_of_each_state() {
         Some(ready(&["example-tool", "example-lib"])),
     );
     assert_eq!(button(&built, 12).as_deref(), Some("Install 2"));
+}
+
+#[test]
+fn the_text_in_place_of_the_main_button() {
+    use Stand::{Approved, Failed, ToReview};
+
+    let blocked = |mut entry: Entry| {
+        entry.needs.unknown = Some(String::from("no .SRCINFO"));
+        entry
+    };
+    for (entries, wanted) in [
+        (
+            vec![entry("example-tool", ToReview)],
+            "Nothing is approved to build yet",
+        ),
+        (
+            vec![entry("example-lib", ToReview), entry("example-tool", Failed)],
+            "Build again starts a failed package",
+        ),
+        (
+            vec![entry("example-lib", ToReview), blocked(entry("example-tool", Failed))],
+            "An approved package cannot be built yet",
+        ),
+        (
+            vec![blocked(entry("example-tool", Approved))],
+            "An approved package cannot be built yet",
+        ),
+    ] {
+        let desk = desk(entries, None);
+        assert_eq!(button(&desk, 12), None);
+        assert_eq!(step::idle(&desk), wanted);
+    }
+}
+
+#[test]
+fn a_run_goes_on_until_the_next_step_is_known() {
+    let desk = desk([entry("example-tool", Stand::Approved)], None);
+    let nothing = Desk::default();
+    let between = |gap, desk| step::between(&View { gap, ..View::default() }, desk);
+    assert_eq!(between(None, &desk), None);
+    for (kind, starts, over) in [
+        (
+            Kind::Install,
+            "Starting the update",
+            "Finishing the update",
+        ),
+        (
+            Kind::AurBuild,
+            "Starting the build",
+            "Finishing the build",
+        ),
+        (
+            Kind::AurInstall,
+            "Starting the install",
+            "Finishing the install",
+        ),
+    ] {
+        assert_eq!(
+            between(Some(Gap::Starts(kind)), &desk),
+            Some(starts)
+        );
+        for done in [false, true] {
+            assert_eq!(
+                between(Some(Gap::Over { kind, done }), &nothing),
+                Some(over)
+            );
+        }
+    }
+    let over = |done| Some(Gap::Over { kind: Kind::Install, done });
+    assert_eq!(
+        between(over(true), &desk),
+        Some("Starting the build")
+    );
+    assert_eq!(
+        between(over(false), &desk),
+        Some("Finishing the update"),
+        "a stopped update builds nothing"
+    );
 }
 
 #[test]

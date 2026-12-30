@@ -98,10 +98,15 @@ pub async fn run(order: Order, steps: mpsc::Sender<Step>, mut stop: Stop) -> Bui
     let mut built = Vec::new();
     for (index, (base, digest)) in (1..).zip(&*bases) {
         let path = logs.join(log_name(base));
+        let log = Log::open(&path);
+        if log.is_ok() && !stop.is_set() {
+            let (places, base) = (Arc::clone(&places), base.clone());
+            blocking(move || forget_failure(&places, &base)).await;
+        }
         let _ = steps
             .send(Step::Building { index, base: base.clone(), log: path.clone() })
             .await;
-        let mut log = match Log::open(&path) {
+        let mut log = match log {
             Ok(log) => log,
             Err(err) => {
                 warn!(%err, log = %path.display(), "cannot open the log");
@@ -262,8 +267,7 @@ async fn one(
     Ok(packages)
 }
 
-/// Copies the approved files, and takes the digest of the copy that will be built. The failure of
-/// the last build ends here, because this one starts now.
+/// Copies the approved files, and takes the digest of the copy that will be built.
 fn prepare(
     places: &Places,
     base: &str,
@@ -285,9 +289,6 @@ fn prepare(
         ));
     }
     let srcinfo = SrcInfo::of(&files, std::env::consts::ARCH)?;
-    if let Err(err) = store.clear_failed(base) {
-        warn!(%err, base, "cannot remove failed.json");
-    }
     Ok((approval, files, srcinfo.keys))
 }
 
@@ -381,6 +382,13 @@ fn keep_only(folder: &Path, packages: &[ReadyPackage]) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Before the shell hears of the build, because it reads the packages again then.
+fn forget_failure(places: &Places, base: &str) {
+    if let Err(err) = places.store().clear_failed(base) {
+        warn!(%err, base, "cannot remove failed.json");
+    }
 }
 
 /// Files that are not approved any more did not fail, so nothing is noted for them.

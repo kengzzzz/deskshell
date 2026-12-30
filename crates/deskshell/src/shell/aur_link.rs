@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use deskshell_notify::Command as NotifyCommand;
 use deskshell_pacman::Config;
-use deskshell_pacman::review::{Store, Waiting};
+use deskshell_pacman::review::{Stand, Store, Waiting};
 use deskshell_system::State as SystemState;
 use deskshell_system::install::{Ended, Kind, Launch};
 use iced::futures::{Stream, StreamExt, stream};
@@ -37,12 +37,8 @@ pub enum Event {
         token: u64,
         read: Option<Read>,
     },
-    /// The failure of `base` is forgotten.
-    Again {
-        token: u64,
-        base: String,
-        read: Option<Read>,
-    },
+    /// A failed package that misses a build tool counts as approved again.
+    Again(Option<Read>),
     Ended {
         ended: Ended,
         read: Option<Read>,
@@ -254,19 +250,23 @@ impl Shell {
                     self.aur_tell_review(aur_review::Message::Stored { token, result }),
                 ])
             }
-            Event::Again { token, base, read } => {
+            Event::Again(read) => {
                 let result = answer(read.as_ref());
-                let cleared = result.is_ok();
                 let taken = self.aur_take(read);
-                let told = self.aur_tell_review(aur_review::Message::Stored { token, result });
-                let build = if cleared { self.aur_build_again(&base) } else { Task::none() };
-                Task::batch([taken, told, build])
+                match result {
+                    Ok(()) => Task::batch([taken, self.aur_run(Step::Update)]),
+                    Err(error) => {
+                        warn!(error, "the failure of an AUR package stays");
+                        taken
+                    }
+                }
             }
             Event::Ended { mut ended, read } => {
                 // Another run can have started since, and then the toast offers the next step.
                 let running = self.updates.running();
                 ended.unit_gone &= running.is_none();
-                let taken = self.aur_take(read);
+                self.updates.settle(&ended.run_id);
+                let taken = Task::batch([self.aur_take(read), self.aur_changed()]);
                 if ended.kind == Kind::Install && running == Some(Kind::AurBuild) {
                     debug!(
                         run_id = ended.run_id,
@@ -337,38 +337,45 @@ impl Shell {
                     move |read| Message::Aur(Event::Stored { token, read }),
                 )
             }
-            Request::BuildAgain { token, base } => {
-                let failed = base.clone();
-                Task::perform(
-                    self.aur
-                        .turn(move |store| store.clear_failed(&failed)),
-                    move |read| Message::Aur(Event::Again { token, base, read }),
-                )
-            }
+            Request::BuildAgain(base) => self.aur_build_again(base),
             Request::Heard(waiting) => {
                 if let Some(waiting) = waiting {
                     self.aur.hear(*waiting);
                 }
                 self.aur_read()
             }
+            Request::Run(step) if self.updates.view.gap.is_some() => {
+                debug!(?step, "another run goes on, dropped");
+                Task::none()
+            }
             Request::Run(step) => self.aur_run(step),
         }
     }
 
-    /// Starts nothing beside another run, or while a result waits for its PIN, because the end of
-    /// the build would replace it.
-    fn aur_build_again(&mut self, base: &str) -> Task<Message> {
-        let build = self
-            .aur
-            .desk
-            .builds()
-            .find(|(entry, _)| entry.waiting.base == base)
-            .filter(|(entry, _)| entry.needs.tools.is_empty())
-            .map(|(_, digest)| Launch::AurBuild { bases: vec![(base.to_owned(), digest)] });
-        match build {
-            Some(launch) if self.aur.desk.ready.is_none() => self.aur_launch(launch),
-            _ => Task::none(),
+    /// The failure stays until the runner starts the build. With a missing build tool the Install
+    /// run comes first, and its end builds only what does not count as failed.
+    fn aur_build_again(&mut self, base: String) -> Task<Message> {
+        let desk = &self.aur.desk;
+        let failed = desk.entries.iter().find(|entry| {
+            entry.waiting.base == base
+                && entry.stand() == Stand::Failed
+                && step::again_waits(entry, desk, &self.updates.view).is_none()
+        });
+        let Some((entry, approval)) =
+            failed.and_then(|entry| Some((entry, entry.approval.as_ref()?)))
+        else {
+            debug!(base, "it cannot be built again now");
+            return Task::none();
+        };
+        if entry.needs.tools.is_empty() {
+            let bases = vec![(base, approval.digest)];
+            return self.aur_launch(Launch::AurBuild { bases });
         }
+        Task::perform(
+            self.aur
+                .turn(move |store| store.clear_failed(&base)),
+            |read| Message::Aur(Event::Again(read)),
+        )
     }
 
     pub(super) fn aur_run(&mut self, step: Step) -> Task<Message> {
@@ -395,7 +402,7 @@ impl Shell {
         if !self.updates.launch(launch) {
             warn!("no runner for this run");
         }
-        Task::none()
+        self.aur_changed()
     }
 
     pub(super) fn aur_ended(&self, ended: Ended) -> Task<Message> {
@@ -437,7 +444,7 @@ impl Shell {
             Step::Install => self.aur.desk.ready.is_some(),
             Step::Update | Step::Build => self.aur.desk.builds().next().is_some(),
         };
-        if ready && !self.updates.busy() {
+        if ready && !self.updates.busy() && self.updates.view.gap.is_none() {
             self.aur_run(step)
         } else {
             self.panel_command(Panel::AurReview, Op::Show)

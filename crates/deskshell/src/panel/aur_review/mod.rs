@@ -316,12 +316,8 @@ impl AurReview {
                 }
             }
             Message::BuildAgain => {
-                if self.storing.is_none()
-                    && let Some(base) = &self.selected
-                {
-                    let (token, base) = (self.token, base.clone());
-                    self.storing = Some(Storing { token, base: base.clone(), approves: false });
-                    effects.push(Effect::Aur(Request::BuildAgain { token, base }));
+                if let Some(base) = &self.selected {
+                    effects.push(Effect::Aur(Request::BuildAgain(base.clone())));
                 }
             }
             Message::OpenLog => {

@@ -1522,12 +1522,19 @@ async fn a_failure_counts_until_the_next_build_of_its_package_starts() {
         world.hold("hold-gpg");
         let task = world.spawn(Launch::AurBuild { bases });
         let mut shell = world.shell().await;
+        shell
+            .until(|report| report.job.index == 1)
+            .await;
+        assert_eq!(
+            failed(&world),
+            [false, true],
+            "the shell reads it when it hears of the build"
+        );
         world
             .until("the first build", |world| {
                 world.root.join("gpg.log").exists()
             })
             .await;
-        assert_eq!(failed(&world), [false, true]);
         if cancelled {
             shell.cancel().await;
         }

@@ -104,8 +104,13 @@ impl Shell {
     pub(super) fn updates_event(&mut self, event: Event) -> Task<Message> {
         match event {
             Event::Changed => {
+                let item = self.updates.view.item.clone();
                 let view = if self.updates.sync() { self.updates_changed() } else { Task::none() };
-                Task::batch([view, self.updates_sheet_sync(false)])
+                // The runner has written what it knows of the packages before it names the next.
+                let now = &self.updates.view.item;
+                let read =
+                    if now.is_empty() || *now == item { Task::none() } else { self.aur_read() };
+                Task::batch([view, read, self.updates_sheet_sync(false)])
             }
             Event::Status | Event::Tick => self.updates_sheet_sync(true),
             Event::Effects(effects) => {
@@ -471,13 +476,17 @@ mod tests {
         };
         assert_eq!(total(&mut shell), 12);
 
-        job.send_modify(|job| job.ended = Some(ended));
+        job.send_modify(|job| {
+            job.run_id = String::from("1");
+            job.ended = Some(ended);
+        });
         let _ = shell.updates_event(Event::Changed);
         assert_eq!(
             total(&mut shell),
             0,
             "a run ended after the check"
         );
+        job.send_modify(|job| job.run_id = String::from("2"));
         counts.send_modify(|state| state.updates.counted = Some(ended));
         let _ = shell.updates_event(Event::Changed);
         assert_eq!(total(&mut shell), 12);

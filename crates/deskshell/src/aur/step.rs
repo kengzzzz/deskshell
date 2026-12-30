@@ -1,10 +1,12 @@
 //! What comes next: the main button of the review, and what follows the end of a run.
 
 use deskshell_notify::Post;
+use deskshell_pacman::review::Stand;
 use deskshell_system::install::{Ended, Kind, Launch, Outcome};
 
-use super::desk::Desk;
+use super::desk::{Desk, Entry};
 use super::{Inputs, toast};
+use crate::updates::{Gap, View};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -41,6 +43,51 @@ pub fn label(step: Step, inputs: Inputs<'_>) -> String {
         }
         Step::Build => format!("Build and install {builds}"),
         Step::Install => format!("Install {}", desk.ready_packages().count()),
+    }
+}
+
+/// For the time from the end of a run to the first word of the next one. Nothing starts by hand then.
+pub fn between(run: &View, desk: &Desk) -> Option<&'static str> {
+    Some(match run.gap? {
+        Gap::Starts(Kind::Install) => "Starting the update",
+        Gap::Starts(Kind::AurBuild) => "Starting the build",
+        Gap::Starts(Kind::AurInstall) => "Starting the install",
+        Gap::Over { kind: Kind::Install, done: true } if desk.builds().next().is_some() => {
+            "Starting the build"
+        }
+        Gap::Over { kind: Kind::Install, .. } => "Finishing the update",
+        Gap::Over { kind: Kind::AurBuild, .. } => "Finishing the build",
+        Gap::Over { kind: Kind::AurInstall, .. } => "Finishing the install",
+    })
+}
+
+/// Why there is no next step.
+pub fn idle(desk: &Desk) -> &'static str {
+    let starts = |entry: &Entry| entry.stand() == Stand::Failed && !entry.needs.blocks();
+    if desk.entries.iter().any(starts) {
+        "Build again starts a failed package"
+    } else if desk
+        .entries
+        .iter()
+        .any(|entry| entry.stand() != Stand::ToReview)
+    {
+        "An approved package cannot be built yet"
+    } else {
+        "Nothing is approved to build yet"
+    }
+}
+
+/// Why a failed package cannot be built again now. The end of a build replaces a result that waits
+/// for its PIN.
+pub fn again_waits(entry: &Entry, desk: &Desk, run: &View) -> Option<&'static str> {
+    if run.active || run.gap.is_some() {
+        Some("Another run is active")
+    } else if desk.ready.is_some() {
+        Some("Install the ready packages first")
+    } else if entry.needs.blocks() {
+        Some("It is not built while something is missing")
+    } else {
+        None
     }
 }
 

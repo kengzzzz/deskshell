@@ -10,10 +10,13 @@ use std::sync::Arc;
 use aur_common::pc::{Aur, Pc, files_of};
 use aur_common::{NOW, desk, entry, unchanged, waiting};
 use deskshell::aur::Request;
+use deskshell::aur::step::Step;
 use deskshell::panel::Effect;
 use deskshell::panel::aur_review::Message;
+use deskshell::updates::{Gap, View};
 use deskshell_pacman::Config;
 use deskshell_pacman::review::{Loaded, Member, Problem, Stand, Waiting};
+use deskshell_system::install::Kind;
 use iced::keyboard::{self, Modifiers};
 use iced::mouse;
 use iced::{Event, window};
@@ -947,4 +950,65 @@ fn an_approval_ends_the_skip_of_its_package() {
     tap(&mut rig);
     assert_eq!(stored(&mut rig), ["example-lib"]);
     assert_eq!(rig.find_all("Skipped").len(), 1);
+}
+
+/// A press on this button, and what it asks for.
+fn click(rig: &mut Rig, button: &str) -> Vec<Request> {
+    rig.requests();
+    rig.point_at(button);
+    rig.batch(&[HOLD, LET_GO]);
+    rig.requests()
+}
+
+#[test]
+fn build_again_waits_for_a_result_and_for_another_run() {
+    let base = "example-tool";
+    let again = [Request::BuildAgain(base.to_owned())];
+    let mut rig = Rig::new(desk([
+        entry(base, Stand::Failed),
+        entry("example-lib", Stand::Ready),
+    ]));
+    rig.fetched(Ok(unchanged(base)));
+    assert_eq!(click(&mut rig, "Build again"), []);
+    assert!(
+        rig.find("Install the ready packages first")
+            .is_some()
+    );
+
+    rig.desk = desk([entry(base, Stand::Failed)]);
+    rig.send(Message::Refresh);
+    assert!(
+        rig.find("Build again starts a failed package")
+            .is_some()
+    );
+    assert_eq!(click(&mut rig, "Build again"), again);
+    let started = Gap::Starts(Kind::AurBuild);
+    for run in
+        [View { gap: Some(started), ..View::default() }, View { active: true, ..View::default() }]
+    {
+        rig.run = run;
+        assert_eq!(click(&mut rig, "Build again"), []);
+        assert!(
+            rig.find("Another run is active")
+                .is_some()
+        );
+    }
+    rig.run = View::default();
+    assert_eq!(click(&mut rig, "Build again"), again);
+}
+
+#[test]
+fn the_main_button_is_gone_between_two_runs() {
+    let mut rig = Rig::new(desk([entry("example-tool", Stand::Approved)]));
+    assert_eq!(
+        click(&mut rig, "Build and install 1"),
+        [Request::Run(Step::Build)]
+    );
+    let gap = Gap::Over { kind: Kind::Install, done: true };
+    rig.run = View { gap: Some(gap), ..View::default() };
+    assert!(
+        rig.find("Build and install 1")
+            .is_none()
+    );
+    assert_eq!(click(&mut rig, "Starting the build"), []);
 }
