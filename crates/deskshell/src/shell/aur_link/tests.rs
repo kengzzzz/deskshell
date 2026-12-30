@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use deskshell_notify::{Post, State as NotifyState};
 use deskshell_pacman::review::{Digest, Failure, Files, Loaded, Ready, SrcInfo, Stand, needs};
-use deskshell_system::install::{self, Effect, Job, Notice, Outcome, PamStage, Phase};
+use deskshell_system::install::{self, Command, Effect, Job, Notice, Outcome, PamStage, Phase};
 use deskshell_ui::focus_grab;
 use iced_exwlshell::reexport::KeyboardInteractivity;
 use iced_test::runtime::Action;
@@ -873,6 +873,42 @@ async fn a_run_that_started_in_between_leaves_the_next_step_to_the_toast() {
     let posts = rig.posts();
     assert_eq!(posts.len(), 1, "{posts:?}");
     assert_eq!(actions(&posts[0]), [toast::INSTALL]);
+}
+
+#[tokio::test]
+async fn a_build_that_was_started_by_hand_needs_no_toast() {
+    let mut rig = Rig::new(&["example-tool"]).await;
+    rig.pc.approve("example-tool");
+    rig.read().await;
+    let ended = || Ended {
+        run_id: String::from("1"),
+        kind: Kind::Install,
+        outcome: Outcome::Done,
+        unit_gone: true,
+        job: Box::default(),
+    };
+    rig.request(Request::Run(Step::Build))
+        .await;
+    rig.effects(vec![Effect::Ended(ended())])
+        .await;
+    assert_eq!(
+        rig.posts(),
+        [],
+        "the job has not answered the start"
+    );
+    assert!(rig.started().await.is_some());
+    rig.effects(vec![Effect::Ended(ended())])
+        .await;
+    assert_eq!(rig.posts(), []);
+    assert_eq!(rig.starts(), []);
+
+    rig.job
+        .send_modify(|state| state.job.kind = Kind::Install);
+    rig.effects(vec![Effect::Ended(ended())])
+        .await;
+    let posts = rig.posts();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(actions(&posts[0]), [toast::BUILD]);
 }
 
 #[tokio::test]

@@ -8,7 +8,7 @@ use deskshell_notify::Command as NotifyCommand;
 use deskshell_pacman::Config;
 use deskshell_pacman::review::{Store, Waiting};
 use deskshell_system::State as SystemState;
-use deskshell_system::install::{Command, Ended, Kind, Launch};
+use deskshell_system::install::{Ended, Kind, Launch};
 use iced::futures::{Stream, StreamExt, stream};
 use iced::{Subscription, Task, window};
 use tokio::sync::watch;
@@ -264,8 +264,16 @@ impl Shell {
             }
             Event::Ended { mut ended, read } => {
                 // Another run can have started since, and then the toast offers the next step.
-                ended.unit_gone &= !self.updates.busy();
+                let running = self.updates.running();
+                ended.unit_gone &= running.is_none();
                 let taken = self.aur_take(read);
+                if ended.kind == Kind::Install && running == Some(Kind::AurBuild) {
+                    debug!(
+                        run_id = ended.run_id,
+                        "the build after this run was started by hand"
+                    );
+                    return taken;
+                }
                 Task::batch([taken, self.aur_after(&ended)])
             }
         }
@@ -384,10 +392,7 @@ impl Shell {
             .state
             .updates
             .set_plan(self.aur.plan(launch.kind()));
-        if !self
-            .updates
-            .launch(Command::Start(launch))
-        {
+        if !self.updates.launch(launch) {
             warn!("no runner for this run");
         }
         Task::none()
