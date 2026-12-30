@@ -1,5 +1,6 @@
 //! The runner's reading of the pty output, with no I/O.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
@@ -85,6 +86,10 @@ impl Stripper {
                     match byte {
                         0x20..=0x3f => {}
                         0x40..=0x7e => self.state = Escape::None,
+                        0x1b => {
+                            self.state = Escape::Esc;
+                            self.length = 0;
+                        }
                         _ => {
                             self.state = Escape::None;
                             out.push(byte);
@@ -106,6 +111,17 @@ impl Stripper {
                 Escape::Charset => self.state = Escape::None,
             }
         }
+    }
+}
+
+/// `line` with a mark for each control character other than the tab, so a terminal only prints it.
+/// The stripper drops the escapes that it knows, and names of files do not go through it.
+pub fn clean_line(line: &str) -> Cow<'_, str> {
+    let control = |c: char| c.is_control() && c != '\t';
+    if line.contains(control) {
+        Cow::Owned(line.replace(control, "\u{fffd}"))
+    } else {
+        Cow::Borrowed(line)
     }
 }
 
@@ -244,7 +260,7 @@ impl RunState {
             "done": self.done,
             "current": self.current,
             "download": self.download,
-            "error": self.error,
+            "error": clean_line(&self.error),
             "reboot": self.reboot,
             "flatpak_failed": self.flatpak_failed,
             "tools": self.tools,
@@ -291,7 +307,8 @@ impl Progress {
     }
 
     pub fn handle(&mut self, text: &str, is_final: bool) -> Handled {
-        let text = text.trim();
+        let text = clean_line(text.trim());
+        let text = &*text;
         let mut handled = Handled::default();
         if text.is_empty() {
             return handled;

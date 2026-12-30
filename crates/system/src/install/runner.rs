@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write as _};
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::unix::fs::{
@@ -35,6 +35,7 @@ use super::closed::{self, Stop};
 use super::fake::{self, Scenario};
 use super::gate::{CancelTaken, Gate, PinTaken, Turn};
 use super::launch::{Kind, Launch};
+use super::log::LogFile;
 use super::parse::{
     AUTH_MARKER, NO_ANSWER_ERROR, OLD_BUILD_ERROR, Progress, RunState, Splitter, Stripper,
 };
@@ -192,7 +193,7 @@ fn now() -> i64 {
 }
 
 /// Makes `dir` a 0700 dir of this user, also when it exists with another mode.
-fn make_dir(dir: &Path) -> io::Result<()> {
+pub(super) fn make_dir(dir: &Path) -> io::Result<()> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -223,22 +224,6 @@ fn remove_stale(dir: &Path, ours: &str) {
             let _ = fs::remove_file(entry.path());
         }
     }
-}
-
-/// Truncated, mode 0600 also when it existed with another mode, never through a symlink.
-pub(super) fn open_log(path: &Path) -> io::Result<File> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .custom_flags(OFlags::NOFOLLOW.bits() as i32)
-        .open(path)?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    Ok(file)
 }
 
 fn replace(path: &Path, text: &str) -> io::Result<()> {
@@ -341,7 +326,7 @@ struct Runner {
     uid: u32,
     gate: Gate,
     progress: Progress,
-    log: Option<File>,
+    log: Option<LogFile>,
     clients: HashMap<u64, Client>,
     next_client: u64,
     events_tx: mpsc::Sender<Event>,
@@ -421,7 +406,7 @@ pub async fn run(config: Config) -> u8 {
     let log_path = log_file(kind).map(|name| config.logs.join(name));
     let log = match log_path
         .as_deref()
-        .map(open_log)
+        .map(LogFile::open)
         .transpose()
     {
         Ok(log) => log,
@@ -1096,7 +1081,8 @@ impl Runner {
 
     fn log_line(&mut self, text: &str) {
         if let Some(log) = &mut self.log {
-            let _ = writeln!(log, "{text}");
+            log.line(text);
+            log.flush();
         }
     }
 
@@ -1401,9 +1387,6 @@ impl Runner {
         }
         let state = &self.progress.state;
         info!(phase = state.phase, rc = ?state.rc, error = state.error, "the update ended");
-        if let Some(log) = &mut self.log {
-            let _ = log.flush();
-        }
         let code = match state.phase {
             "done" => EXIT_DONE,
             "cancelled" => EXIT_CANCELLED,

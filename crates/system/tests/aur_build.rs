@@ -914,6 +914,8 @@ async fn the_unit_has_every_setting() {
              \"SRCDEST=/tmp/build/src\", \"FAKEROOTDONTTRYCHOWN=1\", \"/usr/bin/makepkg\", \
              \"--nocolor\", \"--noconfirm\"], false)]",
         ),
+        ("InaccessiblePaths", "as", "[\"/dev/pts\"]"),
+        ("KeyringMode", "s", "\"private\""),
         ("LimitCORE", "t", "uint64 0"),
         ("LimitCORESoft", "t", "uint64 0"),
         ("NoNewPrivileges", "b", "true"),
@@ -921,6 +923,7 @@ async fn the_unit_has_every_setting() {
         ("PrivateIPC", "b", "true"),
         ("PrivatePIDs", "s", "\"yes\""),
         ("PrivateUsers", "b", "true"),
+        ("ProtectControlGroups", "b", "true"),
         (
             "RestrictAddressFamilies",
             "(bas)",
@@ -938,7 +941,8 @@ async fn the_unit_has_every_setting() {
         (
             "TemporaryFileSystem",
             "a(ss)",
-            "[(\"/\", \"ro\"), (\"/tmp\", \"\"), (\"/home\", \"\"), (\"/run\", \"\")]",
+            "[(\"/\", \"ro\"), (\"/tmp\", \"\"), (\"/home\", \"\"), (\"/run\", \"\"), \
+             (\"/dev/shm\", \"\")]",
         ),
         ("TimeoutStopUSec", "t", "uint64 5000000"),
         ("Type", "s", "\"exec\""),
@@ -1008,6 +1012,9 @@ async fn a_refused_setting_fails_the_build() {
         "PrivateIPC",
         "PrivatePIDs",
         "PrivateDevices",
+        "InaccessiblePaths",
+        "ProtectControlGroups",
+        "KeyringMode",
         "TemporaryFileSystem",
         "BindReadOnlyPaths",
         "BindPaths",
@@ -1898,6 +1905,26 @@ async fn read_only_folders_are_removed() {
     assert!(!world.folder("example-tool").exists());
 }
 
+#[tokio::test]
+async fn folders_that_others_could_read_become_private() {
+    let world = World::new(Units::default()).await;
+    let ours = [world.places.builds.clone(), world.root.join("logs")];
+    for folder in &ours {
+        fs::create_dir_all(folder).unwrap();
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let base = world.good("example-tool");
+    world.build(&[base]).await;
+    let modes = ours.map(|folder| {
+        fs::metadata(folder)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    });
+    assert_eq!(modes, [0o700, 0o700]);
+}
+
 /// What the run deletes and offers must be in the build folder itself.
 #[tokio::test]
 async fn an_output_folder_that_is_a_link_is_refused() {
@@ -1939,6 +1966,35 @@ exit 1
     assert_eq!(
         world.log("aur-build-example-tool.log"),
         "==> one\nload 100%\nno line end\n==> deskshell: makepkg exited with status 1\n"
+    );
+}
+
+/// The log is shown in a terminal, and the shell draws the error.
+#[tokio::test]
+async fn no_control_character_of_a_build_gets_into_a_text() {
+    let world = World::new(Units::default()).await;
+    let digest = world.approve(
+        "example-tool",
+        "printf '\\033[\\033]0;title\\007one\\302\\233 \\001\\177\\ttwo \\233\\n'
+echo x > \"$PKGDEST/$(printf 'a\\033]0;title\\007\\302\\235').pkg.tar\"
+",
+        "",
+    );
+    let (code, job) = world
+        .build(&[(String::from("example-tool"), digest)])
+        .await;
+    assert_eq!(code, 1);
+    let error = job.error;
+    let name = "a\u{fffd}]0;title\u{fffd}\u{fffd}.pkg.tar cannot be read: ";
+    assert!(error.starts_with(name), "{error:?}");
+    let failed = world
+        .store()
+        .failed("example-tool")
+        .unwrap();
+    assert_eq!(failed.error, error);
+    assert_eq!(
+        world.log("aur-build-example-tool.log"),
+        format!("one\u{fffd} \u{fffd}\u{fffd}\ttwo \u{fffd}\n==> deskshell: {error}\n")
     );
 }
 

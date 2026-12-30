@@ -55,6 +55,43 @@ fn an_escape_split_across_reads_still_goes() {
 }
 
 #[test]
+fn an_escape_inside_an_escape_starts_a_new_one() {
+    assert_eq!(strip(&[b"a\x1b[\x1b[1mb"]), b"ab");
+    assert_eq!(strip(&[b"a\x1b[1;\x1b]0;title\x07b"]), b"ab");
+    assert_eq!(
+        strip(&[b"a\x1b[1", b"\x1b", b"]0;tit", b"le\x1b\\b"]),
+        b"ab"
+    );
+}
+
+#[test]
+fn a_clean_line_has_no_control_characters() {
+    let kept = "tab\there, \u{e9} \u{a0}\u{4e2d} ~";
+    assert!(matches!(clean_line(kept), Cow::Borrowed(text) if text == kept));
+    assert_eq!(
+        clean_line("a\x1b]0;title\x07b\r\n\0\x7f"),
+        "a\u{fffd}]0;title\u{fffd}b\u{fffd}\u{fffd}\u{fffd}\u{fffd}"
+    );
+    assert_eq!(
+        clean_line("\u{80}\u{9b}1m\u{9d}0;title\u{9c}\u{9f}"),
+        "\u{fffd}\u{fffd}1m\u{fffd}0;title\u{fffd}\u{fffd}"
+    );
+}
+
+#[test]
+fn the_state_has_clean_texts() {
+    let mut progress = Progress::new(RunState::new("7", 2, 100));
+    progress.handle("(1/2) installing example\u{9b}tool", true);
+    progress.handle("error: a\x1bb", true);
+    let state = progress.state.to_json();
+    assert_eq!(state["current"], "example\u{fffd}tool");
+    assert_eq!(state["error"], "a\u{fffd}b");
+
+    progress.finish(1, false, Some("c\x1bd"), false, 110);
+    assert_eq!(progress.state.to_json()["error"], "c\u{fffd}d");
+}
+
+#[test]
 fn a_runaway_escape_ends_at_the_cap() {
     let mut input = b"\x1b]".to_vec();
     input.extend(std::iter::repeat_n(b'x', MAX_ESCAPE + 10));

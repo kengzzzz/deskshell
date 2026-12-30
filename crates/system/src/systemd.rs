@@ -266,6 +266,15 @@ fn closed_properties<'a>(build: &ClosedBuild<'a>) -> Vec<(&'static str, Variant<
         ("PrivateIPC", Variant::from(true)),
         ("PrivatePIDs", Variant::from("yes")),
         ("PrivateDevices", Variant::from(true)),
+        // The private `/dev` still has the terminals of the PC, where a PIN can be typed.
+        (
+            "InaccessiblePaths",
+            Variant::from(vec!["/dev/pts"]),
+        ),
+        // Else the build can stop or freeze the other units of the user and lift its own limits.
+        ("ProtectControlGroups", Variant::from(true)),
+        // The user's keyring is shared with a unit by default.
+        ("KeyringMode", Variant::from("private")),
         // The unit shares the network of the PC, and so the abstract sockets of the session. The
         // address rule does not hold for 32-bit calls, so those are off.
         (
@@ -289,6 +298,8 @@ fn closed_properties<'a>(build: &ClosedBuild<'a>) -> Vec<(&'static str, Variant<
                 ("/tmp", ""),
                 ("/home", ""),
                 ("/run", ""),
+                // Of the PC as well, and files in it would stay in the memory.
+                ("/dev/shm", ""),
             ]),
         ),
         ("BindReadOnlyPaths", Variant::from(read_only)),
