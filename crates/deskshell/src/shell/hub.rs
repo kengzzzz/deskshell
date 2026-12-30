@@ -20,6 +20,7 @@ pub enum Change {
     Audio,
     System,
     Hypr,
+    Aur,
 }
 
 /// The Hub's view borrows these for as long as the surface draws, which a `watch` borrow
@@ -97,7 +98,9 @@ impl Shell {
     }
 
     pub(super) fn hub_copy_all(&mut self) {
-        for change in [Change::Notify, Change::Net, Change::Audio, Change::System, Change::Hypr] {
+        for change in
+            [Change::Notify, Change::Net, Change::Audio, Change::System, Change::Hypr, Change::Aur]
+        {
             self.hub_copy(change);
         }
     }
@@ -134,6 +137,7 @@ impl Shell {
                         .clone_from(&receiver.borrow());
                 }
             }
+            Change::Aur => sources.aur.clone_from(&self.aur.desk),
             Change::Hypr => {
                 let hdr = hdr(self.hypr_state.as_ref());
                 let changed = hdr != sources.hdr;
@@ -153,7 +157,7 @@ impl Shell {
             return Task::none();
         }
         let sync = match change {
-            Change::Notify | Change::Net | Change::System => self
+            Change::Notify | Change::Net | Change::System | Change::Aur => self
                 .contents
                 .hub
                 .refresh(

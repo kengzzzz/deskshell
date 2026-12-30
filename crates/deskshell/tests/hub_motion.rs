@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
+use deskshell::aur::desk::Desk;
 use deskshell::notification::Message as EntryMessage;
 use deskshell::panel;
 use deskshell::panel::hub::{
@@ -2002,17 +2003,30 @@ fn the_updates_card_shows_a_check_mark_only_after_a_good_check() {
         .text("deployed_code")
         .unwrap()
         .center();
-    for (ready, total, error, checking, wanted) in [
-        (false, 0, None, false, "sync"),
-        (false, 0, Some("offline"), false, "warning"),
-        (false, 0, Some("offline"), true, "sync"),
-        (true, 0, None, false, "check_circle"),
-        (true, 0, None, true, "sync"),
-        (true, 0, Some("offline"), false, "warning"),
-        (true, 3, Some("offline"), false, "deployed_code"),
-        (true, 3, None, true, "deployed_code"),
+    let desk = rig.sources.aur.clone();
+    for (ready, total, aur, error, checking, wanted) in [
+        (false, 0, false, None, false, "sync"),
+        (false, 0, false, Some("offline"), false, "warning"),
+        (false, 0, false, Some("offline"), true, "sync"),
+        (true, 0, false, None, false, "check_circle"),
+        (true, 0, false, None, true, "sync"),
+        (true, 0, false, Some("offline"), false, "warning"),
+        (
+            true,
+            3,
+            false,
+            Some("offline"),
+            false,
+            "deployed_code",
+        ),
+        (true, 3, false, None, true, "deployed_code"),
+        (false, 0, true, None, false, "sync"),
+        (false, 0, true, Some("offline"), false, "warning"),
+        (true, 0, true, None, false, "deployed_code"),
+        (true, 0, true, None, true, "sync"),
     ] {
         rig.change(MS, |rig| {
+            rig.sources.aur = if aur { desk.clone() } else { Desk::default() };
             let updates = &mut rig.sources.system.updates;
             (updates.ready, updates.total) = (ready, total);
             updates.error = error.map(String::from);
@@ -2036,7 +2050,7 @@ fn the_updates_card_shows_a_check_mark_only_after_a_good_check() {
         assert_eq!(
             shown,
             [wanted],
-            "ready {ready}, total {total}, error {error:?}, checking {checking}"
+            "ready {ready}, total {total}, aur {aur}, error {error:?}, checking {checking}"
         );
     }
 }
@@ -2054,7 +2068,7 @@ fn aur_updates_alone_offer_the_review_in_place_of_the_install() {
             .count()
     };
     let found = rig.found();
-    assert!(found.text("Install").is_some() && found.text("Review").is_none());
+    assert!(found.text("Install").is_some() && found.text("Review").is_some());
     assert_eq!(terminals(&found), 2);
     rig.change(MS, |rig| {
         let updates = &mut rig.sources.system.updates;
@@ -2072,7 +2086,7 @@ fn aur_updates_alone_offer_the_review_in_place_of_the_install() {
     rig.events(&[release()]);
     let sent = clicks(&mut rig);
     assert!(
-        matches!(sent[..], [Message::Controls(Ctl::Terminal)]),
+        matches!(sent[..], [Message::Controls(Ctl::Review)]),
         "{sent:?}"
     );
 }

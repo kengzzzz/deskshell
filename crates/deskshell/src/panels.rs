@@ -14,10 +14,11 @@ pub enum Panel {
     Hub,
     Updates,
     SharePicker,
+    AurReview,
 }
 
 impl Panel {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Overview,
         Self::Clipboard,
         Self::PowerMenu,
@@ -28,6 +29,7 @@ impl Panel {
         Self::Hub,
         Self::Updates,
         Self::SharePicker,
+        Self::AurReview,
     ];
 
     pub fn title(self) -> &'static str {
@@ -42,6 +44,7 @@ impl Panel {
             Self::Hub => "Hub",
             Self::Updates => "Updates",
             Self::SharePicker => "Share picker",
+            Self::AurReview => "AUR review",
         }
     }
 
@@ -56,6 +59,7 @@ impl Panel {
             Self::Hub => "deskshell-hub",
             Self::Updates => "deskshell-updates",
             Self::SharePicker => "deskshell-share-picker",
+            Self::AurReview => "deskshell-aur-review",
         }
     }
 
@@ -68,6 +72,7 @@ impl Panel {
                 | Self::Keybindings
                 | Self::Launcher
                 | Self::SharePicker
+                | Self::AurReview
         )
     }
 
@@ -89,10 +94,11 @@ pub enum Target {
     Notifications,
     Media,
     Updates,
+    AurReview,
 }
 
 impl Target {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Overview,
         Self::Launcher,
         Self::Clipboard,
@@ -104,6 +110,7 @@ impl Target {
         Self::Notifications,
         Self::Media,
         Self::Updates,
+        Self::AurReview,
     ];
 
     pub fn name(self) -> &'static str {
@@ -119,6 +126,7 @@ impl Target {
             Self::Notifications => "notifications",
             Self::Media => "media",
             Self::Updates => "updates",
+            Self::AurReview => "review",
         }
     }
 
@@ -133,6 +141,7 @@ impl Target {
             Self::QuickSettings | Self::Hub | Self::Notifications => Panel::Hub,
             Self::Media => Panel::Media,
             Self::Updates => Panel::Updates,
+            Self::AurReview => Panel::AurReview,
         }
     }
 }
@@ -195,6 +204,7 @@ pub fn route(cancelled: bool, command: &Command) -> Route {
         Command::Media(ipc::Media::Show) => Route::Panel(Target::Media, Op::Show),
         Command::Media(ipc::Media::Hide) => Route::Panel(Target::Media, Op::Hide),
         Command::Updates(ipc::Updates::Toggle) => Route::Panel(Target::Updates, Op::Toggle),
+        Command::Review(ipc::Review::Toggle) => Route::Panel(Target::AurReview, Op::Toggle),
         Command::Windows(ipc::Windows::Refresh) => Route::RefreshWindows,
         Command::Notifications(ipc::Notifications::ToggleDnd) => Route::ToggleDnd,
         Command::Notifications(ipc::Notifications::Clear) => Route::ClearNotifications,

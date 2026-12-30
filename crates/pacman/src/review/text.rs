@@ -8,7 +8,8 @@ pub enum Part<'a> {
     /// Any other visible character, and the white space at the end of a line. The highlight
     /// needs a background, or white space stays invisible.
     Marked(&'a str),
-    /// A control, invisible or right-to-left character. Display is its code, such as `U+202E`.
+    /// A control, invisible or right-to-left character, or one that does not draw by itself.
+    /// Display is its code, such as `U+202E`.
     Code(char),
 }
 
@@ -63,11 +64,21 @@ pub fn shown(text: &str) -> String {
 fn class(character: char) -> Class {
     if matches!(character, ' '..='~' | '\t') {
         Class::Plain
-    } else if character.is_control() || character.is_whitespace() || hidden(character) {
+    } else if character.is_control()
+        || character.is_whitespace()
+        || hidden(character)
+        || needs_escape(character)
+    {
         Class::Code
     } else {
         Class::Marked
     }
+}
+
+/// Combining marks, private and unassigned characters. `Debug` escapes them, because they draw as
+/// nothing, as an empty box or into the character before them.
+fn needs_escape(character: char) -> bool {
+    character.escape_debug().next() == Some('\\')
 }
 
 /// Unicode's default ignorable and format characters, blank letters, and the blocks of the
@@ -177,7 +188,7 @@ mod tests {
                 "{character:?}"
             );
         }
-        for character in ['é', '\u{430}', '中', '€', '\u{301}', '\u{e000}', '🦀'] {
+        for character in ['é', '\u{430}', '中', '€', '\u{e01}', '🦀'] {
             let text = character.to_string();
             assert_eq!(
                 parts(&text).collect::<Vec<_>>(),
@@ -185,6 +196,20 @@ mod tests {
                 "{character:?}"
             );
         }
+    }
+
+    #[test]
+    fn characters_that_do_not_draw_by_themselves_are_codes() {
+        // A combining accent, a Thai vowel above, a private, an unassigned and a second private one.
+        for character in ['\u{301}', '\u{e31}', '\u{e000}', '\u{378}', '\u{f0000}'] {
+            let text = format!("e{character}é");
+            assert_eq!(
+                parts(&text).collect::<Vec<_>>(),
+                [Part::Plain("e"), Part::Code(character), Part::Marked("é")],
+                "{character:?}"
+            );
+        }
+        assert_eq!(shown("e\u{301}"), "eU+0301");
     }
 
     #[test]

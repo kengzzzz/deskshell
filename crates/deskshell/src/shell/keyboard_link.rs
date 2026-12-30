@@ -101,7 +101,8 @@ impl Shell {
                 | Panel::Calendar
                 | Panel::Media
                 | Panel::Updates
-                | Panel::SharePicker,
+                | Panel::SharePicker
+                | Panel::AurReview,
             ) => Holder::Other,
             None => Holder::Window,
         }

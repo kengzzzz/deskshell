@@ -25,8 +25,8 @@ use deskshell_system::install::launch::parse_base;
 use deskshell_system::install::protocol::{FromRunner, LineReader, cancel_line, pin_line};
 use deskshell_system::install::runner::{self, Bus, ChildScript};
 use deskshell_system::install::{
-    self, CancelReply, Config, Effect, Ended, Kind, Launch, Notice, Outcome, PamStage, Phase, Pin,
-    STOPPED_ERROR, Service,
+    self, CancelReply, Config, Effect, Ended, Job, Kind, Launch, Notice, Outcome, PamStage, Phase,
+    Pin, STOPPED_ERROR, Service,
 };
 use deskshell_system::systemd::{Systemd, TransientService};
 use tokio::io::AsyncWriteExt as _;
@@ -275,7 +275,7 @@ fn run_tests() -> ExitCode {
         an_aur_install_gets_the_built_files_and_removes_them,
         a_failed_aur_install_keeps_the_built_files,
         the_build_tools_reach_the_child_and_a_failed_one_fails_nothing,
-        a_build_shows_no_sheet_and_ends_with_its_own_notice,
+        a_build_shows_no_sheet_and_ends_with_its_kind,
         an_end_is_reported_when_its_unit_is_gone,
         a_unit_that_stays_ends_the_wait,
         a_start_before_the_end_is_reported_waits_for_it,
@@ -880,12 +880,16 @@ impl Fake {
 
     /// Up to the end of a run, without that end. The unit is gone by then.
     async fn end_effects(&mut self) -> Vec<Effect> {
+        self.run_effects().await.0
+    }
+
+    async fn run_effects(&mut self) -> (Vec<Effect>, Job) {
         let mut got = Vec::new();
         loop {
             match self.effect().await {
                 Effect::Ended(ended) => {
                     assert!(ended.unit_gone, "{ended:?}");
-                    return got;
+                    return (got, *ended.job);
                 }
                 effect => got.push(effect),
             }
@@ -1710,14 +1714,12 @@ async fn a_slow_start_job_is_followed_through_the_unit() {
 }
 
 async fn last_json_at_startup_posts_the_end_once() {
+    const LAST: &str =
+        r#"{"id":"42","phase":"failed","error":"Authentication failed","started":1,"finished":2}"#;
     let root = root();
     let update = dir(&root.0);
     std::fs::create_dir_all(&update).unwrap();
-    std::fs::write(
-        update.join(install::LAST_FILE),
-        r#"{"id":"42","phase":"failed","error":"Authentication failed","started":1,"finished":2}"#,
-    )
-    .unwrap();
+    std::fs::write(update.join(install::LAST_FILE), LAST).unwrap();
     let units = Arc::new(Mutex::new(Units::default()));
     let bus = PrivateBus::start();
     let server = bus.connect().await;
@@ -1764,6 +1766,7 @@ async fn last_json_at_startup_posts_the_end_once() {
                 kind: Kind::Install,
                 outcome: Outcome::Failed,
                 unit_gone: true,
+                job: Box::new(Job::parse(LAST).unwrap()),
             }),
         ]
     );
@@ -2414,13 +2417,13 @@ fn child_args(fake: &Fake) -> Vec<String> {
         .collect()
 }
 
-async fn pinned_run(fake: &mut Fake, launch: Launch) -> Vec<Effect> {
+async fn pinned_run(fake: &mut Fake, launch: Launch) -> (Vec<Effect>, Job) {
     fake.service
         .send(install::Command::Start(launch));
     fake.until("the PIN prompt", at_pin)
         .await;
     fake.pin(RIGHT_PIN);
-    fake.end_effects().await
+    fake.run_effects().await
 }
 
 fn last_notice(effects: &[Effect]) -> &Notice {
@@ -2443,7 +2446,7 @@ async fn an_aur_install_gets_the_built_files_and_removes_them() {
 
     let ready = built(fake.path());
     let launch = Launch::AurInstall { id: ready.id(), total: 2 };
-    let effects = pinned_run(&mut fake, launch).await;
+    let (effects, job) = pinned_run(&mut fake, launch).await;
     let state = fake.state.borrow().clone();
     assert_eq!(state.job.kind, Kind::AurInstall);
     assert_eq!(state.job.phase, Some(Phase::Done));
@@ -2473,10 +2476,14 @@ async fn an_aur_install_gets_the_built_files_and_removes_them() {
         .collect();
     assert_eq!(child_args(&fake), files);
     assert_eq!(fake.auth_log(), ["auth 123456"], "one login");
-    let notice = last_notice(&effects);
-    assert_eq!(notice.kind, Kind::AurInstall);
-    assert_eq!(notice.summary, "2 AUR packages updated");
-    assert_eq!(notice.log, Some(logs.join("aur-install.log")));
+    assert_eq!(
+        effects,
+        [Effect::RefreshUpdates, Effect::RefreshUpdates],
+        "the shell writes the text"
+    );
+    assert_eq!(job, state.job);
+    assert_eq!(job.done, Some(2));
+    assert_eq!(job.log, Some(logs.join("aur-install.log")));
 
     let store = places(fake.path()).store();
     assert_eq!(store.ready(), None);
@@ -2504,20 +2511,13 @@ async fn a_failed_aur_install_keeps_the_built_files() {
     let mut fake = fake(|units, _| units.scenario = "pkg-fail").await;
     let ready = built(fake.path());
     let launch = Launch::AurInstall { id: ready.id(), total: 2 };
-    let effects = pinned_run(&mut fake, launch).await;
-    let notice = last_notice(&effects);
+    let (_, job) = pinned_run(&mut fake, launch).await;
+    assert_eq!(job.phase, Some(Phase::Failed));
     assert_eq!(
-        notice.summary,
-        "The AUR packages were not installed"
+        job.error,
+        "failed to commit transaction (conflicting files)"
     );
-    assert_eq!(
-        notice.body,
-        format!(
-            "failed to commit transaction (conflicting files). The built packages are in {}.",
-            places(fake.path()).builds.display()
-        )
-    );
-    assert_eq!(notice.actions, [("log", "Open log")]);
+    assert_eq!(job.folder, Some(places(fake.path()).builds));
     let store = places(fake.path()).store();
     assert_eq!(store.ready().as_ref(), Some(&ready));
     for base in &ready.bases {
@@ -2529,7 +2529,7 @@ async fn a_failed_aur_install_keeps_the_built_files() {
 async fn the_build_tools_reach_the_child_and_a_failed_one_fails_nothing() {
     let mut fake = fake(|units, _| units.scenario = "tools-fail").await;
     let tools = vec![String::from("example-make"), String::from("example-cc")];
-    let effects = pinned_run(
+    let (effects, _) = pinned_run(
         &mut fake,
         Launch::Install { total: 2, tools: tools.clone() },
     )
@@ -2556,7 +2556,7 @@ async fn the_build_tools_reach_the_child_and_a_failed_one_fails_nothing() {
 }
 
 /// The fake manager of these tests has no build unit, so the run ends at once.
-async fn a_build_shows_no_sheet_and_ends_with_its_own_notice() {
+async fn a_build_shows_no_sheet_and_ends_with_its_kind() {
     let mut fake = fake(|_, root| hold(root, "start")).await;
     let bases = vec![(String::from("example-tool"), Digest::of(b""))];
     fake.service
@@ -2571,10 +2571,9 @@ async fn a_build_shows_no_sheet_and_ends_with_its_own_notice() {
     assert_eq!(launching.job.kind, Kind::AurBuild);
     assert!(launching.active() && !launching.auth_visible());
     fake.touch("gate-start");
-    let effects = fake.end_effects().await;
-    let notice = last_notice(&effects);
-    assert_eq!(notice.kind, Kind::AurBuild);
-    assert_eq!(notice.summary, "The AUR build stopped");
+    let (_, job) = fake.run_effects().await;
+    assert_eq!(job.kind, Kind::AurBuild);
+    assert_eq!(job.phase, Some(Phase::Failed));
     assert_eq!(
         fake.state.borrow().job.kind,
         Kind::AurBuild,
@@ -2621,10 +2620,7 @@ async fn a_unit_that_stays_ends_the_wait() {
         .await
         .unwrap();
     let ended = fake.end().await;
-    assert_eq!(
-        ended,
-        Ended { run_id, kind: Kind::Install, outcome: Outcome::Done, unit_gone: false }
-    );
+    assert_eq!((ended.run_id, ended.unit_gone), (run_id, false));
     fake.units.lock().unwrap().played = None;
     fake.no_effect().await;
 }
@@ -2665,11 +2661,8 @@ async fn a_shell_started_after_a_build_reports_its_end_once() {
     let fake = fake(|_, _| {}).await;
     let last = dir(fake.path()).join(install::LAST_FILE);
     std::fs::create_dir_all(dir(fake.path())).unwrap();
-    std::fs::write(
-        &last,
-        r#"{"id":"42","kind":"aur-build","phase":"done","done":2,"started":1,"finished":3}"#,
-    )
-    .unwrap();
+    let text = r#"{"id":"42","kind":"aur-build","phase":"done","done":2,"started":1,"finished":3}"#;
+    std::fs::write(&last, text).unwrap();
     for first in [true, false] {
         let (service, _state, mut effects) =
             Service::start(config(fake.path()), fake.systemd.clone());
@@ -2685,16 +2678,18 @@ async fn a_shell_started_after_a_build_reports_its_end_once() {
             assert!(got.is_empty(), "{got:?}");
             continue;
         }
-        assert_matches!(
-            &got[..],
-            [Effect::RefreshUpdates, Effect::Notify(notice), Effect::Ended(ended)]
-                if notice.summary == "2 AUR packages are ready"
-                    && *ended == Ended {
-                        run_id: String::from("42"),
-                        kind: Kind::AurBuild,
-                        outcome: Outcome::Done,
-                        unit_gone: true,
-                    }
+        assert_eq!(
+            got,
+            [
+                Effect::RefreshUpdates,
+                Effect::Ended(Ended {
+                    run_id: String::from("42"),
+                    kind: Kind::AurBuild,
+                    outcome: Outcome::Done,
+                    unit_gone: true,
+                    job: Box::new(Job::parse(text).unwrap()),
+                }),
+            ]
         );
     }
 }

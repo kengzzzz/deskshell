@@ -20,6 +20,7 @@ pub fn panel_icon(panel: Panel) -> &'static str {
         Panel::Hub => "dashboard",
         Panel::Updates => "system_update",
         Panel::SharePicker => "screen_share",
+        Panel::AurReview => "rate_review",
     }
 }
 

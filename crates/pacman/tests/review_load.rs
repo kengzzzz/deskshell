@@ -49,7 +49,7 @@ fn names(loaded: &Loaded) -> Vec<&str> {
 #[test]
 fn a_first_review_and_the_next_one() {
     let mut pc = setup("load");
-    let loaded = load(&pc.config, &waiting(&pc)).unwrap();
+    let loaded = load(&pc.config, &waiting(&pc), None).unwrap();
     assert_eq!(names(&loaded), ["PKGBUILD", ".SRCINFO"]);
     assert_eq!(loaded.labels, [Label::NeverReviewed]);
     assert_eq!(loaded.waiting, waiting(&pc));
@@ -67,13 +67,13 @@ fn a_first_review_and_the_next_one() {
         .unwrap();
     assert_eq!(waiting(&pc).stand, Stand::Approved);
 
-    let again = load(&pc.config, &waiting(&pc)).unwrap();
+    let again = load(&pc.config, &waiting(&pc), None).unwrap();
     assert_eq!(again.changes, []);
     assert_eq!(again.waiting.stand, Stand::Approved);
 
     publish(&mut pc, TOOL, "3-1", 3000, "pkgver=3\npkgrel=1\n");
     assert_eq!(waiting(&pc).stand, Stand::ToReview);
-    let loaded = load(&pc.config, &waiting(&pc)).unwrap();
+    let loaded = load(&pc.config, &waiting(&pc), None).unwrap();
     assert_eq!(loaded.labels, [Label::VersionOnly]);
     let texts: Vec<String> = loaded.changes[0]
         .rows
@@ -97,24 +97,69 @@ fn the_date_and_the_maintainer_belong_to_the_files_on_the_screen() {
     let mut pc = setup("fresh");
     let old = waiting(&pc);
     publish(&mut pc, TOOL, "3-1", 3000, "pkgver=3\n");
-    let loaded = load(&pc.config, &old).unwrap();
+    let loaded = load(&pc.config, &old, None).unwrap();
     assert_eq!(loaded.waiting.version, "3-1");
     assert_eq!(loaded.approval().last_modified, 3000);
     assert_eq!(loaded.approval().version, "3-1");
+}
+
+/// The AUR packs an archive on demand, which can take seconds.
+#[test]
+fn kept_files_are_taken_again_until_the_date_changes() {
+    let mut pc = setup("kept");
+    let last = waiting(&pc);
+    let first = load(&pc.config, &last, None).unwrap();
+    let downloads = |pc: &Pc| {
+        pc.server
+            .take()
+            .iter()
+            .filter(|seen| seen.target.starts_with("/snapshot/"))
+            .count()
+    };
+    assert_eq!(downloads(&pc), 1);
+
+    // The approval, the owner and the installed packages can be other ones by now.
+    pc.store
+        .approve(&first.approval(), &first.files)
+        .unwrap();
+    let again = load(&pc.config, &last, Some(&first)).unwrap();
+    assert_eq!(
+        pc.server.take().len(),
+        1,
+        "the AUR is asked for the date"
+    );
+    assert_eq!(again.files, first.files);
+    assert_eq!(again.waiting.stand, Stand::Approved);
+    assert_eq!(again.changes, []);
+
+    publish(&mut pc, TOOL, "3-1", 3000, "pkgver=3\npkgrel=1\n");
+    let next = load(&pc.config, &last, Some(&again)).unwrap();
+    assert_eq!(downloads(&pc), 1);
+    assert_eq!(names(&next), ["PKGBUILD", ".SRCINFO"]);
+    assert_eq!(next.waiting.last_modified, 3000);
+
+    let mut other = next.clone();
+    other.waiting.base = String::from("example-lib");
+    other.files = first.files;
+    let own = load(&pc.config, &last, Some(&other)).unwrap();
+    assert_eq!(
+        own.files, next.files,
+        "never the files of another package"
+    );
 }
 
 #[test]
 fn a_late_archive() {
     let mut pc = setup("late");
     pc.aur(TOOL, TOOL, "3-1", 3000);
-    let problem = load(&pc.config, &waiting(&pc)).unwrap_err();
+    let problem = load(&pc.config, &waiting(&pc), None).unwrap_err();
     assert_eq!(problem, Problem::NotPublished);
     assert_eq!(
         problem.to_string(),
         "The AUR has not published the files yet"
     );
     publish(&mut pc, TOOL, "3-1", 3000, "pkgver=3\n");
-    let loaded = load(&pc.config, &waiting(&pc)).unwrap();
+    let loaded = load(&pc.config, &waiting(&pc), None).unwrap();
     pc.store
         .approve(&loaded.approval(), &loaded.files)
         .unwrap();
@@ -122,7 +167,7 @@ fn a_late_archive() {
     let approved = waiting(&pc);
     publish(&mut pc, TOOL, "2-1", 2000, "pkgver=2\n");
     assert_eq!(
-        load(&pc.config, &approved).unwrap_err(),
+        load(&pc.config, &approved, None).unwrap_err(),
         Problem::NotPublished
     );
     assert_eq!(
@@ -139,7 +184,7 @@ fn the_same_archive_again_is_no_review() {
     let mut pc = Pc::new("same");
     pc.installed(GIT, "r96.abc-1", "");
     publish(&mut pc, GIT, "r75.bbb-1", 900, "x\n");
-    let loaded = load(&pc.config, &waiting(&pc)).unwrap();
+    let loaded = load(&pc.config, &waiting(&pc), None).unwrap();
     pc.store
         .approve(&loaded.approval(), &loaded.files)
         .unwrap();
@@ -149,7 +194,7 @@ fn the_same_archive_again_is_no_review() {
         .unwrap();
     pc.aur(GIT, GIT, "r75.bbb-1", 1000);
     assert_eq!(waiting(&pc).stand, Stand::ToReview);
-    let loaded = load(&pc.config, &waiting(&pc)).unwrap();
+    let loaded = load(&pc.config, &waiting(&pc), None).unwrap();
     assert_eq!(loaded.changes, []);
     assert_eq!(loaded.waiting.stand, Stand::Failed);
     assert_eq!(waiting(&pc).stand, Stand::Failed);
@@ -162,7 +207,7 @@ fn the_same_archive_again_is_no_review() {
     let last = waiting(&pc);
     assert_eq!(last.stand, Stand::ToReview);
     assert_eq!(
-        load(&pc.config, &last).unwrap_err(),
+        load(&pc.config, &last, None).unwrap_err(),
         Problem::Done,
         "no review and no build"
     );
@@ -182,13 +227,13 @@ fn other_files_under_the_approved_date() {
     let mut pc = Pc::new("other");
     pc.installed(GIT, "r96.abc-1", "");
     publish(&mut pc, GIT, "r75.bbb-1", 900, "old\n");
-    let loaded = load(&pc.config, &waiting(&pc)).unwrap();
+    let loaded = load(&pc.config, &waiting(&pc), None).unwrap();
     pc.store
         .approve(&loaded.approval(), &loaded.files)
         .unwrap();
     publish(&mut pc, GIT, "r75.bbb-1", 900, "new\n");
     assert_eq!(waiting(&pc).stand, Stand::Approved);
-    let loaded = load(&pc.config, &waiting(&pc)).unwrap();
+    let loaded = load(&pc.config, &waiting(&pc), None).unwrap();
     assert_eq!(names(&loaded), ["PKGBUILD"]);
     assert_eq!(loaded.waiting.stand, Stand::ToReview);
     assert_eq!(waiting(&pc).stand, Stand::ToReview);
@@ -197,7 +242,7 @@ fn other_files_under_the_approved_date() {
 #[test]
 fn damaged_approved_files_are_no_base_for_a_diff() {
     let pc = setup("damaged");
-    let loaded = load(&pc.config, &waiting(&pc)).unwrap();
+    let loaded = load(&pc.config, &waiting(&pc), None).unwrap();
     pc.store
         .approve(&loaded.approval(), &loaded.files)
         .unwrap();
@@ -210,7 +255,7 @@ fn damaged_approved_files_are_no_base_for_a_diff() {
         "changed",
     )
     .unwrap();
-    let loaded = load(&pc.config, &waiting(&pc)).unwrap();
+    let loaded = load(&pc.config, &waiting(&pc), None).unwrap();
     assert_eq!(names(&loaded), ["PKGBUILD", ".SRCINFO"]);
     assert_eq!(loaded.labels, [Label::NeverReviewed]);
 }
@@ -221,7 +266,7 @@ fn an_update_by_hand_while_the_panel_is_open() {
     let last = waiting(&pc);
     pc.installed(TOOL, "2-1", "");
     assert_eq!(
-        load(&pc.config, &last).unwrap_err(),
+        load(&pc.config, &last, None).unwrap_err(),
         Problem::Done
     );
 }
@@ -229,7 +274,7 @@ fn an_update_by_hand_while_the_panel_is_open() {
 #[track_caller]
 fn refused(pc: &Pc, reason: &str) {
     assert_eq!(
-        load(&pc.config, &waiting(pc)).unwrap_err(),
+        load(&pc.config, &waiting(pc), None).unwrap_err(),
         Problem::Refused(reason.to_owned())
     );
 }
@@ -257,7 +302,7 @@ fn files_that_cannot_be_reviewed() {
     let last = waiting(&pc);
     pc.aur(TOOL, "other-tool", "2-1", 2000);
     assert_eq!(
-        load(&pc.config, &last).unwrap_err(),
+        load(&pc.config, &last, None).unwrap_err(),
         Problem::Refused(String::from(
             "The AUR does not have this package any more"
         ))
@@ -290,7 +335,7 @@ fn an_aur_that_does_not_answer() {
         "/snapshot/example-tool.tar.gz",
         Route::Status(503),
     );
-    let problem = load(&pc.config, &last).unwrap_err();
+    let problem = load(&pc.config, &last, None).unwrap_err();
     assert_eq!(
         problem,
         Problem::Unreachable(String::from(
@@ -300,7 +345,7 @@ fn an_aur_that_does_not_answer() {
     publish(&mut pc, TOOL, "2-1", 2000, "x\n");
     pc.server
         .route("/rpc", Route::Status(502));
-    let problem = load(&pc.config, &last).unwrap_err();
+    let problem = load(&pc.config, &last, None).unwrap_err();
     assert_eq!(
         problem.to_string(),
         "The AUR did not answer: HTTP 502 Bad Gateway"
@@ -335,7 +380,7 @@ fn one_download_at_a_time() {
     thread::scope(|scope| {
         for waiting in &list {
             let config = &pc.config;
-            scope.spawn(move || load(config, waiting).unwrap());
+            scope.spawn(move || load(config, waiting, None).unwrap());
         }
     });
     assert_eq!(MOST.load(Ordering::SeqCst), 1);

@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use deskshell_ipc::{self as ipc, Reply};
 use deskshell_notify::Command as NotifyCommand;
+use deskshell_pacman::review::Stand;
 use deskshell_system::State as SystemState;
 use deskshell_system::install;
 use iced::futures::{Stream, StreamExt, stream};
@@ -13,6 +14,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info};
 
 use super::{Message, Shell};
+use crate::aur::step::Step;
+use crate::aur::toast;
 use crate::auth;
 use crate::feed::Feed;
 use crate::panel::{self, hub};
@@ -106,27 +109,23 @@ impl Shell {
             }
             Event::Status | Event::Tick => self.updates_sheet_sync(true),
             Event::Effects(effects) => {
+                let mut ends = Vec::new();
                 for effect in effects {
                     match effect {
                         install::Effect::RefreshUpdates => self.bar_refresh_updates(),
                         install::Effect::Notify(notice) => {
-                            let aur = self
-                                .bar
-                                .links()
-                                .system
-                                .as_ref()
-                                .map_or(0, |(_, state)| state.borrow().updates.aur);
+                            let aur = self.aur.desk.count(Stand::ToReview) as u32;
                             self.send_notify(NotifyCommand::Post(updates::post(notice, aur)));
                         }
-                        install::Effect::Ended(_) => {}
+                        install::Effect::Ended(ended) => ends.push(self.aur_ended(ended)),
                     }
                 }
-                Task::none()
+                Task::batch(ends)
             }
         }
     }
 
-    fn updates_sheet_sync(&mut self, texts: bool) -> Task<Message> {
+    pub(super) fn updates_sheet_sync(&mut self, texts: bool) -> Task<Message> {
         let link = &mut self.auth.state.updates;
         if !link.connected()
             && let Some(commands) = self.updates.commands()
@@ -138,6 +137,9 @@ impl Shell {
         let visible = link.visible();
         if !changed || !(was_visible || visible) {
             return Task::none();
+        }
+        if visible && let Some(kind) = link.wants_plan() {
+            link.adopt_plan(self.aur.plan(kind), self.aur.was_read());
         }
         if visible && let Some((_, receiver)) = &self.bar.links().system {
             link.set_updates(&receiver.borrow().updates, SystemTime::now());
@@ -161,6 +163,18 @@ impl Shell {
         task
     }
 
+    /// The updates that the next run installs. A count from before the last run says nothing.
+    pub(super) fn official_updates(&self) -> u32 {
+        self.bar
+            .links()
+            .system
+            .as_ref()
+            .map_or(0, |(_, state)| {
+                let updates = &state.borrow().updates;
+                if self.updates.view.count_is_old(updates) { 0 } else { updates.official }
+            })
+    }
+
     pub(super) fn updates_changed(&mut self) -> Task<Message> {
         let mut tasks = Vec::with_capacity(4);
         let active = self.updates.view.active;
@@ -177,6 +191,7 @@ impl Shell {
                 open.id,
                 panel::Message::Hub(hub::Message::Redraw),
             ))),
+            Some(open) if open.panel == Panel::AurReview => tasks.push(self.aur_changed()),
             Some(open) if open.panel == Panel::Updates && active => {
                 tasks.push(Task::done(Message::Panel(
                     open.id,
@@ -216,20 +231,9 @@ impl Shell {
     }
 
     /// Cancel names the run the view shows, so it never stops a run the popover did not draw.
-    pub(super) fn updates_request(&self, request: Request) -> Task<Message> {
+    pub(super) fn updates_request(&mut self, request: Request) -> Task<Message> {
         let command = match request {
-            Request::Start => {
-                let total = self
-                    .bar
-                    .links()
-                    .system
-                    .as_ref()
-                    .map_or(0, |(_, state)| {
-                        let updates = &state.borrow().updates;
-                        if self.updates.view.count_is_old(updates) { 0 } else { updates.official }
-                    });
-                install::Command::Start(install::Launch::Install { total, tools: Vec::new() })
-            }
+            Request::Start => return self.aur_run(Step::Update),
             Request::Cancel => {
                 install::Command::Cancel { run_id: self.updates.view.run_id.clone() }
             }
@@ -243,8 +247,14 @@ impl Shell {
         Task::none()
     }
 
-    pub(super) fn updates_action(&self, key: &str) -> Task<Message> {
-        match updates::action_argv(key, &updates::log_path()) {
+    pub(super) fn updates_action(&mut self, key: &str) -> Task<Message> {
+        match key {
+            toast::REVIEW => return self.panel_command(Panel::AurReview, Op::Show),
+            toast::BUILD => return self.aur_action(Step::Build),
+            toast::INSTALL => return self.aur_action(Step::Install),
+            _ => {}
+        }
+        match updates::action_argv(key, &updates::log_dir()) {
             Some(argv) => super::spawn(&argv, None, &self.forced_env),
             None => debug!(key, "no such update action"),
         }
@@ -452,20 +462,25 @@ mod tests {
         let mut shell = Shell::new(boot);
         let (job, install) = watch::channel(install::State::default());
         shell.updates = updates::Link::with_channels(commands, install);
-        let mut total = |shell: &Shell| {
+        let mut total = |shell: &mut Shell| {
             let _ = shell.updates_request(Request::Start);
             match sent.try_recv() {
                 Ok(install::Command::Start(launch)) => launch.total(),
                 other => panic!("expected a start, got {other:?}"),
             }
         };
-        assert_eq!(total(&shell), 12);
+        assert_eq!(total(&mut shell), 12);
 
         job.send_modify(|job| job.ended = Some(ended));
         let _ = shell.updates_event(Event::Changed);
-        assert_eq!(total(&shell), 0, "a run ended after the check");
+        assert_eq!(
+            total(&mut shell),
+            0,
+            "a run ended after the check"
+        );
         counts.send_modify(|state| state.updates.counted = Some(ended));
-        assert_eq!(total(&shell), 12);
+        let _ = shell.updates_event(Event::Changed);
+        assert_eq!(total(&mut shell), 12);
     }
 
     #[test]

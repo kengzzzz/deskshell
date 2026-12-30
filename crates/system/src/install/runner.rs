@@ -633,8 +633,10 @@ impl Runner {
         state.done = i64::from(built.ready);
         state.failed = built.failed;
         state.error = built.error;
-        if let Some(log) = built.log {
-            state.log = log.to_string_lossy().into_owned();
+        match built.log {
+            Some(log) => state.log = log.to_string_lossy().into_owned(),
+            None if !state.failed.is_empty() => state.log.clear(),
+            None => {}
         }
         // A cancel that came as the result was written leaves the packages ready.
         if built.cancelled || self.build_stops() {

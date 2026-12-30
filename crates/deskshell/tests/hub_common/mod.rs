@@ -14,11 +14,15 @@ use deskshell_net::{
     WifiDevice, WifiNetwork, WiredDevice,
 };
 use deskshell_notify::{Action, Entry, Image, Pixels, Urgency};
+use deskshell_pacman::review::Stand;
 use deskshell_system::{
     Brightness, Charge, CpuPower, Display, NightLight, Peripheral, PeripheralKind, PowerMode,
     Stats, Updates,
 };
 use jiff::ZonedDateTime;
+
+#[path = "../aur_common/mod.rs"]
+pub mod aur_common;
 
 pub const MINUTE: i64 = 60_000;
 pub const ADAPTER: &str = "/org/bluez/hci0";
@@ -390,6 +394,10 @@ pub fn full() -> Sources {
         net: deskshell_net::State { network: network(), bluetooth: bluetooth() },
         audio: audio(),
         system: system(),
+        aur: aur_common::desk(
+            ["example-tool", "example-lib", "example-theme-git"]
+                .map(|base| aur_common::entry(base, Stand::ToReview)),
+        ),
         hdr: false,
         keep_awake: true,
     }

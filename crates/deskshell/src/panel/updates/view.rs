@@ -1,6 +1,6 @@
 //! The updates popover layout.
 
-use deskshell_system::install::StepState;
+use deskshell_system::install::{Kind, StepState};
 use deskshell_ui::{Theme, clip_x, icon, panel_frame, pill_button};
 use iced::font::Weight;
 use iced::widget::text::{LineHeight, Span, Wrapping};
@@ -15,11 +15,12 @@ use crate::updates::{STEP_CHIPS, View};
 const LINE: f32 = 1.3;
 const TEXT_MARGIN: f32 = 16.0;
 const SPACING: f32 = 14.0;
+const STEP: f32 = 32.0;
 const BADGE: f32 = 44.0;
 const PERCENT: f32 = 24.0;
 const PERCENT_SIGN: f32 = PERCENT * 0.8;
 
-pub fn view<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
+pub fn view<'a>(theme: &'a Theme, view: &'a View, review: bool) -> Element<'a, Message> {
     let colors = &theme.colors;
     let body = column![
         header(theme, view),
@@ -29,8 +30,8 @@ pub fn view<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
             colors.container_highest,
             colors.accent,
         ),
-        steps(theme, view),
-        buttons(theme, view),
+        if view.kind == Kind::AurBuild { build(theme) } else { steps(theme, view) },
+        buttons(theme, view, review),
     ]
     .spacing(SPACING)
     .width(Length::Fill);
@@ -68,7 +69,13 @@ fn header<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
         border: Border { radius: (BADGE / 2.0).into(), ..Border::default() },
         ..container::Style::default()
     });
-    let title = if view.auth_visible { "Waiting for authorization" } else { "Installing" };
+    let title = if view.auth_visible {
+        "Waiting for authorization"
+    } else if view.kind == Kind::AurBuild {
+        "Building"
+    } else {
+        "Installing"
+    };
     let texts = column![
         line(
             theme,
@@ -116,6 +123,22 @@ fn header<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
     header.into()
 }
 
+/// As high as the steps, so the card keeps its size.
+fn build<'a>(theme: &'a Theme) -> Element<'a, Message> {
+    clip_x(
+        container(line(
+            theme,
+            "It is closed off from sudo and your files. The install asks for a PIN after it.",
+            12.0,
+            Weight::Normal,
+            theme.colors.text_secondary,
+        ))
+        .width(Length::Fill)
+        .center_y(STEP),
+    )
+    .into()
+}
+
 fn steps<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
     let colors = &theme.colors;
     Row::with_children(
@@ -148,7 +171,7 @@ fn steps<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
                     .align_y(Alignment::Center),
                 )
                 .center_x(Length::FillPortion(1))
-                .center_y(32)
+                .center_y(STEP)
                 .style(move |_| container::Style {
                     background: Some(Background::Color(base)),
                     border: Border { radius: 16.0.into(), ..Border::default() },
@@ -162,15 +185,21 @@ fn steps<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
     .into()
 }
 
-fn buttons<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
+fn buttons<'a>(theme: &'a Theme, view: &'a View, review: bool) -> Element<'a, Message> {
     let colors = &theme.colors;
-    let mut buttons = Row::with_capacity(4)
+    let mut buttons = Row::with_capacity(5)
         .push(
             pill_button(theme, "article", "Log")
                 .ink(colors.text_primary)
                 .height(40.0)
                 .on_press(Message::Log),
         )
+        .push(review.then(|| {
+            pill_button(theme, "rate_review", "Review")
+                .ink(colors.text_primary)
+                .height(40.0)
+                .on_press(Message::Review)
+        }))
         .spacing(8)
         .align_y(Alignment::Center)
         .height(40);

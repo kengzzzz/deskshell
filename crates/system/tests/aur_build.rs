@@ -1591,6 +1591,10 @@ async fn an_approval_that_changes_during_the_build_drops_the_result() {
         job.error,
         "example-tool was approved again or taken back during its build"
     );
+    assert_eq!(
+        job.log, None,
+        "not the log of the package after it"
+    );
     world.assert_only_approved("example-tool", new);
     let ready = world.store().ready().unwrap();
     assert_eq!(ready.bases.len(), 1);

@@ -9,10 +9,8 @@ use crate::{EXIT_FAILED, usage_error};
 
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// `sudo -k COMMAND` asks every time and stores no login, so no AUR build runs beside a live one.
-/// The review and no sudo loop are given here because the user's `paru.conf` may say otherwise.
+/// `sudo -k COMMAND` asks every time and stores no login for what runs after it.
 const PACMAN: [&str; 3] = ["-k", "pacman", "-Syu"];
-const PARU: [&str; 5] = ["-Sua", "--review", "--nosudoloop", "--batchinstall", "--sudoflags=-k"];
 
 pub fn main(args: &[OsString]) -> ExitCode {
     if !args.is_empty() {
@@ -36,22 +34,10 @@ pub fn main(args: &[OsString]) -> ExitCode {
     }
 
     // With no official update pending, pacman would ask for the PIN and do nothing.
-    let official = match &pending {
+    let mut done = match &pending {
         Ok(Pending { official: 0, .. }) => true,
         _ => part(&mut out, "pacman", run("sudo", &PACMAN)),
     };
-    let mut done = official;
-    if official {
-        match run("paru", &PARU) {
-            Err(_) if matches!(&pending, Ok(Pending { aur: 0, .. })) => {}
-            result => done &= part(&mut out, "AUR", result),
-        }
-    } else {
-        let _ = writeln!(
-            out,
-            "\nAUR: not started, since pacman did not finish"
-        );
-    }
     if let Ok(status) = run("flatpak", &["update", "-y"]) {
         done &= part(&mut out, "Flatpak", Ok(status));
     }
@@ -67,7 +53,6 @@ pub fn main(args: &[OsString]) -> ExitCode {
 struct Pending {
     line: String,
     official: usize,
-    aur: usize,
 }
 
 fn pending(config: &deskshell_pacman::Config) -> Result<Pending, deskshell_pacman::Error> {
@@ -79,14 +64,23 @@ fn pending(config: &deskshell_pacman::Config) -> Result<Pending, deskshell_pacma
         .filter(|update| update.aur)
         .count();
     let official = total - aur;
+    let line = line(total, aur, report.aur_error.as_deref());
+    Ok(Pending { line, official })
+}
+
+fn line(total: usize, aur: usize, aur_error: Option<&str>) -> String {
     let mut line = format!(
-        "{total} pending update{}: {official} official, {aur} AUR.",
+        "{total} pending update{}: {} official, {aur} AUR.",
         if total == 1 { "" } else { "s" },
+        total - aur,
     );
-    if let Some(error) = report.aur_error {
+    if let Some(error) = aur_error {
         line.push_str(&format!(" The AUR check failed: {error}."));
     }
-    Ok(Pending { line, official, aur })
+    if aur > 0 {
+        line.push_str(" The AUR review in the shell updates the AUR packages.");
+    }
+    line
 }
 
 fn run(program: &str, args: &[&str]) -> io::Result<ExitStatus> {
@@ -124,5 +118,26 @@ fn refresh() {
         REFRESH_TIMEOUT,
     ) {
         tracing::debug!(%err, "no shell took the refresh");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::line;
+
+    #[test]
+    fn the_line_names_the_review_only_for_aur_updates() {
+        assert_eq!(
+            line(1, 0, None),
+            "1 pending update: 1 official, 0 AUR."
+        );
+        assert_eq!(
+            line(5, 2, None),
+            "5 pending updates: 3 official, 2 AUR. The AUR review in the shell updates the AUR packages."
+        );
+        assert_eq!(
+            line(3, 0, Some("no answer")),
+            "3 pending updates: 3 official, 0 AUR. The AUR check failed: no answer."
+        );
     }
 }

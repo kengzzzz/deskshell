@@ -504,6 +504,8 @@ target updates
   function start(): void
   function cancel(): void
   function toggle(): void
+target review
+  function toggle(): void
 target windows
   function refresh(): void
 target display
