@@ -135,7 +135,8 @@
 <tr><td>Read your home</td><td>It is empty. Only the build folder is there.</td><td><code>TemporaryFileSystem</code>, <code>BindPaths</code></td></tr>
 <tr><td>Reach the session bus or the compositor</td><td>Their sockets are not there, and the build cannot open unix sockets.</td><td><code>TemporaryFileSystem</code>, <code>RestrictAddressFamilies</code></td></tr>
 <tr><td>Go around the rule for sockets</td><td>32-bit system calls and <code>io_uring</code> are off, because the rule does not cover them.</td><td><code>SystemCallArchitectures</code>, <code>SystemCallFilter</code></td></tr>
-<tr><td>See or stop your programs</td><td>It sees only its own processes.</td><td><code>PrivatePIDs</code></td></tr>
+<tr><td>See or stop your programs</td><td>It sees only its own processes, and the files that control the others are read only.</td><td><code>PrivatePIDs</code>, <code>ProtectControlGroups</code></td></tr>
+<tr><td>Read what you type in a terminal</td><td>The terminals of the PC are not there. The shared memory and the keyring of the kernel are empty.</td><td><code>InaccessiblePaths</code>, <code>KeyringMode</code></td></tr>
 <tr><td>Change the system</td><td><code>/usr</code> and <code>/etc</code> are read only.</td><td><code>BindReadOnlyPaths</code></td></tr>
 <tr><td>Use the network</td><td>Allowed for the whole build.</td><td></td></tr>
 <tr><td>Go on in the background</td><td>systemd ends all its processes together with the run.</td><td><code>BindsTo</code></td></tr>
@@ -164,7 +165,7 @@
 <tr><td>It needs another package that only the AUR has</td><td>That one was not reviewed. If it is an update in the same list, the panel says which one comes first.</td></tr>
 <tr><td>Several official packages fit a need</td><td>You choose one and install it.</td></tr>
 <tr><td>A binary file or a link among its AUR files</td><td>A person cannot read it here.</td></tr>
-<tr><td>It runs 32-bit programs while it builds</td><td>They do not run in the closed build.</td></tr>
+<tr><td>It runs 32-bit programs or needs a terminal while it builds</td><td>The closed build has neither.</td></tr>
 <tr><td>pacman has a question, for example about a conflict</td><td>The run answers no questions. The built files stay, and the toast names their folder.</td></tr>
 </tbody></table>
 
