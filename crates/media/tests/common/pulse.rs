@@ -26,8 +26,35 @@ pub struct RecordStream {
     pub source: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Playback {
+    pub channel: u32,
+    pub sink: Option<String>,
+    pub role: Option<String>,
+    pub has_volume: bool,
+    pub pcm: Vec<u8>,
+    /// How many bytes the server asked for so far.
+    pub asked: usize,
+    pub drained: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PlaybackFault {
+    #[default]
+    None,
+    Refuse,
+    NoCreateReply,
+    KillAtData,
+    CloseAtData,
+    NoDrainReply,
+}
+
 #[derive(Debug, Default)]
 pub struct World {
+    pub playbacks: Vec<Playback>,
+    /// The size of each request for playback data.
+    pub playback_request: u32,
+    pub playback_fault: PlaybackFault,
     pub sinks: Vec<SinkInfo>,
     pub sources: Vec<SourceInfo>,
     pub default_sink: Option<String>,
@@ -202,6 +229,7 @@ impl FakePulse {
             default_sink: Some("speakers".to_owned()),
             default_source: Some("mic".to_owned()),
             server_version: protocol::MAX_VERSION,
+            playback_request: 192_000,
             next_channel: 0,
             ..Default::default()
         };
@@ -509,7 +537,7 @@ struct Client {
 // Reads whole frames in a task of its own, so the client loop never cancels a read halfway.
 async fn read_frames(
     mut stream: tokio::net::unix::OwnedReadHalf,
-    tx: mpsc::UnboundedSender<Vec<u8>>,
+    tx: mpsc::UnboundedSender<(u32, Vec<u8>)>,
 ) {
     loop {
         let mut header = [0u8; protocol::DESCRIPTOR_SIZE];
@@ -529,10 +557,10 @@ async fn read_frames(
         {
             return;
         }
-        if desc.channel != u32::MAX {
-            continue;
-        }
-        if tx.send(payload).is_err() {
+        if tx
+            .send((desc.channel, payload))
+            .is_err()
+        {
             return;
         }
     }
@@ -546,7 +574,17 @@ impl Client {
         loop {
             tokio::select! {
                 frame = frames.recv() => {
-                    let Some(frame) = frame else { break };
+                    let Some((channel, frame)) = frame else { break };
+                    if channel != u32::MAX {
+                        if !self.on_data(channel, &frame) {
+                            break;
+                        }
+                        if write.write_all(&self.out).await.is_err() {
+                            break;
+                        }
+                        self.out.clear();
+                        continue;
+                    }
                     let version = self.version;
                     let Ok((seq, command)) =
                         Command::read_tag_prefixed(&mut Cursor::new(&frame[..]), version)
@@ -583,6 +621,42 @@ impl Client {
             .unwrap()
             .streams
             .retain(|s| s.client != id);
+    }
+
+    fn send(&mut self, command: &Command) {
+        protocol::write_command_message(&mut self.out, u32::MAX, command, self.version)
+            .expect("encode");
+    }
+
+    fn on_data(&mut self, channel: u32, data: &[u8]) -> bool {
+        let (fault, request) = {
+            let mut world = self.world.lock().unwrap();
+            let request = world.playback_request;
+            let fault = world.playback_fault;
+            let stream = world
+                .playbacks
+                .iter_mut()
+                .find(|stream| stream.channel == channel)
+                .expect("data for an unknown stream");
+            stream.pcm.extend_from_slice(data);
+            let more = fault == PlaybackFault::None && stream.pcm.len() >= stream.asked;
+            if more {
+                stream.asked += request as usize;
+            }
+            (fault, more.then_some(request))
+        };
+        match fault {
+            PlaybackFault::CloseAtData => return false,
+            PlaybackFault::KillAtData => self.send(&Command::PlaybackStreamKilled(channel)),
+            _ => {}
+        }
+        if let Some(length) = request {
+            self.send(&Command::Request(protocol::Request {
+                channel,
+                length,
+            }));
+        }
+        true
     }
 
     fn on_event(&mut self, event: Event) {
@@ -927,6 +1001,61 @@ impl Client {
                     .default_source = Some(name.to_string_lossy().into_owned());
                 self.ack(seq);
                 self.announce(SubscriptionEventFacility::Server, 0);
+            }
+            Command::CreatePlaybackStream(params) => {
+                let (fault, reply) = {
+                    let mut world = self.world.lock().unwrap();
+                    let channel = world.next_channel;
+                    world.next_channel += 1;
+                    let asked = world.playback_request;
+                    world.playbacks.push(Playback {
+                        channel,
+                        sink: params
+                            .sink_name
+                            .map(|name| name.to_string_lossy().into_owned()),
+                        role: params
+                            .props
+                            .get(protocol::Prop::MediaRole)
+                            .map(|role| {
+                                String::from_utf8_lossy(role)
+                                    .trim_end_matches('\0')
+                                    .to_owned()
+                            }),
+                        has_volume: params.cvolume.is_some(),
+                        pcm: Vec::new(),
+                        asked: asked as usize,
+                        drained: false,
+                    });
+                    let reply = protocol::CreatePlaybackStreamReply {
+                        channel,
+                        stream_index: channel + 500,
+                        requested_bytes: asked,
+                        sample_spec: params.sample_spec,
+                        channel_map: params.channel_map,
+                        ..Default::default()
+                    };
+                    (world.playback_fault, reply)
+                };
+                match fault {
+                    PlaybackFault::Refuse => self.error(seq, PulseError::NoEntity),
+                    PlaybackFault::NoCreateReply => {}
+                    _ => self.reply(seq, &reply),
+                }
+            }
+            Command::DrainPlaybackStream(channel) => {
+                let mut world = self.world.lock().unwrap();
+                if world.playback_fault == PlaybackFault::NoDrainReply {
+                    return true;
+                }
+                if let Some(stream) = world
+                    .playbacks
+                    .iter_mut()
+                    .find(|stream| stream.channel == channel)
+                {
+                    stream.drained = true;
+                }
+                drop(world);
+                self.ack(seq);
             }
             Command::CreateRecordStream(params) => {
                 let reply = {

@@ -1,10 +1,11 @@
-//! Media players over MPRIS, the default audio devices, the output spectrum and mic users.
+//! Media players over MPRIS, the default audio devices, the output spectrum, mic users and sounds.
 
 pub mod audio;
 pub mod helpers;
 pub mod mic;
 pub mod mpris;
 mod pulse;
+pub mod sound;
 pub mod spectrum;
 pub mod streams;
 

@@ -39,8 +39,10 @@ pub(crate) enum PulseError {
     Refused(u32),
     #[error("pulse frame of {0} bytes is too large")]
     TooLarge(usize),
-    #[error("the pulse server did not finish the handshake")]
+    #[error("the pulse server did not answer in time")]
     Timeout,
+    #[error("the pulse server ended the stream")]
+    Killed,
 }
 
 #[derive(Debug)]
@@ -58,6 +60,9 @@ pub(crate) enum Event {
     Subscription(SubscriptionEvent),
     RecordStreamKilled,
     RecordStreamMoved,
+    /// The server takes this many more bytes.
+    Request(u32),
+    PlaybackStreamKilled,
     Other,
 }
 
@@ -131,6 +136,13 @@ impl Conn {
         Ok(seq)
     }
 
+    pub(crate) async fn write(&mut self, channel: u32, data: &[u8]) -> Result<(), PulseError> {
+        self.out.clear();
+        protocol::write_memblock(&mut self.out, channel, data, 0)?;
+        self.stream.write_all(&self.out).await?;
+        Ok(())
+    }
+
     /// Cancel safe: a cancelled read loses no data.
     pub(crate) async fn next(&mut self) -> Result<Message<'_>, PulseError> {
         let desc = self
@@ -191,6 +203,8 @@ fn parse_control(payload: &[u8], version: u16) -> Message<'_> {
             Command::SubscribeEvent(event) => Event::Subscription(event),
             Command::RecordStreamKilled(_) => Event::RecordStreamKilled,
             Command::RecordStreamMoved(_) => Event::RecordStreamMoved,
+            Command::Request(request) => Event::Request(request.length),
+            Command::PlaybackStreamKilled(_) => Event::PlaybackStreamKilled,
             _ => Event::Other,
         }),
         Err(error) => {
