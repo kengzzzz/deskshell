@@ -20,10 +20,18 @@ use crate::PacmanConf;
 use crate::db::{Format, ReadError, read_local, unpacked};
 use crate::vercmp::vercmp;
 
-/// For `.PKGINFO` and `.INSTALL` each.
+/// For `.PKGINFO`, `.INSTALL` and the body of a pax or long name header each.
 const MAX_META: u64 = 4 << 20;
 const MAX_UNPACKED: u64 = 64 << 30;
 const DEADLINE: Duration = Duration::from_mins(10);
+/// What makepkg puts at the start of a package. No other format and no compression that
+/// libarchive knows starts like this.
+const FIRST: [&[u8]; 5] = [b".BUILDINFO", b".CHANGELOG", b".INSTALL", b".MTREE", b".PKGINFO"];
+/// The pax keys beside `path` and `size` that bsdtar can write for makepkg. None of them
+/// changes the contents of a file or where the next entry starts.
+const PAX: [&[u8]; 9] =
+    [b"linkpath", b"mtime", b"atime", b"ctime", b"uid", b"gid", b"uname", b"gname", b"hdrcharset"];
+const PAX_GROUPS: [&[u8]; 3] = [b"LIBARCHIVE.xattr.", b"SCHILY.xattr.", b"SCHILY.acl."];
 
 /// Checks the package files in `out` against the approval and its files. `installed` gives
 /// the installed version of a package, and `db` is pacman's own folder.
@@ -230,12 +238,19 @@ fn read_package(path: &Path, covered: &[String]) -> Result<Option<Built>, String
             return Err(String::from("it holds no tar archive"));
         }
         let mut archive = tar::Archive::new(head.as_slice().chain(stream));
-        for entry in archive.entries().map_err(text)? {
+        let mut ahead = Ahead::default();
+        let entries = archive.entries().map_err(text)?;
+        for (at, entry) in entries.raw(true).enumerate() {
             let mut entry = entry.map_err(text)?;
-            if odd(&mut entry).map_err(text)? {
-                return Err(String::from("it has an odd entry"));
+            if at == 0 && !FIRST.contains(&&*entry.path_bytes()) {
+                return Err(String::from(
+                    "it does not start with a file of makepkg",
+                ));
             }
-            let slot = match &*entry.path_bytes() {
+            let Some(path) = ahead.read(&mut entry)? else {
+                continue;
+            };
+            let slot = match &*path {
                 b".PKGINFO" => &mut info,
                 b".INSTALL" => &mut script,
                 _ => continue,
@@ -246,7 +261,7 @@ fn read_package(path: &Path, covered: &[String]) -> Result<Option<Built>, String
             {
                 return Err(format!(
                     "a wrong {}",
-                    String::from_utf8_lossy(&entry.path_bytes())
+                    String::from_utf8_lossy(&path)
                 ));
             }
             let mut bytes = Vec::with_capacity(entry.size() as usize);
@@ -275,34 +290,125 @@ fn read_package(path: &Path, covered: &[String]) -> Result<Option<Built>, String
     }))
 }
 
-/// Whether pacman's libarchive can read an entry in another way than the tar crate. makepkg
-/// writes none of these.
-fn odd(entry: &mut Entry<'_, impl Read>) -> io::Result<bool> {
-    let header = entry.header();
-    let known = header.as_ustar().is_some() || header.as_gnu().is_some();
-    let empty = entry.size() == 0 && header.entry_size()? == 0;
-    let path = entry.path_bytes().into_owned();
-    let expected = match header.entry_type() {
-        EntryType::Regular => true,
-        // libarchive takes the bytes behind these for the next entry.
-        EntryType::Directory | EntryType::Symlink | EntryType::Link => empty,
-        _ => false,
-    };
-    if !known || !expected || path.contains(&0) {
-        return Ok(true);
+/// What the headers in front of an entry say about it.
+#[derive(Default)]
+struct Ahead {
+    path: Option<Vec<u8>>,
+    size: Option<Vec<u8>>,
+}
+
+impl Ahead {
+    /// The path of a raw entry, or `None` for a header that is about the next one. An entry that
+    /// pacman's libarchive can read in another way is an error. makepkg writes none of these.
+    fn read(&mut self, entry: &mut Entry<'_, impl Read>) -> Result<Option<Vec<u8>>, String> {
+        let odd = || String::from("it has an odd entry");
+        let header = entry.header();
+        let old = header.as_old();
+        let known = header.as_ustar().is_some() || header.as_gnu().is_some();
+        let numbers: [&[u8]; 6] =
+            [&old.mode, &old.uid, &old.gid, &old.size, &old.mtime, &old.cksum];
+        if !known || !numbers.into_iter().all(octal) {
+            return Err(odd());
+        }
+        let kind = header.entry_type();
+        let size = entry.size();
+        match kind {
+            EntryType::Regular => {}
+            // libarchive takes the bytes behind these for the next entry.
+            EntryType::Directory | EntryType::Symlink | EntryType::Link if size == 0 => {}
+            EntryType::XHeader | EntryType::GNULongName | EntryType::GNULongLink
+                if size <= MAX_META =>
+            {
+                let mut body = Vec::with_capacity(size as usize);
+                entry
+                    .read_to_end(&mut body)
+                    .map_err(|err| err.to_string())?;
+                let read = match kind {
+                    EntryType::XHeader => self.pax(&body),
+                    EntryType::GNULongName => once(
+                        &mut self.path,
+                        body.strip_suffix(b"\0")
+                            .unwrap_or(&body),
+                    ),
+                    _ => Some(()),
+                };
+                return read.map(|()| None).ok_or_else(odd);
+            }
+            _ => return Err(odd()),
+        }
+        let ahead = std::mem::take(self);
+        let path = ahead
+            .path
+            .unwrap_or_else(|| entry.path_bytes().into_owned());
+        let sized = ahead
+            .size
+            .is_none_or(|own| own == size.to_string().as_bytes());
+        // libarchive takes the name in the header for an empty one, and a file whose name ends
+        // in `/` for a folder.
+        if !sized
+            || path.is_empty()
+            || path.contains(&0)
+            || (kind == EntryType::Regular && path.ends_with(b"/"))
+        {
+            return Err(odd());
+        }
+        Ok(Some(path))
     }
-    let size = entry.size();
-    let Some(mut pax) = entry.pax_extensions()? else {
-        return Ok(false);
-    };
-    // The first value of a key counts here, and the last one for libarchive.
-    Ok(!pax.all(|one| {
-        one.is_ok_and(|one| match one.key_bytes() {
-            b"path" => one.value_bytes() == path,
-            b"size" => one.value_bytes() == size.to_string().as_bytes(),
-            key => !key.starts_with(b"GNU.sparse.") && !key.starts_with(b"SUN."),
-        })
-    }))
+
+    /// Reads records of the form `LENGTH KEY=VALUE` with a line end. The tar crate's own reader
+    /// takes a `+` and ends a value at its first line end.
+    fn pax(&mut self, mut body: &[u8]) -> Option<()> {
+        while !body.is_empty() {
+            let digits = body.iter().position(|b| *b == b' ')?;
+            let (length, _) = body.split_at(digits);
+            if !length.iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+            let length: usize = str::from_utf8(length)
+                .ok()?
+                .parse()
+                .ok()?;
+            let record = body
+                .get(digits + 1..length)?
+                .strip_suffix(b"\n")?;
+            let equals = record.iter().position(|b| *b == b'=')?;
+            let (key, value) = (&record[..equals], &record[equals + 1..]);
+            match key {
+                b"path" => once(&mut self.path, value)?,
+                b"size" => once(&mut self.size, value)?,
+                _ if !PAX.contains(&key)
+                    && !PAX_GROUPS
+                        .iter()
+                        .any(|group| key.starts_with(group)) =>
+                {
+                    return None;
+                }
+                _ => {}
+            }
+            body = &body[length..];
+        }
+        Some(())
+    }
+}
+
+/// libarchive takes the last value and other readers the first, so there is only one.
+fn once(slot: &mut Option<Vec<u8>>, value: &[u8]) -> Option<()> {
+    slot.replace(value.to_vec())
+        .is_none()
+        .then_some(())
+}
+
+/// Digits with only spaces or NUL behind them. The tar crate takes a `+` too, which is a 0 for
+/// libarchive. The base 256 form starts at 64 GiB, which is over the limit.
+fn octal(field: &[u8]) -> bool {
+    let digits = field
+        .iter()
+        .take_while(|b| matches!(b, b'0'..=b'7'))
+        .count();
+    digits > 0
+        && field[digits..]
+            .iter()
+            .all(|b| matches!(b, b' ' | 0))
 }
 
 struct Info {

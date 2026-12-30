@@ -389,6 +389,8 @@ pub fn entries_tar(entries: &[Entry<'_>]) -> Vec<u8> {
         header.set_entry_type(entry.kind);
         header.set_size(entry.bytes.len() as u64);
         header.set_mode(entry.mode);
+        header.set_uid(0);
+        header.set_gid(0);
         header.set_cksum();
         builder
             .append(&header, entry.bytes)
