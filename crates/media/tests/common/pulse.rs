@@ -35,6 +35,8 @@ pub struct Playback {
     pub pcm: Vec<u8>,
     /// How many bytes the server asked for so far.
     pub asked: usize,
+    /// It wrote more than that at some point.
+    pub overran: bool,
     pub drained: bool,
 }
 
@@ -639,6 +641,7 @@ impl Client {
                 .find(|stream| stream.channel == channel)
                 .expect("data for an unknown stream");
             stream.pcm.extend_from_slice(data);
+            stream.overran |= stream.pcm.len() > stream.asked;
             let more = fault == PlaybackFault::None && stream.pcm.len() >= stream.asked;
             if more {
                 stream.asked += request as usize;
@@ -1024,6 +1027,7 @@ impl Client {
                         has_volume: params.cvolume.is_some(),
                         pcm: Vec::new(),
                         asked: asked as usize,
+                        overran: false,
                         drained: false,
                     });
                     let reply = protocol::CreatePlaybackStreamReply {
@@ -1044,7 +1048,10 @@ impl Client {
             }
             Command::DrainPlaybackStream(channel) => {
                 let mut world = self.world.lock().unwrap();
-                if world.playback_fault == PlaybackFault::NoDrainReply {
+                if matches!(
+                    world.playback_fault,
+                    PlaybackFault::NoDrainReply | PlaybackFault::KillAtData
+                ) {
                     return true;
                 }
                 if let Some(stream) = world

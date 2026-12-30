@@ -42,7 +42,7 @@ async fn it_never_writes_more_than_the_server_asked_for() {
         pulse.with(|world| world.playback_request = request);
         let stream = played(&pulse, Sound::Attention).await;
         assert_eq!(stream.pcm, ATTENTION[44..], "{request}");
-        assert!(stream.pcm.len() <= stream.asked, "{request}");
+        assert!(!stream.overran, "{request}");
         assert!(stream.drained);
     }
 }
