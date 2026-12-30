@@ -16,6 +16,7 @@ use tracing::{info, warn};
 
 use super::aur::{self, Places};
 use super::closed::{self, Failure, Log, Stop};
+use super::parse::clean_line;
 use crate::systemd::{BUILD_FOLDERS, Systemd};
 
 const GPG_LIMIT: Duration = Duration::from_secs(30);
@@ -135,6 +136,7 @@ pub async fn run(order: Order, steps: mpsc::Sender<Step>, mut stop: Stop) -> Bui
                 break;
             }
             Err(Failure::Failed(error)) => {
+                let error = clean_line(&error).into_owned();
                 warn!(base, error, "the build failed");
                 log.note(&format!("==> deskshell: {error}"));
                 let work = {

@@ -1,7 +1,6 @@
 //! One AUR build in its closed unit: the start, the output and the end.
 
-use std::fs::File;
-use std::io::{self, BufWriter, Write as _};
+use std::io;
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
@@ -13,8 +12,9 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 use tracing::{info, warn};
 
+use super::log::LogFile;
 use super::parse::{ERROR_BYTES, Splitter, Stripper, clip};
-use super::runner::{self, open_log};
+use super::runner;
 use crate::systemd::{ActiveState, ClosedBuild, ServiceEnd, Systemd};
 
 pub const UNIT: &str = "deskshell-aur-build.service";
@@ -206,7 +206,7 @@ fn judge(end: &ServiceEnd, log: &Log) -> Result<(), Failure> {
 
 /// The log of one package, and what of it tells why the build failed.
 pub struct Log {
-    file: BufWriter<File>,
+    file: LogFile,
     pub path: PathBuf,
     stripper: Stripper,
     splitter: Splitter,
@@ -240,7 +240,7 @@ impl Errors {
 impl Log {
     pub fn open(path: &Path) -> io::Result<Self> {
         Ok(Self {
-            file: BufWriter::new(open_log(path)?),
+            file: LogFile::open(path)?,
             path: path.to_path_buf(),
             stripper: Stripper::new(),
             splitter: Splitter::new(),
@@ -258,20 +258,20 @@ impl Log {
             .feed(&self.text, |line, is_final| {
                 write_line(file, errors, line, is_final);
             });
-        let _ = self.file.flush();
+        self.file.flush();
     }
 
     fn finish(&mut self) {
         let (file, errors) = (&mut self.file, &mut self.errors);
         self.splitter
             .finish(|line, is_final| write_line(file, errors, line, is_final));
-        let _ = self.file.flush();
+        self.file.flush();
     }
 
     /// Adds a line of the runner's own.
     pub fn note(&mut self, text: &str) {
-        let _ = writeln!(self.file, "{text}");
-        let _ = self.file.flush();
+        self.file.line(text);
+        self.file.flush();
     }
 
     fn error(&self) -> Option<String> {
@@ -285,12 +285,11 @@ impl Log {
     }
 }
 
-fn write_line(file: &mut BufWriter<File>, errors: &mut Errors, line: &[u8], is_final: bool) {
+fn write_line(file: &mut LogFile, errors: &mut Errors, line: &[u8], is_final: bool) {
     if !is_final {
         return;
     }
-    let line = line.trim_ascii_end();
-    let _ = file.write_all(line);
-    let _ = file.write_all(b"\n");
-    errors.line(&String::from_utf8_lossy(line));
+    let line = String::from_utf8_lossy(line.trim_ascii_end());
+    file.line(&line);
+    errors.line(&line);
 }

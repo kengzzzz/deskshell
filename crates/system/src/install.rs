@@ -7,6 +7,7 @@ pub mod closed;
 pub mod fake;
 pub mod gate;
 pub mod launch;
+mod log;
 pub mod model;
 pub mod parse;
 mod pin;
@@ -19,6 +20,7 @@ pub use model::{
     Action, AuthStage, End, Job, Model, Notice, Outcome, PamStage, Phase, Rejected, STEPS,
     STOPPED_ERROR, State, StepState, Unit, Written, format_duration, sentence,
 };
+pub use parse::clean_line;
 pub use pin::{MAX_PIN, Pin, line_fits};
 pub use protocol::{AuthView, Report};
 pub use runner::{LAST_FILE, RUNTIME_SUBDIR};

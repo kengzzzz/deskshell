@@ -1082,7 +1082,9 @@ async fn a_run_from_start_to_finish() {
     assert!(log.contains("(2/2) upgrading linux"));
     assert!(log.contains("Please touch the FIDO authenticator."));
     assert!(!log.contains("::system-update-auth-ok"));
-    assert!(!log.contains("3008") && !log.contains("someone") && !log.contains('\u{1b}'));
+    assert!(!log.contains("3008") && !log.contains("someone"));
+    assert!(log.contains("\na line with \u{fffd}1m\n"));
+    assert!(!log.contains(|c: char| c.is_control() && c != '\n'));
     assert!(!log.contains(RIGHT_PIN), "no PIN in the log");
     let mode = std::fs::metadata(&log_path)
         .unwrap()

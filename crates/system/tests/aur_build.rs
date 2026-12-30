@@ -1905,6 +1905,35 @@ exit 1
     );
 }
 
+/// The log is shown in a terminal, and the shell draws the error.
+#[tokio::test]
+async fn no_control_character_of_a_build_gets_into_a_text() {
+    let world = World::new(Units::default()).await;
+    let digest = world.approve(
+        "example-tool",
+        "printf '\\033[\\033]0;title\\007one\\302\\233 \\001\\177\\ttwo \\233\\n'
+echo x > \"$PKGDEST/$(printf 'a\\033]0;title\\007\\302\\235').pkg.tar\"
+",
+        "",
+    );
+    let (code, job) = world
+        .build(&[(String::from("example-tool"), digest)])
+        .await;
+    assert_eq!(code, 1);
+    let error = job.error;
+    let name = "a\u{fffd}]0;title\u{fffd}\u{fffd}.pkg.tar cannot be read: ";
+    assert!(error.starts_with(name), "{error:?}");
+    let failed = world
+        .store()
+        .failed("example-tool")
+        .unwrap();
+    assert_eq!(failed.error, error);
+    assert_eq!(
+        world.log("aur-build-example-tool.log"),
+        format!("one\u{fffd} \u{fffd}\u{fffd}\ttwo \u{fffd}\n==> deskshell: {error}\n")
+    );
+}
+
 #[tokio::test]
 async fn a_build_of_nothing_or_of_the_same_twice_does_not_run() {
     let world = World::new(Units::default()).await;

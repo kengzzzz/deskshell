@@ -138,6 +138,7 @@ pub fn child(scenario: Scenario, args: &[OsString]) -> u8 {
     println!(
         "\x1b]3008;start=1;user=someone;hostname=box\x1b\\:: Synchronizing package databases..."
     );
+    println!("\x1b[\x1b]0;someone\x07a line with \u{9b}1m");
     wait_gate(&dir, "run");
     if scenario == Scenario::LateAuth && !fake_sudo(&dir) {
         println!("error: the PIN was asked again");
