@@ -102,7 +102,7 @@ fn playback_stream(sound: Sound) -> Command {
 mod tests {
     use super::*;
 
-    const PEAK: u16 = i16::MAX as u16 / 3;
+    const PEAK: u16 = i16::MAX as u16 / 4 * 3;
 
     fn u32_at(wav: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(wav[at..at + 4].try_into().unwrap())
@@ -131,7 +131,7 @@ mod tests {
     }
 
     #[test]
-    fn the_files_are_soft() {
+    fn the_files_have_headroom_and_soft_edges() {
         for sound in [Sound::Alert, Sound::Attention] {
             let samples: Vec<i16> = sound.wav()[WAV_HEADER..]
                 .as_chunks()
@@ -144,7 +144,7 @@ mod tests {
                 .map(|sample| sample.unsigned_abs())
                 .max();
             assert!(
-                peak.is_some_and(|peak| (PEAK / 4..PEAK).contains(&peak)),
+                peak.is_some_and(|peak| (PEAK / 2..PEAK).contains(&peak)),
                 "{sound:?} {peak:?}"
             );
             for edge in [&samples[..8], &samples[samples.len() - 8..]] {
