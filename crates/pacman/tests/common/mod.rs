@@ -319,11 +319,11 @@ fn serve(stream: &TcpStream, shared: &Shared) {
     let _ = std::io::copy(&mut stream, &mut std::io::sink());
 }
 
-/// One package of an RPC answer.
+/// One package of an RPC answer. The AUR writes the package and not the base into `URLPath`.
 pub fn info(name: &str, base: &str, version: &str, modified: i64) -> String {
     format!(
         r#"{{"Name":"{name}","PackageBase":"{base}","Version":"{version}","Description":"x",
-        "Maintainer":"example","LastModified":{modified},"URLPath":"/snapshot/{base}.tar.gz"}}"#
+        "Maintainer":"example","LastModified":{modified},"URLPath":"/snapshot/{name}.tar.gz"}}"#
     )
 }
 

@@ -194,13 +194,16 @@ pub(crate) fn by_base(infos: Vec<Info>, names: &[&str]) -> Vec<Waiting> {
             Entry::Occupied(mut entry) => entry.get_mut().packages.push(member),
             Entry::Vacant(entry) => {
                 let base = entry.key().clone();
+                let url_path = info
+                    .url_path
+                    .map_or_else(String::new, |path| archive_path(&path, &base));
                 entry.insert(Waiting {
                     base,
                     packages: vec![member],
                     version: info.version,
                     maintainer: info.maintainer,
                     last_modified: info.last_modified,
-                    url_path: info.url_path.unwrap_or_default(),
+                    url_path,
                     stand: Stand::ToReview,
                 });
             }
@@ -213,6 +216,14 @@ pub(crate) fn by_base(infos: Vec<Info>, names: &[&str]) -> Vec<Waiting> {
             .sort_unstable_by(|a, b| a.name.cmp(&b.name));
     }
     bases
+}
+
+/// The AUR writes the package name into `URLPath`, and has the archive only under the base.
+fn archive_path(url_path: &str, base: &str) -> String {
+    let folder = url_path
+        .rfind('/')
+        .map_or("", |at| &url_path[..=at]);
+    format!("{folder}{base}.tar.gz")
 }
 
 /// An approved base that the AUR did not name.

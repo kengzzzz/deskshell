@@ -57,6 +57,18 @@ fn names(loaded: &Loaded) -> Vec<&str> {
 }
 
 #[test]
+fn a_package_with_another_name_than_its_base() {
+    let mut pc = Pc::new("split");
+    pc.installed("example-font", "1-1", "");
+    pc.aur("example-font", TOOL, "2-1", 2000);
+    let srcinfo = srcinfo(TOOL, "2-1", "") + "pkgname = example-font\n";
+    pc.archive(TOOL, &[("PKGBUILD", "x"), (".SRCINFO", &srcinfo)]);
+    let loaded = load(&pc.config, &waiting(&pc), None).unwrap();
+    assert_eq!(loaded.waiting.base, TOOL);
+    assert_eq!(loaded.waiting.packages[0].name, "example-font");
+}
+
+#[test]
 fn a_first_review_and_the_next_one() {
     let mut pc = setup("load");
     let loaded = load(&pc.config, &waiting(&pc), None).unwrap();
