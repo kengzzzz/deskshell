@@ -71,7 +71,9 @@ pub fn log_name(base: &str) -> String {
 }
 
 /// Runs to its end, so that no thread still writes when the folders are removed.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+pub(super) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
     tokio::task::spawn_blocking(work)
         .await
         .ok()

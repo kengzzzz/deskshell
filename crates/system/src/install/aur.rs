@@ -1,21 +1,27 @@
 //! What a build run leaves on the disk for the AUR install run, and the checks before `pacman -U`.
 
 use std::ffi::CString;
+use std::fmt;
 use std::fs;
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use deskshell_pacman::review::{
-    self, Approval, Digest, Files, Ready, ReadyBase, ReadyPackage, Store,
+    self, Approval, Digest, Files, Ready, ReadyBase, ReadyPackage, Store, valid_name,
 };
 use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, chmodat, openat, statat, unlinkat};
 use rustix::path::Arg;
+use tokio::time::timeout;
 use tracing::warn;
+
+use super::build::blocking;
 
 /// Where a build folder has its packages.
 pub const OUT: &str = "out";
+const PLAN_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 pub struct Places {
@@ -155,9 +161,9 @@ pub fn packages(
     )
 }
 
-/// What `ready.json` says, when nothing that it is about has changed. This is quick, so it also
-/// comes before the PIN. An old result is removed, other than one that the sheet did not show.
-pub fn still_ready(places: &Places, id: &Digest) -> Result<Ready, String> {
+/// What `ready.json` says, when nothing that it is about has changed. An old result is removed,
+/// other than one that the sheet did not show.
+fn read_ready(places: &Places, id: &Digest) -> Result<Ready, String> {
     let store = places.store();
     let ready = store
         .ready()
@@ -199,10 +205,10 @@ pub fn still_ready(places: &Places, id: &Digest) -> Result<Ready, String> {
     ))
 }
 
-/// The files for `pacman -U`. Each package is checked as after its build, because the sheet
-/// showed only what `ready.json` says about it.
-pub fn check_ready(places: &Places, id: &Digest) -> Result<Ready, String> {
-    let ready = still_ready(places, id)?;
+/// Each package is checked as after its build, because the sheet showed only what `ready.json`
+/// says about it.
+fn unchanged_ready(places: &Places, id: &Digest) -> Result<Ready, String> {
+    let ready = read_ready(places, id)?;
     for base in &ready.bases {
         if let Err(why) = unchanged(places, base) {
             warn!(base = base.base, why, "a built package changed");
@@ -235,6 +241,129 @@ fn unchanged(places: &Places, ready: &ReadyBase) -> Result<(), String> {
     } else {
         Err(String::from("ready.json says something else"))
     }
+}
+
+/// Why the built packages are not installed.
+#[derive(Debug)]
+pub struct Refusal {
+    pub why: String,
+    /// They stay on the disk.
+    pub kept: Option<Ready>,
+}
+
+impl From<String> for Refusal {
+    fn from(why: String) -> Self {
+        Self { why, kept: None }
+    }
+}
+
+/// The packages for `pacman -U`, and lines for the log about a plan that pacman did not have.
+pub type Checked = Result<(Ready, Vec<String>), Refusal>;
+
+/// Comes before the PIN, so that nobody gives one for nothing. [`check_ready`] is what counts.
+pub async fn still_ready(places: Places, id: Digest) -> Checked {
+    with_plan(places, move |places| read_ready(places, &id)).await
+}
+
+/// Comes after the PIN. pacman reads only files that are still the checked ones.
+pub async fn check_ready(places: Places, id: Digest) -> Checked {
+    with_plan(places, move |places| unchanged_ready(places, &id)).await
+}
+
+async fn with_plan(
+    places: Places,
+    check: impl FnOnce(&Places) -> Result<Ready, String> + Send + 'static,
+) -> Checked {
+    let (places, ready) = blocking(move || {
+        let ready = check(&places);
+        (places, ready)
+    })
+    .await
+    .ok_or_else(|| String::from("The check of the built packages crashed"))?;
+    let ready = ready?;
+    match planned(&places, &ready, PLAN_LIMIT).await {
+        Ok(lines) => Ok((ready, lines)),
+        Err(why) => Err(Refusal { why, kept: Some(ready) }),
+    }
+}
+
+/// Asks pacman what it would install, because it takes what the packages need from the
+/// repositories without a question. `Err` says what the sheet did not show. Without a plan the
+/// run goes on, since `pacman -U` then ends with the same error, and `Ok` has lines for the log.
+/// `--print` looks for no conflicts, so those only show in the real call.
+pub async fn planned(
+    places: &Places,
+    ready: &Ready,
+    limit: Duration,
+) -> Result<Vec<String>, String> {
+    let built = || {
+        ready
+            .bases
+            .iter()
+            .flat_map(|base| &base.packages)
+    };
+    let no_plan = |why: &dyn fmt::Display| {
+        warn!(%why, "pacman did not say what it would install");
+        format!("==> deskshell: pacman did not say what it would install ({why})")
+    };
+    let mut command = tokio::process::Command::from(pacman(places));
+    command
+        .args(["-U", "--print", "--print-format", "%n %v"])
+        .args(["--noconfirm", "--color", "never", "--"])
+        .args(built().map(|package| &package.file))
+        .kill_on_drop(true);
+    let output = match timeout(limit, command.output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(err)) => return Ok(vec![no_plan(&err)]),
+        Err(_) => return Ok(vec![no_plan(&"no answer in time")]),
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let plan: Option<Vec<(&str, &str)>> = text
+        .lines()
+        .map(|line| {
+            line.split_once(' ')
+                .filter(|(name, version)| {
+                    valid_name(name)
+                        && !version.is_empty()
+                        && !version.contains(char::is_whitespace)
+                })
+        })
+        .collect();
+    let Some(plan) = plan.filter(|_| output.status.success()) else {
+        let errors = String::from_utf8_lossy(&output.stderr);
+        let lines = text.lines().chain(errors.lines());
+        return Ok(std::iter::once(no_plan(&output.status))
+            .chain(lines.map(str::to_owned))
+            .collect());
+    };
+    let extra: Vec<&str> = plan
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| built().all(|package| package.name != *name))
+        .collect();
+    if !extra.is_empty() {
+        return Err(format!(
+            "pacman would also install {}. Install {} by hand, then build again",
+            extra.join(", "),
+            if extra.len() == 1 { "it" } else { "them" }
+        ));
+    }
+    for ReadyPackage { name, version, .. } in built() {
+        let mut versions = plan
+            .iter()
+            .filter(|(planned, _)| planned == name)
+            .map(|(_, version)| *version)
+            .peekable();
+        if versions.peek().is_none() {
+            return Err(format!("pacman would not install {name}"));
+        }
+        if let Some(other) = versions.find(|planned| planned != version) {
+            return Err(format!(
+                "pacman would install {name} {other} in place of {version}"
+            ));
+        }
+    }
+    Ok(Vec::new())
 }
 
 /// `pacman -U` ended well.

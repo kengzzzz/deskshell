@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use common::{PrivateBus, tar, write_script};
 use deskshell_pacman::review::{Approval, Digest, Failure, File, Files, ReadyBase, Store, stamp};
-use deskshell_system::install::aur::Places;
+use deskshell_system::install::aur::{Places, planned};
 use deskshell_system::install::closed::UNIT;
 use deskshell_system::install::fake::Scenario;
 use deskshell_system::install::protocol::{FromRunner, LineReader, Report, cancel_line, pin_line};
@@ -498,6 +498,15 @@ flag=$1; shift 2
 case $flag in
 -Q) while [ -e hold-query ]; do sleep 0.02; done
     grep \"^$1 \" installed ;;
+-U) if [ -e plan ]; then . ./plan; exit; fi
+    while [ \"$1\" != -- ]; do shift; done
+    shift
+    for file; do
+        file=${{file##*/}}
+        name=${{file%-*-*-any.pkg.tar}}
+        version=${{file#\"$name-\"}}
+        echo \"$name ${{version%-any.pkg.tar}}\"
+    done ;;
 *) exit 9 ;;
 esac
 ",
@@ -2008,6 +2017,7 @@ async fn a_build_of_nothing_or_of_the_same_twice_does_not_run() {
 }
 
 type Change = fn(&World);
+type Edit = fn(&mut ReadyBase);
 
 /// Leaves the entry in `ready.json`, as an approval from between two reads would.
 fn approve_again(world: &World) {
@@ -2142,16 +2152,16 @@ async fn an_aur_install_takes_only_what_the_sheet_showed() {
         let (world, id) = two_ready().await;
         assert_eq!(world.install(id, change).await, 1);
         assert_not_installed(&world, error, stays);
+        // pacman reads only files that were checked first.
+        assert_eq!(asked(&world), 1);
     }
 }
 
 /// The sheet showed what `ready.json` says, so that has to be true.
 #[tokio::test]
 async fn an_aur_install_trusts_only_the_packages_themselves() {
-    let edits: [fn(&mut ReadyBase); 6] = [
-        |base| base.packages[0].version = String::from("3-1"),
+    let edits: [Edit; 4] = [
         |base| base.packages[0].old = String::from("1-0"),
-        |base| base.packages[0].name = String::from("example-other"),
         |base| base.packages[0].sha256 = Digest::of(b""),
         |base| base.packages.clear(),
         |base| {
@@ -2166,6 +2176,183 @@ async fn an_aur_install_trusts_only_the_packages_themselves() {
         assert_eq!(world.install(id, |_| {}).await, 1, "edit {index}");
         assert_not_installed(&world, "The built package example-a changed", &[]);
     }
+}
+
+/// How often pacman was asked what it would install.
+fn asked(world: &World) -> usize {
+    fs::read_to_string(world.root.join("pacman.log"))
+        .unwrap()
+        .lines()
+        .filter(|line| line.starts_with("-U "))
+        .count()
+}
+
+fn plan(world: &World, script: &str) {
+    fs::write(world.root.join("plan"), script).unwrap();
+}
+
+#[tokio::test]
+async fn an_aur_install_brings_only_the_built_packages() {
+    let plans = [
+        (
+            "echo 'example-a 2-1'; echo 'example-lib 5-1'; echo 'example-b 2-1'",
+            "pacman would also install example-lib. Install it by hand, then build again",
+        ),
+        (
+            "echo 'example-lib 5-1'; echo 'example-lib32 1:5-1'; echo 'example-a 2-1'",
+            "pacman would also install example-lib, example-lib32. Install them by hand, then build again",
+        ),
+        (
+            "echo 'example-a 2-1'",
+            "pacman would not install example-b",
+        ),
+        (
+            "echo 'example-b 2-1'; echo 'example-a 2-2'",
+            "pacman would install example-a 2-2 in place of 2-1",
+        ),
+        ("true", "pacman would not install example-a"),
+    ];
+    for (script, error) in plans {
+        let (world, id) = two_ready().await;
+        plan(&world, script);
+        let (code, job) = world
+            .run(Launch::AurInstall { id, total: 2 })
+            .await;
+        assert_eq!(code, 1, "{error}");
+        assert_not_installed(&world, error, &["example-a", "example-b"]);
+        assert_eq!(job.folder.as_ref(), Some(&world.places.builds));
+        assert_eq!(asked(&world), 1);
+
+        let (world, id) = two_ready().await;
+        let code = world
+            .install(id, |world| plan(world, script))
+            .await;
+        assert_eq!(code, 1, "{error}");
+        assert_not_installed(&world, error, &["example-a", "example-b"]);
+        assert_eq!(
+            world.last().folder.as_ref(),
+            Some(&world.places.builds)
+        );
+        assert_eq!(asked(&world), 2);
+    }
+}
+
+/// `ready.json` is only believed as far as pacman reads the same from the files.
+#[tokio::test]
+async fn a_wrong_name_or_version_in_ready_json_asks_for_no_pin() {
+    let edits: [(Edit, &str); 2] = [
+        (
+            |base| base.packages[0].version = String::from("3-1"),
+            "pacman would install example-a 2-1 in place of 3-1",
+        ),
+        (
+            |base| base.packages[0].name = String::from("example-other"),
+            "pacman would also install example-a. Install it by hand, then build again",
+        ),
+    ];
+    for (edit, error) in edits {
+        let (world, _) = two_ready().await;
+        edit_ready(&world, edit);
+        let id = world.store().ready().unwrap().id();
+        world
+            .run(Launch::AurInstall { id, total: 2 })
+            .await;
+        assert_not_installed(&world, error, &["example-a", "example-b"]);
+    }
+}
+
+fn sudo_started(world: &World) -> bool {
+    world
+        .root
+        .join("run/update-fake")
+        .exists()
+}
+
+/// `pacman -U` then ends with the same error, or does what it can.
+#[tokio::test]
+async fn an_aur_install_goes_on_when_pacman_has_no_plan() {
+    for (script, output) in [
+        (
+            "echo ':: unable to satisfy a dependency'; printf 'error: failed\\033[1m to prepare\\n' >&2; exit 1",
+            "==> deskshell: pacman did not say what it would install (exit status: 1)\n\
+             :: unable to satisfy a dependency\nerror: failed\u{fffd}[1m to prepare\n",
+        ),
+        (
+            "echo 'example-a 2-1'; echo 'no package at all'",
+            "==> deskshell: pacman did not say what it would install (exit status: 0)\n\
+             example-a 2-1\nno package at all\n",
+        ),
+        (
+            "kill -9 $$",
+            "==> deskshell: pacman did not say what it would install (signal: 9 (SIGKILL))\n",
+        ),
+    ] {
+        let (world, id) = two_ready().await;
+        plan(&world, script);
+        world.install(id, |_| {}).await;
+        assert!(sudo_started(&world), "{script}");
+        assert_eq!(asked(&world), 2);
+        let log = world.log("aur-install.log");
+        assert!(log.starts_with(output), "{log}");
+        assert_eq!(log.matches("==> deskshell").count(), 1, "{log}");
+    }
+}
+
+#[tokio::test]
+async fn an_aur_install_reads_only_the_plan_of_pacman() {
+    let (world, id) = two_ready().await;
+    // The extra line says that the call had an input or the language of the session.
+    plan(
+        &world,
+        "echo 'warning: example-a-2-1 is up to date -- reinstalling' >&2
+echo 'example-b 2-1'
+echo 'example-a 2-1'
+if [ \"$LC_ALL\" != C ] || read -r _; then echo 'example-extra 1-1'; fi
+",
+    );
+    world.install(id, |_| {}).await;
+    assert!(sudo_started(&world), "{}", world.last().error);
+    let log = world.log("aur-install.log");
+    assert!(
+        !log.contains("reinstalling") && !log.contains("==> deskshell"),
+        "{log}"
+    );
+    let calls = fs::read_to_string(world.root.join("pacman.log")).unwrap();
+    let files = ["example-a", "example-b"].map(|base| {
+        world
+            .folder(base)
+            .join(format!("out/{base}-2-1-any.pkg.tar"))
+            .display()
+            .to_string()
+    });
+    let call = format!(
+        "-U --print --print-format %n %v --noconfirm --color never -- {}",
+        files.join(" ")
+    );
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|line| *line == call)
+            .count(),
+        2,
+        "{calls}"
+    );
+}
+
+#[tokio::test]
+async fn an_aur_install_does_not_wait_for_a_plan_forever() {
+    let (world, _) = two_ready().await;
+    plan(&world, "exec sleep 60");
+    let ready = world.store().ready().unwrap();
+    let started = Instant::now();
+    let limit = Duration::from_millis(200);
+    assert_eq!(
+        planned(&world.places, &ready, limit).await,
+        Ok(vec![String::from(
+            "==> deskshell: pacman did not say what it would install (no answer in time)"
+        )])
+    );
+    assert!(started.elapsed() < WAIT);
 }
 
 /// The built packages wait for the next try.

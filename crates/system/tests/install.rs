@@ -2368,12 +2368,20 @@ async fn service_start_and_launch(fake: &Fake, state: &mut watch::Receiver<insta
 }
 
 /// Two made-up packages that wait for their install.
+/// `plan` is how it answers what it would install.
+fn fake_pacman(root: &Path, plan: &str) {
+    let script = format!(
+        "#!/bin/sh\ncase $1 in\n-Q) echo \"$3 1-1\" ;;\n-U) {plan} ;;\n*) exit 9 ;;\nesac\n"
+    );
+    write_script(&places(root).pacman, &script);
+}
+
 fn built(root: &Path) -> Ready {
     let places = places(root);
     std::fs::create_dir_all(places.db.join("local")).unwrap();
-    write_script(
-        &places.pacman,
-        "#!/bin/sh\n[ \"$1\" = -Q ] && echo \"$3 1-1\"\n",
+    fake_pacman(
+        root,
+        "echo 'example-theme-git 2-1'; echo 'example-tool 2-1'",
     );
     let store = places.store();
     let mut bases = Vec::new();
@@ -2522,6 +2530,8 @@ async fn an_aur_install_gets_the_built_files_and_removes_them() {
 async fn a_failed_aur_install_keeps_the_built_files() {
     let mut fake = fake(|units, _| units.scenario = "pkg-fail").await;
     let ready = built(fake.path());
+    // As for a dependency that nobody has. The end is the one of the real call.
+    fake_pacman(fake.path(), "echo 'error: no plan' >&2; exit 1");
     let launch = Launch::AurInstall { id: ready.id(), total: 2 };
     let (_, job) = pinned_run(&mut fake, launch).await;
     assert_eq!(job.phase, Some(Phase::Failed));
@@ -2530,6 +2540,12 @@ async fn a_failed_aur_install_keeps_the_built_files() {
         "failed to commit transaction (conflicting files)"
     );
     assert_eq!(job.folder, Some(places(fake.path()).builds));
+    let log = std::fs::read_to_string(job.log.unwrap()).unwrap();
+    let plan = log.find("error: no plan\n");
+    assert!(
+        plan.is_some() && plan < log.find("upgrading"),
+        "{log}"
+    );
     let store = places(fake.path()).store();
     assert_eq!(store.ready().as_ref(), Some(&ready));
     for base in &ready.bases {

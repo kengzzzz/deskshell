@@ -29,7 +29,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until};
 use tracing::{debug, info, warn};
 
-use super::aur::{self, Places};
+use super::aur::{self, Checked, Places, Refusal};
 use super::build::{self, Built, Order, Step};
 use super::closed::{self, Stop};
 use super::fake::{self, Scenario};
@@ -310,7 +310,7 @@ enum Event {
     PtyEnd,
     Exited(i32),
     /// The check of the built packages, which comes between the PIN and sudo.
-    Checked(Result<Ready, String>),
+    Checked(Checked),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -477,8 +477,8 @@ pub async fn run(config: Config) -> u8 {
             runner.forced = Some(Cow::Borrowed("There is no systemd to build with"));
             End::Early { cancelled: false }
         }
-        Ok(_) => match runner.refused().await {
-            Some(why) => runner.not_installed(why),
+        Ok(_) => match runner.refused(&mut terms).await {
+            Some(end) => end,
             None => {
                 info!(
                     run_id = runner.config.run_id,
@@ -549,18 +549,22 @@ impl Runner {
         })
     }
 
-    /// Why the built packages cannot be installed, so that nobody gives a PIN for them.
-    async fn refused(&self) -> Option<String> {
+    /// Ends a run whose built packages cannot be installed, so that nobody gives a PIN for them.
+    async fn refused(&mut self, terms: &mut tokio::signal::unix::Signal) -> Option<End> {
         let Launch::AurInstall { id, .. } = &self.config.launch else {
             return None;
         };
-        let (places, id) = (self.config.places.clone(), *id);
-        tokio::task::spawn_blocking(move || aur::still_ready(&places, &id).err())
-            .await
-            .unwrap_or_else(|err| Some(format!("The check crashed: {err}")))
+        let checked = tokio::select! {
+            checked = aur::still_ready(self.config.places.clone(), *id) => checked,
+            _ = terms.recv() => return Some(End::Terminated),
+        };
+        checked
+            .err()
+            .map(|refusal| self.not_installed(refusal))
     }
 
-    fn not_installed(&mut self, why: String) -> End {
+    fn not_installed(&mut self, Refusal { why, kept }: Refusal) -> End {
+        self.installing = kept;
         warn!(why, "the built packages are not installed");
         self.log_line(&why);
         self.forced = Some(Cow::Owned(why));
@@ -1039,9 +1043,11 @@ impl Runner {
                 );
                 let (places, id) = (self.config.places.clone(), *id);
                 let events = self.events_tx.clone();
-                tokio::task::spawn_blocking(move || {
-                    let checked = aur::check_ready(&places, &id);
-                    let _ = events.blocking_send(Event::Checked(checked));
+                tokio::spawn(async move {
+                    let checked = aur::check_ready(places, id).await;
+                    let _ = events
+                        .send(Event::Checked(checked))
+                        .await;
                 });
                 None
             }
@@ -1049,9 +1055,12 @@ impl Runner {
         }
     }
 
-    fn checked(&mut self, checked: Result<Ready, String>) -> Option<End> {
+    fn checked(&mut self, checked: Checked) -> Option<End> {
         match checked {
-            Ok(ready) => {
+            Ok((ready, lines)) => {
+                for line in &lines {
+                    self.log_line(line);
+                }
                 info!("the built packages are unchanged, sudo starts");
                 let files: Vec<OsString> = ready
                     .bases
@@ -1066,7 +1075,7 @@ impl Runner {
                 }
                 self.start(AUR_INSTALL_SCRIPT, &files)
             }
-            Err(why) => Some(self.not_installed(why)),
+            Err(refusal) => Some(self.not_installed(refusal)),
         }
     }
 
