@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
+use deskshell_core::clipboard::history::MAX_TYPE_NAME;
 use deskshell_wl::clipboard::{Offer, serve};
 use rustix::event::{PollFd, PollFlags, Timespec};
 
@@ -21,7 +22,6 @@ pub const MAX_DATA: usize = 64 << 20;
 const MAX_HEADER: usize = 16 << 10;
 const MAX_BLOCKS: usize = 8;
 const MAX_TYPES: usize = 32;
-const MAX_TYPE_LEN: usize = 255;
 pub const READY: &[u8] = b"ok\n";
 pub const COPY_LIMIT: Duration = Duration::from_secs(2);
 pub const MAX_PNG: usize = 32 << 20;
@@ -274,11 +274,34 @@ impl std::fmt::Display for HeaderError {
     }
 }
 
-fn valid_type(mime: &str) -> bool {
-    (1..=MAX_TYPE_LEN).contains(&mime.len())
-        && mime
-            .bytes()
-            .all(|b| b.is_ascii_graphic())
+/// Percent-encoded, since an app may offer a type name with a space, as
+/// `text/html; charset=utf-8`.
+fn push_type(out: &mut Vec<u8>, mime: &str) {
+    for byte in mime.bytes() {
+        if byte.is_ascii_graphic() && byte != b'%' {
+            out.push(byte);
+        } else {
+            let _ = write!(out, "%{byte:02x}");
+        }
+    }
+}
+
+/// Undoes [`push_type`]. A NUL is refused, because it cannot go over Wayland.
+fn read_type(word: &str) -> Option<String> {
+    let mut mime = Vec::with_capacity(word.len());
+    let mut bytes = word.bytes();
+    while let Some(byte) = bytes.next() {
+        mime.push(match byte {
+            b'%' => {
+                let mut digit = || char::from(bytes.next()?).to_digit(16);
+                (digit()? << 4 | digit()?) as u8
+            }
+            byte if byte.is_ascii_graphic() => byte,
+            _ => return None,
+        });
+    }
+    let mime = String::from_utf8(mime).ok()?;
+    ((1..=MAX_TYPE_NAME).contains(&mime.len()) && !mime.contains('\0')).then_some(mime)
 }
 
 pub fn header(offers: &[Offer]) -> Vec<u8> {
@@ -289,7 +312,7 @@ pub fn header(offers: &[Offer]) -> Vec<u8> {
         out.extend_from_slice(offer.data.len().to_string().as_bytes());
         for mime in &offer.types {
             out.push(b' ');
-            out.extend_from_slice(mime.as_bytes());
+            push_type(&mut out, mime);
         }
         out.push(b'\n');
     }
@@ -354,16 +377,12 @@ fn read_header(input: &[u8]) -> Result<(usize, Blocks), HeaderError> {
             .and_then(|word| word.parse::<usize>().ok())
             .ok_or(HeaderError::BadLine(number))?;
         let mut mimes = Vec::new();
-        for mime in words {
-            if !valid_type(mime) {
-                return Err(HeaderError::BadType(number));
-            }
-            let seen = mimes
-                .iter()
-                .any(|known: &String| known == mime)
+        for word in words {
+            let mime = read_type(word).ok_or(HeaderError::BadType(number))?;
+            let seen = mimes.contains(&mime)
                 || blocks
                     .iter()
-                    .any(|(_, known)| known.iter().any(|known| known == mime));
+                    .any(|(_, known)| known.contains(&mime));
             if seen {
                 return Err(HeaderError::DuplicateType(number));
             }
@@ -371,7 +390,7 @@ fn read_header(input: &[u8]) -> Result<(usize, Blocks), HeaderError> {
             if types > MAX_TYPES {
                 return Err(HeaderError::TooManyTypes);
             }
-            mimes.push(mime.to_owned());
+            mimes.push(mime);
         }
         if mimes.is_empty() {
             return Err(HeaderError::BadLine(number));
@@ -622,6 +641,26 @@ mod tests {
     }
 
     #[test]
+    fn odd_type_names_round_trip() {
+        let long = format!("text/{}", "x".repeat(MAX_TYPE_NAME - 5));
+        let offers = vec![offer(
+            &["text/html; charset=utf-8", "text/x-100%25", "text/ชื่อ\n", &long],
+            b"made up",
+        )];
+        let bytes = input(&offers);
+        assert!(bytes.starts_with(b"deskshell-clipboard 1\n7 text/html;%20charset=utf-8 "));
+        assert_eq!(parse(&bytes), Ok(offers));
+        for word in ["a%", "a%2", "a%zz", "a%+1", "a%00", "%ff", "a\u{7f}"] {
+            let bytes = format!("deskshell-clipboard 1\n0 {word}\n\n");
+            assert_eq!(
+                parse(bytes.as_bytes()),
+                Err(HeaderError::BadType(2)),
+                "{word:?}"
+            );
+        }
+    }
+
+    #[test]
     fn an_owned_input_parses_the_same() {
         let cases = [
             vec![offer(&["text/plain"], b"made up"), offer(&[marker(2).as_str()], b"")],
@@ -714,7 +753,7 @@ mod tests {
 
     #[test]
     fn the_limits() {
-        let long = "a".repeat(MAX_TYPE_LEN + 1);
+        let long = "a".repeat(MAX_TYPE_NAME + 1);
         let bytes = format!("deskshell-clipboard 1\n0 {long}\n\n");
         assert_eq!(
             parse(bytes.as_bytes()),
