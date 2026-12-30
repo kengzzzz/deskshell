@@ -262,7 +262,8 @@ async fn one(
     Ok(packages)
 }
 
-/// Copies the approved files, and takes the digest of the copy that will be built.
+/// Copies the approved files, and takes the digest of the copy that will be built. The failure of
+/// the last build ends here, because this one starts now.
 fn prepare(
     places: &Places,
     base: &str,
@@ -284,6 +285,9 @@ fn prepare(
         ));
     }
     let srcinfo = SrcInfo::of(&files, std::env::consts::ARCH)?;
+    if let Err(err) = store.clear_failed(base) {
+        warn!(%err, base, "cannot remove failed.json");
+    }
     Ok((approval, files, srcinfo.keys))
 }
 
@@ -438,11 +442,6 @@ fn settle(
     if let Err(err) = written {
         places.drop_ready(&ready);
         return Err(format!("The result cannot be written: {err}"));
-    }
-    for base in &ready.bases {
-        if let Err(err) = store.clear_failed(&base.base) {
-            warn!(%err, base = base.base, "cannot remove failed.json");
-        }
     }
     let dropped = dropped
         .into_iter()
