@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use deskshell_system::{Package, Updates};
+use deskshell_system::Updates;
 use deskshell_ui::fade_through::{self, inked};
 use deskshell_ui::{Theme, clip_x, icon, scroll};
 use iced::font::Weight;
@@ -11,8 +11,10 @@ use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{Column, Space, container, row, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
+use crate::aur::review::{Ready, Tool};
+
 pub const ROW: f32 = 32.0;
-const AUR_ROW: f32 = 26.0;
+const HEADER_ROW: f32 = 26.0;
 const VISIBLE_ROWS: f32 = 6.0;
 const LIST_MARGIN: f32 = 6.0;
 const NAME_WIDTH: f32 = 230.0;
@@ -68,25 +70,30 @@ struct Row {
 pub struct List {
     header: String,
     error: String,
-    checking: bool,
+    empty: &'static str,
     rows: Vec<Row>,
-    official: usize,
+    /// The build tools come after so many updates.
+    updates: usize,
 }
 
-fn row_of(package: &Package, out: &mut Row) {
-    package.name.clone_into(&mut out.name);
-    let (from, shared, rest) = version_parts(&package.old, &package.new);
+fn write_row(name: &str, old: &str, new: &str, out: &mut Row) {
+    name.clone_into(&mut out.name);
+    let (from, shared, rest) = version_parts(old, new);
     out.from.clear();
     let _ = write!(out.from, "{from} → ");
     shared.clone_into(&mut out.shared);
     rest.clone_into(&mut out.rest);
-    out.reboot = package.reboot;
 }
 
 impl List {
-    pub fn sync(&mut self, updates: &Updates, now: SystemTime) {
-        let (official, aur) = deskshell_system::split_updates(&updates.packages);
-        self.checking = updates.checking;
+    /// The AUR packages are not in it, because this run does not touch them.
+    pub fn sync(&mut self, updates: &Updates, tools: &[Tool], now: SystemTime) {
+        let (official, _) = deskshell_system::split_updates(&updates.packages);
+        self.empty = if updates.checking {
+            "Looking for pending packages…"
+        } else {
+            "No pending updates found."
+        };
         self.header.clear();
         if updates.checking {
             self.header
@@ -108,16 +115,40 @@ impl List {
         if let Some(error) = &updates.error {
             let _ = write!(self.error, "The last check failed: {error}");
         }
-        self.official = official.len();
+        self.updates = official.len();
         self.rows
-            .resize_with(updates.packages.len(), Row::default);
-        for (package, out) in official
-            .into_iter()
-            .chain(aur)
-            .zip(&mut self.rows)
-        {
-            row_of(package, out);
+            .resize_with(official.len() + tools.len(), Row::default);
+        let (first, rest) = self.rows.split_at_mut(official.len());
+        for (package, out) in official.into_iter().zip(first) {
+            write_row(&package.name, &package.old, &package.new, out);
+            out.reboot = package.reboot;
         }
+        for (tool, out) in tools.iter().zip(rest) {
+            write_row(&tool.name, "", &tool.version, out);
+            out.from.clear();
+            out.reboot = false;
+        }
+    }
+
+    /// What a build left, as the install run takes it.
+    pub fn sync_ready(&mut self, ready: Option<&Ready>) {
+        self.empty = "The list of built packages cannot be read.";
+        self.header.clear();
+        self.error.clear();
+        match ready {
+            Some(ready) => {
+                self.header
+                    .push_str("Built from the files that you approved");
+                self.rows
+                    .resize_with(ready.packages().count(), Row::default);
+                for (package, out) in ready.packages().zip(&mut self.rows) {
+                    write_row(&package.name, &package.old, &package.version, out);
+                    out.reboot = false;
+                }
+            }
+            None => self.rows.clear(),
+        }
+        self.updates = self.rows.len();
     }
 
     pub fn header(&self) -> &str {
@@ -142,8 +173,8 @@ impl List {
         if self.rows.is_empty() {
             return ROW;
         }
-        let aur = if self.rows.len() > self.official { AUR_ROW } else { 0.0 };
-        self.rows.len() as f32 * ROW + aur
+        let header = if self.rows.len() > self.updates { HEADER_ROW } else { 0.0 };
+        self.rows.len() as f32 * ROW + header
     }
 
     pub fn view<'a, M: 'a>(&'a self, theme: &'a Theme) -> Element<'a, M> {
@@ -163,14 +194,9 @@ impl List {
 
         let mut rows = Column::with_capacity(self.rows.len() + 2);
         if self.rows.is_empty() {
-            let empty = if self.checking {
-                "Looking for pending packages…"
-            } else {
-                "No pending updates found."
-            };
             rows = rows.push(
                 container(
-                    text(empty)
+                    text(self.empty)
                         .font(theme.font(Weight::Normal))
                         .size(12)
                         .style(inked(colors.text_muted)),
@@ -181,8 +207,8 @@ impl List {
             );
         }
         for (index, entry) in self.rows.iter().enumerate() {
-            if index == self.official {
-                rows = rows.push(aur_header(theme));
+            if index == self.updates {
+                rows = rows.push(tools_header(theme));
             }
             rows = rows.push(package_row(theme, entry));
         }
@@ -226,12 +252,12 @@ impl List {
     }
 }
 
-fn aur_header<'a, M: 'a>(theme: &Theme) -> Element<'a, M> {
+fn tools_header<'a, M: 'a>(theme: &Theme) -> Element<'a, M> {
     let colors = &theme.colors;
     let line = colors.border_muted;
     row![
         Space::new().width(10),
-        text("AUR · not in this install")
+        text("Build tools for the AUR packages")
             .font(theme.font(Weight::Semibold))
             .size(11)
             .style(inked(colors.text_muted)),
@@ -246,7 +272,7 @@ fn aur_header<'a, M: 'a>(theme: &Theme) -> Element<'a, M> {
         Space::new().width(10),
     ]
     .align_y(Alignment::Center)
-    .height(AUR_ROW)
+    .height(HEADER_ROW)
     .into()
 }
 

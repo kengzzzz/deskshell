@@ -8,8 +8,10 @@ use deskshell_system::install::{Job, PamStage, Phase};
 use deskshell_system::{Package, Updates, is_reboot_package};
 
 use super::list::{List, ago, pkgver, version_parts};
-use super::sheet;
+use super::sheet::{self, Plan};
 use super::*;
+use crate::aur::review::Tool;
+use crate::aur::tests::ready;
 use crate::auth::{Outcome, Source, Stage, Text, UpdatesLink, updates_outcome, updates_sheet};
 
 fn job(phase: Phase, step: &str, done: i64, total: i64) -> install::State {
@@ -86,6 +88,35 @@ fn the_install_phase() {
     );
 }
 
+fn build(item: Option<&str>) -> Run {
+    Run { kind: Kind::AurBuild, item: item.map(String::from), index: 1, count: 2 }
+}
+
+#[test]
+fn a_build_run() {
+    let mut state = job(Phase::Running, "", 0, 0);
+    state.runner_can_stop = true;
+    let mut view = View::default();
+    view.write_run(&state, &build(Some("example-tool")), true);
+    assert!(view.active && view.can_stop && !view.auth_visible);
+    assert_eq!(view.hub_text, "Building 1 of 2 · example-tool");
+    assert_eq!(view.subtitle, "1 of 2 · example-tool");
+    assert_eq!(view.count, "1/2");
+    assert!(
+        view.indeterminate,
+        "nobody knows how long a build takes"
+    );
+    assert_eq!(
+        view.log(),
+        log_dir().join("aur-build-example-tool.log")
+    );
+    view.write_run(&state, &build(None), true);
+    assert_eq!(view.hub_text, "Starting the build");
+    view.write(&state, true);
+    assert_eq!(view.log(), log_path(), "nothing of the build stays");
+    assert_eq!(view.item, "");
+}
+
 #[test]
 fn percents_round_as_math_round() {
     let state = job(Phase::Running, "install", 1, 8);
@@ -129,7 +160,7 @@ fn the_sheet_source_and_texts() {
     assert!(!sheet::source(&install::State::default(), true).visible);
 
     let mut text = Text::default();
-    sheet::text(1, &mut text);
+    sheet::text(1, &[], &mut text);
     assert_eq!(text.title, "Install 1 update");
     assert_eq!(text.subtitle, "pacman · root");
     assert_eq!(
@@ -141,7 +172,7 @@ fn the_sheet_source_and_texts() {
         "PIN sent. Tap the key's contact when it blinks to update 1 package."
     );
     assert_eq!(text.final_step, "Update");
-    sheet::text(12, &mut text);
+    sheet::text(12, &[], &mut text);
     assert_eq!(text.title, "Install 12 updates");
     assert_eq!(
         text.touch_text,
@@ -164,6 +195,88 @@ fn the_sheet_source_and_texts() {
     assert_matches!(
         sheet::command(Outcome::Cancel, &shown),
         install::Command::Cancel { run_id } if run_id == "1"
+    );
+}
+
+#[test]
+fn the_texts_of_both_sheets() {
+    let mut text = Text::default();
+    let tools = [tool("example-cc", "3.0-1"), tool("example-make", "4-1"), tool("example-ld", "1-1")];
+    for (count, tools, title, touch, step) in [
+        (
+            12,
+            &tools[..1],
+            "Install 12 updates and example-cc",
+            "install 12 updates and example-cc",
+            "Update",
+        ),
+        (
+            1,
+            &tools[..3],
+            "Install 1 update and 3 build tools",
+            "install 1 update and 3 build tools",
+            "Update",
+        ),
+        (
+            0,
+            &tools[..2],
+            "Install example-cc and example-make",
+            "install example-cc and example-make",
+            "Install",
+        ),
+    ] {
+        sheet::text(count, tools, &mut text);
+        assert_eq!(text.title, title);
+        assert_eq!(
+            text.touch_text,
+            format!("PIN sent. Tap the key's contact when it blinks to {touch}.")
+        );
+        assert_eq!(text.final_step, step);
+    }
+    sheet::aur_text(2, &mut text);
+    assert_eq!(text.title, "Install 2 AUR packages");
+    assert_eq!(text.final_step, "Install");
+    sheet::aur_text(1, &mut text);
+    assert_eq!(text.title, "Install 1 AUR package");
+}
+
+#[test]
+fn the_second_sheet_shows_what_the_run_was_launched_with() {
+    let mut link = UpdatesLink::default();
+    link.set_kind(Kind::AurInstall);
+    assert_eq!(link.wants_plan(), Some(Kind::AurInstall));
+    let two = ready(&["example-tool", "example-lib"]);
+    link.set_plan(Plan::Aur(Some(two)));
+    assert_eq!(link.wants_plan(), None);
+    let pending = Updates { total: 9, official: 9, ..Updates::default() };
+    link.set_updates(&pending, SystemTime::now());
+    assert_eq!(
+        link.text().title,
+        "Install 2 AUR packages",
+        "a later check changes nothing"
+    );
+
+    let mut list = List::default();
+    list.sync_ready(Some(&ready(&["example-tool"])));
+    assert_eq!(
+        list.header(),
+        "Built from the files that you approved"
+    );
+    assert_eq!(
+        list.highlights().collect::<Vec<_>>(),
+        [("2.4.1 → ", "2.", "5.0")]
+    );
+
+    let mut state = job(Phase::Auth, "", 0, 2);
+    state.pam_stage = PamStage::Pin;
+    let mut adopted = UpdatesLink::default();
+    adopted.set_kind(Kind::AurInstall);
+    adopted.set_job(&state);
+    adopted.set_plan(Plan::Aur(None));
+    assert_eq!(
+        adopted.text().title,
+        "Install 2 AUR packages",
+        "the run knows its number without the list"
     );
 }
 
@@ -224,7 +337,7 @@ fn the_sheet_hook() {
         aur: 1,
         packages: vec![
             package("glibc", "2.42-1", "2.42-2", false),
-            package("paru", "2.1.0-1", "2.1.0-2", true),
+            package("example-tool", "2.1.0-1", "2.1.0-2", true),
         ],
         checked_at: Some(SystemTime::now()),
         ..Updates::default()
@@ -307,14 +420,14 @@ fn a_finished_run_names_the_aur_updates_it_left_out() {
         texts(post(finished.clone(), 1)),
         (
             "Finished in 5 s. 1 AUR update waits for you to review.".into(),
-            "terminal log".into()
+            "review log".into()
         )
     );
     assert_eq!(
         texts(post(finished, 2)),
         (
             "Finished in 5 s. 2 AUR updates wait for you to review.".into(),
-            "terminal log".into()
+            "review log".into()
         )
     );
     assert_eq!(
@@ -337,13 +450,13 @@ fn a_finished_run_names_the_aur_updates_it_left_out() {
 
 #[test]
 fn notification_actions() {
-    let log = Path::new("/cache/desktop/system-update.log");
+    let logs = Path::new("/cache/desktop");
     assert_eq!(
-        action_argv("reboot", log).unwrap(),
+        action_argv("reboot", logs).unwrap(),
         ["systemctl", "reboot"]
     );
     assert_eq!(
-        action_argv("log", log).unwrap(),
+        action_argv("log", logs).unwrap(),
         [
             "deskshell",
             "launch",
@@ -358,7 +471,7 @@ fn notification_actions() {
         ]
     );
     assert_eq!(
-        action_argv("terminal", log).unwrap(),
+        action_argv("terminal", logs).unwrap(),
         [
             "deskshell",
             "launch",
@@ -371,23 +484,34 @@ fn notification_actions() {
             "update-terminal"
         ]
     );
-    assert_eq!(action_argv("default", log), None);
+    assert_eq!(action_argv("default", logs), None);
+    assert_eq!(
+        action_argv("log:aur-build-example-tool.log", logs)
+            .unwrap()
+            .last()
+            .unwrap(),
+        "/cache/desktop/aur-build-example-tool.log"
+    );
+    for odd in ["log:", "log:../aur-x.log", "log:aur-/../../x.log", "log:notes.log", "log:aur-x"] {
+        assert_eq!(action_argv(odd, logs), None, "{odd}");
+    }
 }
 
 #[test]
 fn paths() {
     assert_eq!(
-        log_path_from(Some(OsStr::new("/c")), Some(OsStr::new("/h"))),
-        Path::new("/c/desktop/system-update.log")
+        log_dir_from(Some(OsStr::new("/c")), Some(OsStr::new("/h"))),
+        Path::new("/c/desktop")
     );
     assert_eq!(
-        log_path_from(Some(OsStr::new("")), Some(OsStr::new("/h"))),
-        Path::new("/h/.cache/desktop/system-update.log")
+        log_dir_from(Some(OsStr::new("")), Some(OsStr::new("/h"))),
+        Path::new("/h/.cache/desktop")
     );
     assert_eq!(
-        log_path_from(None, Some(OsStr::new("/h"))),
-        Path::new("/h/.cache/desktop/system-update.log")
+        log_dir_from(None, Some(OsStr::new("/h"))),
+        Path::new("/h/.cache/desktop")
     );
+    assert_eq!(log_path(), log_dir().join("system-update.log"));
     assert_eq!(
         runtime_dir(Some(OsStr::new("/run/user/1000"))),
         Some(PathBuf::from("/run/user/1000/deskshell/update"))
@@ -445,6 +569,10 @@ fn ages() {
     assert_eq!(text(7300), "2 h ago");
 }
 
+fn tool(name: &str, version: &str) -> Tool {
+    Tool { name: name.into(), version: version.into() }
+}
+
 fn package(name: &str, old: &str, new: &str, aur: bool) -> Package {
     Package {
         name: name.into(),
@@ -462,14 +590,14 @@ fn the_list_texts() {
         ready: true,
         packages: vec![
             package("linux", "6.17.8.arch1-1", "6.17.9.arch1-1", false),
-            package("paru", "2.1.0-1", "2.1.0-2", true),
+            package("example-tool", "2.1.0-1", "2.1.0-2", true),
             package("mesa", "1:25.2.6-1", "1:25.3.0-1", false),
         ],
         checked_at: Some(checked),
         ..Updates::default()
     };
     let mut list = List::default();
-    list.sync(&updates, checked + Duration::from_secs(300));
+    list.sync(&updates, &[], checked + Duration::from_secs(300));
     assert_eq!(
         list.header(),
         "2 packages · checked 5 min ago",
@@ -481,14 +609,22 @@ fn the_list_texts() {
         [
             ("6.17.8.arch1 → ", "6.17.", "9.arch1"),
             ("1:25.2.6 → ", "1:25.", "3.0"),
-            ("2.1.0-1 → ", "2.1.0-", "2"),
         ],
-        "official rows first"
+        "no AUR package is on it"
+    );
+    assert_eq!(list.content_height(), 2.0 * 32.0);
+
+    let tools = [tool("example-cc", "3.0-1")];
+    list.sync(&updates, &tools, checked);
+    assert_eq!(
+        list.highlights().last(),
+        Some(("", "", "3.0-1")),
+        "a build tool is new and has one version"
     );
     assert_eq!(list.content_height(), 3.0 * 32.0 + 26.0);
 
     let checking = Updates { checking: true, ..Updates::default() };
-    list.sync(&checking, SystemTime::now());
+    list.sync(&checking, &[], SystemTime::now());
     assert_eq!(list.header(), "Checking for updates…");
     assert_eq!(list.content_height(), 32.0);
     let one = Updates {
@@ -496,7 +632,7 @@ fn the_list_texts() {
         checked_at: Some(checked),
         ..Updates::default()
     };
-    list.sync(&one, checked);
+    list.sync(&one, &[], checked);
     assert_eq!(list.header(), "1 package · checked just now");
     assert_eq!(list.content_height(), 32.0);
     assert_eq!(list.error(), "");
@@ -507,7 +643,7 @@ fn the_list_texts() {
         )),
         ..one
     };
-    list.sync(&failed, checked + Duration::from_secs(7200));
+    list.sync(&failed, &[], checked + Duration::from_secs(7200));
     assert_eq!(
         list.header(),
         "1 package · checked 2 h ago",
@@ -518,6 +654,6 @@ fn the_list_texts() {
         "The last check failed: no server of core answered: HTTP 503"
     );
     let fixed = Updates { error: None, ..failed };
-    list.sync(&fixed, checked);
+    list.sync(&fixed, &[], checked);
     assert_eq!(list.error(), "");
 }

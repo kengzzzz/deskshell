@@ -1,6 +1,6 @@
 //! The clipboard history panel.
 
-mod row;
+pub(super) mod row;
 pub mod store;
 mod view;
 

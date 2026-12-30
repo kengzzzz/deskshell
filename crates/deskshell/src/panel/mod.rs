@@ -1,5 +1,6 @@
 //! Each panel's content, behind one seam the shell drives.
 
+pub mod aur_review;
 pub mod calendar;
 pub mod clipboard;
 pub mod hub;
@@ -41,6 +42,7 @@ pub enum Message {
     Calendar(calendar::Message),
     Share(share::Message),
     Updates(updates::Message),
+    AurReview(aur_review::Message),
 }
 
 /// `Dispatches` with `refresh` fetches the window list again after the last dispatch,
@@ -65,6 +67,7 @@ pub enum Effect {
     CaptureTargets(Vec<deskshell_wl::Target>),
     Resize,
     Updates(crate::updates::Request),
+    Aur(crate::aur::Request),
     Clipboard(clipboard::Request),
     Screenshot(crate::screenshot::flow::Mode),
 }
@@ -124,6 +127,7 @@ pub struct Env<'a> {
     pub players: &'a deskshell_media::Players,
     pub hub: Option<hub::Inputs<'a>>,
     pub updates: Option<&'a crate::updates::View>,
+    pub aur: Option<crate::aur::Inputs<'a>>,
 }
 
 #[derive(Debug, Default)]
@@ -150,6 +154,7 @@ impl Sources {
             players: &media::NO_PLAYERS,
             hub: None,
             updates: None,
+            aur: None,
         }
     }
 }
@@ -166,6 +171,7 @@ pub struct Contents {
     pub calendar: calendar::Calendar,
     pub share: share::SharePicker,
     pub updates: updates::Updates,
+    pub aur_review: aur_review::AurReview,
 }
 
 impl Contents {
@@ -229,6 +235,10 @@ impl Contents {
                 .share
                 .open(_env)
                 .map(Message::Share),
+            Panel::AurReview => self
+                .aur_review
+                .open(_env)
+                .map(Message::AurReview),
             _ => Task::none(),
         }
     }
@@ -245,6 +255,9 @@ impl Contents {
         }
         if open != Some(Panel::SharePicker) {
             self.share.release();
+        }
+        if open != Some(Panel::AurReview) {
+            self.aur_review.release();
         }
     }
 
@@ -300,6 +313,10 @@ impl Contents {
                     .update(message, env, effects);
                 Task::none()
             }
+            Message::AurReview(message) => self
+                .aur_review
+                .update(message, env, effects)
+                .map(Message::AurReview),
         }
     }
 
@@ -318,6 +335,7 @@ impl Contents {
             ),
             Panel::Calendar => Some(self.calendar.view(env)),
             Panel::SharePicker => Some(self.share.view(env)),
+            Panel::AurReview => Some(self.aur_review.view(env)),
             Panel::Updates => Some(
                 self.updates
                     .view(env)

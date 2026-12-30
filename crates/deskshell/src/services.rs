@@ -28,6 +28,7 @@ use serde::Deserialize;
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 
+use crate::aur::review::{self, Waiting};
 use crate::record_cmd::handoff;
 use crate::record_cmd::state::{self, Running};
 
@@ -191,6 +192,9 @@ pub struct Links {
     pub recording: Option<watch::Receiver<Option<Running>>>,
     /// The pulse socket for the event sounds. `None` keeps them off.
     pub sounds: Option<PathBuf>,
+    pub pacman: Option<Arc<deskshell_pacman::Config>>,
+    /// What waits for a review or an install, by the last update check.
+    pub aur: Option<watch::Receiver<Arc<[Waiting]>>>,
 }
 
 #[derive(Default)]
@@ -377,6 +381,10 @@ pub fn start(
                 uid: rustix::process::getuid().as_raw(),
             });
         }
+        let pacman = Arc::new(pacman_config());
+        let (waiting, aur) = watch::channel(Arc::default());
+        links.pacman = Some(Arc::clone(&pacman));
+        links.aur = Some(aur);
         let backends = Backends {
             i2c: Some(Arc::new(LinuxI2c::new(PathBuf::from("/dev")))),
             display: display_control(),
@@ -385,7 +393,7 @@ pub fn start(
                 PathBuf::from("/dev"),
             ))),
             ups: ups_backend(),
-            ..Backends::new(Arc::new(PacmanUpdates::new(pacman_config())))
+            ..Backends::new(Arc::new(PacmanUpdates::new(pacman, waiting)))
         };
         let (service, state, effects) = deskshell_system::Service::start(config, backends);
         info!("system service started");
@@ -463,11 +471,15 @@ pub fn pacman_config_from(
 pub struct PacmanUpdates {
     config: Arc<deskshell_pacman::Config>,
     last_aur: Arc<Mutex<Vec<Package>>>,
+    waiting: watch::Sender<Arc<[Waiting]>>,
 }
 
 impl PacmanUpdates {
-    pub fn new(config: deskshell_pacman::Config) -> Self {
-        Self { config: Arc::new(config), last_aur: Arc::default() }
+    pub fn new(
+        config: Arc<deskshell_pacman::Config>,
+        waiting: watch::Sender<Arc<[Waiting]>>,
+    ) -> Self {
+        Self { config, last_aur: Arc::default(), waiting }
     }
 }
 
@@ -475,12 +487,14 @@ impl UpdateSource for PacmanUpdates {
     fn check(&self) -> UpdateRun {
         let config = Arc::clone(&self.config);
         let last_aur = Arc::clone(&self.last_aur);
+        let waiting = self.waiting.clone();
         Box::pin(async move {
             let check = move || deskshell_pacman::check(&config);
             let report = deskshell_system::on_thread("update-check", check)
                 .await
                 .ok_or("the update check stopped")?
                 .map_err(|err| err.to_string())?;
+            waiting.send_modify(|waiting| *waiting = still_waiting(&report, waiting));
             let mut last_aur = last_aur
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
@@ -488,6 +502,25 @@ impl UpdateSource for PacmanUpdates {
             Ok(Checked { packages, warning })
         })
     }
+}
+
+/// Without an answer from the AUR the packages of the last one stay, as long as they are installed
+/// as they were.
+fn still_waiting(report: &deskshell_pacman::Report, last: &[Waiting]) -> Arc<[Waiting]> {
+    let now = review::waiting(report);
+    if report.aur_error.is_none() {
+        return now.into();
+    }
+    let kept = last.iter().filter(|waiting| {
+        !now.iter()
+            .any(|known| known.base == waiting.base)
+            && waiting.packages.iter().all(|member| {
+                report.foreign.iter().any(|(name, version)| {
+                    *name == member.name && *version == member.installed
+                })
+            })
+    });
+    now.iter().chain(kept).cloned().collect()
 }
 
 pub fn update_packages(
@@ -679,7 +712,7 @@ mod tests {
             Some(dir.join("cache").as_os_str()),
             None,
         );
-        let source = PacmanUpdates::new(config);
+        let source = PacmanUpdates::new(Arc::new(config), watch::Sender::new(Arc::default()));
         assert_eq!(source.check().await, Ok(Checked::default()));
         std::fs::remove_file(&conf).unwrap();
         let error = source.check().await.unwrap_err();
@@ -704,7 +737,8 @@ mod tests {
             None,
             None,
         );
-        let check = PacmanUpdates::new(config).check();
+        let source = PacmanUpdates::new(Arc::new(config), watch::Sender::new(Arc::default()));
+        let check = source.check();
         let answer =
             runtime.block_on(async { tokio::time::timeout(Duration::from_secs(10), check).await });
         drop(free);

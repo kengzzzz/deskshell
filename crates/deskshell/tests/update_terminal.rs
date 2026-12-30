@@ -1,4 +1,4 @@
-//! `deskshell update-terminal` with fake `sudo`, `paru` and `flatpak` on a `PATH` of their own.
+//! `deskshell update-terminal` with fake `sudo` and `flatpak` on a `PATH` of their own.
 
 #[path = "common/script.rs"]
 mod script;
@@ -162,7 +162,6 @@ fn after_the_question(output: &Output) -> String {
 #[test]
 fn no_runs_nothing() {
     let dir = TestDir::new();
-    dir.fake("paru", 0);
     dir.fake("flatpak", 0);
     let (_shell, commands) = Shell::recording(&dir.path.join(SOCKET_NAME));
     for input in ["n\n", "\n", "yes\n", ""] {
@@ -175,22 +174,31 @@ fn no_runs_nothing() {
 }
 
 const SUDO: &str = "sudo -k pacman -Syu\n";
-const PARU: &str = "paru -Sua --review --nosudoloop --batchinstall --sudoflags=-k\n";
+const FLATPAK: &str = "flatpak update -y\n";
+
+/// Any AUR helper that is there must stay unused.
+fn with_helpers() -> TestDir {
+    let dir = TestDir::new();
+    for name in ["paru", "yay", "makepkg", "git"] {
+        dir.fake(name, 0);
+    }
+    dir
+}
 
 #[test]
 fn only_what_is_pending_asks_for_the_pin() {
-    let dir = TestDir::new();
-    for name in ["sudo", "paru", "flatpak"] {
+    let dir = with_helpers();
+    for name in ["sudo", "flatpak"] {
         dir.fake(name, 0);
     }
     let (_shell, commands) = Shell::recording(&dir.path.join(SOCKET_NAME));
     let output = dir.run("Y\n\n");
     assert_eq!(
         stdout(&output),
-        format!("{HEADER}\nAUR: done\n\nFlatpak: done\n\nUpdate complete. Press Enter to close.\n")
+        format!("{HEADER}\nFlatpak: done\n\nUpdate complete. Press Enter to close.\n")
     );
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(dir.ran(), format!("{PARU}flatpak update -y\n"));
+    assert_eq!(dir.ran(), FLATPAK);
     assert_eq!(
         commands
             .recv_timeout(Duration::from_secs(2))
@@ -200,55 +208,36 @@ fn only_what_is_pending_asks_for_the_pin() {
 }
 
 #[test]
-fn no_call_leaves_a_sudo_login_behind() {
-    let dir = TestDir::new();
+fn it_is_pacman_and_flatpak_only() {
+    let dir = with_helpers();
     dir.fail_the_check();
-    for name in ["sudo", "paru", "flatpak"] {
+    for name in ["sudo", "flatpak"] {
         dir.fake(name, 0);
     }
     let output = dir.run("y\n\n");
     assert_eq!(
         after_the_question(&output),
-        "\npacman: done\n\nAUR: done\n\nFlatpak: done\n\n\
+        "\npacman: done\n\nFlatpak: done\n\n\
          Update complete. Press Enter to close.\n"
     );
-    assert_eq!(
-        dir.ran(),
-        format!("{SUDO}{PARU}flatpak update -y\n")
-    );
-}
-
-#[test]
-fn a_failed_pacman_starts_no_aur_build() {
-    let dir = TestDir::new();
-    dir.fail_the_check();
-    dir.fake("sudo", 1);
-    dir.fake("paru", 0);
-    let output = dir.run("y\n\n");
-    assert_eq!(
-        after_the_question(&output),
-        "\npacman: failed with exit status 1\n\n\
-         AUR: not started, since pacman did not finish\n\n\
-         The update did not finish. Press Enter to close.\n"
-    );
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(dir.ran(), SUDO);
+    assert_eq!(dir.ran(), format!("{SUDO}{FLATPAK}"));
 }
 
 #[test]
 fn a_failed_part_is_no_complete_update() {
-    for (paru, flatpak, texts) in [
+    for (sudo, flatpak, texts) in [
         (0, 1, ["done", "failed with exit status 1"]),
         (1, 0, ["failed with exit status 1", "done"]),
     ] {
         let dir = TestDir::new();
-        dir.fake("paru", paru);
+        dir.fail_the_check();
+        dir.fake("sudo", sudo);
         dir.fake("flatpak", flatpak);
         let output = dir.run("y\n\n");
         assert_eq!(
-            stdout(&output),
+            after_the_question(&output),
             format!(
-                "{HEADER}\nAUR: {}\n\nFlatpak: {}\n\n\
+                "\npacman: {}\n\nFlatpak: {}\n\n\
                  The update did not finish. Press Enter to close.\n",
                 texts[0], texts[1]
             )
@@ -258,7 +247,7 @@ fn a_failed_part_is_no_complete_update() {
 }
 
 #[test]
-fn no_paru_matters_only_when_the_check_does_not_rule_out_aur_updates() {
+fn no_flatpak_is_no_failure() {
     let dir = TestDir::new();
     let output = dir.run("y\n\n");
     assert_eq!(
@@ -266,17 +255,31 @@ fn no_paru_matters_only_when_the_check_does_not_rule_out_aur_updates() {
         format!("{HEADER}\nUpdate complete. Press Enter to close.\n")
     );
     assert_eq!(output.status.code(), Some(0));
+}
 
-    dir.fail_the_check();
-    dir.fake("sudo", 0);
-    let output = dir.run("y\n\n");
-    let out = stdout(&output);
-    assert!(
-        out.contains("\npacman: done\n\nAUR: could not start: "),
-        "{out}"
+fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            sources(&path, found);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+fn no_code_names_an_aur_helper() {
+    let mut found = Vec::new();
+    sources(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut found,
     );
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(dir.ran(), SUDO);
+    assert!(found.len() > 50);
+    for path in found {
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("paru"), "{}", path.display());
+    }
 }
 
 #[test]

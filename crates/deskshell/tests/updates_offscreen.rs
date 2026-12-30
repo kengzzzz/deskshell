@@ -8,6 +8,9 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
+use deskshell::aur;
+use deskshell::aur::review::{Stand, Tool};
+use deskshell::aur::runs::{Kind as RunKind, Run};
 use deskshell::auth::{self, Auth, SheetKind, Surface as AuthSurface};
 use deskshell::bar::{self, Bars, Highlight, Surface};
 use deskshell::panel::Sources;
@@ -15,10 +18,12 @@ use deskshell::panel::hub::{self, Hub};
 use deskshell::panel::updates::{self as updates_panel, Updates};
 use deskshell::updates::View;
 use deskshell::updates::list::List;
+use deskshell::updates::sheet::Plan;
 use deskshell_system::install::{self, Job, PamStage, Phase};
 use deskshell_system::{Package, Updates as Pending, is_reboot_package};
 use deskshell_ui::anim::clock;
 use deskshell_ui::{Theme, fonts};
+use hub_common::aur_common;
 use iced::advanced::clipboard;
 use iced::advanced::graphics::text::font_system;
 use iced::advanced::mouse;
@@ -93,6 +98,7 @@ fn main() {
             panel.view(&env).map(|_| ()),
         );
     }
+    builds(&dir, &theme, &sources);
     let install_view = view_of(&installing);
     assert_eq!(install_view.subtitle, "Upgrading mesa · 5 of 12");
     assert_eq!(install_view.percent, "42");
@@ -144,6 +150,7 @@ fn main() {
     let checked = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     list.sync(
         &pending(checked),
+        &[],
         checked + Duration::from_secs(720),
     );
     render(
@@ -158,7 +165,7 @@ fn main() {
         )),
         ..pending(checked)
     };
-    list.sync(&failed, checked + Duration::from_secs(7200));
+    list.sync(&failed, &[], checked + Duration::from_secs(7200));
     render(
         &dir,
         "list-error",
@@ -168,6 +175,33 @@ fn main() {
 
     rings(&dir, &theme);
     sheets(&dir, &theme, checked);
+}
+
+/// A build has no steps. The review button is there while AUR packages wait.
+fn builds(dir: &Path, theme: &Theme, sources: &Sources) {
+    let desk = aur_common::desk([
+        aur_common::entry("example-tool", Stand::Approved),
+        aur_common::entry("example-lib", Stand::ToReview),
+    ]);
+    let mut state = job(Phase::Running, "", 0, 0);
+    state.runner_can_stop = true;
+    let run = Run {
+        kind: RunKind::AurBuild,
+        item: Some(String::from("example-tool")),
+        index: 1,
+        count: 2,
+    };
+    let mut view = View::default();
+    view.write_run(&state, &run, true);
+    let mut env = sources.env(theme);
+    env.updates = Some(&view);
+    env.aur = Some(aur::Inputs { desk: &desk, official: 0, config: None });
+    render(
+        dir,
+        "popover-build",
+        theme.frame_size(updates_panel::CONTENT),
+        Updates.view(&env).map(|_| ()),
+    );
 }
 
 fn job(phase: Phase, step: &str, done: i64, total: i64) -> install::State {
@@ -221,7 +255,7 @@ fn pending(checked: SystemTime) -> Pending {
                 "1.1-1",
                 false,
             ),
-            package("paru", "2.1.0-1", "2.1.0-2", true),
+            package("example-tool", "2.1.0-1", "2.1.0-2", true),
             package(
                 "visual-studio-code-bin",
                 "1.105.0-1",
@@ -433,6 +467,33 @@ fn sheets(dir: &Path, theme: &Theme, checked: SystemTime) {
             auth.visible(AuthSurface::Sheet(SheetKind::Updates)),
             "{name}"
         );
+        render_sheet(dir, name, &mut auth, theme, &mut renderer);
+    }
+    let tool = Tool { name: String::from("example-cc"), version: String::from("3.0-1") };
+    let ready = aur_common::ready(&["example-tool", "example-lib"]);
+    for (name, plan, kind) in [
+        (
+            "sheet-tools",
+            Plan::Update(vec![tool]),
+            RunKind::Install,
+        ),
+        (
+            "sheet-aur",
+            Plan::Aur(Some(ready)),
+            RunKind::AurInstall,
+        ),
+    ] {
+        let mut auth = Auth::default();
+        auth.updates.set_kind(kind);
+        auth.updates.set_plan(plan);
+        auth.updates.set_job(&pin);
+        auth.updates.set_updates(
+            &pending(checked),
+            checked + Duration::from_secs(720),
+        );
+        let _ = auth.event(auth::Event::Updates, &mut Vec::new());
+        // It opened by itself, so it waits for a click.
+        auth.set_away(kind == RunKind::AurInstall);
         render_sheet(dir, name, &mut auth, theme, &mut renderer);
     }
 }

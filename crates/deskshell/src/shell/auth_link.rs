@@ -42,6 +42,8 @@ struct Open {
     height: u32,
     top: i32,
     room: Room,
+    /// It leaves the keyboard where it is until a click.
+    waits: bool,
 }
 
 pub struct AuthLink {
@@ -57,6 +59,7 @@ pub struct AuthLink {
     requests: Vec<Request>,
     focus: Option<&'static str>,
     claim: Claim,
+    sheet_waits: bool,
 }
 
 impl AuthLink {
@@ -86,15 +89,29 @@ impl AuthLink {
             requests: Vec::with_capacity(4),
             focus: None,
             claim: Claim::new(),
+            sheet_waits: false,
         }
+    }
+
+    /// Whether the updates sheet of the next run opens without the keyboard.
+    pub(super) fn sheet_waits(&mut self, waits: bool) {
+        self.sheet_waits = waits;
     }
 
     fn keyboard_surface(&self) -> Option<window::Id> {
         Surface::ALL
             .into_iter()
             .filter(|surface| surface.keyboard())
-            .find_map(|surface| self.surfaces[surface.index()])
+            .filter_map(|surface| self.surfaces[surface.index()])
+            .find(|open| !open.waits)
             .map(|open| open.id)
+    }
+
+    fn waiting_surface(&mut self) -> Option<&mut Open> {
+        self.surfaces
+            .iter_mut()
+            .flatten()
+            .find(|open| open.waits)
     }
 
     pub(super) fn surface_of(&self, id: window::Id) -> Option<Surface> {
@@ -113,7 +130,9 @@ impl Shell {
             auth::Message::Redraw => return Task::none(),
             auth::Message::Away => return self.auth_tell_away(),
             auth::Message::Clicked => return self.auth_clicked(id),
-            auth::Message::Shown(_) if surface.keyboard() => self.auth.claim.prompt_drawn(),
+            auth::Message::Shown(_) if self.auth.keyboard_surface() == Some(id) => {
+                self.auth.claim.prompt_drawn();
+            }
             _ => {}
         }
         let mut requests = std::mem::take(&mut self.auth.requests);
@@ -259,15 +278,23 @@ impl Shell {
                 );
                 let top = self.popover_top(output);
                 let room = self.bar_room(output);
-                self.auth.surfaces[slot] = Some(Open { id, output, height, top, room });
-                let shot = if surface.keyboard() {
+                let waits =
+                    self.auth.sheet_waits && surface == Surface::Sheet(auth::SheetKind::Updates);
+                self.auth.surfaces[slot] = Some(Open { id, output, height, top, room, waits });
+                let shot = if waits {
+                    self.auth.state.set_away(true);
+                    Task::none()
+                } else if surface.keyboard() {
                     self.auth.claim.prompt_opens();
                     self.auth.state.set_away(false);
                     self.screenshot_yield()
                 } else {
                     Task::none()
                 };
-                let settings = auth_settings(surface, output, height, room, top);
+                let mut settings = auth_settings(surface, output, height, room, top);
+                if waits {
+                    settings.keyboard_interactivity = KeyboardInteractivity::None;
+                }
                 Some(Task::batch([
                     shot,
                     self.margins.hold(
@@ -318,9 +345,7 @@ impl Shell {
     /// Panel key subscriptions pause while this holds, since they ignore the window and Enter
     /// would act on an open panel too.
     pub(super) fn auth_has_keyboard(&self) -> bool {
-        Surface::ALL
-            .into_iter()
-            .any(|surface| surface.keyboard() && self.auth.surfaces[surface.index()].is_some())
+        self.auth.keyboard_surface().is_some()
     }
 
     /// Hyprland 0.57.2 gives the keyboard to a layer surface that maps with OnDemand focus, even
@@ -448,6 +473,18 @@ impl Shell {
     /// On a press Hyprland gives the keyboard back only if another window than the last focused one
     /// lies below, and never with `follow_mouse = 3`. The press ends any menu, so this closes none.
     fn auth_clicked(&mut self, id: window::Id) -> Task<Message> {
+        if let Some(open) = self
+            .auth
+            .waiting_surface()
+            .filter(|open| open.id == id)
+        {
+            open.waits = false;
+            info!("a click gives the keyboard to the waiting auth surface");
+            self.auth.claim.prompt_opens();
+            self.auth.claim.prompt_drawn();
+            let shot = self.screenshot_yield();
+            return Task::batch([shot, self.margins.take_keyboard(id)]);
+        }
         if self.auth.keyboard_surface() != Some(id) || self.keyboard_focus.contains(&id) {
             return Task::none();
         }
@@ -551,7 +588,14 @@ impl Shell {
                     .map(|_| Message::AuthEvent(Event::Clock(faillock::unix_now()))),
             );
         }
-        if self.auth_has_keyboard() {
+        if self
+            .auth
+            .surfaces
+            .iter()
+            .flatten()
+            .any(|open| open.waits)
+            || self.auth_has_keyboard()
+        {
             subscriptions.push(event::listen_with(auth_key));
         }
         if let (Some(id), Some(since)) = (
@@ -703,6 +747,7 @@ impl Shell {
             height: 220,
             top: 60,
             room: Room::default(),
+            waits: false,
         });
     }
 }
@@ -752,7 +797,7 @@ pub(super) mod tests {
     ) -> window::Id {
         let id = window::Id::unique();
         shell.auth.surfaces[surface.index()] =
-            Some(Open { id, output: None, height: 220, top: 60, room });
+            Some(Open { id, output: None, height: 220, top: 60, room, waits: false });
         id
     }
 
@@ -1008,6 +1053,7 @@ pub(super) mod tests {
             height: 128,
             top: 60,
             room: Room::default(),
+            waits: false,
         });
         assert!(!shell.auth_has_keyboard());
         assert!(!shell.auth_refuses_panel(Panel::Launcher, Op::Show));
@@ -1030,6 +1076,7 @@ pub(super) mod tests {
             height: 220,
             top: 60,
             room: Room::default(),
+            waits: false,
         });
         assert!(shell.auth_refuses_panel(Panel::Updates, Op::Show));
         hold_keyboard(&mut shell, false);

@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use deskshell::aur::review::Stand;
 use deskshell::panel::hub::Sources;
 use deskshell_media::{Audio, Device, DeviceInfo};
 use deskshell_net::{
@@ -19,6 +20,9 @@ use deskshell_system::{
     Stats, Updates,
 };
 use jiff::ZonedDateTime;
+
+#[path = "../aur_common/mod.rs"]
+pub mod aur_common;
 
 pub const MINUTE: i64 = 60_000;
 pub const ADAPTER: &str = "/org/bluez/hci0";
@@ -390,6 +394,10 @@ pub fn full() -> Sources {
         net: deskshell_net::State { network: network(), bluetooth: bluetooth() },
         audio: audio(),
         system: system(),
+        aur: aur_common::desk(
+            ["example-tool", "example-lib", "example-theme-git"]
+                .map(|base| aur_common::entry(base, Stand::ToReview)),
+        ),
         hdr: false,
         keep_awake: true,
     }

@@ -11,6 +11,9 @@ use tokio::sync::mpsc;
 use tracing::debug;
 
 use super::list::List;
+use crate::aur::review::{Ready, Tool};
+use crate::aur::runs::Kind;
+use crate::aur::step::tool_names;
 use crate::auth::{Outcome, Source, Stage, Text, UpdatesSheet};
 
 pub fn source(job: &install::State, fido_waiting: bool) -> Source {
@@ -28,20 +31,64 @@ pub fn source(job: &install::State, fido_waiting: bool) -> Source {
     }
 }
 
-pub fn text(count: u32, out: &mut Text) {
-    let (updates, packages) =
-        if count == 1 { ("update", "package") } else { ("updates", "packages") };
+/// What a run was launched with. The sheet shows it and nothing newer, because the run does it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Plan {
+    /// The official updates and these build tools.
+    Update(Vec<Tool>),
+    /// None when the result of the build cannot be read.
+    Aur(Option<Ready>),
+}
+
+impl Plan {
+    fn is_for(&self, kind: Kind) -> bool {
+        match self {
+            Self::Update(_) => kind != Kind::AurInstall,
+            Self::Aur(_) => kind == Kind::AurInstall,
+        }
+    }
+}
+
+fn common(what: &str, to: &str, out: &mut Text) {
     out.title.clear();
-    let _ = write!(out.title, "Install {count} {updates}");
+    let _ = write!(out.title, "Install {what}");
     "pacman · root".clone_into(&mut out.subtitle);
     "Check the PIN and touch the key when it blinks. Repeated failures lock sudo."
         .clone_into(&mut out.failed_subtitle);
     out.touch_text.clear();
     let _ = write!(
         out.touch_text,
-        "PIN sent. Tap the key's contact when it blinks to update {count} {packages}."
+        "PIN sent. Tap the key's contact when it blinks to {to}."
     );
-    out.final_step = "Update";
+}
+
+pub fn text(count: u32, tools: &[Tool], out: &mut Text) {
+    let (updates, packages) =
+        if count == 1 { ("update", "package") } else { ("updates", "packages") };
+    if tools.is_empty() {
+        common(
+            &format!("{count} {updates}"),
+            &format!("update {count} {packages}"),
+            out,
+        );
+        out.final_step = "Update";
+        return;
+    }
+    let names = tool_names(tools.iter().map(|tool| tool.name.as_str()));
+    let (what, step) = if count == 0 {
+        (names, "Install")
+    } else {
+        (format!("{count} {updates} and {names}"), "Update")
+    };
+    common(&what, &format!("install {what}"), out);
+    out.final_step = step;
+}
+
+pub fn aur_text(count: usize, out: &mut Text) {
+    let packages = if count == 1 { "package" } else { "packages" };
+    let what = format!("{count} AUR {packages}");
+    common(&what, &format!("install {what}"), out);
+    out.final_step = "Install";
 }
 
 /// The PIN answers the prompt `shown` showed, and a cancel names its run. The PIN's buffer moves
@@ -59,7 +106,9 @@ pub fn command(outcome: Outcome, shown: &install::State) -> install::Command {
 pub struct Link {
     commands: Option<mpsc::UnboundedSender<install::Command>>,
     job: install::State,
-    count: Option<u32>,
+    kind: Kind,
+    plan: Option<Plan>,
+    count: u32,
     text: Text,
     list: List,
 }
@@ -69,11 +118,13 @@ impl Default for Link {
         let mut link = Self {
             commands: None,
             job: install::State::default(),
-            count: None,
+            kind: Kind::Install,
+            plan: None,
+            count: 0,
             text: Text::default(),
             list: List::default(),
         };
-        text(0, &mut link.text);
+        link.write_text();
         link
     }
 }
@@ -99,12 +150,48 @@ impl Link {
         true
     }
 
+    /// Until the job names its kind itself.
+    pub fn set_kind(&mut self, kind: Kind) -> bool {
+        std::mem::replace(&mut self.kind, kind) != kind
+    }
+
+    /// Of the run that starts now.
+    pub fn set_plan(&mut self, plan: Plan) {
+        self.plan = Some(plan);
+        self.write_text();
+    }
+
+    /// The run was started by a shell before this one, so its plan has to be read from the disk.
+    pub fn wants_plan(&self) -> Option<Kind> {
+        let known = self
+            .plan
+            .as_ref()
+            .is_some_and(|plan| plan.is_for(self.kind));
+        (!known).then_some(self.kind)
+    }
+
     pub fn set_updates(&mut self, updates: &Updates, now: SystemTime) {
-        if self.count != Some(updates.official) {
-            self.count = Some(updates.official);
-            text(updates.official, &mut self.text);
+        self.count = updates.official;
+        self.write_text();
+        match &self.plan {
+            Some(Plan::Aur(ready)) => self.list.sync_ready(ready.as_ref()),
+            Some(Plan::Update(tools)) => self.list.sync(updates, tools, now),
+            None => self.list.sync(updates, &[], now),
         }
-        self.list.sync(updates, now);
+    }
+
+    fn write_text(&mut self) {
+        match &self.plan {
+            Some(Plan::Aur(ready)) => {
+                let count = ready
+                    .as_ref()
+                    .map_or(0, |ready| ready.packages().count());
+                let total = usize::try_from(self.job.total()).unwrap_or(0);
+                aur_text(if count == 0 { total } else { count }, &mut self.text);
+            }
+            Some(Plan::Update(tools)) => text(self.count, tools, &mut self.text),
+            None => text(self.count, &[], &mut self.text),
+        }
     }
 
     pub fn text(&self) -> &Text {

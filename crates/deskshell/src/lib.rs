@@ -1,5 +1,6 @@
 //! The deskshell binary: the shell itself and its subcommands.
 
+pub mod aur;
 pub mod auth;
 pub mod bar;
 pub mod capture;

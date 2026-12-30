@@ -172,6 +172,12 @@ pub static TARGETS: &[Target] = &[
         ],
     },
     Target {
+        name: "review",
+        functions: &[void("toggle", |_| {
+            Ok(Command::Review(Review::Toggle))
+        })],
+    },
+    Target {
         name: "windows",
         functions: &[void("refresh", |_| {
             Ok(Command::Windows(Windows::Refresh))
@@ -350,6 +356,7 @@ pub enum Command {
     Notifications(Notifications),
     Status(Status),
     Updates(Updates),
+    Review(Review),
     Windows(Windows),
     Display(Display),
     CpuPower(CpuPower),
@@ -468,6 +475,11 @@ pub enum Status {
 pub enum Updates {
     Start,
     Cancel,
+    Toggle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Review {
     Toggle,
 }
 
