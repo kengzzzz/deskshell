@@ -18,7 +18,10 @@ pub fn page(base: &str) -> String {
 
 /// `validpgpkeys` can hold any text, and this one ends in a terminal.
 pub fn key_command(key: &str) -> Option<String> {
-    let hex = key.len() == 40 && key.bytes().all(|c| c.is_ascii_hexdigit());
+    let hex = key.len() == 40
+        && key
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit());
     hex.then(|| format!("gpg --recv-keys {key}"))
 }
 
@@ -181,7 +184,7 @@ fn needs(needs: &Needs) -> Vec<Need> {
     for (index, key) in needs.keys.iter().enumerate() {
         add(
             "key",
-            format!("Needs the signing key {}", coded(key)),
+            format!("Needs key {}", coded(key)),
             key_command(key).map(|_| index),
         );
     }
@@ -415,10 +418,13 @@ mod tests {
                 "Needs example-base 2 first",
                 "Needs example-lib, which is only in the AUR",
                 "Needs example-runtime. Install example-a, example-b or example-c first",
-                "Needs the signing key nokey",
+                "Needs key nokey",
                 "Installs example-cc and example-make too",
             ]
         );
-        assert_eq!(page("a b"), "https://aur.archlinux.org/pkgbase/a%20b");
+        assert_eq!(
+            page("a b"),
+            "https://aur.archlinux.org/pkgbase/a%20b"
+        );
     }
 }

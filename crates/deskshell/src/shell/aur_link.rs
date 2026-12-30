@@ -124,9 +124,13 @@ impl AurLink {
     pub(super) fn plan(&self, kind: Kind) -> Plan {
         match kind {
             Kind::AurInstall => Plan::Aur(self.desk.ready.clone()),
-            Kind::Install | Kind::AurBuild => {
-                Plan::Update(self.desk.tools().into_iter().cloned().collect())
-            }
+            Kind::Install | Kind::AurBuild => Plan::Update(
+                self.desk
+                    .tools()
+                    .into_iter()
+                    .cloned()
+                    .collect(),
+            ),
         }
     }
 
@@ -160,15 +164,18 @@ fn official_changes(counts: &Counts) -> impl Stream<Item = ()> + use<> {
         (updates.official, updates.counted)
     };
     let last = read(&counts.receiver);
-    stream::unfold((counts.receiver.clone(), last), move |(mut receiver, last)| async move {
-        loop {
-            receiver.changed().await.ok()?;
-            let now = read(&receiver);
-            if now != last {
-                return Some(((), (receiver, now)));
+    stream::unfold(
+        (counts.receiver.clone(), last),
+        move |(mut receiver, last)| async move {
+            loop {
+                receiver.changed().await.ok()?;
+                let now = read(&receiver);
+                if now != last {
+                    return Some(((), (receiver, now)));
+                }
             }
-        }
-    })
+        },
+    )
     .boxed()
 }
 
@@ -236,7 +243,10 @@ impl Shell {
                     warn!(error, "an approval was not written");
                 }
                 let taken = self.aur_take(read);
-                Task::batch([taken, self.aur_tell_review(aur_review::Message::Stored { token, result })])
+                Task::batch([
+                    taken,
+                    self.aur_tell_review(aur_review::Message::Stored { token, result }),
+                ])
             }
             Event::Again { token, base, read } => {
                 let result = answer(read.as_ref());
@@ -246,7 +256,9 @@ impl Shell {
                 let build = if cleared { self.aur_build_again(&base) } else { Task::none() };
                 Task::batch([taken, told, build])
             }
-            Event::Ended { ended, done, error, read } => {
+            Event::Ended { mut ended, done, error, read } => {
+                // Another run can have started since, and then the toast offers the next step.
+                ended.unit_gone &= !self.updates.busy();
                 let taken = self.aur_take(read);
                 Task::batch([taken, self.aur_after(&ended, done, &error)])
             }
@@ -285,13 +297,17 @@ impl Shell {
         match request {
             Request::Approve { token, loaded } => {
                 info!(base = loaded.waiting.base, digest = %loaded.digest, "an AUR package is approved");
-                let write = move |store: &Store| store.approve(&approval_of(&loaded), &loaded.files);
+                let write =
+                    move |store: &Store| store.approve(&approval_of(&loaded), &loaded.files);
                 Task::perform(self.aur.turn(write), move |read| {
                     Message::Aur(Event::Stored { token, read })
                 })
             }
             Request::TakeBack { token, base } => {
-                info!(base, "the approval of an AUR package is taken back");
+                info!(
+                    base,
+                    "the approval of an AUR package is taken back"
+                );
                 Task::perform(
                     self.aur
                         .turn(move |store| store.take_back(&base)),
@@ -327,9 +343,7 @@ impl Shell {
     }
 
     pub(super) fn aur_run(&mut self, step: Step) -> Task<Message> {
-        let inputs = self
-            .aur
-            .inputs(self.official_updates());
+        let inputs = self.aur.inputs(self.official_updates());
         match step::launch(step, inputs) {
             Some(launch) => self.aur_launch(launch, false),
             None => {
@@ -354,7 +368,10 @@ impl Shell {
             .set_plan(self.aur.plan(kind));
         self.auth
             .sheet_waits(by_itself && kind == Kind::AurInstall);
-        if !self.updates.launch(run, launch.command()) {
+        if !self
+            .updates
+            .launch(run, launch.command())
+        {
             warn!(?launch, "no runner for this run");
         }
         self.aur.launched = Some(launch);
@@ -362,7 +379,7 @@ impl Shell {
     }
 
     /// What the last run said is read now, because the next run replaces it.
-    pub(super) fn aur_ended(&mut self, ended: Ended) -> Task<Message> {
+    pub(super) fn aur_ended(&self, ended: Ended) -> Task<Message> {
         let (done, error) = self.updates.last_words();
         Task::perform(self.aur.turn(|_| Ok(())), move |read| {
             Message::Aur(Event::Ended { ended, done, error, read })
@@ -384,9 +401,7 @@ impl Shell {
         if let Some(post) = next.post {
             self.send_notify(NotifyCommand::Post(post));
         }
-        let inputs = self
-            .aur
-            .inputs(self.official_updates());
+        let inputs = self.aur.inputs(self.official_updates());
         match next
             .step
             .and_then(|step| step::launch(step, inputs))

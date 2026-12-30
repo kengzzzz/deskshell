@@ -29,23 +29,28 @@ pub fn label(step: Step, inputs: Inputs<'_>) -> String {
     let builds = desk.builds().count();
     match step {
         Step::Update if inputs.official > 0 => format!("Update system, then build {builds}"),
-        Step::Update => format!(
-            "Install {}, then build {builds}",
-            tool_names(desk.tools().iter().map(|tool| tool.name.as_str()))
-        ),
+        Step::Update => {
+            let names: Vec<&str> = desk
+                .tools()
+                .into_iter()
+                .map(|tool| tool.name.as_str())
+                .collect();
+            format!(
+                "Install {}, then build {builds}",
+                tool_names(&names)
+            )
+        }
         Step::Build => format!("Build and install {builds}"),
         Step::Install => format!("Install {}", desk.ready_packages().count()),
     }
 }
 
 /// Two names at most, so the text fits on a button and in the title of a sheet.
-pub fn tool_names<'a>(tools: impl ExactSizeIterator<Item = &'a str> + Clone) -> String {
-    let count = tools.len();
-    let mut names = tools.clone();
-    match (count, names.next(), names.next()) {
-        (1, Some(only), _) => only.to_owned(),
-        (2, Some(first), Some(second)) => format!("{first} and {second}"),
-        _ => format!("{count} build tools"),
+pub fn tool_names(names: &[&str]) -> String {
+    match names {
+        [only] => (*only).to_owned(),
+        [first, second] => format!("{first} and {second}"),
+        _ => format!("{} build tools", names.len()),
     }
 }
 

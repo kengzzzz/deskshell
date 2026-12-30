@@ -592,7 +592,8 @@ fn updates<'a>(
     let pending = updates.total > 0 && !old;
     let review = !inputs.aur.is_empty() || (pending && updates.aur > 0);
     let checking = waits || updates.checking || (!updates.ready && updates.error.is_none());
-    let (symbol, ink, badge) = if active || pending || review {
+    let listed = pending || (updates.ready && !old && !checking && !inputs.aur.is_empty());
+    let (symbol, ink, badge) = if active || listed {
         (
             "deployed_code",
             colors.tint,

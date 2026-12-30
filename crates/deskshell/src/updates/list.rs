@@ -124,8 +124,9 @@ impl List {
             out.reboot = package.reboot;
         }
         for (tool, out) in tools.iter().zip(rest) {
-            write_row(&tool.name, "", &tool.version, out);
+            write_row(&tool.name, "", "", out);
             out.from.clear();
+            tool.version.clone_into(&mut out.rest);
             out.reboot = false;
         }
     }

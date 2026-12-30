@@ -74,7 +74,11 @@ pub fn text(count: u32, tools: &[Tool], out: &mut Text) {
         out.final_step = "Update";
         return;
     }
-    let names = tool_names(tools.iter().map(|tool| tool.name.as_str()));
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect();
+    let names = tool_names(&names);
     let (what, step) = if count == 0 {
         (names, "Install")
     } else {
@@ -187,7 +191,10 @@ impl Link {
                     .as_ref()
                     .map_or(0, |ready| ready.packages().count());
                 let total = usize::try_from(self.job.total()).unwrap_or(0);
-                aur_text(if count == 0 { total } else { count }, &mut self.text);
+                aur_text(
+                    if count == 0 { total } else { count },
+                    &mut self.text,
+                );
             }
             Some(Plan::Update(tools)) => text(self.count, tools, &mut self.text),
             None => text(self.count, &[], &mut self.text),

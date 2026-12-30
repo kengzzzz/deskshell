@@ -60,7 +60,8 @@ pub fn approval(waiting: &Waiting, digest: &Digest) -> Approval {
 pub fn entry(base: &str, stand: Stand) -> Entry {
     let waiting = waiting(base, stand);
     let approval = (stand != Stand::ToReview).then(|| approval(&waiting, &digest(base)));
-    let error = (stand == Stand::Failed).then(|| String::from("==> ERROR: A failure occurred in build()."));
+    let error =
+        (stand == Stand::Failed).then(|| String::from("==> ERROR: A failure occurred in build()."));
     Entry { waiting, approval, needs: Needs::default(), error }
 }
 

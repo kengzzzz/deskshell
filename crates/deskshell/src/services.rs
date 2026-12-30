@@ -515,12 +515,16 @@ fn still_waiting(report: &deskshell_pacman::Report, last: &[Waiting]) -> Arc<[Wa
         !now.iter()
             .any(|known| known.base == waiting.base)
             && waiting.packages.iter().all(|member| {
-                report.foreign.iter().any(|(name, version)| {
-                    *name == member.name && *version == member.installed
-                })
+                report
+                    .foreign
+                    .iter()
+                    .any(|(name, version)| *name == member.name && *version == member.installed)
             })
     });
-    now.iter().chain(kept).cloned().collect()
+    now.iter()
+        .chain(kept)
+        .cloned()
+        .collect()
 }
 
 pub fn update_packages(
@@ -593,6 +597,29 @@ mod tests {
         );
         assert_eq!(pulse_socket(None, None), None);
         assert_eq!(pulse_socket(None, Some(OsStr::new(""))), None);
+    }
+
+    #[test]
+    fn without_an_answer_from_the_aur_the_last_packages_stay() {
+        let last = ["example-lib", "example-tool"].map(crate::aur::tests::waiting);
+        let names = |report: &deskshell_pacman::Report| {
+            still_waiting(report, &last)
+                .iter()
+                .map(|waiting| waiting.base.clone())
+                .collect::<Vec<_>>()
+        };
+        let installed = |version: &str| (String::from("example-tool"), version.to_owned());
+        let mut report = deskshell_pacman::Report::default();
+        assert!(names(&report).is_empty(), "the AUR named none");
+        report.aur_error = Some(String::from("no answer"));
+        report.foreign = vec![installed("2.4.1-1")];
+        assert_eq!(
+            names(&report),
+            ["example-tool"],
+            "the other one is removed"
+        );
+        report.foreign = vec![installed("2.5.0-1")];
+        assert!(names(&report).is_empty(), "updated by hand");
     }
 
     #[test]
@@ -712,7 +739,10 @@ mod tests {
             Some(dir.join("cache").as_os_str()),
             None,
         );
-        let source = PacmanUpdates::new(Arc::new(config), watch::Sender::new(Arc::default()));
+        let source = PacmanUpdates::new(
+            Arc::new(config),
+            watch::Sender::new(Arc::default()),
+        );
         assert_eq!(source.check().await, Ok(Checked::default()));
         std::fs::remove_file(&conf).unwrap();
         let error = source.check().await.unwrap_err();
@@ -737,7 +767,10 @@ mod tests {
             None,
             None,
         );
-        let source = PacmanUpdates::new(Arc::new(config), watch::Sender::new(Arc::default()));
+        let source = PacmanUpdates::new(
+            Arc::new(config),
+            watch::Sender::new(Arc::default()),
+        );
         let check = source.check();
         let answer =
             runtime.block_on(async { tokio::time::timeout(Duration::from_secs(10), check).await });

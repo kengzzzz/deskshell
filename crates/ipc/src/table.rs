@@ -173,9 +173,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "review",
-        functions: &[void("toggle", |_| {
-            Ok(Command::Review(Review::Toggle))
-        })],
+        functions: &[void("toggle", |_| Ok(Command::Review(Review::Toggle)))],
     },
     Target {
         name: "windows",

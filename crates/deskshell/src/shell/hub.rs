@@ -98,14 +98,9 @@ impl Shell {
     }
 
     pub(super) fn hub_copy_all(&mut self) {
-        for change in [
-            Change::Notify,
-            Change::Net,
-            Change::Audio,
-            Change::System,
-            Change::Hypr,
-            Change::Aur,
-        ] {
+        for change in
+            [Change::Notify, Change::Net, Change::Audio, Change::System, Change::Hypr, Change::Aur]
+        {
             self.hub_copy(change);
         }
     }

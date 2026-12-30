@@ -79,7 +79,10 @@ fn missing_tools(failed: &[&Entry]) -> String {
     match &tools[..] {
         [] => String::new(),
         [one] => format!(" {} is not installed.", plain(one)),
-        several => format!(" {} are not installed.", plain(&several.join(", "))),
+        several => format!(
+            " {} are not installed.",
+            plain(&several.join(", "))
+        ),
     }
 }
 

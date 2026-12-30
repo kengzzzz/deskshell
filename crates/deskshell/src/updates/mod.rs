@@ -153,6 +153,7 @@ impl View {
         (self.done, self.total) = (i64::from(run.index), i64::from(run.count));
         self.count.clear();
         let _ = write!(self.count, "{}/{}", self.done, self.total);
+        self.can_stop = self.active;
         self.progress = 0.0;
         self.indeterminate = true;
         self.steps = [StepState::Todo; 4];
@@ -168,7 +169,10 @@ impl View {
         self.item.push_str(item);
         let (index, count) = (run.index, run.count);
         let _ = write!(self.step_label, "Building {item}");
-        let _ = write!(self.hub_text, "Building {index} of {count} · {item}");
+        let _ = write!(
+            self.hub_text,
+            "Building {index} of {count} · {item}"
+        );
         let _ = write!(self.subtitle, "{index} of {count} · {item}");
     }
 
@@ -341,6 +345,7 @@ impl Link {
         let Some(receiver) = &self.receiver else {
             return false;
         };
+        self.starting = false;
         let fido = fido_waiting(&self.touch, true);
         self.scratch
             .write_run(&receiver.borrow(), &self.run, fido);

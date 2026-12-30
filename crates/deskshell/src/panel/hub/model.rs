@@ -1006,8 +1006,14 @@ mod tests {
         updates.error = None;
         for (gone, wanted) in [
             (None, "updates · 9 official · 1 to review"),
-            (Some(Stand::ToReview), "updates · 9 official · 1 approved"),
-            (Some(Stand::Approved), "updates · 9 official · 1 not built"),
+            (
+                Some(Stand::ToReview),
+                "updates · 9 official · 1 approved",
+            ),
+            (
+                Some(Stand::Approved),
+                "updates · 9 official · 1 not built",
+            ),
         ] {
             desk.entries
                 .retain(|entry| Some(entry.stand()) != gone);

@@ -148,17 +148,17 @@ fn the_main_button_of_each_state() {
         [entry("example-tool", Stand::Ready), entry("example-lib", Stand::Ready)],
         Some(ready(&["example-tool", "example-lib"])),
     );
-    assert_eq!(
-        button(&built, 12).as_deref(),
-        Some("Install 2")
-    );
+    assert_eq!(button(&built, 12).as_deref(), Some("Install 2"));
 }
 
 #[test]
 fn a_package_that_waits_for_another_is_not_built() {
     let mut blocked = entry("example-tool", Stand::Approved);
     blocked.needs.waits_for = vec![String::from("example-lib 2")];
-    let desk = desk([blocked, entry("example-lib", Stand::Approved)], None);
+    let desk = desk(
+        [blocked, entry("example-lib", Stand::Approved)],
+        None,
+    );
     assert_eq!(
         step::launch(Step::Build, inputs(&desk, 0)),
         Some(Launch::AurBuild {
@@ -178,10 +178,7 @@ fn what_each_step_launches() {
         step::launch(Step::Update, inputs(&empty, 12)),
         Some(Launch::Install { total: 12, tools: Vec::new() })
     );
-    assert_eq!(
-        step::launch(Step::Build, inputs(&empty, 0)),
-        None
-    );
+    assert_eq!(step::launch(Step::Build, inputs(&empty, 0)), None);
     assert_eq!(
         step::launch(Step::Install, inputs(&empty, 0)),
         None
@@ -199,7 +196,10 @@ fn what_each_step_launches() {
     );
     let result = ready(&["example-tool"]);
     let id = result.id();
-    let built = desk([entry("example-tool", Stand::Ready)], Some(result));
+    let built = desk(
+        [entry("example-tool", Stand::Ready)],
+        Some(result),
+    );
     assert_eq!(
         step::launch(Step::Install, inputs(&built, 0)),
         Some(Launch::AurInstall { id, total: 1 })
@@ -225,20 +225,18 @@ fn the_build_follows_only_a_finished_install() {
     assert_eq!(next(&done, &approved).step, Some(Step::Build));
     for outcome in [Outcome::Failed, Outcome::Cancelled] {
         let next = next(&ended(Kind::Install, outcome), &approved);
-        assert_eq!((next.step, next.post), (None, None), "{outcome:?}");
+        assert_eq!(
+            (next.step, next.post),
+            (None, None),
+            "{outcome:?}"
+        );
     }
     let failed = desk([entry("example-tool", Stand::Failed)], None);
     assert_eq!(next(&done, &failed).step, None);
-    let late = next(
-        &Ended { unit_gone: false, ..done.clone() },
-        &approved,
-    );
+    let late = next(&Ended { unit_gone: false, ..done }, &approved);
     assert_eq!(late.step, None, "a start before that fails");
     let post = late.post.unwrap();
-    assert_eq!(
-        post.summary,
-        "1 AUR package is not built yet"
-    );
+    assert_eq!(post.summary, "1 AUR package is not built yet");
     assert_eq!(keys(&post), ["aur-build"]);
 }
 
@@ -250,7 +248,10 @@ fn the_sheet_opens_by_itself_only_over_the_open_review() {
     );
     let done = ended(Kind::AurBuild, Outcome::Done);
     let open = after(&done, Said::default(), &built, true);
-    assert_eq!((open.step, open.post), (Some(Step::Install), None));
+    assert_eq!(
+        (open.step, open.post),
+        (Some(Step::Install), None)
+    );
     let closed = after(&done, Said::default(), &built, false);
     assert_eq!(closed.step, None);
     let post = closed.post.unwrap();
@@ -306,7 +307,12 @@ fn the_toasts_of_a_build() {
     assert_eq!(keys(&over), ["log:aur-build-example-lib.log"]);
 
     let old = desk([entry("example-lib", Stand::Failed)], None);
-    let stopped = post(&old, "the runner died", &bases(&["example-tool"]), false);
+    let stopped = post(
+        &old,
+        "the runner died",
+        &bases(&["example-tool"]),
+        false,
+    );
     assert_eq!(stopped.summary, "The AUR build stopped");
     assert_eq!(
         stopped.body, "the runner died. The packages stay approved.",
@@ -316,7 +322,10 @@ fn the_toasts_of_a_build() {
 
     let missing = desk(
         [
-            needing(entry("example-tool", Stand::Failed), &["example-cc"]),
+            needing(
+                entry("example-tool", Stand::Failed),
+                &["example-cc"],
+            ),
             entry("example-lib", Stand::Failed),
         ],
         None,
@@ -333,7 +342,12 @@ fn the_toasts_of_a_build() {
 fn the_toasts_of_an_aur_install() {
     let result = |outcome, desk: &Desk, error| {
         let said = Said { done: 2, error, built: None };
-        after(&ended(Kind::AurInstall, outcome), said, desk, true)
+        after(
+            &ended(Kind::AurInstall, outcome),
+            said,
+            desk,
+            true,
+        )
     };
     let done = result(Outcome::Done, &Desk::default(), "");
     assert_eq!(done.step, None);
@@ -346,16 +360,24 @@ fn the_toasts_of_an_aur_install() {
         None
     );
 
-    let built = |names: &[&str]| desk(names.iter().map(|name| entry(name, Stand::Ready)), Some(ready(names)));
-    let failed = |desk: &Desk, error| result(Outcome::Failed, desk, error).post.unwrap();
+    let built = |names: &[&str]| {
+        desk(
+            names
+                .iter()
+                .map(|name| entry(name, Stand::Ready)),
+            Some(ready(names)),
+        )
+    };
+    let failed = |desk: &Desk, error| {
+        result(Outcome::Failed, desk, error)
+            .post
+            .unwrap()
+    };
     let one = failed(
         &built(&["example-tool"]),
         "error: example-tool and <b> are in conflict",
     );
-    assert_eq!(
-        one.summary,
-        "The AUR packages were not installed"
-    );
+    assert_eq!(one.summary, "The AUR packages were not installed");
     assert_eq!(
         one.body,
         "error: example-tool and &lt;b&gt; are in conflict. \
@@ -401,8 +423,13 @@ fn no_toast_of_an_aur_run_offers_a_terminal() {
     assert!(posts > 20);
 }
 
-fn config() -> Config {
-    Config::system(&PathBuf::from("/nonexistent"))
+/// Neither this system nor the AUR.
+pub(crate) fn config() -> Config {
+    Config {
+        conf: PathBuf::from("/nonexistent/pacman.conf"),
+        aur: String::from("http://127.0.0.1:1"),
+        ..Config::system(&PathBuf::from("/nonexistent"))
+    }
 }
 
 fn stands(store: &Store, waiting: &[Waiting]) -> Vec<Stand> {
@@ -427,7 +454,9 @@ fn where_a_package_stands_comes_from_the_store() {
         .set_failed("example-tool", &failure)
         .unwrap();
     assert_eq!(stands(&store, &all), [Stand::Failed]);
-    store.clear_failed("example-tool").unwrap();
+    store
+        .clear_failed("example-tool")
+        .unwrap();
     store
         .write_ready(&ready(&["example-tool"]))
         .unwrap();

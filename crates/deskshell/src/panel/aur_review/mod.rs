@@ -113,7 +113,7 @@ pub enum Message {
     Fetched {
         opening: u64,
         base: String,
-        result: Result<Fetched, Problem>,
+        result: Result<Box<Fetched>, Problem>,
     },
     Retry,
     BuildAgain,
@@ -272,7 +272,7 @@ impl AurReview {
                             .document
                             .set_columns(&fetched.loaded.changes, columns);
                     }
-                    fetched
+                    *fetched
                 });
                 self.packages.insert(base, result);
             }
@@ -309,7 +309,9 @@ impl AurReview {
                     .and_then(|fetched| fetched.loaded.needs.keys.get(index))
                     .and_then(|key| texts::key_command(key))
                 {
-                    effects.push(Effect::Clipboard(clipboard::Request::CopyText(command)));
+                    effects.push(Effect::Clipboard(clipboard::Request::CopyText(
+                        command,
+                    )));
                 }
             }
             Message::Run(step) => effects.push(Effect::Aur(Request::Run(step))),
@@ -553,7 +555,7 @@ impl AurReview {
             let _one = ONE_AT_A_TIME
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            review::load(&config, &waiting).map(|loaded| Fetched::new(loaded, columns))
+            review::load(&config, &waiting).map(|loaded| Box::new(Fetched::new(loaded, columns)))
         };
         Task::perform(
             deskshell_system::on_thread("aur-review", load),

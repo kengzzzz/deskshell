@@ -49,7 +49,9 @@ impl Launch {
             Self::Install { .. } => Run::default(),
             Self::AurBuild { bases } => Run {
                 kind: Kind::AurBuild,
-                item: bases.first().map(|(base, _)| base.clone()),
+                item: bases
+                    .first()
+                    .map(|(base, _)| base.clone()),
                 index: 1,
                 count: u32::try_from(bases.len()).unwrap_or(u32::MAX),
             },

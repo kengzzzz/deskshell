@@ -267,40 +267,81 @@ pub enum Part<'a> {
     Code(char),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Plain,
+    Marked,
+    Code,
+}
+
+/// Takes a whole line, because the white space at its end is marked.
 pub fn parts(line: &str) -> impl Iterator<Item = Part<'_>> {
-    let text = line.trim_end_matches([' ', '\t']).len();
+    let end = line.trim_end_matches([' ', '\t']).len();
     let mut at = 0;
     std::iter::from_fn(move || {
-        let rest = line.get(at..)?;
+        let rest = &line[at..];
         let first = rest.chars().next()?;
-        let plain = |c: char| c == '\t' || c == ' ' || c.is_ascii_graphic();
-        if at < text && plain(first) {
-            let end = rest
-                .find(|c| !plain(c))
-                .map_or(text, |end| (at + end).min(text));
-            let run = &line[at..end];
-            at = end;
-            return Some(Part::Plain(run));
+        if at == end {
+            at = line.len();
+            return Some(Part::Marked(rest));
         }
-        at += first.len_utf8();
-        Some(if hidden(first) {
-            Part::Code(first)
-        } else {
-            Part::Marked(&rest[..first.len_utf8()])
-        })
+        let kind = class(first);
+        if kind == Class::Code {
+            at += first.len_utf8();
+            return Some(Part::Code(first));
+        }
+        let text = &line[at..end];
+        let text = &text[..text
+            .find(|character| class(character) != kind)
+            .unwrap_or(text.len())];
+        at += text.len();
+        Some(if kind == Class::Plain { Part::Plain(text) } else { Part::Marked(text) })
     })
 }
 
-fn hidden(c: char) -> bool {
-    c != '\t'
-        && (c.is_control()
-            || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{590}'..='\u{8ff}'))
+fn class(character: char) -> Class {
+    if matches!(character, ' '..='~' | '\t') {
+        Class::Plain
+    } else if character.is_control() || character.is_whitespace() || hidden(character) {
+        Class::Code
+    } else {
+        Class::Marked
+    }
+}
+
+/// Unicode's default ignorable and format characters, blank letters, and the blocks of the
+/// scripts that are written from right to left.
+fn hidden(character: char) -> bool {
+    matches!(character,
+        '\u{ad}'
+        | '\u{34f}'
+        | '\u{590}'..='\u{8ff}'
+        | '\u{115f}'..='\u{1160}'
+        | '\u{17b4}'..='\u{17b5}'
+        | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}'
+        | '\u{2800}'
+        | '\u{3164}'
+        | '\u{fb1d}'..='\u{fdff}'
+        | '\u{fe00}'..='\u{fe0f}'
+        | '\u{fe70}'..='\u{feff}'
+        | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffb}'
+        | '\u{10800}'..='\u{10fff}'
+        | '\u{13430}'..='\u{1345f}'
+        | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}'
+        | '\u{1e800}'..='\u{1efff}'
+        | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// Asks the AUR again. Blocking, for a worker thread.
 pub fn load(_config: &Config, _waiting: &Waiting) -> Result<Loaded, Problem> {
-    Err(Problem::Unreachable(String::from("not connected")))
+    Err(Problem::Unreachable(String::from(
+        "not connected",
+    )))
 }
 
 /// What the last check found.
@@ -323,11 +364,7 @@ pub fn stand(store: &Store, waiting: &Waiting) -> Option<Stand> {
     let Some(approval) = store.approval(&waiting.base) else {
         return Some(Stand::ToReview);
     };
-    if store
-        .installed(&waiting.base)
-        .as_ref()
-        == Some(&approval.digest)
-    {
+    if store.installed(&waiting.base).as_ref() == Some(&approval.digest) {
         return (waiting.last_modified > approval.last_modified).then_some(Stand::ToReview);
     }
     if waiting.last_modified > approval.last_modified {

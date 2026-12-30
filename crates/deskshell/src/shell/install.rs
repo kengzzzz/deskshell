@@ -475,8 +475,13 @@ mod tests {
 
         job.send_modify(|job| job.ended = Some(ended));
         let _ = shell.updates_event(Event::Changed);
-        assert_eq!(total(&mut shell), 0, "a run ended after the check");
+        assert_eq!(
+            total(&mut shell),
+            0,
+            "a run ended after the check"
+        );
         counts.send_modify(|state| state.updates.counted = Some(ended));
+        let _ = shell.updates_event(Event::Changed);
         assert_eq!(total(&mut shell), 12);
     }
 

@@ -64,7 +64,10 @@ impl<'a> Gate<'a> {
         if !fresh || modifiers.control() || modifiers.alt() || modifiers.logo() {
             return None;
         }
-        match key.to_latin(physical)?.to_ascii_lowercase() {
+        match key
+            .to_latin(physical)?
+            .to_ascii_lowercase()
+        {
             'a' => self.act.clone(),
             's' => self.skip.clone(),
             ' ' => Some(Message::Page(1)),
@@ -131,7 +134,10 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Gate<'_> {
     ) {
         let state = tree.state.downcast_mut::<State>();
         if state.token != Some(self.token) {
-            let replaced = state.token.replace(self.token).is_some();
+            let replaced = state
+                .token
+                .replace(self.token)
+                .is_some();
             state.since = None;
             state.told = false;
             if replaced {

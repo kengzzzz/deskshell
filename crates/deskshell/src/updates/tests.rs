@@ -94,8 +94,7 @@ fn build(item: Option<&str>) -> Run {
 
 #[test]
 fn a_build_run() {
-    let mut state = job(Phase::Running, "", 0, 0);
-    state.runner_can_stop = true;
+    let state = job(Phase::Running, "", 0, 0);
     let mut view = View::default();
     view.write_run(&state, &build(Some("example-tool")), true);
     assert!(view.active && view.can_stop && !view.auth_visible);
@@ -113,7 +112,11 @@ fn a_build_run() {
     view.write_run(&state, &build(None), true);
     assert_eq!(view.hub_text, "Starting the build");
     view.write(&state, true);
-    assert_eq!(view.log(), log_path(), "nothing of the build stays");
+    assert_eq!(
+        view.log(),
+        log_path(),
+        "nothing of the build stays"
+    );
     assert_eq!(view.item, "");
 }
 
@@ -201,7 +204,8 @@ fn the_sheet_source_and_texts() {
 #[test]
 fn the_texts_of_both_sheets() {
     let mut text = Text::default();
-    let tools = [tool("example-cc", "3.0-1"), tool("example-make", "4-1"), tool("example-ld", "1-1")];
+    let tools =
+        [tool("example-cc", "3.0-1"), tool("example-make", "4-1"), tool("example-ld", "1-1")];
     for (count, tools, title, touch, step) in [
         (
             12,
@@ -606,10 +610,7 @@ fn the_list_texts() {
     let rows: Vec<_> = list.highlights().collect();
     assert_eq!(
         rows,
-        [
-            ("6.17.8.arch1 → ", "6.17.", "9.arch1"),
-            ("1:25.2.6 → ", "1:25.", "3.0"),
-        ],
+        [("6.17.8.arch1 → ", "6.17.", "9.arch1"), ("1:25.2.6 → ", "1:25.", "3.0"),],
         "no AUR package is on it"
     );
     assert_eq!(list.content_height(), 2.0 * 32.0);

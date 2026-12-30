@@ -561,7 +561,7 @@ fn roomy(dir: &Path, panel_sources: &deskshell::panel::Sources, hub: &Hub, input
 fn aur_only(dir: &Path, env: &Env<'_>, full: &Sources) {
     let mut sources = full.clone();
     let updates = &mut sources.system.updates;
-    (updates.total, updates.official, updates.aur) = (2, 0, 2);
+    (updates.total, updates.official, updates.aur) = (3, 0, 3);
     let mut hub = Hub::default();
     open(&mut hub, env, sources.inputs());
     render(

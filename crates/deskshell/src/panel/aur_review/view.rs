@@ -34,14 +34,8 @@ const DIFF_ROWS: f32 = 22.0;
 const WELL_PAD: f32 = 8.0;
 const FOOT: f32 = 40.0;
 const GAP: f32 = 10.0;
-const BODY: f32 = HEAD
-    + LABELS
-    + FACTS
-    + DIFF_ROWS * super::ROW
-    + 2.0 * WELL_PAD
-    + FOOT
-    + 4.0 * GAP
-    + 2.0 * PAD;
+const BODY: f32 =
+    HEAD + LABELS + FACTS + DIFF_ROWS * super::ROW + 2.0 * WELL_PAD + FOOT + 4.0 * GAP + 2.0 * PAD;
 const EMPTY: f32 = 120.0;
 const PACKAGE: f32 = 70.0;
 
@@ -110,15 +104,15 @@ impl AurReview {
             .center_y(EMPTY)
             .into()
         } else {
-            let entry = self
+            let shown = self
                 .position(desk)
-                .map(|at| &desk.entries[at]);
+                .and_then(|at| Some((&desk.entries[at], self.list.get(at)?)));
             row![
                 container(self.packages(env))
                     .width(LIST)
                     .padding(PAD),
                 divider::vertical(theme),
-                container(entry.map(|entry| self.package(theme, entry)))
+                container(shown.map(|(entry, texts)| self.package(theme, entry, texts)))
                     .width(Length::Fill)
                     .padding(PAD),
             ]
@@ -212,11 +206,16 @@ impl AurReview {
         }
     }
 
-    fn package<'a>(&'a self, theme: &'a Theme, entry: &'a Entry) -> Element<'a, Message> {
+    fn package<'a>(
+        &'a self,
+        theme: &'a Theme,
+        entry: &'a Entry,
+        texts: &'a ListRow,
+    ) -> Element<'a, Message> {
         let fetched = self.packages.get(&entry.waiting.base);
         let files = fetched.and_then(|fetched| fetched.as_ref().ok());
         column![
-            self.head(theme, entry, files),
+            head(theme, texts, files),
             labels(theme, files),
             facts(theme, files),
             self.well(theme, entry, fetched),
@@ -224,46 +223,6 @@ impl AurReview {
         ]
         .spacing(GAP)
         .into()
-    }
-
-    fn head<'a>(
-        &'a self,
-        theme: &'a Theme,
-        entry: &'a Entry,
-        files: Option<&'a Fetched>,
-    ) -> Element<'a, Message> {
-        let colors = &theme.colors;
-        let row_text = self
-            .list
-            .iter()
-            .find(|row| row.base == entry.waiting.base);
-        let change = row_text.map_or("", |row| row.change.as_str());
-        let by = files.map_or("", |files| files.texts.by.as_str());
-        let by_hand = files.is_some_and(|files| {
-            let needs = &files.loaded.needs;
-            files.binary().is_some() || !needs.aur_only.is_empty() || !needs.keys.is_empty()
-        });
-        let texts = column![
-            row![
-                line(
-                    theme,
-                    row_text.map_or("", |row| row.base.as_str()),
-                    18.0,
-                    Weight::Semibold,
-                    colors.text_primary
-                ),
-                line(theme, change, 13.0, Weight::Normal, colors.info),
-            ]
-            .spacing(GAP)
-            .align_y(Alignment::End),
-            line(theme, by, 12.0, Weight::Normal, colors.text_muted),
-        ]
-        .width(Length::Fill);
-        row![clip_x(container(texts).width(Length::Fill)), by_hand.then(|| page_button(theme)),]
-            .spacing(GAP)
-            .height(HEAD)
-            .align_y(Alignment::Center)
-            .into()
     }
 
     fn well<'a>(
@@ -550,6 +509,46 @@ fn package_row<'a>(
     .into()
 }
 
+fn head<'a>(
+    theme: &'a Theme,
+    package: &'a ListRow,
+    files: Option<&'a Fetched>,
+) -> Element<'a, Message> {
+    let colors = &theme.colors;
+    let by = files.map_or("", |files| files.texts.by.as_str());
+    let by_hand = files.is_some_and(|files| {
+        let needs = &files.loaded.needs;
+        files.binary().is_some() || !needs.aur_only.is_empty() || !needs.keys.is_empty()
+    });
+    let texts = column![
+        row![
+            line(
+                theme,
+                &package.base,
+                18.0,
+                Weight::Semibold,
+                colors.text_primary
+            ),
+            line(
+                theme,
+                &package.change,
+                13.0,
+                Weight::Normal,
+                colors.info
+            ),
+        ]
+        .spacing(GAP)
+        .align_y(Alignment::End),
+        line(theme, by, 12.0, Weight::Normal, colors.text_muted),
+    ]
+    .width(Length::Fill);
+    row![clip_x(container(texts).width(Length::Fill)), by_hand.then(|| page_button(theme))]
+        .spacing(GAP)
+        .height(HEAD)
+        .align_y(Alignment::Center)
+        .into()
+}
+
 fn labels<'a>(theme: &'a Theme, files: Option<&'a Fetched>) -> Element<'a, Message> {
     let labels = files.map_or(&[][..], |files| &files.texts.labels);
     let pills = labels.iter().map(|(label, tone)| {
@@ -573,12 +572,13 @@ fn labels<'a>(theme: &'a Theme, files: Option<&'a Fetched>) -> Element<'a, Messa
 
 /// The changed files, and beside them what the package needs first.
 fn facts<'a>(theme: &'a Theme, files: Option<&'a Fetched>) -> Element<'a, Message> {
-    let Some(files) = files else {
+    let shown = |files: &&Fetched| !(files.texts.files.is_empty() && files.texts.needs.is_empty());
+    let Some(files) = files.filter(shown) else {
         return Space::new().height(FACTS).into();
     };
     let ground = theme.colors.container;
     let radius = inner_radius(theme, PAD);
-    let area = |rows: Column<'a, Message>| {
+    let area = |rows: Column<'a, Message>, share| {
         plate(
             scroll(rows)
                 .width(Length::Fill)
@@ -587,7 +587,7 @@ fn facts<'a>(theme: &'a Theme, files: Option<&'a Fetched>) -> Element<'a, Messag
             radius,
         )
         .padding(FACTS_PAD)
-        .width(Length::Fill)
+        .width(Length::FillPortion(share))
         .height(FACTS)
     };
     let names = Column::with_children(
@@ -600,15 +600,14 @@ fn facts<'a>(theme: &'a Theme, files: Option<&'a Fetched>) -> Element<'a, Messag
             .map(|(index, (file, seen))| file_row(theme, index, file, *seen)),
     );
     let needs = (!files.texts.needs.is_empty()).then(|| {
-        area(Column::with_children(
-            files
-                .texts
-                .needs
-                .iter()
-                .map(|need| need_row(theme, need)),
-        ))
+        let rows = files
+            .texts
+            .needs
+            .iter()
+            .map(|need| need_row(theme, need));
+        area(Column::with_children(rows), 3)
     });
-    row![area(names), needs]
+    row![area(names, 2), needs]
         .spacing(GAP)
         .into()
 }
@@ -627,11 +626,8 @@ fn file_row<'a>(
             .color(ink)
             .wrapping(Wrapping::None)
     };
-    let (symbol, ink) = if seen {
-        ("check", colors.success)
-    } else {
-        ("arrow_downward", colors.text_muted)
-    };
+    let (symbol, ink) =
+        if seen { ("check", colors.success) } else { ("arrow_downward", colors.text_muted) };
     pressable(
         row![
             icon(symbol).size(14.0).color(ink),
@@ -656,31 +652,32 @@ fn file_row<'a>(
 fn need_row<'a>(theme: &'a Theme, need: &'a Need) -> Element<'a, Message> {
     let colors = &theme.colors;
     let copy = need.key.map(|key| {
-        pill_button(theme, "content_copy", "Copy command")
+        pill_button(theme, "", "Copy command")
             .height(LINE)
             .fade_out(FULL_OUTPUT_FADE)
             .on_press(Message::CopyKey(key))
     });
+    let symbol = icon(need.symbol)
+        .size(14.0)
+        .color(colors.text_secondary);
     row![
-        icon(need.symbol)
-            .size(14.0)
-            .color(colors.text_secondary),
-        clip_x(
-            container(line(
+        container(symbol).center_y(LINE),
+        container(
+            line(
                 theme,
                 &need.text,
                 12.0,
                 Weight::Normal,
                 colors.text_primary
-            ))
-            .width(Length::Fill)
-        ),
+            )
+            .wrapping(Wrapping::WordOrGlyph)
+        )
+        .padding([(LINE - 12.0 * PLEX) / 2.0, 0.0])
+        .width(Length::Fill),
         copy,
     ]
     .spacing(8)
     .padding([0, 6])
-    .height(LINE)
-    .align_y(Alignment::Center)
     .into()
 }
 

@@ -142,23 +142,22 @@ impl<'a> Diff<'a> {
         let Some(row) = content.get(from..to) else {
             return out;
         };
-        place(
-            row,
-            to == content.len(),
-            |column, cells, piece| {
-                let x = left + column as f32 * cell;
-                let ground = Some(cells as f32 * cell);
-                out.push(match piece {
-                    Piece::Plain(run) => Text::new(run, font, x, look.ink, None),
-                    Piece::Marked(run) => Text::new(run, font, x, colors.warning, ground),
-                    Piece::Code(c) => {
-                        buffer.clear();
-                        let _ = write!(buffer, "U+{:04X}", u32::from(c));
-                        Text::new(buffer, mono, x, colors.warning, ground)
-                    }
-                });
-            },
-        );
+        let text = content
+            .trim_end_matches([' ', '\t'])
+            .len();
+        place(row, to >= text, |column, cells, piece| {
+            let x = left + column as f32 * cell;
+            let ground = Some(cells as f32 * cell);
+            out.push(match piece {
+                Piece::Plain(run) => Text::new(run, font, x, look.ink, None),
+                Piece::Marked(run) => Text::new(run, font, x, colors.warning, ground),
+                Piece::Code(c) => {
+                    buffer.clear();
+                    let _ = write!(buffer, "U+{:04X}", u32::from(c));
+                    Text::new(buffer, mono, x, colors.warning, ground)
+                }
+            });
+        });
         if header
             && from == 0
             && let Some(change) = self.changes.get(line.file as usize)
@@ -302,10 +301,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Diff<'_> {
                 let bottom = viewport.y + viewport.height - bounds.y + SLACK;
                 for (file, end) in self.document.ends().enumerate() {
                     let y = end as f32 * ROW;
-                    if y >= top
-                        && y + ROW <= bottom
-                        && self.seen.get(file) == Some(&false)
-                    {
+                    if y >= top && y + ROW <= bottom && self.seen.get(file) == Some(&false) {
                         shell.publish(Message::End { showing: self.showing, file });
                     }
                 }
@@ -364,10 +360,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Diff<'_> {
             let y = bounds.y + index as f32 * ROW;
             if let Some(ground) = self.look(line).ground {
                 renderer.fill_quad(
-                    Quad {
-                        bounds: Rectangle { y, height: ROW, ..bounds },
-                        ..Quad::default()
-                    },
+                    Quad { bounds: Rectangle { y, height: ROW, ..bounds }, ..Quad::default() },
                     Background::Color(ground),
                 );
             }

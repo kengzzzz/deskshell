@@ -263,7 +263,7 @@ fn the_slide_and_its_easing() {
     );
 }
 
-fn running_view(can_stop: bool, run: Run) -> View {
+fn running_view(can_stop: bool, run: &Run) -> View {
     let mut state = install::State {
         run_id: "1".into(),
         unit_active: true,
@@ -277,7 +277,7 @@ fn running_view(can_stop: bool, run: Run) -> View {
     };
     state.pam_stage = PamStage::Pin;
     let mut view = View::default();
-    view.write_run(&state, &run, true);
+    view.write_run(&state, run, true);
     view
 }
 
@@ -286,7 +286,7 @@ fn the_popover_buttons() {
     let theme = Theme::default();
     let sources = Sources::default();
     let mut env = sources.env(&theme);
-    let auth = running_view(true, Run::default());
+    let auth = running_view(true, &Run::default());
     env.updates = Some(&auth);
     let mut popover = Updates;
     let mut effects = Vec::new();
@@ -302,7 +302,7 @@ fn the_popover_buttons() {
             Effect::Spawn { argv: updates::log_argv(&updates::log_path()), cwd: None },
         ]
     );
-    let running = running_view(false, Run::default());
+    let running = running_view(false, &Run::default());
     env.updates = Some(&running);
     effects.clear();
     popover.update(popover::Message::Stop, &env, &mut effects);
@@ -323,7 +323,7 @@ fn log_opens_the_log_of_the_run_that_runs() {
     };
     let install = Run { kind: RunKind::AurInstall, ..Run::default() };
     for (run, file) in [(build, "aur-build-example-tool.log"), (install, "aur-install.log")] {
-        let view = running_view(true, run);
+        let view = running_view(true, &run);
         let mut env = sources.env(&theme);
         env.updates = Some(&view);
         let mut effects = Vec::new();
