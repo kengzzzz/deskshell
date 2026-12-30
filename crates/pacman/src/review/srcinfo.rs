@@ -200,12 +200,13 @@ impl SrcInfo {
     }
 }
 
-/// Whether `key` is a checksum array, for one architecture too.
+/// Whether all of `key` is the name of a checksum array, for one architecture too.
 pub(super) fn is_sums(key: &str) -> bool {
-    let name = key
-        .split_once('_')
-        .map_or(key, |(name, _)| name);
+    let (name, machine) = key.split_once('_').unwrap_or((key, ""));
     SUMS.contains(&name)
+        && machine
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 #[cfg(test)]

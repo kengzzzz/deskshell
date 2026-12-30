@@ -240,6 +240,102 @@ fn the_forms_of_checksums() {
     }
 }
 
+/// Each form that counts as harmless, with a command at every place.
+#[test]
+fn a_command_beside_a_harmless_form() {
+    let sums = format!("sha256sums=('{A}'\n            '{B}')");
+    let one = format!("sha256sums=('{C}'");
+    for (old, new) in [
+        ("pkgver=1.2", "pkgver=1.3"),
+        ("pkgver=1.2", "pkgver='1.3'"),
+        ("pkgver=1.2", "pkgver=\"1.3\""),
+        ("pkgrel=3", "pkgrel=1"),
+        ("pkgrel=3", "pkgrel=3\nepoch=1"),
+        (&sums, &format!("{one})")),
+        (&sums, &format!("{one}\n'{B}')")),
+        (&sums, &format!("sha256sums=(\n'{C}'\n{B}\n)")),
+        (&sums, &format!("{sums}\nb2sums_x86_64=(SKIP)")),
+    ] {
+        assert_eq!(
+            changed((old, new), &[]),
+            [Label::VersionOnly],
+            "{new}"
+        );
+        // At every end of a line and every sign that parts the words of the form.
+        let places = (0..=new.len()).filter(|at| {
+            *at == 0
+                || *at == new.len()
+                || b"=()'\" \n".contains(&new.as_bytes()[*at])
+                || b"=()'\" \n_".contains(&new.as_bytes()[*at - 1])
+        });
+        for at in places {
+            for command in [
+                "curl;",
+                ";curl;",
+                "curl ",
+                " curl ",
+                " curl",
+                "$(curl)",
+                "`curl`",
+                "&curl&",
+                "|curl|",
+                "\ncurl\n",
+                "\n(curl)\n",
+                "[$(curl)]",
+                "=1; curl; sha256sums",
+                "=1;curl;sha256sums=(",
+                "x=1; curl; pkgver",
+            ] {
+                let new = format!("{}{command}{}", &new[..at], &new[at..]);
+                assert_eq!(changed((old, &new), &[]), [], "{new}");
+            }
+        }
+    }
+    for name in [
+        "sha256sums_x=1; curl; sha256sums",
+        "sha256sums_x; curl; b2sums",
+        "sha256sums_$(curl)",
+        "sha256sums_x[$(curl)]",
+        "sha256sums_x+",
+        "sha256sums_x ",
+        "sha256sums_x-y",
+        "sha256sums_\u{e9}",
+        "sha256sumsx",
+        " sha256sums",
+        "export sha256sums",
+    ] {
+        let new = format!("{sums}\n{name}=('{C}')");
+        assert_eq!(changed((&sums, &new), &[]), [], "{name}");
+    }
+}
+
+/// The command is an unchanged line, and only what stands around it changed.
+#[test]
+fn a_command_that_leaves_an_array() {
+    let text = |open: &str, close: &str| {
+        files(&[
+            (
+                "PKGBUILD",
+                &format!("pkgver=1\nsha256sums=({open}\ncurl\n{close})\n"),
+            ),
+            (".SRCINFO", &info()),
+        ])
+    };
+    for (old, new) in [
+        (("", ""), (")", "sha256sums=(\n")),
+        (("SKIP", ""), ("SKIP)", "sha256sums=(")),
+        (
+            ("\nSKIP", "SKIP\n"),
+            ("\nSKIP)", "sha256sums=(\nSKIP\n"),
+        ),
+    ] {
+        let (old, new) = (text(old.0, old.1), text(new.0, new.1));
+        for (before, after) in [(old.clone(), new.clone()), (new, old)] {
+            assert_eq!(Change::new(Some(before), after).labels(), []);
+        }
+    }
+}
+
 /// The text between the quotes looks like a version and an array, and is neither.
 #[test]
 fn quoted_text_that_looks_like_an_array() {
@@ -329,6 +425,69 @@ fn a_change_of_srcinfo_must_follow_the_version() {
             "{change:?}"
         );
     }
+}
+
+#[test]
+fn a_command_beside_a_harmless_line_of_srcinfo() {
+    let recipe_change = ("pkgver=1.2", "pkgver=1.3");
+    for (old, new) in [
+        ("\tpkgver = 1.2", "\tpkgver = 1.3".to_owned()),
+        ("\tpkgrel = 3", "\tpkgrel = 1".to_owned()),
+        (
+            "\tpkgrel = 3",
+            "\tpkgrel = 3\n\tepoch = 1".to_owned(),
+        ),
+        (
+            &*format!("\tsha256sums = {A}"),
+            format!("\tsha256sums = {C}"),
+        ),
+        (
+            &*format!("\tsha256sums = {B}"),
+            format!("\tsha256sums = {B}\n\tb2sums_x86_64 = SKIP"),
+        ),
+    ] {
+        assert_eq!(
+            changed(recipe_change, &[(old, &new)]),
+            [Label::VersionOnly],
+            "{new}"
+        );
+        let from = new.rfind('\t').unwrap() + 1;
+        let equals = new.rfind(" = ").unwrap();
+        for at in [from, equals - 1, equals, equals + 3, new.len()] {
+            for command in ["curl; ", "; curl", "_; curl; ", " curl ", "$(curl)", "_x; curl = SKIP"]
+            {
+                let line = format!("{}{command}{}", &new[..at], &new[at..]);
+                let info = info().replacen(old, &line, 1);
+                if SrcInfo::parse(&info, "x86_64").is_err() {
+                    // The panel refuses it.
+                    continue;
+                }
+                let recipe = recipe().replacen("pkgver=1.2", "pkgver=1.3", 1);
+                let new =
+                    files(&[("PKGBUILD", &recipe), (".SRCINFO", &info), ("local.patch", "x\n")]);
+                assert!(
+                    !Change::new(Some(self::old()), new)
+                        .labels()
+                        .contains(&Label::VersionOnly),
+                    "{line}"
+                );
+            }
+        }
+    }
+    // The other lines may follow the version only when it is one.
+    let version = |version: &str| {
+        files(&[
+            ("PKGBUILD", "x"),
+            (
+                ".SRCINFO",
+                &info().replace("pkgver = 1.2", &format!("pkgver = {version}")),
+            ),
+        ])
+    };
+    assert_eq!(
+        Change::new(Some(version("1 2")), version("1; curl")).labels(),
+        []
+    );
 }
 
 #[test]

@@ -228,6 +228,7 @@ fn version_only(
     changes: &[FileChange],
 ) -> bool {
     !changes.is_empty()
+        && version_text(&srcinfo.pkgver)
         && changes.iter().all(|change| {
             let (Some(old), Some(new)) = (
                 before.files.get(&change.name),
@@ -322,35 +323,38 @@ fn checksums(text: &str) -> Option<bool> {
 /// For each line of a PKGBUILD whether it only sets a version or checksums.
 fn harmless(text: &str) -> Vec<bool> {
     let mut quotes = Quotes::default();
-    // The lines above lead back to the start of a checksum array.
-    let mut in_sums = false;
-    text.split_inclusive('\n')
-        .map(|line| {
-            let line = line.strip_suffix('\n').unwrap_or(line);
-            let sums = if in_sums {
-                checksums(line)
-            } else if quotes.outside() {
-                line.split_once("=(")
-                    .filter(|(name, _)| is_sums(name))
-                    .and_then(
-                        |(_, rest)| if rest.is_empty() { Some(false) } else { checksums(rest) },
-                    )
-            } else {
-                None
-            };
-            let version = !in_sums
-                && quotes.outside()
-                && line
-                    .split_once('=')
-                    .is_some_and(|(name, value)| {
-                        matches!(name, "pkgver" | "pkgrel" | "epoch")
-                            && version_text(unquoted(value))
-                    });
-            in_sums = sums == Some(false);
-            quotes.read(line);
-            version || sums.is_some()
-        })
-        .collect()
+    let mut harmless = Vec::new();
+    // The line where the open checksum array starts.
+    let mut array = None;
+    for line in text.split_inclusive('\n') {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let sums = if array.is_some() {
+            checksums(line)
+        } else if quotes.outside() {
+            line.split_once("=(")
+                .filter(|(name, _)| is_sums(name))
+                .and_then(|(_, rest)| if rest.is_empty() { Some(false) } else { checksums(rest) })
+        } else {
+            None
+        };
+        let version = array.is_none()
+            && quotes.outside()
+            && line
+                .split_once('=')
+                .is_some_and(|(name, value)| {
+                    matches!(name, "pkgver" | "pkgrel" | "epoch") && version_text(unquoted(value))
+                });
+        if sums.is_none()
+            && let Some(start) = array
+        {
+            // Any other line in the array becomes a command when a changed `)` stands above it.
+            harmless[start..].fill(false);
+        }
+        array = (sums == Some(false)).then(|| array.unwrap_or(harmless.len()));
+        quotes.read(line);
+        harmless.push(version || sums.is_some());
+    }
+    harmless
 }
 
 /// The same for a line of `.SRCINFO`.
