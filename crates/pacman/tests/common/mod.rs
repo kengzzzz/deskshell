@@ -327,3 +327,61 @@ fn decode(text: &str) -> String {
     }
     String::from_utf8(out).expect("utf-8")
 }
+
+/// One tar entry with its name written as it is, so the bad ones can be made too.
+pub struct Entry<'a> {
+    pub kind: tar::EntryType,
+    pub name: &'a str,
+    pub mode: u32,
+    pub bytes: &'a [u8],
+}
+
+pub fn plain<'a>(name: &'a str, bytes: &'a [u8]) -> Entry<'a> {
+    Entry { kind: tar::EntryType::Regular, name, mode: 0o644, bytes }
+}
+
+pub fn folder(name: &str) -> Entry<'_> {
+    Entry { kind: tar::EntryType::Directory, name, mode: 0o755, bytes: b"" }
+}
+
+pub fn entries_tar(entries: &[Entry<'_>]) -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    for entry in entries {
+        let mut header = tar::Header::new_ustar();
+        header.as_old_mut().name[..entry.name.len()].copy_from_slice(entry.name.as_bytes());
+        header.set_entry_type(entry.kind);
+        header.set_size(entry.bytes.len() as u64);
+        header.set_mode(entry.mode);
+        header.set_cksum();
+        builder
+            .append(&header, entry.bytes)
+            .expect("entry");
+    }
+    builder.into_inner().expect("tar")
+}
+
+/// The archive of a package base with these files, as the AUR sends it.
+pub fn snapshot(base: &str, files: &[(&str, &str)]) -> Vec<u8> {
+    let names: Vec<String> = files
+        .iter()
+        .map(|(name, _)| format!("{base}/{name}"))
+        .collect();
+    let top = format!("{base}/");
+    let mut entries = vec![folder(&top)];
+    entries.extend(
+        names
+            .iter()
+            .zip(files)
+            .map(|(name, (_, text))| plain(name, text.as_bytes())),
+    );
+    gzip(&entries_tar(&entries))
+}
+
+pub fn srcinfo(base: &str, version: &str, lines: &str) -> String {
+    let (pkgver, pkgrel) = version
+        .rsplit_once('-')
+        .expect("a release");
+    format!(
+        "pkgbase = {base}\n\tpkgver = {pkgver}\n\tpkgrel = {pkgrel}\n{lines}\npkgname = {base}\n"
+    )
+}

@@ -5,6 +5,7 @@ pub mod conf;
 mod db;
 mod fetch;
 mod glob;
+pub mod review;
 mod vercmp;
 
 use std::cmp::Ordering;
@@ -22,7 +23,7 @@ pub use conf::{PacmanConf, Repo};
 pub use glob::fnmatch;
 pub use vercmp::vercmp;
 
-use crate::db::{Local, ReadError, Sync};
+use crate::db::{Local, ReadError};
 use crate::fetch::Fetched;
 
 pub const PACMAN_CONF: &str = "/etc/pacman.conf";
@@ -216,6 +217,11 @@ pub fn check(config: &Config) -> Result<Report, Error> {
     Ok(Report { updates, aur_error, foreign: unanswered })
 }
 
+struct Sync {
+    version: String,
+    ignored: bool,
+}
+
 type Synced = (HashMap<String, Sync>, Fetched);
 
 fn sync_all(run: &Run<'_>) -> Result<Vec<Synced>, Error> {
@@ -312,13 +318,18 @@ fn sync_repo(run: &Run<'_>, repo: &Repo) -> Result<Synced, Error> {
         }
         return Err(Error::Repo { repo: repo.name.clone(), error: last });
     };
-    let packages = db::read_sync(
-        &path,
-        run.installed,
-        run.conf,
-        run.limits,
-        deadline,
-    )
+    let mut packages = HashMap::new();
+    db::read_sync(&path, run.limits, deadline, |desc| {
+        if run.installed.contains(desc.name) {
+            packages.insert(
+                desc.name.to_owned(),
+                Sync {
+                    version: desc.version.to_owned(),
+                    ignored: run.conf.ignored(desc.name, desc.groups),
+                },
+            );
+        }
+    })
     .map_err(|error| match error {
         ReadError::TimedOut => timed_out(),
         ReadError::Bad(error) => {
