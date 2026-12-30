@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Mic and camera dots · deskshell design</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a class="back" href="index.html">deskshell design</a>
+<h1>Mic and camera dots</h1>
+<p class="lead">The bar shows a dot while an app uses the microphone or the camera, and the tooltip names the app. The shell only watches: it never opens either device for this.</p>
+<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/media/src/mic</code>, <code>crates/system/src/camera</code>, <code>crates/deskshell/src/in_use.rs</code>, <code>crates/deskshell/src/bar/in_use.rs</code>.</p>
+<nav><a href="#where">What runs where</a><a href="#mic">Microphone</a><a href="#camera">Camera</a><a href="#names">Dots and names</a><a href="#fail">Failures</a></nav>
+</header>
+<main>
+
+<h2 id="where">What runs where</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1060 340" role="img" aria-label="The sound server tells the mic service which streams record. The kernel tells the camera watcher when a camera node opens or closes, and the watcher then looks in /proc for who holds it. Both give their users to the shell loop, which finds the names and draws the dots in the bar.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="330" y="20" width="714" height="300" rx="12"/>
+<text class="name start" x="348" y="46">deskshell, the shell process</text>
+<rect class="box" x="16" y="74" width="150" height="74" rx="8"/>
+<text class="name" x="91" y="107">Sound server</text>
+<text class="note" x="91" y="127">PulseAudio socket</text>
+<rect class="box" x="16" y="206" width="150" height="88" rx="8"/>
+<text class="name" x="91" y="237">Kernel</text>
+<text class="note" x="91" y="257">/dev/video*</text>
+<text class="note" x="91" y="274">/proc</text>
+<rect class="box" x="350" y="74" width="160" height="74" rx="8"/>
+<text class="name" x="430" y="107">Mic service</text>
+<text class="note" x="430" y="127">async task</text>
+<rect class="box" x="350" y="206" width="160" height="88" rx="8"/>
+<text class="name" x="430" y="246">Camera watcher</text>
+<text class="note" x="430" y="266">own thread</text>
+<rect class="main" x="660" y="74" width="140" height="220" rx="8"/>
+<text class="name" x="730" y="180">Shell loop</text>
+<text class="note" x="730" y="200">UI thread</text>
+<rect class="box" x="900" y="104" width="124" height="64" rx="8"/>
+<text class="name" x="962" y="132">Two dots</text>
+<text class="note" x="962" y="152">in the bar</text>
+<rect class="box" x="900" y="206" width="124" height="64" rx="8"/>
+<text class="name" x="962" y="234">Tooltip</text>
+<text class="note" x="962" y="254">with the names</text>
+<path class="flow" d="M166 111H347"/><path class="flow" d="M166 232H347"/><path class="flow" d="M350 262H169"/><path class="flow" d="M510 111H657"/><path class="flow" d="M510 250H657"/><path class="flow" d="M800 136H897"/><path class="flow" d="M800 238H897"/>
+<text class="note" x="250" y="103">who records</text>
+<text class="note" x="250" y="224">open, close</text>
+<text class="note" x="250" y="280">who holds it?</text>
+<text class="note" x="585" y="103">mic users</text>
+<text class="note" x="585" y="242">camera users</text>
+</svg>
+</div>
+<figcaption>The two sides have nothing in common but the dots. Each one works when the other fails.</figcaption>
+</figure>
+
+<h2 id="mic">When the microphone counts as in use</h2>
+<p>The service has its own connection to the sound server and follows all sources, all recording streams and their apps. It never records. A stream counts as a use of the microphone when all of these are true:</p>
+<table>
+<thead><tr><th>Check</th><th>Why</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td>The stream is not paused</td><td>A paused stream gets no sound</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mic/rules.rs#L307" data-at="rules.rs:307" data-find="fn counts(&amp;self">counts</a></td></tr>
+<tr><td>It is not a level meter</td><td>A volume control only draws a moving bar from it</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mic/rules.rs#L95" data-at="rules.rs:95" data-find="meter: prop(">Output.meter</a></td></tr>
+<tr><td>It is not the shell's own</td><td>The bar's <a href="media.html#spectrum">spectrum</a> is a recording too</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mic/rules.rs#L96" data-at="rules.rs:96" data-find="claimed_pid: number(">Output.claimed_<wbr>pid</a></td></tr>
+<tr><td>Its source is a real device and not the monitor of an output</td><td>Recording the sound of the desktop is not the microphone</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mic/rules.rs#L49" data-at="rules.rs:49" data-find="fn hardware(&amp;self">Source::<wbr>hardware</a></td></tr>
+<tr><td>The source runs</td><td>A stream can wait on a source that is asleep</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mic/rules.rs#L63" data-at="rules.rs:63" data-find="running: full.state">Source.running</a></td></tr>
+</tbody></table>
+<h3>Virtual microphones</h3>
+<p>A noise filter records the real microphone and offers a virtual one. The apps then record the virtual one. So when a recording feeds a virtual microphone, the service names the apps that read that one, through up to three such steps. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mic/rules.rs#L380" data-at="rules.rs:380" data-find="fn recording(&amp;mut self">Graph::<wbr>recording</a></p>
+<p>When nobody reads the virtual microphone, the filter itself is named. When only level meters read it, no dot shows. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mic/hold.rs#L25" data-at="hold.rs:25" data-find="fn hidden(&amp;self">hidden</a></p>
+<p>The mute state does not matter: an app that records a muted microphone still gets a dot.</p>
+
+<h2 id="camera">When the camera counts as in use</h2>
+<p>The watcher never opens a camera, because that could turn it on or block another app. It works in these steps:</p>
+<ol>
+<li>The kernel's inotify reports each open and close of <code>/dev/video*</code>, and nodes that come and go. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/camera/mod.rs#L163" data-at="mod.rs:163" data-find="const NODE_EVENTS">NODE_<wbr>EVENTS</a> Without such an event the thread sleeps.</li>
+<li>After an event the watcher looks through the open files and the memory maps of all processes in <code>/proc</code> for one that holds the node. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/camera/scan.rs#L230" data-at="scan.rs:230" data-find="fn scan_process(">scan_<wbr>process</a> When more events come during the look, it looks again, up to 8 times. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/camera/mod.rs#L170" data-at="mod.rs:170" data-find="const MAX_ROUNDS">MAX_<wbr>ROUNDS</a></li>
+<li>One second after the last event it looks once more.</li>
+<li>Processes that belong together count as one: a child is merged into the highest parent that also holds a camera. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/camera/scan.rs#L104" data-at="scan.rs:104" data-find="pub fn group(">group</a></li>
+</ol>
+<p>Only a node that belongs to a real device counts. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/camera/scan.rs#L48" data-at="scan.rs:48" data-find="fn is_hardware(">is_<wbr>hardware</a> A virtual camera works like the virtual microphone: when the program that feeds it holds the real camera, the readers of the virtual camera are named. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/camera/decide.rs#L71" data-at="decide.rs:71" data-find="pub(crate) fn uses(">uses</a></p>
+<p>The shell cannot look into the processes of another user. When the last event of a node is an open and no process with that node is found, the user is “Unknown app”.</p>
+
+<h2 id="names">The dots and the names</h2>
+<div class="states">
+<div><b>In use for less than 1 s</b>Nothing shows. Apps often open a device for a moment to see what it can do.<span>The time counts for each recording and each camera.</span></div>
+<div><b>In use for 1 s</b>The dot shows: one color for the microphone, one for the camera. The tooltip names the apps.<span>The microphone is always first.</span></div>
+<div><b>No longer in use</b>The dot goes away at once.<span>There is no last-used list.</span></div>
+</div>
+<p>Both waits are in the services, so the shell loop only gets users that count. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mic/hold.rs#L62" data-at="hold.rs:62" data-find="pub fn update(">Hold::<wbr>update</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/camera/decide.rs#L164" data-at="decide.rs:164" data-find="pub(crate) fn settle(">settle</a></p>
+<h3>From a process to a name</h3>
+<p>The first answer wins: <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/in_use.rs#L26" data-at="in_use.rs:26" data-find="pub fn name(&amp;mut self">Namer::<wbr>name</a></p>
+<ol>
+<li>The process, or one of its parents, owns a window. The name is the app's name from its desktop entry, or the window's class.</li>
+<li>The process runs in a systemd unit made for an app. The name comes from the unit's name. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/in_use.rs#L99" data-at="in_use.rs:99" data-find="fn unit_id(">unit_<wbr>id</a></li>
+<li>The name of the process.</li>
+<li>“Unknown app”.</li>
+</ol>
+<p>The process of a microphone user is known only when the app speaks PipeWire itself. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mic/rules.rs#L119" data-at="rules.rs:119" data-find="sec_pid: number(">Client.sec_<wbr>pid</a> For an app that speaks the PulseAudio protocol the name is the one it gave to the sound server. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/bars.rs#L907" data-at="bars.rs:907" data-find="fn bar_in_use(&amp;mut self">bar_<wbr>in_<wbr>use</a></p>
+
+<h2 id="fail">When something fails</h2>
+<table>
+<thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
+<tbody>
+<tr><td>The sound server goes away</td><td>All microphone users are cleared. The service connects again after 200 ms, then waits longer each time up to 5 s.</td><td>No microphone dot until it is back</td></tr>
+<tr><td>The server's list has an entry that cannot be read</td><td>The entries before it count, and the list is asked for again after 5 s. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mic/service.rs#L354" data-at="service.rs:354" data-find="fn retry_later(">retry_<wbr>later</a></td><td>A user may be missing for a few seconds</td></tr>
+<tr><td><code>/proc</code> cannot be read, or the shell stops during the look</td><td>The last known holders stay. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/camera/mod.rs#L402" data-at="mod.rs:402" data-find="fn keep_previous(">keep_<wbr>previous</a></td><td>The dot as it was</td></tr>
+<tr><td>So many events come at once that the kernel drops some</td><td>The watcher starts a new watch on every camera and compares. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/camera/mod.rs#L522" data-at="mod.rs:522" data-find="fn recover(">recover</a></td><td>Nothing</td></tr>
+<tr><td>The camera watcher cannot start</td><td>The log has one warning. The rest of the shell works.</td><td>No camera dot until the shell starts again</td></tr>
+<tr><td>An app records from the sound card without the sound server</td><td>The service does not see it.</td><td>No microphone dot</td></tr>
+</tbody></table>
+</main>
+</body>
+</html>

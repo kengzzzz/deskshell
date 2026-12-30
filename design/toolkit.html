@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Theme and widgets · deskshell design</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a class="back" href="index.html">deskshell design</a>
+<h1>Theme and widgets</h1>
+<p class="lead">The shell, the lock and the greeter are built from the same colors, fonts and widgets. One crate has all of them. It builds on iced, and changes iced where a desktop shell needs something else: no frame without a reason, motion that one setting controls, and text that works in Thai.</p>
+<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/ui</code>.</p>
+<nav><a href="#where">What runs where</a><a href="#theme">The theme file</a><a href="#motion">Motion</a><a href="#text">Fonts, text and input</a><a href="#images">Images</a><a href="#fail">Failures</a></nav>
+</header>
+<main>
+
+<h2 id="where">What runs where</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1060 288" role="img" aria-label="In the deskshell daemon, the theme-watch thread sees changes of theme.toml and sends the parsed theme to the main thread. The theme gives colours and fonts to the widgets, and its scale to the motion state. Hyprland's animation switch also sets the motion state, which the widgets read. Worker threads read image files and give the pixels to the widgets. The widgets draw the surfaces. The lock is another process and reads theme.toml once at its start.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="226" y="10" width="610" height="262" rx="10"/>
+<text class="name start" x="242" y="34">shell process</text>
+<rect class="box" x="10" y="60" width="150" height="56" rx="8"/>
+<rect class="box" x="250" y="60" width="150" height="56" rx="8"/>
+<rect class="main" x="480" y="60" width="150" height="56" rx="8"/>
+<rect class="box" x="690" y="60" width="130" height="56" rx="8"/>
+<rect class="box" x="890" y="60" width="160" height="56" rx="8"/>
+<rect class="box" x="10" y="196" width="150" height="56" rx="8"/>
+<rect class="box" x="250" y="196" width="150" height="56" rx="8"/>
+<rect class="main" x="480" y="196" width="150" height="56" rx="8"/>
+<rect class="box" x="690" y="196" width="130" height="56" rx="8"/>
+<rect class="box" x="890" y="196" width="160" height="56" rx="8"/>
+<path class="flow" d="M160 88H247"/><path class="flow" d="M400 88H477"/>
+<path class="flow" d="M630 88H687"/><path class="flow" d="M890 88H823"/>
+<path class="flow" d="M85 116V193"/><path class="flow" d="M530 116V193"/>
+<path class="flow" d="M755 116V156H600V193"/>
+<path class="flow" d="M890 224H823"/><path class="flow" d="M690 224H633"/>
+<path class="flow" d="M480 224H403"/>
+<text class="name" x="85" y="85">theme.toml</text><text class="note" x="85" y="104">file</text>
+<text class="name" x="325" y="85">theme-watch</text><text class="note" x="325" y="104">thread</text>
+<text class="name" x="555" y="85">Theme</text><text class="note" x="555" y="104">main thread</text>
+<text class="name" x="755" y="85">Motion</text><text class="note" x="755" y="104">scale and switch</text>
+<text class="name" x="970" y="85">Hyprland</text><text class="note" x="970" y="104">animation switch</text>
+<text class="name" x="85" y="221">deskshell-lock</text><text class="note" x="85" y="240">its own process</text>
+<text class="name" x="325" y="221">Surfaces</text><text class="note" x="325" y="240">bar, panels, toasts</text>
+<text class="name" x="555" y="221">Widgets</text><text class="note" x="555" y="240">main thread</text>
+<text class="name" x="755" y="221">Image tasks</text><text class="note" x="755" y="240">worker threads</text>
+<text class="name" x="970" y="221">Image files</text><text class="note" x="970" y="240">icons, pictures</text>
+<text class="note" x="193" y="80">changes</text><text class="note" x="438" y="80">parsed</text>
+<text class="note" x="659" y="80">scale</text><text class="note" x="863" y="80">on, off</text>
+<text class="note start" x="93" y="158">once, at start</text>
+<text class="note end" x="522" y="158">colors, fonts</text>
+<text class="note" x="680" y="148">pace</text>
+<text class="note" x="863" y="216">read</text><text class="note" x="661" y="216">pixels</text>
+<text class="note" x="441" y="216">draw</text>
+</svg>
+</div>
+<figcaption>The widgets are a library, so each process has its own copy of this. The shell follows the theme file while it runs. The <a href="lock.html">lock</a> reads it at its start. The <a href="greeter.html">greeter</a> runs before any user is logged in and always uses the default theme.</figcaption>
+</figure>
+
+<h2 id="theme">The theme file</h2>
+<p>The file is <code>deskshell/theme.toml</code> in <code>$XDG_CONFIG_HOME</code>, or in <code>~/.config</code> when that is not set. It holds only what the user changes. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/theme.example.toml#L3" data-at="theme.example.toml:3" data-find="# Copy this file to">The example</a> lists every key with its default.</p>
+<table>
+<thead><tr><th>Table</th><th>What it sets</th><th>Values</th></tr></thead>
+<tbody>
+<tr><td><code>colors</code></td><td>Glass, text, border and accent colors, and one pair each for success, warning and danger</td><td><code>#rrggbb</code>, or <code>#aarrggbb</code> with the transparency first</td></tr>
+<tr><td><code>fonts</code></td><td>The families for the interface, for Thai, and for text with a fixed width</td><td>A family name</td></tr>
+<tr><td><code>sizes</code></td><td>Bar, panel, text and icon sizes</td><td>Logical pixels, 0 to 100000</td></tr>
+<tr><td><code>icons</code></td><td>The icon theme for app icons</td><td>A theme name</td></tr>
+<tr><td><code>motion</code></td><td>How long every transition takes</td><td>0 to 100, where 1 is normal</td></tr>
+</tbody></table>
+<h3>A save while the shell runs</h3>
+<table>
+<thead><tr><th></th><th>Step</th><th>Why</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td>The thread watches the folder of the file. When the file is a link, it also watches the folder of the target.</td><td>Many editors write a new file and rename it over the old one. A watch on the file itself would stay on the old one.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/theme/watch.rs#L240" data-at="watch.rs:240" data-find="fn arm(&amp;mut self) {">arm</a></td></tr>
+<tr><td class="n">2</td><td>It waits until nothing changed for 100 ms, or for 1 s in total.</td><td>One save can make many events. They cause one reload.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/theme/watch.rs#L23" data-at="watch.rs:23" data-find="const SETTLE: Duration">SETTLE</a></td></tr>
+<tr><td class="n">3</td><td>It reads the whole file and starts from the defaults, not from the current theme.</td><td>A key that the user removed goes back to its default.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/theme.rs#L237" data-at="theme.rs:237" data-find="pub fn parse(text: &amp;str)">parse</a></td></tr>
+<tr><td class="n">4</td><td>A theme equal to the last one ends here.</td><td>A new comment in the file must not redraw anything.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/theme/watch.rs#L313" data-at="watch.rs:313" data-find="fn reload(&amp;mut self) -&gt; Option&lt;Update&gt; {">reload</a></td></tr>
+<tr><td class="n">5</td><td>The main thread takes the new theme, moves the bar and an open panel to their new places, and draws every surface.</td><td>A theme can change sizes as well as colors.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/theme/watch.rs#L35" data-at="watch.rs:35" data-find="pub fn apply(self, current: &amp;mut Theme)">apply</a></td></tr>
+</tbody></table>
+
+<h2 id="motion">Motion</h2>
+<p>Most widgets do not choose their own time. They take one of five lengths, so the same kind of change takes the same time everywhere.</p>
+<table>
+<thead><tr><th>Name</th><th>Length</th><th>Used for</th></tr></thead>
+<tbody>
+<tr><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/anim/motion.rs#L8" data-at="motion.rs:8" data-find="pub const QUICK: Duration">QUICK</a></td><td>90 ms</td><td>A hover or a press that fades out, the text caret</td></tr>
+<tr><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/anim/motion.rs#L9" data-at="motion.rs:9" data-find="pub const SHORT: Duration">SHORT</a></td><td>140 ms</td><td>A new color, a switch</td></tr>
+<tr><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/anim/motion.rs#L10" data-at="motion.rs:10" data-find="pub const ENTER: Duration">ENTER</a></td><td>180 ms</td><td>Something that comes, such as a list item or a toast</td></tr>
+<tr><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/anim/motion.rs#L11" data-at="motion.rs:11" data-find="pub const EXIT: Duration">EXIT</a></td><td>120 ms</td><td>Something that goes</td></tr>
+<tr><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/anim/motion.rs#L12" data-at="motion.rs:12" data-find="pub const TRAVEL: Duration">TRAVEL</a></td><td>220 ms</td><td>A page that slides, a new cover in the media panel</td></tr>
+</tbody></table>
+<div class="states">
+<div><b>Tween</b>Goes to a target in a fixed time.<span>A new target starts from the value it has, with the full time.</span></div>
+<div><b>Spring</b>For a value whose target changes while it moves, such as the cards of the overview.<span>It keeps its speed at each new target.</span></div>
+<div><b>Wheel</b>One step of the mouse wheel moves a list 72 px in 300 ms.<span>A new step starts from where the list is.</span></div>
+</div>
+<ul>
+<li><b>One setting.</b> <code>scale</code> multiplies the length of every transition. With 0, everything is at its target at once. In the shell, Hyprland's <code>animations:enabled</code> turns motion off too. Loops that show waiting, and delays, keep their time. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/anim/motion.rs#L54" data-at="motion.rs:54" data-find="pub fn length(length: Duration) -&gt; Duration {">length</a></li>
+<li><b>No frames at rest.</b> A widget asks for the next frame only while something in it moves. A panel in which nothing changes draws nothing.</li>
+<li><b>Real time, not frames.</b> A motion starts at the moment of its change. A surface that is covered gets no frames, and shows the end when its frames come back. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/anim/clock.rs#L12" data-at="clock.rs:12" data-find="pub fn now() -&gt; Instant {">clock::<wbr>now</a></li>
+<li><b>Items that go.</b> An item that was removed stays in the list while it shrinks, but takes no input. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/leaving.rs#L34" data-at="leaving.rs:34" data-find="pub fn push(&amp;mut self, key: K, item: T">Leaving</a> remembers its place, and <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/presence/mod.rs#L31" data-at="mod.rs:31" data-find="pub struct Presence&lt;&#x27;a, K, Message&gt; {">Presence</a> draws it.</li>
+</ul>
+
+<h2 id="text">Fonts, text and input</h2>
+<p>IBM Plex Sans, IBM Plex Sans Thai Looped and Material Symbols Rounded are inside the program, so it needs no font packages. Only the font with a fixed width comes from the system. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/fonts.rs#L49" data-at="fonts.rs:49" data-find="pub fn all() -&gt; &amp;&#x27;static">fonts</a></p>
+<ul>
+<li><b>Icons are text.</b> An icon is a word, such as <code>search</code>, in the symbol font. The font replaces the word by one picture. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/icon.rs#L21" data-at="icon.rs:21" data-find="pub fn icon(name: &amp;str) -&gt; Icon&lt;&#x27;_&gt; {">icon</a></li>
+<li><b>Thai has its own font.</b> A text is cut into runs, and each Thai run names the Thai family. Otherwise the text engine would choose a font itself. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/text.rs#L78" data-at="text.rs:78" data-find="pub fn thai_runs(content: &amp;str)">thai_<wbr>runs</a></li>
+<li><b>Thai marks stay visible.</b> They reach above and below the line. A line that is too long is cut only on the left and right. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/clip.rs#L14" data-at="clip.rs:14" data-find="pub fn clip_x&lt;">clip_<wbr>x</a></li>
+</ul>
+<p>The <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/text_input/mod.rs#L64" data-at="mod.rs:64" data-find="pub struct TextInput&lt;&#x27;a, Message, Renderer = iced::Renderer&gt;">text input</a> is a copy of the one in iced, with these changes:</p>
+<table>
+<thead><tr><th>Change</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>The caret does not blink. It slides to its new place in 90 ms.</td><td>A field with the focus draws nothing while nobody types.</td></tr>
+<tr><td>The owner sees every key first and can take it.</td><td>A list under a search field moves with the arrow keys, while letters go into the field.</td></tr>
+<tr><td>A field can keep the focus.</td><td>A panel with one field needs no click before typing.</td></tr>
+<tr><td>Places come from the drawn glyphs.</td><td>A Thai letter with its marks is one step for the caret and for a click.</td></tr>
+<tr><td>In a PIN field, the digit row types digits in every keyboard layout.</td><td>The dots do not show a wrong character.</td></tr>
+<tr><td>In a secret field, a held key types once, only Backspace, Delete and the arrows repeat, and copy and cut do nothing.</td><td>When the compositor is slow, a short press can look like a held key.</td></tr>
+</tbody></table>
+
+<h2 id="images">Images</h2>
+<p>Icons, notification pictures and covers come from files that other programs choose. So <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/image.rs#L90" data-at="image.rs:90" data-find="pub fn load(path: &amp;Path, size: u32)">load</a> runs on a worker thread, has limits, and gives iced only finished pixels.</p>
+<p>iced sends a new picture to the GPU in the background and does not draw again when it is there. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/picture.rs#L14" data-at="picture.rs:14" data-find="pub struct Picture&lt;&#x27;a, Message&gt; {">Picture</a> sends it before the frame that shows it, so no frame has a hole.</p>
+<table>
+<thead><tr><th>Limit</th><th>Value</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td>Formats</td><td>PNG, JPEG and SVG. PNG and JPEG are known by their first bytes, SVG by the file name.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/image.rs#L69" data-at="image.rs:69" data-find="pub fn detect(path: &amp;Path, bytes: &amp;[u8])">detect</a></td></tr>
+<tr><td>File</td><td>A normal file of at most 32 MiB. A device or a pipe is refused.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/image.rs#L98" data-at="image.rs:98" data-find="pub fn read_regular(">read_<wbr>regular</a></td></tr>
+<tr><td>PNG or JPEG picture</td><td>At most 8192 pixels on a side. It is made smaller when it does not fit the size that the widget asks for.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/image.rs#L151" data-at="image.rs:151" data-find="fn raster(">raster</a></td></tr>
+<tr><td>Cache of a panel</td><td>32 MiB unless the panel sets another limit. The picture that was drawn longest ago goes first.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/image.rs#L326" data-at="image.rs:326" data-find="fn evict(&amp;mut self) {">evict</a></td></tr>
+</tbody></table>
+
+<h2 id="fail">When something fails</h2>
+<table>
+<thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
+<tbody>
+<tr><td>No theme file, or it is deleted</td><td>The defaults count. The thread waits for the file, or for its folder.</td><td>The default look.</td></tr>
+<tr><td>A key or table with an unknown name</td><td>It is skipped. The log has its name, line and column.</td><td>The rest of the file works.</td></tr>
+<tr><td>A bad value, or bad TOML</td><td>The whole file is refused. The log has the line and column.</td><td>The shell keeps the current theme. At a start, it takes the defaults.</td></tr>
+<tr><td>The watch cannot start</td><td>The log has a warning. The theme that was read at the start stays.</td><td>A change shows after the next start of the shell.</td></tr>
+<tr><td>An image cannot be read</td><td>The widget gets an error in place of a picture.</td><td>Most places show a symbol or a fallback icon.</td></tr>
+<tr><td>An image decoder panics</td><td>The panic is caught and counts as an image that cannot be read. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/zone.rs#L16" data-at="zone.rs:16" data-find="pub fn catch_zone&lt;R&gt;">catch_<wbr>zone</a></td><td>The same as above. The shell goes on.</td></tr>
+</tbody></table>
+</main>
+</body>
+</html>

@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Keyring prompt · deskshell design</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a class="back" href="index.html">deskshell design</a>
+<h1>Keyring prompt</h1>
+<p class="lead">Programs store passwords in the keyring, and the keyring itself has a password. When it has to be unlocked, the shell asks for that password. With a YubiKey it can also get the password from a file that only the key can decrypt. The same prompt asks for the passphrases and card PINs of GnuPG.</p>
+<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/keyring</code>, <code>crates/deskshell/src/auth/keyring</code>.</p>
+<nav><a href="#where">What runs where</a><a href="#request">One request</a><a href="#card">The YubiKey</a><a href="#form">The form</a><a href="#fail">Failures</a></nav>
+</header>
+<main>
+
+<h2 id="where">What runs where</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1060 432" role="img" aria-label="gnome-keyring asks the prompter in the deskshell process for a password over the session bus and gets an encrypted answer. The prompter gives the texts to the prompt surface and gets the answer. It can run gpg instead and get the password from it. gpg uses gpg-agent, which uses the YubiKey. When the card needs its PIN, gpg-agent starts pinentry, and pinentry asks the same prompter.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="326" y="28" width="420" height="282" rx="12"/>
+<rect class="box" x="16" y="96" width="140" height="70" rx="8"/>
+<rect class="box" x="16" y="214" width="140" height="70" rx="8"/>
+<rect class="main" x="346" y="96" width="150" height="188" rx="8"/>
+<rect class="box" x="596" y="200" width="130" height="70" rx="8"/>
+<rect class="box" x="904" y="96" width="140" height="70" rx="8"/>
+<rect class="box" x="904" y="224" width="140" height="60" rx="8"/>
+<rect class="box" x="904" y="356" width="140" height="60" rx="8"/>
+<path class="flow" d="M156 118H343"/><path class="flow" d="M346 146H159"/>
+<path class="flow" d="M156 236H343"/><path class="flow" d="M346 264H159"/>
+<path class="flow" d="M496 220H593"/><path class="flow" d="M596 250H499"/>
+<path class="flow" d="M496 118H901"/><path class="flow" d="M904 146H499"/>
+<path class="flow" d="M974 166V221"/><path class="flow" d="M1000 284V353"/><path class="flow" d="M940 284V334H86V287"/>
+<text class="name start" x="344" y="50">deskshell</text>
+<text class="name" x="86" y="127">gnome-keyring</text><text class="note" x="86" y="147">keeps the passwords</text>
+<text class="name" x="86" y="245">pinentry</text><text class="note" x="86" y="265">asks for GnuPG</text>
+<text class="name" x="421" y="186">Prompter</text><text class="note" x="421" y="206">own bus connection</text>
+<text class="name" x="661" y="231">Prompt</text><text class="note" x="661" y="251">under the bar</text>
+<text class="name" x="974" y="127">gpg</text><text class="note" x="974" y="147">opens the file</text>
+<text class="name" x="974" y="250">gpg-agent</text><text class="note" x="974" y="270">talks to the card</text>
+<text class="name" x="974" y="382">YubiKey</text><text class="note" x="974" y="402">OpenPGP card</text>
+<text class="note" x="241" y="110">asks</text><text class="note" x="241" y="164">encrypted answer</text>
+<text class="note" x="241" y="228">asks</text><text class="note" x="241" y="282">encrypted answer</text>
+<text class="note" x="546" y="212">texts</text><text class="note" x="546" y="268">answer</text>
+<text class="note" x="825" y="110">starts</text><text class="note" x="825" y="164">keyring password</text>
+<text class="note" x="520" y="352">starts it when the card needs its PIN</text>
+</svg>
+</div>
+<figcaption>The left side goes over the session bus. pinentry can ask while a keyring request waits for the YubiKey, so the prompter must be able to serve both.</figcaption>
+</figure>
+<p>The prompter owns the name <code>org.gnome.keyring.SystemPrompter</code>, which gnome-keyring and pinentry call. It has a bus connection of its own, so a slow caller does not hold up the notifications. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/keyring/service.rs#L170" data-at="service.rs:170" data-find="pub fn spawn(config: Config)">spawn</a> It serves only programs of the same user. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/prompter.rs#L70" data-at="prompter.rs:70" data-find="async fn same_user(&amp;self, sender">same_<wbr>user</a></p>
+
+<h2 id="request">One request</h2>
+<div class="states">
+<div><b>Waiting</b>The caller began, and another request is open.<span>Requests wait in the order they came.</span></div>
+<div><b>Its turn</b>The prompter tells the caller to go on.<span>Nothing is on screen yet. A caller that only looks whether a prompter exists stops here.</span></div>
+<div><b>Round</b>The caller asks for a password or a yes.<span>The prompt shows. After a wrong password the caller starts a new round with a warning.</span></div>
+<div><b>Stopped</b>The caller is done.<span>The prompt closes, and the next request gets its turn.</span></div>
+</div>
+<p>The password goes over the bus encrypted. For each request both sides agree on a new key first, in the format of GNOME's prompt library. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/exchange.rs#L109" data-at="exchange.rs:109" data-find="pub fn send(&amp;self, secret: Option">Exchange::<wbr>send</a></p>
+<p>Each prompt has a token: the caller, its request, the round, and a number that grows with every prompt. An answer carries the token of the prompt it was typed for. If another prompt is on screen by then, the answer is dropped. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/service.rs#L668" data-at="service.rs:668" data-find="fn command(&amp;mut self, command: Command) {">command</a> The same is true for the text in the fields.</p>
+<p>The prompt shows the texts that the caller sends, each cut to 4096 bytes. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/service.rs#L35" data-at="service.rs:35" data-find="pub const MAX_PROMPT_TEXT: usize">MAX_<wbr>PROMPT_<wbr>TEXT</a></p>
+
+<h2 id="card">The YubiKey</h2>
+<p>The folder <code>keyring-yubikey</code> in the user's data folder holds the keyring password, encrypted with GnuPG, in one file per card. A small config file next to them names the cards and the keyring. The shell only reads these files. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/keyring/service.rs#L265" data-at="service.rs:265" data-find="pub fn read_settings(dir: &amp;Path)">read_<wbr>settings</a></p>
+<p>The prompt offers the card when all of these are true: <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/service.rs#L514" data-at="service.rs:514" data-find="let yubikey = kind == Kind::Password">perform</a></p>
+<table>
+<thead><tr><th></th><th>Check</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td>The caller wants a password, and not a new one</td><td>The file holds the password that exists</td></tr>
+<tr><td class="n">2</td><td>No other request waits for the card</td><td>There is one wait at a time</td></tr>
+<tr><td class="n">3</td><td>The caller is the program that owns <code>org.freedesktop.secrets</code></td><td>The file holds the password of the keyring. It is no answer for pinentry.</td></tr>
+<tr><td class="n">4</td><td>The text of the request names the keyring from the config file</td><td>There can be more than one keyring</td></tr>
+</tbody></table>
+<p>The first round tries the card at once. After a warning the prompt shows the password field and a “Use YubiKey” button instead. So a file with an old password is not tried again and again. The try has these steps: <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/service.rs#L743" data-at="service.rs:743" data-find="fn use_yubikey(&amp;mut self) {">use_<wbr>yubikey</a></p>
+<table>
+<thead><tr><th></th><th>Step</th><th>Limit</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td>The request is put aside, and another one can have its turn</td><td></td><td></td></tr>
+<tr><td class="n">2</td><td><code>gpg</code> names the card that is plugged in. It must be in the config file.</td><td>20&nbsp;s</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/yubikey.rs#L96" data-at="yubikey.rs:96" data-find="fn card_fingerprint(status: &amp;[u8])">card_<wbr>fingerprint</a></td></tr>
+<tr><td class="n">3</td><td><code>gpg</code> decrypts the file of that card. The user types the card PIN if the card asks for it, and touches the key.</td><td>180&nbsp;s</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/lib.rs#L23" data-at="lib.rs:23" data-find="pub const DECRYPT_TIMEOUT: Duration">DECRYPT_<wbr>TIMEOUT</a></td></tr>
+<tr><td class="n">4</td><td><code>gpg</code> must report that this card's key was used and that the file is unchanged</td><td></td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/yubikey.rs#L111" data-at="yubikey.rs:111" data-find="fn verified(status: &amp;[u8]">verified</a></td></tr>
+<tr><td class="n">5</td><td>The password goes to the caller, after the prompt for the card PIN is gone</td><td></td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/service.rs#L611" data-at="service.rs:611" data-find="fn next_ready(&amp;mut self) {">next_<wbr>ready</a></td></tr>
+</tbody></table>
+<p>Step 1 is needed because of the card PIN. <code>gpg-agent</code> asks for it through pinentry, and pinentry calls this same prompter. If the first request kept its turn, the two would wait for each other forever.</p>
+<p>The password from the file never reaches the prompt on screen. While the card works, the prompt shows only a ring and “Waiting for your YubiKey…”. When the key blinks, the text changes to “Touch your YubiKey now”. This comes from the <a href="touch.html">touch detection for GnuPG</a>. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/keyring/view.rs#L397" data-at="view.rs:397" data-find="&quot;Touch your YubiKey now&quot;">footer</a></p>
+
+<h2 id="form">The form</h2>
+<table>
+<thead><tr><th>The caller asks for</th><th>What the prompt shows</th><th>When it can be sent</th></tr></thead>
+<tbody>
+<tr><td>A password</td><td>One field</td><td>The field is not empty</td></tr>
+<tr><td>A new password</td><td>Two fields</td><td>Both are the same. Both may be empty, which means no password.</td></tr>
+<tr><td>A yes</td><td>The text and the buttons</td><td>Always</td></tr>
+</tbody></table>
+<p>The caller can add a switch with a text of its own. It can also set the text of the buttons. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/keyring/view.rs#L138" data-at="view.rs:138" data-find="pub fn can_submit(&amp;self, state: &amp;State)">can_<wbr>submit</a></p>
+<p>“Use password” ends the wait for the card and brings the password field back. It is also on the prompt for the card PIN. Cancel tells the caller no. During the wait, both stop <code>gpg</code> at once.</p>
+<p>The prompt shares the keyboard rules with the sheet for <a href="polkit.html#turns">admin prompts</a>. One prompt is on screen at a time, and buttons, Enter and Esc work only after it was shown for 400 ms.</p>
+
+<h2 id="fail">When something fails</h2>
+<table>
+<thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
+<tbody>
+<tr><td>No card, or one that is not in the config file</td><td>The request goes on with a password <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/lib.rs#L26" data-at="lib.rs:26" data-find="pub const NO_CARD_WARNING">NO_<wbr>CARD_<wbr>WARNING</a></td><td>The password field, and “No configured YubiKey is connected”</td></tr>
+<tr><td><code>gpg</code> fails, is missing or takes too long</td><td>The same <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/lib.rs#L24" data-at="lib.rs:24" data-find="pub const FAILED_WARNING">FAILED_<wbr>WARNING</a></td><td>The password field, and “YubiKey unlock failed or was cancelled”</td></tr>
+<tr><td>The password is wrong</td><td>The caller starts a new round with a warning <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/keyring/view.rs#L464" data-at="view.rs:464" data-find="fn asks_again(prompt: &amp;Prompt, submitted">asks_<wbr>again</a></td><td>The field shakes and shows the warning</td></tr>
+<tr><td>The caller does not take an answer within 5 s</td><td>Its request ends, the next one gets its turn <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/lib.rs#L20" data-at="lib.rs:20" data-find="pub const CALL_TIMEOUT: Duration">CALL_<wbr>TIMEOUT</a></td><td>The prompt closes</td></tr>
+<tr><td>The caller ends</td><td>Its request ends, and <code>gpg</code> is stopped <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/service.rs#L594" data-at="service.rs:594" data-find="fn vanished(&amp;mut self, name: &amp;str) {">vanished</a></td><td>The prompt closes</td></tr>
+<tr><td>Another program owns the bus name</td><td>The shell waits until that program leaves</td><td>The prompt of the other program</td></tr>
+<tr><td>The shell does not run</td><td>The bus starts the prompt program of GNOME's library, if it is installed</td><td>A window of that program</td></tr>
+<tr><td>The bus connection breaks</td><td>All requests end. The shell connects again after 1 s, then waits twice as long each time, up to 30 s. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/service.rs#L33" data-at="service.rs:33" data-find="const LAST_RETRY: Duration">LAST_<wbr>RETRY</a></td><td>The prompt closes</td></tr>
+</tbody></table>
+</main>
+</body>
+</html>

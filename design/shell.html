@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Shell loop and panels · deskshell design</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a class="back" href="index.html">deskshell design</a>
+<h1>Shell loop and panels</h1>
+<p class="lead">The shell is one process with one message loop. Services watch the system on their own tasks and threads and send what changed to that loop. The loop holds all state, draws the bars and opens at most one panel at a time.</p>
+<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/deskshell/src/shell.rs</code>, <code>services.rs</code>, <code>panels.rs</code> and <code>crates/deskshell/src/panel</code>.</p>
+<nav><a href="#where">What runs where</a><a href="#loop">The loop</a><a href="#open">Opening a panel</a><a href="#close">Closing a panel</a><a href="#lock">Lock and prompts</a><a href="#small">Two small panels</a><a href="#fail">Failures</a></nav>
+</header>
+<main>
+
+<h2 id="where">What runs where</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1060 372" role="img" aria-label="Services in the shell process watch D-Bus, sound, files and Hyprland and send new state to the shell loop. The loop sends commands back. deskshell ipc reaches the loop through the IPC server. The loop gives Hyprland its surfaces, gets keys and pointer events, and tells systemd that it is alive.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="230" y="48" width="546" height="300" rx="12"/>
+<rect class="box" x="16" y="88" width="130" height="100" rx="8"/>
+<rect class="box" x="16" y="250" width="130" height="64" rx="8"/>
+<rect class="box" x="246" y="88" width="150" height="100" rx="8"/>
+<rect class="box" x="246" y="250" width="150" height="64" rx="8"/>
+<rect class="main" x="576" y="88" width="170" height="226" rx="8"/>
+<rect class="box" x="900" y="88" width="144" height="140" rx="8"/>
+<rect class="box" x="900" y="256" width="144" height="58" rx="8"/>
+<path class="flow" d="M146 124H243"/><path class="flow" d="M246 156H149"/>
+<path class="flow" d="M396 124H573"/><path class="flow" d="M576 156H399"/>
+<path class="flow" d="M146 272H243"/><path class="flow" d="M246 296H149"/>
+<path class="flow" d="M396 272H573"/><path class="flow" d="M576 296H399"/>
+<path class="flow" d="M746 124H897"/><path class="flow" d="M900 172H749"/>
+<path class="flow" d="M746 286H897"/><path class="flow" d="M972 88V20H321V85"/>
+<text class="name end" x="760" y="74">deskshell, the shell process</text>
+<text class="name" x="81" y="128">D-Bus, sound,</text><text class="name" x="81" y="148">files, devices</text>
+<text class="name" x="81" y="278">deskshell ipc</text><text class="note" x="81" y="298">one per call</text>
+<text class="name" x="321" y="132">Services</text><text class="note" x="321" y="152">tasks and threads</text>
+<text class="name" x="321" y="278">IPC server</text><text class="note" x="321" y="298">deskshell.sock</text>
+<text class="name" x="661" y="192">Shell loop</text><text class="note" x="661" y="212">UI thread, all state</text><text class="note" x="661" y="230">bars, panels, toasts</text>
+<text class="name" x="972" y="156">Hyprland</text><text class="name" x="972" y="290">systemd</text>
+<text class="note" x="188" y="116">changes</text><text class="note" x="188" y="174">commands</text>
+<text class="note" x="485" y="116">new state</text><text class="note" x="485" y="174">commands</text>
+<text class="note" x="188" y="264">call</text><text class="note" x="188" y="314">reply</text>
+<text class="note" x="485" y="264">request</text><text class="note" x="485" y="314">reply</text>
+<text class="note" x="838" y="116">surfaces</text><text class="note" x="838" y="164">keys, pointer</text><text class="note" x="838" y="278">still alive</text>
+<text class="note" x="646" y="38">events and state</text>
+</svg>
+</div>
+<figcaption>Every arrow into the shell loop is one message. No other thread changes the state of a bar or a panel.</figcaption>
+</figure>
+
+<h2 id="loop">The loop</h2>
+<p>A key press, a click, a new network, a finished download and an IPC call are all one kind of value, a <code>Message</code>. The loop takes one message, changes the state and starts follow-up work. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell.rs#L826" data-at="shell.rs:826" data-find="fn handle(&amp;mut self, message: Message)">Shell::<wbr>handle</a></p>
+<p>A message also says which surfaces it may change: all, one, or none. Only those are drawn again. An idle shell therefore draws its bars once a minute, for the clock. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell.rs#L587" data-at="shell.rs:587" data-find="fn redraw_scope(message: &amp;Message)">redraw_<wbr>scope</a></p>
+<p>Work that waits or blocks does not run in the loop. It runs in a tokio runtime with two worker threads and at most two threads for blocking calls. Some services have a thread of their own. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/runtime.rs#L8" data-at="runtime.rs:8" data-find="pub const WORKERS">WORKERS</a> Most services hand over their newest state, so a slow moment skips old values and never builds a queue of them.</p>
+<p>Programs that the user starts go through <code>deskshell launch</code>. Each gets its own systemd scope, so it keeps running when the shell restarts. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/mod.rs#L88" data-at="mod.rs:88" data-find="pub fn app_argv(">app_<wbr>argv</a></p>
+<h3>Services at the start</h3>
+<p>These services start one after the other, before the loop. A step that asks a bus waits at most 5 s, then the shell goes on without it. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/services.rs#L34" data-at="services.rs:34" data-find="const START_TIMEOUT">START_<wbr>TIMEOUT</a></p>
+<table>
+<thead><tr><th>Service</th><th>It needs</th><th>Without it</th></tr></thead>
+<tbody>
+<tr><td>Tray and media players</td><td>Session bus</td><td>No tray icons, no media pill</td></tr>
+<tr><td>Camera and recording state</td><td>Device and runtime files</td><td>No camera dot, no recording pill</td></tr>
+<tr><td>Sound, microphone, spectrum</td><td>PulseAudio socket</td><td>No volume control, no microphone dot, no event sounds</td></tr>
+<tr><td><a href="network.html">Network and Bluetooth</a></td><td>System bus</td><td>The bar shows both as off</td></tr>
+<tr><td><a href="displays.html">Displays</a>, <a href="power.html">power</a>, <a href="stats.html">stats</a>, updates</td><td>Device files, Hyprland</td><td>Each part that is missing stays off by itself</td></tr>
+</tbody></table>
+
+<h2 id="open">Opening a panel</h2>
+<p>There are ten panels. Six cover the whole monitor: launcher, overview, clipboard, keybindings, power menu and share picker. Four are popovers under the bar: Hub, calendar, media and updates. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panels.rs#L62" data-at="panels.rs:62" data-find="pub fn fullscreen(self)">Panel::<wbr>fullscreen</a></p>
+<p>A bar click, a key bind through <code>deskshell ipc</code> or another panel can ask for one. The request passes these checks in this order.</p>
+<table>
+<thead><tr><th></th><th>Check</th><th>If it matches</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td>The IPC call already timed out</td><td>Skipped, so a late toggle does nothing</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panels.rs#L170" data-at="panels.rs:170" data-find="pub fn route(cancelled: bool">route</a></td></tr>
+<tr><td class="n">2</td><td>Media panel, but no player runs</td><td>Stays closed</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/media.rs#L37" data-at="media.rs:37" data-find="pub(super) fn media_refused">media_<wbr>refused</a></td></tr>
+<tr><td class="n">3</td><td>Updates panel, but no update runs</td><td>Stays closed</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/install.rs#L247" data-at="install.rs:247" data-find="pub(super) fn updates_refused">updates_<wbr>refused</a></td></tr>
+<tr><td class="n">4</td><td>A password or PIN prompt is on screen</td><td>Stays closed</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/auth_link.rs#L328" data-at="auth_link.rs:328" data-find="pub(super) fn auth_refuses_panel">auth_<wbr>refuses_<wbr>panel</a></td></tr>
+<tr><td class="n">5</td><td>This panel is already open</td><td>A toggle closes it, a show changes nothing</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panels.rs#L295" data-at="panels.rs:295" data-find="Actions { close: self.open.take().map(|open| open.id), open: None }">Manager::<wbr>command</a></td></tr>
+<tr><td class="n">6</td><td>Another panel is open</td><td>That one closes, this one opens</td><td></td></tr>
+<tr><td class="n">7</td><td>Nothing above matched</td><td>It opens</td><td></td></tr>
+</tbody></table>
+<h3>Place and keyboard</h3>
+<p>From the bar it opens on the monitor of that bar, otherwise on the monitor that Hyprland has in focus. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panels.rs#L233" data-at="panels.rs:233" data-find="pub fn choose_output">choose_<wbr>output</a> An open tray menu and tooltip close first.</p>
+<p>A popover hangs 6 px under the bar. The media and updates popovers line up with their pill and follow it when the pill moves. A popover that replaces another one appears in place, without the small drop. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell.rs#L2015" data-at="shell.rs:2015" data-find="fn open_panel(&amp;mut self, open: Open&lt;window::Id&gt;, replaces: bool)">open_<wbr>panel</a></p>
+<p>A panel takes the keyboard when it appears. A popover also asks Hyprland for a focus grab, which reports the first click outside of it. A full panel needs none, because it covers the monitor itself. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/focus_grab.rs#L62" data-at="focus_grab.rs:62" data-find="pub fn grab_window(">grab_<wbr>window</a></p>
+
+<h2 id="close">Closing a panel</h2>
+<p>These things close the open panel: Esc, a click outside its card, the same toggle again, another panel, an action that is done, and the loss of its monitor.</p>
+<div class="states">
+<div><b>Asked</b>The surface is requested. Moves, sizes and a close that come now wait in line.<span>One request per surface is on its way. Newer ones replace each other while they wait.</span></div>
+<div><b>Open</b>The panel gets its own messages. Its services and timers run.<span>Only one panel can be in this state.</span></div>
+<div><b>Closed</b>The state is gone at once. The surface keeps its last picture until it is removed.<span>Hyprland fades that picture out.</span></div>
+</div>
+<p>The line matters because the toolkit runs each request as its own task, and two tasks can arrive in the wrong order. Without it, a panel that closes right after it opens could stay on screen. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/margins.rs#L149" data-at="margins.rs:149" data-find="pub(super) fn close(&amp;mut self, id: window::Id)">Margins::<wbr>close</a></p>
+<p>A message for a panel that is already closed is dropped. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell.rs#L1906" data-at="shell.rs:1906" data-find="&quot;dropped a message for a panel that closed&quot;">panel_<wbr>message</a> The panel also stops its <a href="thumbnails.html">window thumbnails</a>. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell.rs#L2209" data-at="shell.rs:2209" data-find="fn close_panel(&amp;mut self, id: window::Id)">close_<wbr>panel</a></p>
+
+<h2 id="lock">Lock and prompts</h2>
+<p><b>While the session is locked</b>, the shell keeps running. The lock screen is another process that covers everything. An open popover closes, because the lock ends its focus grab. A full panel stays open below the lock screen.</p>
+<p>The IPC call <code>lock lock</code> cancels an open color pick and starts the lock. It answers only after Hyprland has confirmed the lock, or with an error after 20 s. The call <code>lock isLocked</code> also says yes while the lock process restarts after a crash, because the session is still locked then. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell.rs#L703" data-at="shell.rs:703" data-find="async fn session_locked(">session_<wbr>locked</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ipc/src/table.rs#L7" data-at="table.rs:7" data-find="pub const LOCK_WAIT">LOCK_<wbr>WAIT</a></p>
+<p><b>While a password or PIN prompt is on screen</b>, it alone gets the input:</p>
+<ul>
+<li>An open panel stays visible, but keys and clicks do nothing in it. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/inert.rs#L15" data-at="inert.rs:15" data-find="pub fn inert&lt;&#x27;a, Message, Theme, Renderer&gt;(">inert</a></li>
+<li>No panel and no tray menu opens. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/auth_link.rs#L347" data-at="auth_link.rs:347" data-find="pub(super) fn auth_refuses_menu">auth_<wbr>refuses_<wbr>menu</a></li>
+<li>A share request gets an empty answer, which the portal reads as a cancel. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/auth_link.rs#L357" data-at="auth_link.rs:357" data-find="pub(super) fn auth_refuse_picker(">auth_<wbr>refuse_<wbr>picker</a></li>
+<li>A screenshot selection is cancelled before it appears. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/auth_link.rs#L377" data-at="auth_link.rs:377" data-find="pub(super) fn auth_cancels_selection">auth_<wbr>cancels_<wbr>selection</a></li>
+</ul>
+<p>A card that only asks for a touch on a security key takes no keyboard, so panels work as usual beside it.</p>
+
+<h2 id="small">Two small panels</h2>
+<p><b>The power menu</b> has five actions: lock, log out, suspend, reboot and power off. It opens with Lock selected. A letter or an arrow only moves the selection, and Enter or a click runs it. No second question follows. The letters also work while the keyboard layout is not Latin. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/power.rs#L297" data-at="power.rs:297" data-find="pub fn key_message(key: &amp;Key">key_<wbr>message</a> The menu closes first, then the command starts. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/power.rs#L94" data-at="power.rs:94" data-find="pub fn command(self) -&gt; Vec&lt;String&gt;">Action::<wbr>command</a></p>
+<p><b>The keybindings panel</b> lists the binds that Hyprland knows. It reads them at each open and shows the last list until the answer is there. A bind without a description is left out. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/keybindings/mod.rs#L138" data-at="mod.rs:138" data-find=".filter(|bind| !bind.description.is_empty())">set_<wbr>binds</a> Binds that differ only in a direction or a number at the end become one row, such as “Focus workspace” with the keys 1 to 9. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/keybindings.rs#L293" data-at="keybindings.rs:293" data-find="pub fn fold(binds: &amp;[Bind&lt;&#x27;_&gt;])">fold</a> Five panels add their own keys, which Hyprland does not know.</p>
+<p>The groups fill four columns so that the tallest column is as short as possible. The card keeps the height of the full list while a search runs. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/keybindings.rs#L477" data-at="keybindings.rs:477" data-find="pub fn partition(weights: &amp;[usize], count: usize)">partition</a></p>
+
+<h2 id="fail">When something fails</h2>
+<table>
+<thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
+<tbody>
+<tr><td>A second shell is started</td><td>The IPC socket is locked by the first one, so the second exits.</td><td>“deskshell is already running”</td></tr>
+<tr><td>The loop hangs</td><td>The loop tells systemd every 3.3 s that it is alive. After 10 s of silence systemd ends the shell and starts it again.</td><td>The bars go away and come back</td></tr>
+<tr><td>A bug makes the shell panic</td><td>The process ends at once and systemd starts it again after 1 s. A panic inside an image decoder is caught, and that picture is left out. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panic.rs#L12" data-at="panic.rs:12" data-find="pub fn install_with(">install_<wbr>with</a></td><td>The bars go away and come back, or one picture is missing</td></tr>
+<tr><td>A service does not start</td><td>The shell goes on without it. It is tried again at the next shell start.</td><td>That part of the bar is empty, a warning is in the journal</td></tr>
+<tr><td>The loop is too busy for an IPC call</td><td>The caller gets an error after 2 s. The late call is skipped.</td><td>The key press does nothing</td></tr>
+<tr><td>Hyprland offers no focus grab</td><td>Popovers open without it.</td><td>A click outside does not close a popover, Esc does</td></tr>
+<tr><td>The event socket of Hyprland is lost</td><td>The shell connects again, after 100 ms at first and up to 5 s later. Then it reads the whole state again.</td><td>Tabs and workspaces stand still for that time</td></tr>
+<tr><td>The monitor of the open panel goes away</td><td>The panel closes.</td><td>No panel</td></tr>
+</tbody></table>
+</main>
+</body>
+</html>

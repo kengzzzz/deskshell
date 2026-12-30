@@ -1,0 +1,98 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fff, #101214);
+  --ink: light-dark(#14171a, #e9ecee);
+  --soft: light-dark(#5a636b, #9aa4ac);
+  --line: light-dark(#d9dee2, #2c3237);
+  --fill: light-dark(#f3f5f6, #191d20);
+  --accent: light-dark(#0b5cad, #78b7f5);
+}
+* { box-sizing: border-box; min-width: 0; }
+html { scroll-padding-top: 24px; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.55 "IBM Plex Sans", system-ui, "Noto Sans", sans-serif;
+  overflow-x: clip;
+}
+header, main { max-width: 1080px; margin: 0 auto; padding-inline: max(5vw, 16px); }
+header { padding-top: 40px; }
+main { padding-bottom: 72px; }
+h1 { font-size: 44px; line-height: 1.05; margin: 10px 0 16px; letter-spacing: -.02em; }
+h2 { font-size: 25px; line-height: 1.2; margin: 60px 0 10px; letter-spacing: -.01em; }
+h3 { font-size: 17px; margin: 28px 0 4px; }
+p, li { max-width: 72ch; }
+p { margin: 0 0 14px; }
+.lead { font-size: 19px; line-height: 1.5; }
+.about { color: var(--soft); font-size: 15px; }
+a { color: var(--accent); }
+.back { text-decoration: none; font-weight: 600; font-size: 15px; }
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  padding: 14px 0;
+  border-block: 1px solid var(--line);
+  margin-top: 24px;
+}
+nav a { text-decoration: none; font-weight: 600; font-size: 15px; }
+nav a:hover, .back:hover, .code:hover { text-decoration: underline; }
+
+code, .code { font-family: ui-monospace, "JetBrains Mono", monospace; font-size: .86em; overflow-wrap: anywhere; }
+code { background: var(--fill); padding: 1px 5px; border-radius: 4px; }
+.code { text-decoration: none; }
+.code::after {
+  content: attr(data-at);
+  color: var(--soft);
+  font-family: "IBM Plex Sans", system-ui, sans-serif;
+  font-size: 12.5px;
+  margin-left: 6px;
+}
+td .code { display: block; margin-bottom: 5px; }
+td .code::after { display: block; margin: 0; }
+pre { background: var(--fill); padding: 14px 16px; border-radius: 8px; overflow-x: auto; font-size: 13.5px; }
+pre code { background: none; padding: 0; overflow-wrap: normal; }
+
+figure { margin: 22px 0 0; }
+figcaption { color: var(--soft); font-size: 15px; max-width: 74ch; margin-top: 12px; }
+.scroll { overflow-x: auto; }
+svg { display: block; width: 100%; min-width: 820px; height: auto; color: var(--ink); }
+svg text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+svg .box { fill: none; stroke: currentColor; stroke-width: 1.5; }
+svg .main { fill: none; stroke: var(--accent); stroke-width: 2.5; }
+svg .group { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-dasharray: 6 5; opacity: .55; }
+svg .flow { fill: none; stroke: currentColor; stroke-width: 1.5; marker-end: url(#arrow); }
+svg .name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+svg .note { font-size: 13px; text-anchor: middle; opacity: .8; }
+svg .start { text-anchor: start; }
+svg .end { text-anchor: end; }
+
+table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 15px; }
+th { text-align: start; font-size: 14px; color: var(--soft); font-weight: 600; padding: 8px 18px 8px 0; border-bottom: 1px solid var(--ink); }
+td { vertical-align: top; padding: 11px 18px 11px 0; border-bottom: 1px solid var(--line); }
+td:last-child, th:last-child { padding-right: 0; }
+table + p, figure + p { margin-top: 18px; }
+td:first-child code { overflow-wrap: break-word; }
+td.n { font-weight: 700; width: 42px; }
+td:last-child:has(> .code) { width: 24%; }
+
+.pages { margin-top: 6px; }
+.pages td { padding-block: 8px; }
+.pages td:first-child { width: 260px; font-weight: 600; }
+
+.states { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); margin: 18px 0 16px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.states div { padding: 16px 18px; border-right: 1px solid var(--line); font-size: 15px; }
+.states div:last-child { border: 0; }
+.states b { display: block; font-size: 17px; margin-bottom: 4px; }
+.states span { display: block; color: var(--soft); margin-top: 8px; }
+
+@media (max-width: 700px) {
+  h1 { font-size: 36px; }
+  .states { grid-auto-flow: row; }
+  .states div { border-right: 0; border-bottom: 1px solid var(--line); }
+  table, tbody, tr, td { display: block; width: auto !important; }
+  thead { display: none; }
+  td { border: 0; padding: 3px 0; }
+  tr { display: block; border-bottom: 1px solid var(--line); padding: 12px 0; }
+}

@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Key touch prompts · deskshell design</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a class="back" href="index.html">deskshell design</a>
+<h1>Key touch prompts</h1>
+<p class="lead">A YubiKey blinks when it waits for a touch, but no program says so on the screen. The shell finds out by itself and shows a small card, “Touch your YubiKey”. It works for sudo and browsers, and for GnuPG and SSH keys on the card.</p>
+<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/auth/src/touch</code>, <code>crates/deskshell-gpg</code>, <code>crates/deskshell/src/auth/touch.rs</code>.</p>
+<nav><a href="#where">What runs where</a><a href="#fido">FIDO requests</a><a href="#gpg">In front of gpg-agent</a><a href="#wait">What counts as a wait</a><a href="#card">The card</a><a href="#fail">Failures</a></nav>
+</header>
+<main>
+
+<h2 id="where">What runs where</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1060 424" role="img" aria-label="sudo or a browser asks the YubiKey for a touch. The kernel gives a copy of the key's replies to the FIDO reader in the deskshell process. gpg and ssh send their requests to deskshell-gpg, which passes all data to gpg-agent and back. gpg-agent talks to the YubiKey. deskshell-gpg tells the GPG reader in the deskshell process that a touch waits. Both readers report to the shell loop, which shows the touch card.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="656" y="28" width="388" height="380" rx="12"/>
+<rect class="box" x="16" y="66" width="140" height="60" rx="8"/>
+<rect class="box" x="16" y="310" width="140" height="70" rx="8"/>
+<rect class="box" x="306" y="66" width="140" height="60" rx="8"/>
+<rect class="box" x="306" y="186" width="140" height="60" rx="8"/>
+<rect class="main" x="306" y="310" width="140" height="70" rx="8"/>
+<rect class="box" x="676" y="66" width="134" height="60" rx="8"/>
+<rect class="box" x="676" y="183" width="134" height="66" rx="8"/>
+<rect class="box" x="676" y="315" width="134" height="60" rx="8"/>
+<rect class="box" x="900" y="183" width="124" height="66" rx="8"/>
+<path class="flow" d="M156 96H303"/><path class="flow" d="M446 96H673"/><path class="flow" d="M376 186V129"/>
+<path class="flow" d="M356 310V249"/><path class="flow" d="M396 246V307"/>
+<path class="flow" d="M156 332H303"/><path class="flow" d="M306 358H159"/><path class="flow" d="M446 345H673"/>
+<path class="flow" d="M810 96H962V180"/><path class="flow" d="M810 345H962V252"/><path class="flow" d="M900 216H813"/>
+<text class="name start" x="674" y="50">deskshell</text>
+<text class="name" x="86" y="92">sudo, browser</text><text class="note" x="86" y="112">FIDO</text>
+<text class="name" x="86" y="341">gpg, ssh</text><text class="note" x="86" y="361">keys on the card</text>
+<text class="name" x="376" y="92">YubiKey</text><text class="note" x="376" y="112">USB</text>
+<text class="name" x="376" y="212">gpg-agent</text><text class="note" x="376" y="232">talks to the card</text>
+<text class="name" x="376" y="341">deskshell-gpg</text><text class="note" x="376" y="361">own process</text>
+<text class="name" x="743" y="92">FIDO reader</text><text class="note" x="743" y="112">own thread</text>
+<text class="name" x="743" y="212">Touch card</text><text class="note" x="743" y="232">under the bar</text>
+<text class="name" x="743" y="341">GPG reader</text><text class="note" x="743" y="361">task</text>
+<text class="name" x="962" y="212">Shell loop</text><text class="note" x="962" y="232">decides</text>
+<text class="note" x="230" y="88">asks for a touch</text><text class="note" x="550" y="88">copy of the replies</text>
+<text class="note start" x="388" y="162">card commands</text><text class="note start" x="408" y="284">all data</text>
+<text class="note" x="230" y="324">sign, decrypt</text><text class="note" x="230" y="376">answer</text>
+<text class="note" x="550" y="337">a touch waits</text><text class="note" x="855" y="208">shows</text>
+</svg>
+</div>
+<figcaption>Both ways only watch. The FIDO reader never writes to the key, and <code>deskshell-gpg</code> passes every byte on unchanged.</figcaption>
+</figure>
+<p>The key has two parts that work in different ways, so there are two ways to notice a touch. For FIDO the kernel already gives each reader of the device a copy of what the key says. For the OpenPGP card nothing says that a touch is needed. Here the shell can only see that an answer takes long.</p>
+
+<h2 id="fido">FIDO requests</h2>
+<p>This covers sudo and every other program that uses the FIDO part of the key. The reader goes through the raw input devices and opens those that describe themselves as FIDO. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/touch/reader.rs#L394" data-at="reader.rs:394" data-find="fn fido(&amp;mut self, name: &amp;str) -&gt; bool {">fido</a> It opens them for reading only. A watch on <code>/dev</code> finds a key that is plugged in later. The reader has its own thread, because a device that hangs would also hang the thread that opens or closes it. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/touch/reader.rs#L80" data-at="reader.rs:80" data-find="fn spawn_fido(paths: HidPaths">spawn_<wbr>fido</a></p>
+<p>While the key waits, it repeats a short message. Each reply is one of three kinds: <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/touch/fido.rs#L98" data-at="fido.rs:98" data-find="pub fn classify(frame">classify</a></p>
+<table>
+<thead><tr><th>The key says</th><th>What it means</th><th>Effect</th></tr></thead>
+<tbody>
+<tr><td>“Touch needed”</td><td>The key waits</td><td>The wait is on for 2 s from now</td></tr>
+<tr><td>A result</td><td>The request is done</td><td>The wait ends after 200 ms</td></tr>
+<tr><td>Anything else</td><td>The key does something else</td><td>The same, but the time for a late touch goes on</td></tr>
+</tbody></table>
+<p>The 2 s cover the time between two messages. They also end the wait when a program gives up without a result. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/touch/fido.rs#L126" data-at="fido.rs:126" data-find="pub fn frame(&amp;mut self, frame: Frame">Wait::<wbr>frame</a> When the key is unplugged, the wait ends at once.</p>
+<p>The <a href="unlock.html">lock screen</a> runs the same reader in its own process, and the sheet for <a href="polkit.html#sheet">admin prompts</a> uses the one of the shell.</p>
+
+<h2 id="gpg">In front of gpg-agent</h2>
+<p><code>gpg</code> and <code>ssh</code> talk to <code>gpg-agent</code> through two sockets, one for each. <code>deskshell-gpg</code> puts its own sockets in their place and passes everything on. It is a separate process, so GnuPG works the same without the shell. It serves only programs of the same user. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-gpg/src/relay.rs#L28" data-at="relay.rs:28" data-find="pub async fn relay(client">relay</a></p>
+<p>The name of the socket must never be missing, not even for a moment. <code>gpg</code> would start a second agent, and the running one ends when its socket is deleted. So the exchange uses only links and renames: <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-gpg/src/install.rs#L178" data-at="install.rs:178" data-find="pub async fn install(">install</a></p>
+<table>
+<thead><tr><th></th><th>Step</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td>Look for a key on a card in GnuPG's key folder. Without one there is nothing to do, and the process ends.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-gpg/src/keys.rs#L62" data-at="keys.rs:62" data-find="pub fn count_card_keys(&amp;self)">count_<wbr>card_<wbr>keys</a></td></tr>
+<tr><td class="n">2</td><td>Check that only this user can write to the folder of the sockets, and lock the folder. One <code>deskshell-gpg</code> works there at a time.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-gpg/src/install.rs#L110" data-at="install.rs:110" data-find="pub fn private_dir(agent_socket">private_<wbr>dir</a></td></tr>
+<tr><td class="n">3</td><td>Create the new socket under a name of its own</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-gpg/src/install.rs#L349" data-at="install.rs:349" data-find="fn bind_new(new: &amp;Path)">bind_<wbr>new</a></td></tr>
+<tr><td class="n">4</td><td>Give the agent's socket a second name</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-gpg/src/install.rs#L276" data-at="install.rs:276" data-find="fn link_backend(names: &amp;Names, agent">link_<wbr>backend</a></td></tr>
+<tr><td class="n">5</td><td>Rename the new socket over the public name</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-gpg/src/install.rs#L232" data-at="install.rs:232" data-find="fn try_take_over(">try_<wbr>take_<wbr>over</a></td></tr>
+</tbody></table>
+<p>Before each rename it checks that the files are still the ones it saw before. Later it looks every second whether the public name is still its own. If another program replaced it, that socket stays, and <code>deskshell-gpg</code> starts over.</p>
+<p>When it stops, it renames the agent's socket back. After a crash systemd runs it once with <code>--restore</code>, which does the same. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-gpg/src/install.rs#L375" data-at="install.rs:375" data-find="pub async fn restore(agent_socket">restore</a></p>
+
+<h2 id="wait">What counts as a wait</h2>
+<p><code>deskshell-gpg</code> reads along and follows each use of a key. Only keys on a card count. GnuPG has a small file for each key, and this file says whether the key is on a card. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-gpg/src/keys.rs#L73" data-at="keys.rs:73" data-find="pub fn is_card_key(&amp;self, grip">is_<wbr>card_<wbr>key</a></p>
+<table>
+<thead><tr><th>What it sees</th><th>What it does</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td><code>gpg</code> asks to sign or decrypt with a card key</td><td>Starts a timer of 400 ms</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-gpg/src/conn.rs#L39" data-at="conn.rs:39" data-find="pub fn client_line(&amp;mut self, line">client_<wbr>line</a></td></tr>
+<tr><td><code>ssh</code> asks for a signature with a card key. RSA, Ed25519 and the NIST curves are known.</td><td>The same</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-gpg/src/ssh.rs#L201" data-at="ssh.rs:201" data-find="fn card_key(keys: &amp;Keys, head">card_<wbr>key</a></td></tr>
+<tr><td>400 ms pass without an answer</td><td>Reports that a touch waits</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-gpg/src/waits.rs#L95" data-at="waits.rs:95" data-find="pub fn expire(&amp;mut self, now">expire</a></td></tr>
+<tr><td>The agent asks for the card PIN, or asks <code>gpg</code> for data</td><td>Stops the timer and takes a report back. After that the 400 ms start again.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-gpg/src/waits.rs#L58" data-at="waits.rs:58" data-find="Event::Block(id, block) =&gt; {">apply</a></td></tr>
+<tr><td>The answer comes, or the program goes away</td><td>The wait ends</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-gpg/src/waits.rs#L82" data-at="waits.rs:82" data-find="Event::Finish(id) =&gt; {">apply</a></td></tr>
+</tbody></table>
+<p>All uses share one queue, and only the oldest one has a timer. <code>gpg</code> is told when the PIN prompt opens, but the SSH protocol has no message for that. For SSH, <code>deskshell-gpg</code> looks every 100 ms for the PIN program that <code>gpg-agent</code> started. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-gpg/src/pinentry.rs#L99" data-at="pinentry.rs:99" data-find="pub async fn watch(pinentries">watch</a></p>
+<p>A key that needs no touch answers fast and shows nothing. If the card needs more than 400 ms for its work, the card on the screen shows although no touch is needed.</p>
+
+<h2 id="card">The card</h2>
+<p>The card is 480 pixels wide, hangs under the bar and takes no keyboard. Its second line says whether GnuPG or a security key request waits. It stays away in these cases: <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/touch.rs#L30" data-at="touch.rs:30" data-find="pub fn set(&amp;mut self, touch: &amp;TouchState">TouchPrompt::<wbr>set</a></p>
+<table>
+<thead><tr><th>Case</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>The sheet for admin prompts or for the update install is open</td><td>The sheet has a touch step of its own</td></tr>
+<tr><td>The <a href="keyring.html#card">keyring prompt</a> waits for the YubiKey</td><td>That prompt says it itself</td></tr>
+<tr><td>The wait began under the <a href="lock.html">lock screen</a></td><td>The touch is for the unlock, and the lock shows it</td></tr>
+</tbody></table>
+<p>Each case lasts until that wait ends, also when the sheet or the lock is gone before. A FIDO wait ends a moment after the touch, and without this rule the card would flash after each unlock.</p>
+<p>The shell asks systemd about the lock once, when a wait begins. The card opens after the answer. If there is no answer, the session counts as unlocked. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/touch.rs#L111" data-at="touch.rs:111" data-find="pub fn follow(&amp;mut self, waiting: bool)">WaitLock::<wbr>follow</a> After 3 s a wait also gets a <a href="sounds.html#touch">sound</a>.</p>
+
+<h2 id="fail">When something fails</h2>
+<table>
+<thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
+<tbody>
+<tr><td><code>deskshell-gpg</code> does not run</td><td><code>gpg</code> and <code>ssh</code> talk to the agent directly. The shell looks for it every 5 s. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/touch/reader.rs#L102" data-at="reader.rs:102" data-find="async fn follow_gpg(socket">follow_<wbr>gpg</a></td><td>No card for GnuPG and SSH</td></tr>
+<tr><td><code>deskshell-gpg</code> crashes</td><td>systemd puts the agent's sockets back and starts it again after 200 ms</td><td>A request that runs at that moment fails</td></tr>
+<tr><td><code>gpg-agent</code> does not answer</td><td><code>deskshell-gpg</code> tries again every second</td><td>No card until the agent is back</td></tr>
+<tr><td>No key on a card is known</td><td><code>deskshell-gpg</code> ends. It has to be started again after the first card key is added. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-gpg/src/lib.rs#L108" data-at="lib.rs:108" data-find="match keys.count_card_keys() {">run_<wbr>hooked</a></td><td>No card for GnuPG and SSH</td></tr>
+<tr><td>The tool yubikey-touch-detector is already in front of the agent</td><td><code>deskshell-gpg</code> leaves it alone and ends</td><td>The same</td></tr>
+<tr><td>The FIDO device cannot be opened yet</td><td>The reader waits until the rights of the file change, and tries once more after 1 s <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/touch/reader.rs#L337" data-at="reader.rs:337" data-find="fn retry_denied(&amp;mut self) {">retry_<wbr>denied</a></td><td>No card. The sheet and the lock guess the touch step.</td></tr>
+</tbody></table>
+</main>
+</body>
+</html>

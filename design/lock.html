@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Lock screen · deskshell design</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a class="back" href="index.html">deskshell design</a>
+<h1>Lock screen</h1>
+<p class="lead">The lock screen is a process of its own. It asks Hyprland for the session lock, draws on every monitor, and gives the lock back only after PAM accepts the PIN and the key touch. If it crashes, the session stays locked and systemd starts a new one.</p>
+<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/deskshell-lock</code>, <code>crates/ui/src/lock</code>, <code>packaging/systemd/deskshell-lock.service</code>.</p>
+<nav><a href="#where">What runs where</a><a href="#lock">From request to locked</a><a href="#screen">On the screen</a><a href="#unlock">The unlock</a><a href="#end">Every way out</a><a href="#fail">Failures</a></nav>
+</header>
+<main>
+
+<h2 id="where">What runs where</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1060 532" role="img" aria-label="The command deskshell lock asks systemd to start the lock unit. systemd starts the lock process, which tells it when the session is locked and when it stops. Inside the process, the UI loop shows one lock surface per monitor in Hyprland and gets keys back. A display thread tells it whether a monitor is on. One attempt task per PIN talks to a deskshell-pam process, which runs PAM. A curtain thread draws the fade of the unlock in Hyprland. The shell only answers how many notifications are unread.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="316" y="28" width="444" height="392" rx="12"/>
+<rect class="box" x="16" y="60" width="160" height="60" rx="8"/>
+<rect class="box" x="16" y="200" width="160" height="64" rx="8"/>
+<rect class="box" x="16" y="334" width="160" height="60" rx="8"/>
+<rect class="main" x="336" y="192" width="150" height="108" rx="8"/>
+<rect class="box" x="566" y="74" width="170" height="60" rx="8"/>
+<rect class="box" x="566" y="330" width="170" height="60" rx="8"/>
+<rect class="box" x="336" y="340" width="110" height="56" rx="8"/>
+<rect class="box" x="336" y="462" width="150" height="56" rx="8"/>
+<rect class="box" x="566" y="462" width="170" height="56" rx="8"/>
+<rect class="box" x="900" y="60" width="144" height="334" rx="8"/>
+<path class="flow" d="M96 120V197"/><path class="flow" d="M176 216H333"/><path class="flow" d="M336 246H179"/><path class="flow" d="M176 364H276V284H333"/>
+<path class="flow" d="M566 104H411V189"/><path class="flow" d="M900 104H739"/><path class="flow" d="M486 224H897"/><path class="flow" d="M900 258H489"/>
+<path class="flow" d="M466 300V360H563"/><path class="flow" d="M736 360H897"/><path class="flow" d="M376 300V337"/><path class="flow" d="M416 340V303"/>
+<path class="flow" d="M376 396V459"/><path class="flow" d="M416 462V399"/><path class="flow" d="M486 490H563"/>
+<text class="name" x="96" y="86">deskshell lock</text><text class="note" x="96" y="106">key bind, shell, idle</text>
+<text class="name" x="96" y="228">systemd</text><text class="note" x="96" y="248">deskshell-lock.service</text>
+<text class="name" x="96" y="360">deskshell</text><text class="note" x="96" y="380">the shell</text>
+<text class="name start" x="334" y="52">deskshell-lock, its own process</text>
+<text class="name" x="411" y="242">UI loop</text><text class="note" x="411" y="262">main thread</text>
+<text class="name" x="651" y="100">Display watch</text><text class="note" x="651" y="120">own thread</text>
+<text class="name" x="651" y="356">Curtain</text><text class="note" x="651" y="376">one thread per PIN</text>
+<text class="name" x="391" y="365">Attempt</text><text class="note" x="391" y="384">one per PIN</text>
+<text class="name" x="411" y="488">deskshell-pam</text><text class="note" x="411" y="507">one per PIN</text>
+<text class="name" x="651" y="488">PAM</text><text class="note" x="651" y="507">PIN and key touch</text>
+<text class="name" x="972" y="222">Hyprland</text><text class="note" x="972" y="242">holds the lock</text>
+<text class="note start" x="106" y="164">start</text><text class="note" x="246" y="208">starts, restarts</text><text class="note" x="246" y="238">ready, stopping</text><text class="note start" x="184" y="356">unread count</text>
+<text class="note" x="490" y="96">on or off</text><text class="note" x="820" y="96">monitor power</text>
+<text class="note" x="620" y="216">one lock surface per monitor</text><text class="note" x="620" y="250">keys, “locked”</text>
+<text class="note" x="515" y="352">picture</text><text class="note" x="830" y="352">the fade</text>
+<text class="note start" x="384" y="323">PIN</text><text class="note start" x="424" y="323">result</text>
+<text class="note end" x="368" y="446">PIN</text><text class="note start" x="424" y="446">prompts, result</text>
+</svg>
+</div>
+<figcaption>Hyprland holds the lock, not this process, so a crash here does not unlock the session. The shell is not needed to lock or to unlock.</figcaption>
+</figure>
+
+<h2 id="lock">From request to locked</h2>
+<p>A request comes from <code>deskshell lock</code>, from <code>deskshell ipc lock lock</code>, from the idle process, or from a <a href="session.html">session that starts locked</a>. All of them take the same path.</p>
+<table>
+<thead><tr><th></th><th>Step</th><th>Detail</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td>The caller asks systemd to start <code>deskshell-lock.service</code> and waits</td><td>20 s at most. If the unit already runs, nothing starts and the answer comes at once.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/unit_cmd.rs#L20" data-at="unit_cmd.rs:20" data-find="pub fn lock(args: &amp;[OsString])">lock</a><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-idle/src/actions.rs#L24" data-at="actions.rs:24" data-find="pub async fn lock(systemd">idle lock</a></td></tr>
+<tr><td class="n">2</td><td>The new process asks Hyprland for the lock and makes one surface for each monitor</td><td>A monitor that comes later gets a surface too. When one leaves, its surface goes.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/vendor/exwlshellev/src/lib.rs#L3576" data-at="lib.rs:3576" data-find="let l_lock = lock_manager.lock(&amp;qh, ());">Request::<wbr>Lock</a><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/vendor/exwlshellev/src/lib.rs#L3316" data-at="lib.rs:3316" data-find="if let LockLifecycle::Pending { lock, .. }">NewDisplay</a></td></tr>
+<tr><td class="n">3</td><td>Hyprland confirms the lock</td><td>Only now the process tells systemd that it is ready, and the caller gets its answer.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-lock/src/app.rs#L437" data-at="app.rs:437" data-find="match notify::ready() {">shell_<wbr>event</a></td></tr>
+<tr><td class="n">4</td><td>The wallpaper and the avatar load</td><td>The PIN field works before they are there. Until then the background is plain.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-lock/src/app.rs#L442" data-at="app.rs:442" data-find="return Task::batch([self.load_wallpaper()">load_<wbr>wallpaper</a></td></tr>
+</tbody></table>
+<p>So a lock command that ends without an error means that the session is locked. If Hyprland does not confirm in 15 s, systemd ends this start and the command fails.</p>
+
+<h2 id="screen">On the screen</h2>
+<p>Every monitor shows the same view. Only one number in it comes from the shell.</p>
+<table>
+<thead><tr><th>What shows</th><th>Where it comes from</th><th>When it is read</th></tr></thead>
+<tbody>
+<tr><td>Wallpaper</td><td><code>~/.config/deskshell/wallpaper.png</code>, blurred. The finished picture is kept in <code>~/.cache/deskshell</code>. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-lock/src/wallpaper.rs#L221" data-at="wallpaper.rs:221" data-find="pub fn prepare(source: &amp;Path">prepare</a></td><td>Once per lock, and again when the size of the largest monitor changes</td></tr>
+<tr><td>PIN field, touch prompt, result of the last try</td><td>The PIN flow, see <a href="unlock.html">PIN and key check</a></td><td>On each change</td></tr>
+<tr><td>Whether a key is plugged in</td><td>The kernel's list of input devices <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-lock/src/polls.rs#L87" data-at="polls.rs:87" data-find="pub fn key_presence(_: &amp;())">key_<wbr>presence</a></td><td>Every 2 s, or every 0.5 s while there is none. Not during a try.</td></tr>
+<tr><td>Failed tries and the time until a lockout ends</td><td>The files of <code>pam_faillock</code> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-lock/src/polls.rs#L110" data-at="polls.rs:110" data-find="pub fn faillock(source: &amp;Faillock)">faillock</a></td><td>Every 2 s, and after each failed try</td></tr>
+<tr><td>Unread notifications</td><td>The shell's socket <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-lock/src/polls.rs#L179" data-at="polls.rs:179" data-find="fn ask_count() -&gt; Option&lt;u32&gt; {">ask_<wbr>count</a></td><td>Every 10 s. Hidden when the shell gives no answer in 0.3 s.</td></tr>
+<tr><td>A warning when the keyboard layout is not English</td><td>Hyprland's events</td><td>On each change</td></tr>
+</tbody></table>
+<p>There are also buttons for sleep, restart and power off, which run <code>systemctl</code>.</p>
+<h3>Dark screens</h3>
+<p>A key that is meant to wake a dark screen must not end up in the PIN. So the lock follows the power state of the monitors. The rule below is for an empty field. Once the PIN has begun, every character counts. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-lock/src/display.rs#L47" data-at="display.rs:47" data-find="fn follow(receiver">follow</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/flow.rs#L208" data-at="flow.rs:208" data-find="fn only_wakes(&amp;self, c: char)">only_<wbr>wakes</a></p>
+<div class="states">
+<div><b>Off</b>Only a digit types. A PIN that was half typed before the screen went dark is cleared.<span>All monitors are off, or none was there for 2 s. Also the first 0.5 s after they turn on.</span></div>
+<div><b>Waking</b>Every key types, except Space.<span>The next 2.5 s. The picture may not be visible yet.</span></div>
+<div><b>On</b>Every key types.<span>Also when the power state cannot be read.</span></div>
+</div>
+<p>A half typed PIN is also cleared 60 s after the last key press. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-lock/src/polls.rs#L151" data-at="polls.rs:151" data-find="pub fn stale_pin(revision">stale_<wbr>pin</a> A held key types once, only Backspace repeats.</p>
+<h3>Keyboard layout</h3>
+<p>If the layout is not English when the lock starts, the lock switches to the first layout. After the unlock it switches to the second one, with three tries. A small file in the runtime folder remembers the switch until it is undone, so the next lock can finish a switch back that was missed. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-lock/src/layout.rs#L48" data-at="layout.rs:48" data-find="pub async fn restore(client">restore</a></p>
+
+<h2 id="unlock">The unlock</h2>
+<p>Pressing Enter starts one try. How the PIN and the key are checked is on <a href="unlock.html">its own page</a>. This is what the lock does around it.</p>
+<table>
+<thead><tr><th></th><th>Step</th><th>Detail</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td>PAM starts, and an empty layer goes up under the lock on each monitor</td><td>It is there early so that it is ready for the fade. A failed try removes it.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-lock/src/curtain.rs#L68" data-at="curtain.rs:68" data-find="pub fn hang() -&gt; Option&lt;Self&gt;">Curtain::<wbr>hang</a></td></tr>
+<tr><td class="n">2</td><td>PAM reports success, and its process ends with status 0</td><td>Both are needed. Only this step makes the value that the unlock asks for.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-lock/src/driver.rs#L105" data-at="driver.rs:105" data-find="fn finished(&amp;mut self, attempt: u64">Driver::<wbr>finished</a></td></tr>
+<tr><td class="n">3</td><td>The empty layer gets a picture of the lock screen</td><td>150 ms at most. If it is not ready by then, there is no fade.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-lock/src/app.rs#L396" data-at="app.rs:396" data-find="pub(crate) fn leave(&amp;mut self">leave</a></td></tr>
+<tr><td class="n">4</td><td>The lock tells systemd that it stops, and waits until systemd has taken note</td><td>1 s at most. Without this answer it does not unlock.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-lock/src/notify.rs#L55" data-at="notify.rs:55" data-find="fn stop_with(">stop_<wbr>with</a></td></tr>
+<tr><td class="n">5</td><td>The lock is given back to Hyprland</td><td>The windows are there at once, under the picture.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-lock/src/app.rs#L309" data-at="app.rs:309" data-find="// The only `iced::exit()`.">Message::<wbr>Unlocked</a></td></tr>
+<tr><td class="n">6</td><td>The picture fades out, the keyboard layout goes back, the process ends</td><td>The fade takes 220 ms at normal speed. With motion turned off there is none.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-lock/src/curtain.rs#L243" data-at="curtain.rs:243" data-find="fn fade(">fade</a></td></tr>
+</tbody></table>
+<p>Step 4 keeps systemd and the screen in agreement. Without it, a new lock request right after an unlock could find the unit still active and do nothing.</p>
+<p>Hyprland tells the shell when the lock begins and ends. The shell uses this for its own prompts: one that was opened before the lock waits, and takes keys again after the unlock. See <a href="polkit.html">Admin prompts</a>. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/focus_grab.rs#L138" data-at="focus_grab.rs:138" data-find=".try_send(Event::LockChanged(locked));">LockChanged</a></p>
+
+<h2 id="end">Every way out</h2>
+<p>Only status 0 comes from an unlock. After most others systemd starts a new lock after 100 ms, which takes over the locked session. For that, Hyprland needs its option <code>misc:allow_session_lock_restore</code>.</p>
+<table>
+<thead><tr><th>Status</th><th>Why</th><th>New lock</th></tr></thead>
+<tbody>
+<tr><td>0</td><td>A confirmed success, the session is unlocked</td><td>No</td></tr>
+<tr><td>1</td><td>It could not start, for example without a Wayland display</td><td>Yes</td></tr>
+<tr><td>2</td><td>It was called with arguments</td><td>No</td></tr>
+<tr><td>3</td><td>Hyprland refused the lock</td><td>Yes</td></tr>
+<tr><td>4</td><td>Hyprland ended the lock itself</td><td>No, a new one would undo that</td></tr>
+<tr><td>5</td><td>PAM reported success but the check after it did not agree, or the UI loop ended without an unlock</td><td>Yes</td></tr>
+<tr><td>6</td><td>systemd did not answer in step 4 of the unlock</td><td>Yes</td></tr>
+<tr><td>Crash or signal</td><td>A panic ends the process at once and never unwinds into an unlock</td><td>Yes, unless systemd itself stopped the unit</td></tr>
+</tbody></table>
+<p>The statuses are in <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-lock/src/main.rs#L60" data-at="main.rs:60" data-find="pub mod exit {">exit</a>, the restart rules in <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/packaging/systemd/deskshell-lock.service#L38" data-at="deskshell-lock.service:38" data-find="RestartPreventExitStatus=2 4">deskshell-lock.service</a>. After 5 starts in 10 s systemd gives up.</p>
+
+<h2 id="fail">When something fails</h2>
+<table>
+<thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
+<tbody>
+<tr><td>The lock crashes</td><td>The session stays locked. A new lock starts after 100 ms.</td><td>Hyprland's own screen for a dead lock app for a moment, then the lock with an empty field</td></tr>
+<tr><td>It crashes 5 times in 10 s</td><td>systemd stops trying. The session stays locked. The comment in the unit file has the commands to recover from a text console.</td><td>Hyprland's screen for a dead lock app</td></tr>
+<tr><td>The lock does not come up</td><td>The lock command and the IPC call fail with the reason. systemd tries again, up to 5 times in 10 s.</td><td>The error on the command line, a warning in the journal</td></tr>
+<tr><td>The shell is down</td><td>Lock and unlock work as always.</td><td>No number of unread notifications</td></tr>
+<tr><td><code>deskshell-pam</code> is missing</td><td>Every try fails at once.</td><td>The message for a wrong try, an error in the journal</td></tr>
+<tr><td>The wallpaper is missing or cannot be read</td><td>The background stays plain. If building it made the lock crash, the next lock skips that picture.</td><td>A plain background</td></tr>
+<tr><td>Hyprland does not tell the power state of the monitors</td><td>They count as on, so every key types.</td><td>Nothing</td></tr>
+<tr><td>The layout cannot be switched back</td><td>The marker file stays, and the next lock tries again.</td><td>The first layout stays active</td></tr>
+<tr><td>The fade cannot be drawn</td><td>The unlock goes on without it.</td><td>The desktop appears at once</td></tr>
+</tbody></table>
+</main>
+</body>
+</html>

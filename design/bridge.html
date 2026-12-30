@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Second user bridge · deskshell design</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a class="back" href="index.html">deskshell design</a>
+<h1>Second user bridge</h1>
+<p class="lead">A second user of the PC can run apps, such as games, on the same desktop. <code>deskshell-bridge</code> connects the two users: windows, program starts, notifications, game shortcuts, a tray item and the game that is shown in Discord. Each of these is its own process, and most need only one direction.</p>
+<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/deskshell-bridge</code>.</p>
+<nav><a href="#where">What runs where</a><a href="#bridges">The bridges</a><a href="#start">Start a program</a><a href="#notify">A notification</a><a href="#steam">Steam shortcuts and tray</a><a href="#fail">Failures</a></nav>
+</header>
+<main>
+
+<h2 id="where">What runs where</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1060 584" role="img" aria-label="Six rows, each with a desktop user side and a second user side. Windows of the second user's programs go through a socket to Hyprland. The launcher starts programs through run and launchd. notify-forward sends notification text to notify-recv, which shows toasts. sync-shortcuts reads Steam's shortcut files and writes launcher entries. tray sees if Steam runs and adds an item to the bar. presence sees which game runs and tells Discord.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="16" y="42" width="478" height="530" rx="12"/>
+<rect class="group" x="636" y="42" width="408" height="530" rx="12"/>
+<rect class="box" x="34" y="62" width="150" height="60" rx="8"/><rect class="main" x="324" y="62" width="150" height="60" rx="8"/>
+<rect class="box" x="34" y="146" width="150" height="60" rx="8"/><rect class="main" x="324" y="146" width="150" height="60" rx="8"/><rect class="main" x="656" y="146" width="150" height="60" rx="8"/>
+<rect class="box" x="34" y="230" width="150" height="60" rx="8"/><rect class="main" x="324" y="230" width="150" height="60" rx="8"/><rect class="main" x="656" y="230" width="150" height="60" rx="8"/>
+<rect class="box" x="34" y="314" width="150" height="60" rx="8"/><rect class="main" x="324" y="314" width="150" height="60" rx="8"/><rect class="box" x="656" y="314" width="150" height="60" rx="8"/>
+<rect class="box" x="34" y="398" width="150" height="60" rx="8"/><rect class="main" x="324" y="398" width="150" height="60" rx="8"/><rect class="box" x="656" y="398" width="150" height="60" rx="8"/>
+<rect class="box" x="34" y="482" width="150" height="60" rx="8"/><rect class="main" x="324" y="482" width="150" height="60" rx="8"/><rect class="box" x="656" y="482" width="150" height="60" rx="8"/>
+<rect class="box" x="906" y="62" width="120" height="228" rx="8"/>
+<path class="flow" d="M324 92H187"/><path class="flow" d="M906 92H477"/>
+<path class="flow" d="M184 176H321"/><path class="flow" d="M474 176H653"/><path class="flow" d="M806 176H903"/>
+<path class="flow" d="M324 260H187"/><path class="flow" d="M656 260H477"/><path class="flow" d="M906 260H809"/>
+<path class="flow" d="M324 344H187"/><path class="flow" d="M656 344H477"/>
+<path class="flow" d="M324 428H187"/><path class="flow" d="M656 428H477"/>
+<path class="flow" d="M324 512H187"/><path class="flow" d="M656 512H477"/>
+<text class="name start" x="18" y="34">Desktop user</text><text class="name start" x="638" y="34">Second user</text>
+<text class="name" x="109" y="90">Hyprland</text><text class="note" x="109" y="110">draws them</text>
+<text class="name" x="399" y="90">wayland</text><text class="note" x="399" y="110">makes the socket</text>
+<text class="name" x="109" y="174">Launcher</text><text class="note" x="109" y="194">or a terminal</text>
+<text class="name" x="399" y="174">run</text><text class="note" x="399" y="194">one for each start</text>
+<text class="name" x="731" y="174">launchd</text><text class="note" x="731" y="194">starts programs</text>
+<text class="name" x="109" y="258">Toasts</text><text class="note" x="109" y="278">of deskshell</text>
+<text class="name" x="399" y="258">notify-recv</text><text class="note" x="399" y="278">checks and cleans</text>
+<text class="name" x="731" y="258">notify-forward</text><text class="note" x="731" y="278">session bus</text>
+<text class="name" x="109" y="342">Launcher entries</text><text class="note" x="109" y="362">desktop files</text>
+<text class="name" x="399" y="342">sync-shortcuts</text><text class="note" x="399" y="362">runs once</text>
+<text class="name" x="731" y="342">Steam shortcuts</text><text class="note" x="731" y="362">desktop files</text>
+<text class="name" x="109" y="426">Bar</text><text class="note" x="109" y="446">tray item</text>
+<text class="name" x="399" y="426">tray</text><text class="note" x="399" y="446">looks every 2 s</text>
+<text class="name" x="731" y="426">Steam</text><text class="note" x="731" y="446">process list</text>
+<text class="name" x="109" y="510">Discord</text><text class="note" x="109" y="530">activity</text>
+<text class="name" x="399" y="510">presence</text><text class="note" x="399" y="530">looks every 2 s</text>
+<text class="name" x="731" y="510">Game</text><text class="note" x="731" y="530">process list</text>
+<text class="name" x="966" y="172">Programs</text>
+<text class="note" x="254" y="84">windows</text><text class="note" x="565" y="84">windows</text>
+<text class="note" x="254" y="168">command</text><text class="note" x="565" y="168">command</text><text class="note" x="856" y="168">starts</text>
+<text class="note" x="254" y="252">shows</text><text class="note" x="565" y="252">text</text><text class="note" x="856" y="252">text</text>
+<text class="note" x="254" y="336">writes</text><text class="note" x="565" y="336">id and name</text>
+<text class="note" x="254" y="420">item and menu</text><text class="note" x="565" y="420">runs or not</text>
+<text class="note" x="254" y="504">game</text><text class="note" x="565" y="504">id and start time</text>
+</svg>
+</div>
+<figcaption>The blue boxes are <code>deskshell-bridge</code> processes, named after the subcommand. The package has no units for them. The user sets them up, because user ids and paths are different on each PC, and the program has no default for any of them. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/cli.rs#L6" data-at="cli.rs:6" data-find="pub const USAGE">USAGE</a></figcaption>
+</figure>
+
+<h2 id="bridges">The bridges</h2>
+<table>
+<thead><tr><th>Bridge</th><th>What passes</th><th>What is left out</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td><code>wayland</code></td><td>The Wayland connection of the second user's apps, so their windows, keyboard and mouse. Hyprland itself serves the socket, so it knows which clients come from it.</td><td>Hyprland decides which Wayland protocols such a client sees. <code>deskshell-bridge globals</code> lists them.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/wayland.rs#L53" data-at="wayland.rs:53" data-find="let context = manager.create_listener(">wayland::<wbr>serve</a></td></tr>
+<tr><td><code>run</code>, <code>launchd</code></td><td>A command and its arguments. Back come the exit code and, on request, the output.</td><td>The environment of the desktop user</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/launch.rs#L126" data-at="launch.rs:126" data-find="fn handle(mut stream">launch::<wbr>handle</a></td></tr>
+<tr><td><code>notify-forward</code>, <code>notify-recv</code></td><td>App name, title and text</td><td>Icon, picture, buttons, urgency and all other hints</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/notify.rs#L248" data-at="notify.rs:248" data-find="async fn show(conn">notify::<wbr>show</a></td></tr>
+<tr><td><code>sync-shortcuts</code></td><td>The Steam number and the name of each game</td><td>The command, the icon path and all other lines of the file</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/shortcuts.rs#L208" data-at="shortcuts.rs:208" data-find="fn parse(text: &amp;str) -&gt; Option&lt;(u32, String)&gt;">shortcuts::<wbr>parse</a></td></tr>
+<tr><td><code>tray</code></td><td>If a process with the name <code>steam</code> runs</td><td>Everything else, also Steam's own tray menu</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/tray.rs#L237" data-at="tray.rs:237" data-find="pub fn steam_running(">steam_<wbr>running</a></td></tr>
+<tr><td><code>presence</code></td><td>The Steam number of the running game and its start time</td><td>See <a href="presence.html">Game presence</a></td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/presence.rs#L62" data-at="presence.rs:62" data-find="pub fn running_games(">running_<wbr>games</a></td></tr>
+</tbody></table>
+<p>The two sides of a socket talk in one simple format: the number of fields, then each field with its length. The reader has a limit for the number of fields and for the size, and checks it before it reads a field. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/frame.rs#L26" data-at="frame.rs:26" data-find="pub fn read_fields(">read_<wbr>fields</a></p>
+
+<h2 id="start">Start a program</h2>
+<p><code>deskshell-bridge run --socket PATH -- COMMAND</code> starts a program as the second user.</p>
+<ol>
+<li><code>run</code> connects and asks the kernel which user is on the other end. It must be the user who owns the socket file. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/launch.rs#L86" data-at="launch.rs:86" data-find="fn check_peer(">check_<wbr>peer</a></li>
+<li><code>launchd</code> gets the socket from systemd. It asks the kernel too, and accepts only the user id that it was started with. Others get no answer.</li>
+<li>It reads the command, with at most 512 arguments and 256 KiB. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/launch.rs#L22" data-at="launch.rs:22" data-find="pub const MAX_REQUEST">MAX_<wbr>REQUEST</a></li>
+<li>It starts the program with <code>systemd-run --user</code>. So the program gets its own unit, the environment of the second user, and that user's home as its folder.</li>
+<li>The answer goes back.</li>
+</ol>
+<table>
+<thead><tr><th></th><th>Without <code>--wait</code></th><th>With <code>--wait</code></th></tr></thead>
+<tbody>
+<tr><td>For</td><td>Apps. <code>xwayland-satellite</code> is started first, so X11 apps work.</td><td>Commands with a result</td></tr>
+<tr><td>The answer comes</td><td>When systemd has the start job, in at most 5 s</td><td>When the command ends, without a time limit</td></tr>
+<tr><td>Output</td><td>Not shown</td><td>Shown, up to 1 MiB each for output and errors. Control characters are written as text, so the output cannot change the terminal. <code>--raw</code> turns that off. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/frame.rs#L122" data-at="frame.rs:122" data-find="pub fn printable(">printable</a></td></tr>
+</tbody></table>
+
+<h2 id="notify">A notification from the second user</h2>
+<p><code>notify-forward</code> is the notification server on the session bus of the second user. It sends the text on. <code>notify-recv</code> checks it again, because it does not rely on the other side.</p>
+<table>
+<thead><tr><th class="n">#</th><th>Step in <code>notify-recv</code></th><th>Otherwise</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td>The sender is the user id that is allowed.</td><td>Refused, with a line in the journal</td></tr>
+<tr><td class="n">2</td><td>The whole message comes within 5 s and has three fields. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/notify.rs#L229" data-at="notify.rs:229" data-find="fn read_note(">read_<wbr>note</a></td><td>Dropped</td></tr>
+<tr><td class="n">3</td><td>Control characters are taken out. Then the text is cut to 32 characters for the app name, 120 for the title and 500 for the body. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/notify.rs#L22" data-at="notify.rs:22" data-find="pub const MAX_APP">MAX_<wbr>APP</a></td><td></td></tr>
+<tr><td class="n">4</td><td>Markup is changed so that it shows as text. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/notify.rs#L296" data-at="notify.rs:296" data-find="fn styled(s: &amp;str">styled</a></td><td></td></tr>
+<tr><td class="n">5</td><td>There were fewer than 5 notifications in the last 10 s. This is checked again right before each one is shown. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/notify.rs#L215" data-at="notify.rs:215" data-find="fn allow(&amp;mut self">Rate::<wbr>allow</a></td><td>Dropped, with a line in the journal</td></tr>
+<tr><td class="n">6</td><td>The app name gets a prefix, so the user sees that it is from the second user.</td><td></td></tr>
+</tbody></table>
+
+<h2 id="steam">Steam shortcuts and tray</h2>
+<h3>Shortcuts</h3>
+<p>When Steam of the second user makes a desktop shortcut for a game, <code>sync-shortcuts</code> makes a launcher entry for the desktop user from it. The new entry starts the game through <code>run</code>.</p>
+<ul>
+<li>It reads only regular files inside the home of the second user. A link that leads out of it is an error. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/shortcuts.rs#L120" data-at="shortcuts.rs:120" data-find="fn open_source(">open_<wbr>source</a></li>
+<li>The number must have only digits. The name keeps letters, digits and a few signs, and at most 60 characters. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/shortcuts.rs#L227" data-at="shortcuts.rs:227" data-find="fn clean_name(">clean_<wbr>name</a></li>
+<li>A game that already has an entry of the desktop user is skipped.</li>
+<li>An entry that it made earlier is removed when the shortcut is gone.</li>
+<li>With more than 4096 files, 1024 games or 4 MiB it stops and changes nothing. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/shortcuts.rs#L19" data-at="shortcuts.rs:19" data-find="pub const MAX_ENTRIES">MAX_<wbr>ENTRIES</a></li>
+</ul>
+<h3>Tray</h3>
+<p>While Steam of the second user runs, the bar shows a tray item for it. The menu is fixed: open Steam, library, store, friends, settings and exit. A click sends the command through the launch socket. If two starts still wait for an answer, further clicks are dropped. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/tray.rs#L24" data-at="tray.rs:24" data-find="pub const MENU">MENU</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/tray.rs#L21" data-at="tray.rs:21" data-find="pub const MAX_LAUNCHES">MAX_<wbr>LAUNCHES</a></p>
+
+<h2 id="fail">When something fails</h2>
+<table>
+<thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
+<tbody>
+<tr><td>The launcher does not take the connection, or does not answer, in 5 s</td><td><code>run</code> gives up with an error. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-bridge/src/frame.rs#L52" data-at="frame.rs:52" data-find="pub fn connect(path">frame::<wbr>connect</a></td><td>The program does not start</td></tr>
+<tr><td>The program ends at once, for example because it is not installed</td><td>The reason is in the journal of the second user. <code>run</code> only passes on the exit code of <code>systemd-run</code>.</td><td>Without <code>--wait</code>, no message</td></tr>
+<tr><td><code>notify-recv</code> does not run</td><td><code>notify-forward</code> logs it. The app is told that all is well.</td><td>No notification</td></tr>
+<tr><td>The notification server does not answer in 5 s</td><td>That notification is dropped, and the next one is tried.</td><td>One notification is missing</td></tr>
+<tr><td>The session bus or Hyprland closes the connection</td><td>The bridge that uses it ends with an error, so its unit can start it again. Without <code>wayland</code>, Hyprland takes no new clients on that socket.</td><td>That bridge does not work until then</td></tr>
+<tr><td>deskshell restarts</td><td><code>tray</code> sees a new tray watcher and registers again.</td><td>The item is back after about 2 s</td></tr>
+<tr><td>The home of the second user cannot be opened, or there are too many shortcuts</td><td><code>sync-shortcuts</code> ends with an error before it changes anything.</td><td>The old entries stay</td></tr>
+</tbody></table>
+</main>
+</body>
+</html>

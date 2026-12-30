@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Calendar · deskshell design</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a class="back" href="index.html">deskshell design</a>
+<h1>Calendar</h1>
+<p class="lead">A click on the clock opens a month with the Thai public holidays. The left side shows days, months or years. The right side shows the selected day and the next holidays. The holidays come from a public Google calendar and are kept in a file, so they also show without a network.</p>
+<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/deskshell/src/panel/calendar</code> and <code>crates/core/src/calendar.rs</code>.</p>
+<nav><a href="#where">What runs where</a><a href="#views">Days, months, years</a><a href="#day">The selected day</a><a href="#feed">Holiday feed</a><a href="#fail">Failures</a></nav>
+</header>
+<main>
+
+<h2 id="where">What runs where</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1060 400" role="img" aria-label="The holiday task fetches the feed from Google and keeps it in a cache file. It, a minute timer and the clock of the bar send messages to the message loop, which holds the calendar.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="240" y="20" width="804" height="364" rx="12"/>
+<text class="name start" x="258" y="50">deskshell</text>
+<rect class="box" x="16" y="76" width="170" height="56" rx="8"/>
+<text class="name start" x="30" y="100">Google Calendar</text>
+<text class="note start" x="30" y="119">public holiday feed</text>
+<rect class="box" x="16" y="156" width="170" height="56" rx="8"/>
+<text class="name start" x="30" y="180">Cache file</text>
+<text class="note start" x="30" y="199">thai-holidays.ics</text>
+<rect class="box" x="370" y="76" width="236" height="136" rx="8"/>
+<text class="name start" x="386" y="104">Holiday task</text>
+<text class="note start" x="386" y="128">runs all the time</text>
+<text class="note start" x="386" y="148">fetches and reads on a</text>
+<text class="note start" x="386" y="168">thread that may block</text>
+<rect class="box" x="370" y="236" width="236" height="56" rx="8"/>
+<text class="name start" x="386" y="260">Minute timer</text>
+<text class="note start" x="386" y="279">runs while the panel is open</text>
+<rect class="box" x="370" y="314" width="236" height="50" rx="8"/>
+<text class="name start" x="386" y="344">Clock in the bar</text>
+<rect class="main" x="800" y="76" width="226" height="288" rx="8"/>
+<text class="name start" x="816" y="104">Message loop</text>
+<text class="note start" x="816" y="132">holds the month shown,</text>
+<text class="note start" x="816" y="152">the selected day and</text>
+<text class="note start" x="816" y="172">the holidays</text>
+<text class="note start" x="816" y="204">draws the popover while</text>
+<text class="note start" x="816" y="224">it is open</text>
+<path class="flow" d="M186 104H367"/>
+<text class="note start" x="252" y="96">HTTPS GET</text>
+<path class="flow" d="M189 184H367" marker-start="url(#arrow)"/>
+<text class="note start" x="252" y="176">load, save</text>
+<path class="flow" d="M606 144H797"/>
+<text class="note start" x="622" y="136">holidays, if changed</text>
+<path class="flow" d="M606 264H797"/>
+<text class="note start" x="622" y="256">the new date</text>
+<path class="flow" d="M606 339H797"/>
+<text class="note start" x="622" y="331">open or close</text>
+</svg>
+</div>
+<figcaption>The clock opens the calendar on its own monitor. The command <code>deskshell ipc calendar toggle</code> opens it on the focused one.</figcaption>
+</figure>
+<h3>Opening</h3>
+<p>The calendar is a popover under the right end of the bar. A click outside or <kbd>Esc</kbd> closes it. <a href="shell.html">Shell loop and panels</a> describes how popovers open and close. Each opening starts at the days page of the current month with today selected. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/calendar/mod.rs#L97" data-at="mod.rs:97" data-find="pub fn open(&amp;mut self)">Calendar::<wbr>open</a></p>
+
+<h2 id="views">Days, months, years</h2>
+<p>The left side has three pages. The arrow buttons and the wheel go forward and back on each page. Wheel down goes forward. A click on the title goes one page up. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/calendar.rs#L162" data-at="calendar.rs:162" data-find="pub fn navigate(&amp;mut self">Calendar::<wbr>navigate</a></p>
+<table>
+<thead><tr><th>Page</th><th>Shows</th><th>One step</th><th>A click on a cell</th></tr></thead>
+<tbody>
+<tr><td>Days</td><td>6 weeks from Sunday to Saturday. Days of other months are dim.</td><td>1 month</td><td>Selects the day. A dim day also turns to its month.</td></tr>
+<tr><td>Months</td><td>12 months and the first 4 of the next year</td><td>1 year</td><td>Opens the days of the month</td></tr>
+<tr><td>Years</td><td>10 years and the first 6 of the next decade</td><td>10 years</td><td>Opens the months of the year</td></tr>
+</tbody>
+</table>
+<h3>What stays</h3>
+<p>Turning pages never changes the selected day. The today button goes back to the days page of this month and selects today.</p>
+<h3>The slide</h3>
+<p>When the month changes, the new weeks slide in from the right for a later month and from the left for an earlier one. The slide takes 220 ms at the default motion speed. The title and the weekday names stay still. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/calendar/view.rs#L118" data-at="view.rs:118" data-find="let weeks = slide(">days</a></p>
+<ul>
+<li>The new month takes clicks at its final place from the first frame. The old month is only a picture. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/slide.rs#L17" data-at="slide.rs:17" data-find="Only the drawing moves. The new page takes input at its place">Slide</a></li>
+<li>A second change during the slide goes on from what is on the screen. Months that never came into view are skipped. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/slide.rs#L126" data-at="slide.rs:126" data-find="fn turn(&amp;mut self, key: K">State::<wbr>turn</a></li>
+<li>With motion off the month changes at once.</li>
+</ul>
+
+<h2 id="day">The selected day</h2>
+<p>The right side shows the weekday, the date and the year in the Buddhist era, which is the year plus 543. For another day than today it adds the distance: Tomorrow, Yesterday, <q>22d</q> or <q>13d ago</q>. Below that are the holidays of the day and the list of the next ones. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/calendar.rs#L262" data-at="calendar.rs:262" data-find="pub fn relative_text(days">relative_<wbr>text</a></p>
+<table>
+<thead><tr><th></th><th>Public holiday</th><th>Observance</th></tr></thead>
+<tbody>
+<tr><td>Number in the grid</td><td>Red and bold</td><td>Normal</td></tr>
+<tr><td>Dot under the number</td><td>Red</td><td>Gray</td></tr>
+<tr><td>Order on the same day</td><td>First</td><td>After the public holidays</td></tr>
+</tbody>
+</table>
+<h3>Upcoming</h3>
+<p>The list starts at today, not at the selected day. It has 5 rows. It gives up one row for each holiday of the selected day, 2 at most, so both fit. A click on a row selects its day and turns to its month. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/calendar.rs#L362" data-at="calendar.rs:362" data-find="pub fn upcoming(&amp;self, today: Date">Holidays::<wbr>upcoming</a></p>
+<h3>Midnight</h3>
+<p>While the calendar is open, a timer looks at the date at each full minute. On a new day, today, the distances and the upcoming list move. The selected day and the month shown stay. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/calendar/mod.rs#L326" data-at="mod.rs:326" data-find="fn dates() -&gt; impl Stream">dates</a></p>
+
+<h2 id="feed">Holiday feed</h2>
+<p>The holiday task starts with the shell. It loads the cache file first, then fetches the feed, then waits. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/calendar/feed.rs#L134" data-at="feed.rs:134" data-find="async fn run(paths: Paths">run</a></p>
+<div class="states">
+<div><b>Fetch</b>One GET to the public feed<span>30 s and 8 MiB at most</span></div>
+<div><b>After a good fetch</b>Save, show, wait<span>12 hours</span></div>
+<div><b>After a failed fetch</b>Keep the old holidays, wait<span>5 minutes</span></div>
+</div>
+<p>A good fetch has a body with <code>BEGIN:VCALENDAR</code>. This keeps the login page of a public Wi-Fi out of the file. The file is written beside the old one and then renamed. The loop gets the holidays only if they differ from the ones it has, so the same feed redraws nothing. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/calendar/feed.rs#L66" data-at="feed.rs:66" data-find="pub fn fetch_into(paths">fetch_<wbr>into</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/calendar/feed.rs#L166" data-at="feed.rs:166" data-find="fn publish(sender">publish</a></p>
+<h3>From an event to a holiday</h3>
+<p>The parser reads only the four fields it needs. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/calendar.rs#L289" data-at="calendar.rs:289" data-find="pub fn parse(text: &amp;str) -&gt; Self">Holidays::<wbr>parse</a></p>
+<table>
+<thead><tr><th></th><th>Step</th><th>Detail</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td>Join folded lines</td><td>A line that starts with a space or a tab belongs to the line before.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/calendar.rs#L412" data-at="calendar.rs:412" data-find="fn unfold(text: &amp;str)">unfold</a></td></tr>
+<tr><td class="n">2</td><td>Check the event</td><td>It needs a start date and a name. Without one of them the event is skipped.</td><td></td></tr>
+<tr><td class="n">3</td><td>Make one entry for each day</td><td>The end date is not part of the holiday. Without an end date the holiday has one day. It has 366 days at most.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/calendar.rs#L12" data-at="calendar.rs:12" data-find="pub const MAX_EVENT_DAYS">MAX_<wbr>EVENT_<wbr>DAYS</a></td></tr>
+<tr><td class="n">4</td><td>Decide the kind</td><td>A description that starts with <q>Observance</q> makes an observance. Everything else is a public holiday.</td><td></td></tr>
+<tr><td class="n">5</td><td>Sort</td><td>By day, then public holidays first.</td><td></td></tr>
+</tbody>
+</table>
+
+<h2 id="fail">When something fails</h2>
+<table>
+<thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
+<tbody>
+<tr><td>No network</td><td>The cache file is used. The next try is in 5 minutes.</td><td>The saved holidays</td></tr>
+<tr><td>No network and no cache file</td><td>The months work without holidays. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/calendar/mod.rs#L211" data-at="mod.rs:211" data-find="pub fn empty_text(&amp;self)">empty_<wbr>text</a></td><td><q>Holiday calendar unavailable</q></td></tr>
+<tr><td>The server answers with an error, is too slow, or sends something else</td><td>The fetch counts as failed and the cache file stays as it was. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/calendar/feed.rs#L76" data-at="feed.rs:76" data-find="pub fn refresh(paths">refresh</a></td><td>The saved holidays</td></tr>
+<tr><td>One event in the feed is broken</td><td>It is skipped. The other events stay.</td><td>One holiday is missing</td></tr>
+<tr><td>The feed ends before today</td><td>The list is empty.</td><td><q>No upcoming holidays</q></td></tr>
+<tr><td>The computer sleeps over midnight with the calendar open</td><td>The timer goes on after the wake.</td><td>The new day within a minute</td></tr>
+</tbody>
+</table>
+</main>
+</body>
+</html>

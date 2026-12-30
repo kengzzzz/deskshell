@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Color picker · deskshell design</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a class="back" href="index.html">deskshell design</a>
+<h1>Color picker</h1>
+<p class="lead">The color picker shows a still picture of every monitor with a loupe beside the pointer. A click takes the color of one real pixel, copies it as <code>#RRGGBB</code> and gives it back to the command that asked.</p>
+<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/deskshell/src/screenshot/pick.rs</code>, <code>crates/deskshell/src/shell/pick_link.rs</code>, <code>crates/core/src/screenshot</code>.</p>
+<nav><a href="#where">What runs where</a><a href="#pick">From click to color</a><a href="#answer">The answer</a><a href="#fail">Failures</a></nav>
+</header>
+<main>
+
+<h2 id="where">What runs where</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1060 366" role="img" aria-label="A script or a key calls deskshell ipc screenshot pick, which waits for its answer. The shell loop captures all monitors from Hyprland and shows a selector with a loupe on each. After a click it reads the lock state from systemd, takes the color from the picture and starts a clipboard serve process. Then it answers the call.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="346" y="28" width="474" height="196" rx="12"/>
+<rect class="box" x="16" y="68" width="160" height="136" rx="8"/>
+<rect class="main" x="366" y="68" width="150" height="136" rx="8"/>
+<rect class="box" x="640" y="68" width="160" height="56" rx="8"/>
+<rect class="box" x="640" y="148" width="160" height="56" rx="8"/>
+<rect class="box" x="926" y="68" width="120" height="136" rx="8"/>
+<rect class="box" x="356" y="290" width="170" height="56" rx="8"/>
+<rect class="box" x="640" y="290" width="160" height="56" rx="8"/>
+<path class="flow" d="M176 108H363"/><path class="flow" d="M366 164H179"/>
+<path class="flow" d="M516 96H637"/><path class="flow" d="M640 176H519"/>
+<path class="flow" d="M926 96H803"/><path class="flow" d="M800 176H923"/>
+<path class="flow" d="M441 204V287"/><path class="flow" d="M640 318H578V190H519"/>
+<text class="name start" x="364" y="54">deskshell, the shell process</text>
+<text class="name" x="96" y="132">deskshell ipc</text><text class="note" x="96" y="152">from a key or a script</text>
+<text class="name" x="441" y="132">Shell loop</text><text class="note" x="441" y="152">UI thread</text>
+<text class="name" x="720" y="93">Capture</text><text class="note" x="720" y="112">own thread</text>
+<text class="name" x="720" y="173">Selector, loupe</text><text class="note" x="720" y="192">one per monitor</text>
+<text class="name" x="986" y="140">Hyprland</text>
+<text class="name" x="441" y="315">clipboard serve</text><text class="note" x="441" y="334">holds the color</text>
+<text class="name" x="720" y="315">systemd</text><text class="note" x="720" y="334">state of the lock</text>
+<text class="note" x="262" y="100">screenshot pick</text><text class="note" x="262" y="156">#RRGGBB</text>
+<text class="note" x="578" y="88">start</text><text class="note" x="578" y="168">pixel</text>
+<text class="note" x="874" y="88">pictures</text><text class="note" x="874" y="168">covers all</text>
+<text class="note end" x="431" y="262">copy</text><text class="note start" x="588" y="262">locked or not</text>
+</svg>
+</div>
+<figcaption>Until the selector shows, a pick runs like an <a href="screenshot.html#run">area screenshot</a>, with the same lock checks. The launcher can start one too. Then nobody waits for an answer, and the toast shows the color.</figcaption>
+</figure>
+
+<h2 id="pick">From click to color</h2>
+<p>The loupe shows 11 by 11 pixels of the picture, with the chosen one in the middle and its color below. It stays beside the pointer and moves to the other side near an edge. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/screenshot.rs#L113" data-at="screenshot.rs:113" data-find="pub fn loupe_position(">loupe_<wbr>position</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/screenshot/pixels.rs#L84" data-at="pixels.rs:84" data-find="pub fn sample(">sample</a></p>
+<table>
+<thead><tr><th></th><th>Step</th><th>Why</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td>Each pointer move is turned into a pixel of the picture, for width and height on their own.</td><td>A monitor with a fractional scale has no whole number of pixels per point.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/screenshot.rs#L97" data-at="screenshot.rs:97" data-find="pub fn pixel_at(">pixel_<wbr>at</a></td></tr>
+<tr><td class="n">2</td><td>A click takes the pixel that the loupe shows at that moment.</td><td>The user gets the color that was on the screen, not one beside it.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/screenshot/mod.rs#L389" data-at="mod.rs:389" data-find="fn pick_message(">pick_<wbr>message</a></td></tr>
+<tr><td class="n">3</td><td>The selector closes and the lock is read.</td><td>A click while the lock comes up must not read or log anything.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/pick_link.rs#L185" data-at="pick_link.rs:185" data-find="pub(super) fn pick_picked(">pick_<wbr>picked</a></td></tr>
+<tr><td class="n">4</td><td>The color is read from the picture in memory.</td><td>The picture is from before the selector, so the loupe is never in it.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/pick_link.rs#L209" data-at="pick_link.rs:209" data-find="fn pick_checked(&amp;mut self">pick_<wbr>checked</a></td></tr>
+<tr><td class="n">5</td><td>The color is copied as text. If a lock is seen before the copy is confirmed, the copy is stopped.</td><td>Nothing should change behind a lock.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/pick_link.rs#L347" data-at="pick_link.rs:347" data-find="pub(super) fn pick_lock_seen(">pick_<wbr>lock_<wbr>seen</a></td></tr>
+<tr><td class="n">6</td><td>A toast shows the color and the command gets its answer.</td><td>Both come after the copy, so a script can paste at once.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/pick_link.rs#L293" data-at="pick_link.rs:293" data-find="fn pick_copied(&amp;mut self">pick_<wbr>copied</a></td></tr>
+</tbody></table>
+
+<h2 id="answer">The answer</h2>
+<p><code>deskshell ipc screenshot pick</code> waits up to 5 minutes and prints one line. Every way out gives exactly one answer. If the command is stopped, the selector closes. How the copy works is on the <a href="clipboard.html#out">clipboard page</a>. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/pick_link.rs#L125" data-at="pick_link.rs:125" data-find="pub(super) fn pick_sweep(">pick_<wbr>sweep</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/pick_link.rs#L164" data-at="pick_link.rs:164" data-find="fn pick_hangup(">pick_<wbr>hangup</a></p>
+<table>
+<thead><tr><th>Answer</th><th>When</th></tr></thead>
+<tbody>
+<tr><td><code>#RRGGBB</code></td><td>A color was picked, also when only the copy failed</td></tr>
+<tr><td><code>cancelled</code></td><td>Esc, a right click, a newer pick or screenshot, a panel that opens before the selector shows, or a clipboard Clear during the copy</td></tr>
+<tr><td><code>locked</code></td><td>The session is locked, or its state cannot be read</td></tr>
+<tr><td><code>busy</code></td><td>A password prompt has the keyboard</td></tr>
+</tbody></table>
+
+<h2 id="fail">When something fails</h2>
+<table>
+<thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
+<tbody>
+<tr><td>The capture fails or takes over 2 s</td><td>The pick ends with <code>cancelled</code>.</td><td>“Color pick failed” with the reason</td></tr>
+<tr><td>The copy fails</td><td>The command still gets the color.</td><td>“Color not copied” with the color</td></tr>
+<tr><td>A password prompt opens during the pick</td><td>The selector closes and the answer is <code>busy</code>.</td><td>“Color picker unavailable”</td></tr>
+<tr><td>The command waits longer than 5 minutes</td><td>The selector closes.</td><td>The selector is gone</td></tr>
+</tbody></table>
+</main>
+</body>
+</html>

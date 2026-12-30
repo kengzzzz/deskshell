@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Clipboard · deskshell design</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a class="back" href="index.html">deskshell design</a>
+<h1>Clipboard</h1>
+<p class="lead">The shell watches the clipboard and keeps a private history of what was copied, until logout. When deskshell itself copies something, a small separate process holds it, so a shell restart does not empty the clipboard.</p>
+<p class="about">Describes <span id="tag">v0.8.1</span>. Code: <code>crates/wl/src/clipboard</code>, <code>crates/core/src/clipboard</code>, <code>crates/deskshell/src/panel/clipboard</code>.</p>
+<nav><a href="#where">What runs where</a><a href="#in">A copy comes in</a><a href="#history">The history</a><a href="#out">deskshell copies</a><a href="#remove">Remove and Clear</a><a href="#fail">Failures</a></nav>
+</header>
+<main>
+
+<h2 id="where">What runs where</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1060 462" role="img" aria-label="Apps copy to Hyprland. The watcher thread in the shell reads each new copy and passes it to the shell loop, which stores it in files. The panel asks the shell loop to copy, remove or clear. For each copy the shell starts one clipboard serve process, which holds the selection in Hyprland so apps can paste it.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="446" y="28" width="600" height="282" rx="12"/>
+<rect class="box" x="16" y="56" width="110" height="390" rx="8"/>
+<rect class="box" x="206" y="56" width="120" height="390" rx="8"/>
+<rect class="box" x="466" y="80" width="140" height="60" rx="8"/>
+<rect class="box" x="676" y="80" width="160" height="60" rx="8"/>
+<rect class="box" x="906" y="80" width="120" height="60" rx="8"/>
+<rect class="box" x="736" y="222" width="100" height="56" rx="8"/>
+<rect class="box" x="906" y="372" width="120" height="60" rx="8"/>
+<rect class="main" x="466" y="372" width="180" height="60" rx="8"/>
+<path class="flow" d="M126 110H203"/><path class="flow" d="M326 110H463"/><path class="flow" d="M606 110H673"/><path class="flow" d="M836 110H903"/>
+<path class="flow" d="M992 140V369"/><path class="flow" d="M786 222V143"/><path class="flow" d="M836 250H936V143"/>
+<path class="flow" d="M700 140V402H649"/><path class="flow" d="M466 402H329"/><path class="flow" d="M206 402H129"/>
+<text class="name" x="71" y="256">Any app</text><text class="name" x="266" y="256">Hyprland</text>
+<text class="name" x="536" y="106">Watcher</text><text class="name" x="756" y="106">Shell loop</text><text class="name" x="966" y="106">Store</text>
+<text class="name" x="786" y="255">Panel</text><text class="name" x="966" y="398">Files</text><text class="name" x="556" y="398">clipboard serve</text>
+<text class="name start" x="464" y="54">deskshell, the shell process</text>
+<text class="note" x="536" y="126">own thread</text><text class="note" x="756" y="126">UI thread</text><text class="note" x="966" y="126">own thread</text>
+<text class="note" x="966" y="418">in memory (tmpfs)</text><text class="note" x="556" y="418">one process per copy</text>
+<text class="note" x="165" y="102">copy</text><text class="note" x="386" y="102">new selection</text><text class="note" x="640" y="102">bytes</text><text class="note" x="870" y="102">add</text>
+<text class="note" x="168" y="394">paste</text><text class="note" x="392" y="394">holds selection</text>
+<text class="note" x="886" y="242">list, preview</text>
+<text class="note end" x="984" y="340">index and content</text>
+<text class="note end" x="692" y="192">types and bytes in,</text><text class="note end" x="692" y="210">“ok” back</text>
+<text class="note start" x="794" y="178">copy, remove,</text><text class="note start" x="794" y="195">clear</text>
+</svg>
+</div>
+<figcaption>Top row: how a copy gets into the history. Bottom row: how deskshell copies something. The two meet in Hyprland, so the watcher also sees deskshell's own copies come back. That moves an entry to the top when it is copied again.</figcaption>
+</figure>
+
+<h2 id="in">A copy comes in</h2>
+<p>Each new copy passes these checks in this order. A dropped copy only leaves a debug log line. The clipboard itself keeps working, only the history misses that copy. The middle-click selection is never recorded.</p>
+<table>
+<thead><tr><th></th><th>Check</th><th>If it matches</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td>More than 64 types, or 16 KiB of type names</td><td>Dropped, nothing read</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/wl/src/clipboard/proto.rs#L140" data-at="proto.rs:140" data-find="pub fn push(&amp;self, mime: String)">OfferTypes::<wbr>push</a></td></tr>
+<tr><td class="n">2</td><td>Marked as a password (<code>x-kde-passwordManagerHint</code>)</td><td>Dropped, nothing read</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/wl/src/clipboard/watch.rs#L141" data-at="watch.rs:141" data-find="fn screen(types">screen</a></td></tr>
+<tr><td class="n">3</td><td>Made by deskshell before the last Clear</td><td>The clipboard is emptied again</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/deskshell/src/shell/clipboard_link.rs#L60" data-at="clipboard_link.rs:60" data-find="pub fn stale_marker">stale_<wbr>marker</a></td></tr>
+<tr><td class="n">4</td><td>No file list, text or image in it</td><td>Dropped, nothing read</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/core/src/clipboard/history.rs#L66" data-at="history.rs:66" data-find="pub fn pick&lt;S">pick</a></td></tr>
+<tr><td class="n">5</td><td>Comes from Bitwarden's browser extension, which sets no password mark</td><td>Dropped, only its source address was read</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/wl/src/clipboard.rs#L27" data-at="clipboard.rs:27" data-find="pub fn skipped_source">skipped_<wbr>source</a></td></tr>
+<tr><td class="n">6</td><td>One type takes over 2 s, or all together pass 16 MiB</td><td>Dropped</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/deskshell/src/shell/clipboard_link.rs#L26" data-at="clipboard_link.rs:26" data-find="pub const LIMITS">LIMITS</a><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/wl/src/clipboard/watch.rs#L514" data-at="watch.rs:514" data-find="fn pump(&amp;mut self)">State::<wbr>pump</a></td></tr>
+<tr><td class="n">7</td><td>A newer copy arrives while this one is read</td><td>Dropped, the newer one is read</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/wl/src/clipboard/watch.rs#L411" data-at="watch.rs:411" data-find="fn selection(&amp;mut self, offer: Offer)">State::<wbr>selection</a></td></tr>
+<tr><td class="n">8</td><td>Over 64 MiB of copies already wait to be stored</td><td>Dropped</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/wl/src/clipboard/budget.rs#L22" data-at="budget.rs:22" data-find="pub fn try_reserve">Budget::<wbr>try_<wbr>reserve</a></td></tr>
+<tr><td class="n">9</td><td>Its read started before the last Clear</td><td>Dropped</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/deskshell/src/shell/clipboard_link.rs#L54" data-at="clipboard_link.rs:54" data-find="pub fn admit(">admit</a><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/deskshell/src/panel/clipboard/store.rs#L556" data-at="store.rs:556" data-find="pub fn add(&amp;mut self, epoch">Store::<wbr>add</a></td></tr>
+<tr><td class="n">10</td><td>Only blank text or an empty image</td><td>Dropped</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/core/src/clipboard/history.rs#L105" data-at="history.rs:105" data-find="pub fn keep&lt;M">keep</a></td></tr>
+<tr><td class="n">11</td><td>Same main content as an entry in the history</td><td>The old entry moves to the top, the new copy is not stored</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/core/src/clipboard/history.rs#L213" data-at="history.rs:213" data-find="pub fn place&lt;T&gt;(">place</a></td></tr>
+<tr><td class="n">12</td><td>Nothing above matched</td><td>New entry on top</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/deskshell/src/panel/clipboard/store.rs#L650" data-at="store.rs:650" data-find="pub fn add_selection(">Store::<wbr>add_<wbr>selection</a></td></tr>
+</tbody></table>
+
+<h2 id="history">The history</h2>
+<p>An entry keeps up to three types: the file list, the best text and the best image. The main content is the image if there is one, then the file list, then the text. It decides how the row looks and what counts as the same copy.</p>
+<p>The history holds at most 100 entries of 16 MiB each and 256 MiB in all. Past that, the oldest entries go. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/core/src/clipboard/history.rs#L12" data-at="history.rs:12" data-find="pub const MAX_ENTRIES">MAX_<wbr>ENTRIES</a></p>
+<p>It lives in <code>$XDG_RUNTIME_DIR/deskshell/clipboard</code>, one file per type and an <code>index.json</code>. Only the user can read the folder and its files, and the store never follows a link there. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/deskshell/src/panel/clipboard/store.rs#L182" data-at="store.rs:182" data-find="pub(crate) fn open_private">open_<wbr>private</a></p>
+<p>The index is written to a second file and renamed, so a failed write leaves the old one whole. Files of a deleted entry go only after that rename. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/deskshell/src/panel/clipboard/store.rs#L437" data-at="store.rs:437" data-find="fn write_index(&amp;mut self)">write_<wbr>index</a></p>
+<p>Copied text never appears in the logs. They show types and sizes.</p>
+
+<h2 id="out">deskshell copies something</h2>
+<p>This path serves the history panel, the launcher's calculator, the color picker and screenshots. The Copy button in satty uses it too, through <code>deskshell clipboard copy --png</code>. Each copy starts one <code>deskshell clipboard serve</code> process, which goes through three states.</p>
+<div class="states">
+<div><b>Starting</b>Gets the types and bytes on stdin, sets the selection, then answers “ok”.<span>No “ok” in 2 s: it is killed and a toast says that the copy failed.</span></div>
+<div><b>Holding</b>Answers every paste, up to 64 at once. A paste that takes no bytes for 5 s is cut.<span>Ends when another app copies, or on Clear.</span></div>
+<div><b>Finishing</b>Another app has the clipboard. Pastes that already run may finish.<span>Exits when they are done, after 2 s at most.</span></div>
+</div>
+<p>The shell's side is <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/deskshell/src/shell/clipboard_link.rs#L341" data-at="clipboard_link.rs:341" data-find="pub(super) async fn copy_until">copy_<wbr>until</a>, the process runs <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/wl/src/clipboard/serve.rs#L91" data-at="serve.rs:91" data-find="pub fn serve(offers">serve</a>. The unit has <code>KillMode=process</code>, so the process outlives a shell restart or crash.</p>
+
+<h2 id="remove">Remove and Clear</h2>
+<p><b>Remove</b> deletes one entry. If the clipboard holds that entry at that moment, it is emptied too. Otherwise the entry would still paste, and the watcher would record it again after a shell restart. If something else was copied since, the clipboard is left alone. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/deskshell/src/panel/clipboard/store.rs#L736" data-at="store.rs:736" data-find="pub fn delete_selection(">Store::<wbr>delete_<wbr>selection</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/wl/src/clipboard/watch.rs#L254" data-at="watch.rs:254" data-find="pub fn clear_selection(">Watcher::<wbr>clear_<wbr>selection</a></p>
+<p><b>Clear</b> adds one to a clear count, called <code>epoch</code> in the code. Three things follow:</p>
+<ol>
+<li>The watcher drops the copy it is reading and empties the clipboard and the middle-click selection. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/wl/src/clipboard/watch.rs#L677" data-at="watch.rs:677" data-find="self.state.drop_current(&quot;cleared&quot;)">Command::<wbr>Clear</a></li>
+<li>The store deletes every entry. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/deskshell/src/panel/clipboard/store.rs#L744" data-at="store.rs:744" data-find="pub fn clear(&amp;mut self, epoch">Store::<wbr>clear</a></li>
+<li>Copies that deskshell has started are ended. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.1/crates/deskshell/src/shell/clipboard_link.rs#L311" data-at="clipboard_link.rs:311" data-find="async fn moved_past">moved_<wbr>past</a></li>
+</ol>
+<p>Every copy carries the count from when it started. Checks 3 and 9 refuse a copy with an older count, so work that finishes late does not bring old content back. The count starts at 0 with each shell start.</p>
+
+<h2 id="fail">When something fails</h2>
+<table>
+<thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
+<tbody>
+<tr><td>The copy process does not start, or gives no “ok” in 2 s</td><td>It is killed. The clipboard keeps its old content, or ends up empty if the process had just taken it over.</td><td>A toast</td></tr>
+<tr><td>Hyprland offers no clipboard protocol</td><td>Nothing is recorded until the next shell start. The history still shows, but copying from it fails.</td><td>A toast on each copy</td></tr>
+<tr><td>The watcher loses its connection to Hyprland</td><td>It reconnects after 100 ms, then waits longer each time up to 5 s, and reads the current clipboard again.</td><td>Nothing</td></tr>
+<tr><td>Remove or Clear while the watcher is not connected</td><td>Only the history changes. The clipboard keeps its content, and the watcher records it again when it is back.</td><td>The entry returns</td></tr>
+<tr><td>The history folder is a link or belongs to another user</td><td>The history stays in memory and is gone after a shell restart.</td><td>A warning in the journal</td></tr>
+<tr><td>One entry cannot be written, for example when the folder is full</td><td>That entry stays in memory and is gone after a restart.</td><td>A warning in the journal</td></tr>
+<tr><td>The index file is broken</td><td>It is renamed to <code>index.json.corrupt</code>. The history starts empty and the old content files are deleted.</td><td>An empty history</td></tr>
+<tr><td>Something is copied while the shell is down</td><td>Only the latest copy is recorded, once the shell is back.</td><td>Nothing</td></tr>
+</tbody></table>
+</main>
+</body>
+</html>

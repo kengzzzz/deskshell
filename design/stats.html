@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>System stats · deskshell design</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a class="back" href="index.html">deskshell design</a>
+<h1>System stats</h1>
+<p class="lead">The Hub shows the load of the CPU, the memory and the GPU, and the batteries of wireless devices. While a game runs, a helper keeps the NVIDIA GPU busy with very small jobs.</p>
+<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/system/src/stats.rs</code>, <code>crates/system/src/peripherals</code>, <code>crates/system/src/keepalive</code>.</p>
+<nav><a href="#where">What runs where</a><a href="#gauges">Gauges</a><a href="#batteries">Batteries</a><a href="#keepalive">GPU keepalive</a><a href="#fail">Failures</a></nav>
+</header>
+<main>
+
+<h2 id="where">What runs where</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1060 476" role="img" aria-label="Three tasks in the shell process. The stats task reads the kernel's files and the NVIDIA library while the Hub is open. The battery scan reads the kernel's battery files and asks Keychron receivers. The keepalive task starts a helper process while a game runs, and the helper sends small jobs to the GPU.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="16" y="20" width="504" height="436" rx="12"/>
+<text class="name start" x="34" y="46">deskshell, the shell process</text>
+<rect class="main" x="36" y="66" width="130" height="250" rx="8"/>
+<text class="name" x="101" y="187">Shell loop</text>
+<text class="note" x="101" y="207">UI thread</text>
+<rect class="box" x="330" y="66" width="160" height="110" rx="8"/>
+<text class="name" x="410" y="108">Stats task</text>
+<text class="note" x="410" y="128">async task, reads on</text>
+<text class="note" x="410" y="145">a blocking thread</text>
+<rect class="box" x="330" y="206" width="160" height="110" rx="8"/>
+<text class="name" x="410" y="257">Battery scan</text>
+<text class="note" x="410" y="277">a thread per scan</text>
+<rect class="box" x="36" y="346" width="130" height="84" rx="8"/>
+<text class="name" x="101" y="384">Game scan</text>
+<text class="note" x="101" y="404">thread, every 2 s</text>
+<rect class="box" x="330" y="346" width="160" height="84" rx="8"/>
+<text class="name" x="410" y="384">Keepalive task</text>
+<text class="note" x="410" y="404">async task</text>
+<rect class="box" x="860" y="60" width="184" height="52" rx="8"/>
+<text class="name" x="952" y="82">CPU and memory</text>
+<text class="note" x="952" y="102">/proc, /sys hwmon</text>
+<rect class="box" x="860" y="130" width="184" height="52" rx="8"/>
+<text class="name" x="952" y="152">NVIDIA library</text>
+<text class="note" x="952" y="172">NVML</text>
+<rect class="box" x="860" y="200" width="184" height="52" rx="8"/>
+<text class="name" x="952" y="222">Kernel batteries</text>
+<text class="note" x="952" y="242">/sys power_supply</text>
+<rect class="box" x="860" y="270" width="184" height="52" rx="8"/>
+<text class="name" x="952" y="292">Keychron devices</text>
+<text class="note" x="952" y="312">/dev/hidraw</text>
+<rect class="box" x="860" y="346" width="184" height="84" rx="8"/>
+<text class="name" x="952" y="375">Keepalive helper</text>
+<text class="note" x="952" y="395">child process,</text>
+<text class="note" x="952" y="412">own Vulkan device</text>
+<path class="flow" d="M166 100H327"/><path class="flow" d="M330 142H169"/><path class="flow" d="M166 240H327"/><path class="flow" d="M330 282H169"/><path class="flow" d="M166 388H327"/><path class="flow" d="M490 86H857"/><path class="flow" d="M490 156H857"/><path class="flow" d="M490 226H857"/><path class="flow" d="M490 296H857"/><path class="flow" d="M490 374H857"/><path class="flow" d="M860 402H493"/>
+<text class="note" x="248" y="92">Hub open, closed</text>
+<text class="note" x="248" y="160">load, temperature</text>
+<text class="note" x="248" y="232">Hub open</text>
+<text class="note" x="248" y="300">rows, toasts</text>
+<text class="note" x="248" y="380">game or not</text>
+<text class="note" x="690" y="78">every 5 s</text>
+<text class="note" x="690" y="148">every 5 s</text>
+<text class="note" x="690" y="218">read</text>
+<text class="note" x="690" y="288">ask, answer</text>
+<text class="note" x="690" y="366">start, pause, resume, stop</text>
+<text class="note" x="690" y="420">exit code</text>
+</svg>
+</div>
+<figcaption>All three tasks belong to the system service in the shell. The gauges and the battery list are on the <a href="hub.html">Hub page</a>.</figcaption>
+</figure>
+
+<h2 id="gauges">The gauges</h2>
+<table>
+<thead><tr><th>Value</th><th>How it is read</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td>CPU load</td><td>The share of time in <code>/proc/stat</code> that the CPU was not idle, between two reads</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/stats.rs#L41" data-at="stats.rs:41" data-find="pub fn cpu_percent">cpu_<wbr>percent</a></td></tr>
+<tr><td>RAM</td><td>Total minus available memory, from <code>/proc/meminfo</code></td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/stats.rs#L51" data-at="stats.rs:51" data-find="pub fn memory_percent">memory_<wbr>percent</a></td></tr>
+<tr><td>CPU temperature</td><td>The <code>Tctl</code> sensor of the <code>k10temp</code> driver. Without it, the first sensor of the first CPU driver that the shell knows</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/hwmon.rs#L74" data-at="hwmon.rs:74" data-find="pub fn find_cpu_input">find_<wbr>cpu_<wbr>input</a></td></tr>
+<tr><td>GPU load and temperature</td><td>The first GPU in NVML, NVIDIA's library</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/nvml.rs#L94" data-at="nvml.rs:94" data-find="fn start(api">Nvml::<wbr>start</a></td></tr>
+</tbody></table>
+<h3>When they are read</h3>
+<p>The first read starts when the Hub opens, and the next ones follow every 5 s. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/service.rs#L61" data-at="service.rs:61" data-find="poll_interval: Duration::from_secs(5)">poll_<wbr>interval</a> They stop when the Hub closes. The CPU load needs two reads of <code>/proc/stat</code>, so the first value waits 200 ms for the second read. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/stats.rs#L12" data-at="stats.rs:12" data-find="pub const FIRST_WINDOW">FIRST_<wbr>WINDOW</a></p>
+<p>With the Hub closed, the shell reads the CPU and the RAM once when it starts and after each change of the CPU mode. It does not read the GPU then. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/stats.rs#L142" data-at="stats.rs:142" data-find="if !polling {">Sampler::<wbr>sample</a> NVML loads when the Hub opens for the first time, and its session ends each time the Hub closes.</p>
+
+<h2 id="batteries">Device batteries</h2>
+<p>The Hub lists the batteries of mice, keyboards and other devices. The shell looks for them when it starts, every 5 minutes, and when the Hub opens. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/service.rs#L69" data-at="service.rs:69" data-find="peripheral_interval: Duration::from_mins(5)">peripheral_<wbr>interval</a> Each scan has its own thread, because a silent device can hold it for seconds. There are two sources.</p>
+<h3>From the kernel</h3>
+<p>The shell takes each entry in <code>/sys/class/power_supply</code> with the type <code>Battery</code> and the scope <code>Device</code>. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/peripherals/supply.rs#L30" data-at="supply.rs:30" data-find="read(&quot;type&quot;)?">supply</a> The battery of a laptop does not have this scope, so it is not in the list.</p>
+<h3>From Keychron devices</h3>
+<p>Keychron mice and receivers can tell their battery in the maker's own protocol, over a <code>/dev/hidraw</code> node. The shell writes to such a node only when all of this is true:</p>
+<ol>
+<li>It is a USB device with Keychron's vendor number. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/peripherals/keychron.rs#L55" data-at="keychron.rs:55" data-find="pub fn of(id: HidId">Protocol::<wbr>of</a></li>
+<li>Its own description lists the two reports that ask for the status and carry the answer.</li>
+<li>After the shell opened the node, it is still the same device. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/peripherals/keychron.rs#L322" data-at="keychron.rs:322" data-find="return Err(io::Error::other(&quot;the node changed&quot;))">open_<wbr>and_<wbr>read</a></li>
+</ol>
+<p>A receiver is first asked which mouse is connected. When the mouse is away, the shell does not ask for its battery. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/peripherals/keychron.rs#L129" data-at="keychron.rs:129" data-find="pub fn read(fd: BorrowedFd">read</a> Each question gets up to 3 tries of 500 ms.</p>
+<h3>One row per device</h3>
+<p>When both sources know the same model, the Keychron answer wins, unless only the kernel has a charge. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/peripherals/mod.rs#L69" data-at="mod.rs:69" data-find="fn combine(">combine</a> A connected device that does not answer keeps its last charge. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/peripherals/mod.rs#L112" data-at="mod.rs:112" data-find="pub(crate) fn merge">Readings::<wbr>merge</a></p>
+<h3>The low battery toast</h3>
+<p>A connected device under 20% that is not charging gets one toast. The next one comes only after the device was charging or reached 25%. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/peripherals/mod.rs#L153" data-at="mod.rs:153" data-find="pub(crate) fn check">LowBattery::<wbr>check</a></p>
+
+<h2 id="keepalive">The GPU keepalive</h2>
+<p>The NVIDIA driver can hold back the work of a game until another process sends work to the GPU. So while a Steam game runs, a helper process sends a very small job every 5 ms. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/keepalive/gpu.rs#L12" data-at="gpu.rs:12" data-find="pub const INTERVAL: Duration = Duration::from_millis(5)">INTERVAL</a> The game is found by the same scan as for the <a href="power.html#boost">game boost</a>.</p>
+<div class="states">
+<div><b>Off</b>No game runs, and there is no helper.<span>A game starts: running.</span></div>
+<div><b>Running</b>The helper sends a job every 5 ms.<span>The user goes to another window: paused. The last game ends: off.</span></div>
+<div><b>Paused</b>The helper waits and sends nothing.<span>The game has the focus again: running. The last game ends: off.</span></div>
+</div>
+<p>The helper pauses only when the focused window surely is not a game: a window of the desktop user that belongs to no game process and to no X11 server. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/keepalive/mod.rs#L384" data-at="mod.rs:384" data-find="pub fn paused(self, uid">Focused::<wbr>paused</a> When the shell cannot tell, the helper runs.</p>
+<h3>The helper process</h3>
+<p>The helper is the same program, started as <code>deskshell keepalive</code> by the same user. One byte on its input pauses it, another resumes it. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/keepalive/helper.rs#L208" data-at="helper.rs:208" data-find="pub fn apply(control">apply</a> When the shell dies, the kernel kills the helper too. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/keepalive/mod.rs#L234" data-at="mod.rs:234" data-find="set_parent_process_death_signal">Helper::<wbr>spawn</a> A helper whose GPU loop makes no progress for 5 s ends itself. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/keepalive/helper.rs#L195" data-at="helper.rs:195" data-find="pub fn stalled">Watchdog::<wbr>stalled</a></p>
+<p><code>DESKSHELL_GPU_KEEPALIVE=0</code> in the environment of the shell turns all of this off.</p>
+
+<h2 id="fail">When something fails</h2>
+<table>
+<thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
+<tbody>
+<tr><td>There is no NVIDIA driver</td><td>NVML does not load, and the shell does not try again.</td><td>A dash in place of the GPU load</td></tr>
+<tr><td>No CPU sensor is known</td><td>The shell looks again when the Hub opens next.</td><td>“CPU” without a temperature</td></tr>
+<tr><td>The user may not open a Keychron node</td><td>Its battery is not read. A udev rule must give the user access.</td><td>No row for it, unless the kernel has one</td></tr>
+<tr><td>A device does not answer</td><td>It keeps the last charge. Without one it has a row only while it charges.</td><td>The last charge</td></tr>
+<tr><td>The helper finds no NVIDIA GPU</td><td>It exits, and the next one starts with the next game. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/keepalive/helper.rs#L25" data-at="helper.rs:25" data-find="pub const EXIT_NO_GPU">EXIT_<wbr>NO_<wbr>GPU</a></td><td>Nothing</td></tr>
+<tr><td>The helper fails or hangs</td><td>It starts again after 1, 2 and 4 s, and then not before the next game. A run of 1 minute gives it the three tries back. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/keepalive/mod.rs#L39" data-at="mod.rs:39" data-find="const RESPAWNS">RESPAWNS</a></td><td>Nothing</td></tr>
+<tr><td>The helper does not stop</td><td>It is killed after 2 s. A second helper never runs beside it. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/keepalive/mod.rs#L301" data-at="mod.rs:301" data-find="async fn stop(mut self, grace">Helper::<wbr>stop</a></td><td>Nothing</td></tr>
+</tbody></table>
+</main>
+</body>
+</html>

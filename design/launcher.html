@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Launcher · deskshell design</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a class="back" href="index.html">deskshell design</a>
+<h1>Launcher</h1>
+<p class="lead">The launcher is one text field with a list under it. It finds apps, calculates, runs commands and searches the web. The search itself runs in the shell, on lists that are already in memory, so each key gives new rows at once.</p>
+<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/deskshell/src/panel/launcher</code>, <code>crates/core/src/launcher</code>, <code>crates/apps</code>, <code>crates/deskshell/src/launch.rs</code>.</p>
+<nav><a href="#where">What runs where</a><a href="#text">What a text means</a><a href="#rank">Which app is first</a><a href="#calc">Calculator</a><a href="#start">Starting an app</a><a href="#lists">The lists</a><a href="#fail">Failures</a></nav>
+</header>
+<main>
+
+<h2 id="where">What runs where</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1060 410" role="img" aria-label="The app index thread reads desktop files and icons and gives the list to the launcher. The bang list task downloads the list from duckduckgo.com. The launcher keeps start counts in a file. It sends expressions to a qalc process and gets answers. It starts an app through a deskshell launch process, or asks Hyprland to start it as a floating window.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="240" y="28" width="500" height="366" rx="12"/>
+<rect class="box" x="16" y="80" width="150" height="60" rx="8"/>
+<rect class="box" x="16" y="196" width="150" height="60" rx="8"/>
+<rect class="box" x="16" y="312" width="150" height="60" rx="8"/>
+<rect class="box" x="270" y="80" width="150" height="60" rx="8"/>
+<rect class="box" x="270" y="196" width="150" height="60" rx="8"/>
+<rect class="main" x="560" y="80" width="150" height="292" rx="8"/>
+<rect class="box" x="876" y="80" width="170" height="60" rx="8"/>
+<rect class="box" x="876" y="196" width="170" height="60" rx="8"/>
+<rect class="box" x="876" y="312" width="170" height="60" rx="8"/>
+<path class="flow" d="M166 110H267"/><path class="flow" d="M420 110H557"/>
+<path class="flow" d="M166 226H267"/><path class="flow" d="M420 226H557"/>
+<path class="flow" d="M560 342H169"/>
+<path class="flow" d="M710 98H873"/><path class="flow" d="M876 124H713"/>
+<path class="flow" d="M710 226H873"/><path class="flow" d="M710 342H873"/><path class="flow" d="M961 312V259"/>
+<text class="name" x="91" y="106">Files</text><text class="note" x="91" y="126">desktop entries, icons</text>
+<text class="name" x="91" y="222">duckduckgo.com</text><text class="note" x="91" y="242">web server</text>
+<text class="name" x="91" y="338">Counts</text><text class="note" x="91" y="358">one JSON file</text>
+<text class="name" x="345" y="106">App index</text><text class="note" x="345" y="126">own thread</text>
+<text class="name" x="345" y="222">Bang list</text><text class="note" x="345" y="242">own task</text>
+<text class="name" x="635" y="222">Launcher</text><text class="note" x="635" y="242">UI thread</text>
+<text class="name" x="961" y="106">qalc</text><text class="note" x="961" y="126">one process per answer</text>
+<text class="name" x="961" y="222">deskshell launch</text><text class="note" x="961" y="242">becomes the app</text>
+<text class="name" x="961" y="338">Hyprland</text><text class="note" x="961" y="358">for a floating window</text>
+<text class="name start" x="258" y="54">deskshell, the shell process</text>
+<text class="note" x="203" y="102">changes</text><text class="note" x="489" y="102">apps, icons</text>
+<text class="note" x="203" y="218">list</text><text class="note" x="489" y="218">bangs</text>
+<text class="note" x="400" y="334">how often each app was started</text>
+<text class="note" x="808" y="88">expression</text><text class="note" x="808" y="143">answer</text>
+<text class="note" x="808" y="218">program</text><text class="note" x="808" y="334">program</text>
+<text class="note start" x="970" y="288">starts</text>
+</svg>
+</div>
+<figcaption>The app index and the bang list are ready before the launcher opens. Only a calculation waits for another process.</figcaption>
+</figure>
+
+<h2 id="text">What a text means</h2>
+<p>The first letter of the text can switch the mode. The letter then becomes a mark in front of the field. Backspace in an empty field goes back one step. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/launcher/query.rs#L269" data-at="query.rs:269" data-find="fn prefix_mode(">prefix_<wbr>mode</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/launcher/query.rs#L231" data-at="query.rs:231" data-find="pub fn step_back(">step_<wbr>back</a></p>
+<p>An empty text shows only the field. The rows of all modes are built by one function from the text and the lists. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/launcher/results.rs#L48" data-at="results.rs:48" data-find="pub fn build&lt;&#x27;a, L, U&gt;(">results::<wbr>build</a></p>
+<table>
+<thead><tr><th>Starts with</th><th>Rows, from the top</th><th>Enter</th></tr></thead>
+<tbody>
+<tr><td>Anything else</td><td>The answer of a calculation, matching apps, a web search</td><td>Copies the answer, starts the app, or opens the browser</td></tr>
+<tr><td><code>&gt;</code>&nbsp;Commands</td><td>Actions of the shell and the power menu, then “Run” with the text</td><td>Does the action, or runs the text in the user's shell</td></tr>
+<tr><td><code>@</code>&nbsp;Filters</td><td>Eight filters, such as categories, keywords or window class. After a filter, the apps that match in it.</td><td>Picks the filter, then starts the app</td></tr>
+<tr><td><code>!</code>&nbsp;Bangs</td><td>Sites from DuckDuckGo's list of bangs, 50 at most. <code>!yt cats</code> puts the search on YouTube first.</td><td>Picks the site, then opens the search in the browser</td></tr>
+</tbody></table>
+
+<h2 id="rank">Which app is first</h2>
+<p>Every word of the text must be in the name, the generic name, the keywords, the description or the ID of the app. If not, only the name counts, and it must match closely. The first rule that fits an app gives its place. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/launcher/rank.rs#L150" data-at="rank.rs:150" data-find="pub fn app_score(">app_<wbr>score</a></p>
+<table>
+<thead><tr><th></th><th>Rule</th><th>Example</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td>The name is the text</td><td><code>files</code> for Files</td></tr>
+<tr><td class="n">2</td><td>The name starts with the text</td><td><code>fire</code> for Firefox</td></tr>
+<tr><td class="n">3</td><td>A word of the name starts with it</td><td><code>office</code> for Libre Office</td></tr>
+<tr><td class="n">4</td><td>The name contains it</td><td><code>fox</code> for Firefox</td></tr>
+<tr><td class="n">5</td><td>A word of the generic name or the keywords starts with it</td><td><code>browser</code> for Firefox</td></tr>
+<tr><td class="n">6</td><td>The letters are in the name in this order, or the text has a typing error</td><td><code>vsc</code> for Visual Studio Code</td></tr>
+<tr><td class="n">7</td><td>The words are only in the description or the ID</td><td></td></tr>
+</tbody></table>
+<h3>Equal apps</h3>
+<p>Among apps with the same rule, the one that was started more often comes first, then the name decides. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/launcher/rank.rs#L204" data-at="rank.rs:204" data-find="pub fn rank_apps&lt;T: Rankable&gt;(">rank_<wbr>apps</a></p>
+<p>Rule 6 needs at least three letters. One typing error is allowed from four letters on, two from eight. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/launcher/fuzzy.rs#L98" data-at="fuzzy.rs:98" data-find="fn score_with(">score_<wbr>with</a></p>
+
+<h2 id="calc">Calculator</h2>
+<p>A text counts as a calculation when it has a digit and also a space or a sign such as <code>+</code>, <code>*</code> or <code>(</code>. A <code>=</code> at the start forces it. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/launcher/query.rs#L315" data-at="query.rs:315" data-find="pub fn calc_expression(">calc_<wbr>expression</a></p>
+<div class="states">
+<div><b>At once</b>A small calculator in the shell answers sums with <code>+ - * /</code> and brackets.<span>Up to 100 characters</span></div>
+<div><b>After 60 ms</b>Without a new key, the text goes to <code>qalc</code>, which also knows units and currencies.<span>One process at a time, 5 s at most</span></div>
+<div><b>Answer</b>The answer of <code>qalc</code> takes the first row, if it still belongs to the text and says something new.<span>Enter copies it.</span></div>
+</div>
+<p>Without <code>qalc</code> on the system, only the small calculator works. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/launcher/calc.rs#L29" data-at="calc.rs:29" data-find="pub async fn run(">calc::<wbr>run</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/launcher/math.rs#L7" data-at="math.rs:7" data-find="pub fn calculate(">calculate</a></p>
+
+<h2 id="start">Starting an app</h2>
+<ol>
+<li>The launcher adds one to the count of the app and closes. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/launcher/mod.rs#L834" data-at="mod.rs:834" data-find="pub fn launch_app(">launch_<wbr>app</a></li>
+<li>It starts <code>deskshell launch</code> with the program of the desktop entry. An app that needs a terminal gets one.</li>
+<li><code>deskshell launch</code> checks that the program exists and may run. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/launch.rs#L140" data-at="launch.rs:140" data-find="fn find_program(">find_<wbr>program</a></li>
+<li>It asks systemd for a scope of its own and waits for it, 10 s at most. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/launch.rs#L206" data-at="launch.rs:206" data-find="async fn join_scope(">join_<wbr>scope</a></li>
+<li>It replaces itself with the app.</li>
+</ol>
+<p>So each app has its own scope and does not belong to the shell. It keeps running when the shell restarts.</p>
+<p>Shift and Enter starts the app as a floating window in the middle of the screen. Then Hyprland runs the same command with a rule for the new window. For a text in the Commands mode, Shift and Enter runs it in a terminal that stays open. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/launcher/quote.rs#L39" data-at="quote.rs:39" data-find="pub fn float_dispatch&lt;S">float_<wbr>dispatch</a></p>
+
+<h2 id="lists">The lists stay fresh</h2>
+<table>
+<thead><tr><th>List</th><th>Comes from</th><th>Read again</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td>Apps</td><td>The <code>applications</code> folders of the user and the system. The user's entry wins, and a hidden entry hides the system's one.</td><td>100 ms after the last change in a folder, or after 1 s if changes go on</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/apps/src/index.rs#L33" data-at="index.rs:33" data-find="pub fn from_parsed(">Index::<wbr>from_<wbr>parsed</a><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/apps/src/service.rs#L290" data-at="service.rs:290" data-find="fn rescan(">rescan</a></td></tr>
+<tr><td>Icons</td><td>The icon theme</td><td>With the apps, and when the theme changes. The pictures load one by one on a blocking thread, visible rows first.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/launcher/mod.rs#L718" data-at="mod.rs:718" data-find="fn icon_stream(">icon_<wbr>stream</a></td></tr>
+<tr><td>Bangs</td><td>A file in the user's cache folder</td><td>Downloaded when it is over 7 days old</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/launcher/bangs.rs#L114" data-at="bangs.rs:114" data-find="async fn run(">bangs::<wbr>run</a></td></tr>
+<tr><td>Counts</td><td><code>deskshell-launcher.json</code> in the user's state folder</td><td>Only at start. Each change writes a second file and renames it.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/launcher/usage.rs#L122" data-at="usage.rs:122" data-find="pub fn save(path">usage::<wbr>save</a></td></tr>
+</tbody></table>
+
+<h2 id="fail">When something fails</h2>
+<table>
+<thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
+<tbody>
+<tr><td>The program is missing or may not run</td><td>No scope is made. The process ends.</td><td>A toast with the reason</td></tr>
+<tr><td>systemd does not make the scope in 10 s</td><td>The app does not start.</td><td>A toast with the reason</td></tr>
+<tr><td><code>qalc</code> fails or takes over 5 s</td><td>It is stopped. A simple sum still has its answer from the small calculator.</td><td>No answer row for units</td></tr>
+<tr><td>The bang list cannot be downloaded</td><td>The old list stays. The download is tried again after 30 minutes.</td><td>Without any list, “Bang list unavailable”. A search with <code>!</code> still opens DuckDuckGo.</td></tr>
+<tr><td>The counts file is broken</td><td>The counts start at 0, and the next start of an app writes a new file.</td><td>Apps with the same rule are in a different order</td></tr>
+<tr><td>An icon is missing</td><td>The general icon for a program is used.</td><td>A plain icon</td></tr>
+</tbody></table>
+</main>
+</body>
+</html>

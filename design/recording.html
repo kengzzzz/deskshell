@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Screen recording · deskshell design</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a class="back" href="index.html">deskshell design</a>
+<h1>Screen recording</h1>
+<p class="lead"><code>deskshell record</code> starts a recording of the focused window, and the same command stops it. gpu-screen-recorder makes the video. deskshell chooses the target and the sound, shows that a recording runs, and tells the user where the file is.</p>
+<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/deskshell/src/record_cmd</code>, <code>crates/deskshell/src/bar/recording.rs</code>, <code>crates/wl/src/edge.rs</code>.</p>
+<nav><a href="#where">What runs where</a><a href="#start">From key to video</a><a href="#what">Target, sound and signs</a><a href="#press">The second press</a><a href="#fail">Failures</a></nav>
+</header>
+<main>
+
+<h2 id="where">What runs where</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1060 344" role="img" aria-label="The first deskshell record process owns the recording. It writes its process number to the lock file, the target to the target file and starts gpu-screen-recorder, which asks xdg-desktop-portal-hyprland for a picture. The portal runs share-picker, which takes the target file. When the video file has data, the owner writes the state file, and the bar shows the pill. A second deskshell record process reads the lock file and signals the owner. A click on the pill signals the recorder.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="box" x="235" y="16" width="140" height="56" rx="8"/>
+<rect class="box" x="440" y="16" width="120" height="56" rx="8"/>
+<rect class="box" x="685" y="16" width="140" height="56" rx="8"/>
+<rect class="box" x="10" y="140" width="140" height="64" rx="8"/>
+<rect class="main" x="235" y="140" width="140" height="64" rx="8"/>
+<rect class="box" x="460" y="140" width="140" height="64" rx="8"/>
+<rect class="box" x="685" y="140" width="140" height="64" rx="8"/>
+<rect class="box" x="910" y="140" width="140" height="64" rx="8"/>
+<rect class="box" x="10" y="272" width="140" height="56" rx="8"/>
+<rect class="box" x="460" y="272" width="140" height="56" rx="8"/>
+<path class="flow" d="M150 172H232"/><path class="flow" d="M375 172H457"/>
+<path class="flow" d="M600 160H682"/><path class="flow" d="M685 190H603"/>
+<path class="flow" d="M825 160H907"/><path class="flow" d="M910 190H828"/>
+<path class="flow" d="M80 272V207"/><path class="flow" d="M265 204V300H153"/>
+<path class="flow" d="M340 204V300H457"/><path class="flow" d="M600 300H980V207"/>
+<path class="flow" d="M305 140V75"/><path class="flow" d="M375 44H437"/>
+<path class="flow" d="M500 72V137"/><path class="flow" d="M580 140V106H755V75"/>
+<text class="name" x="305" y="40">state</text><text class="note" x="305" y="59">file</text>
+<text class="name" x="500" y="40">Bar pill</text><text class="note" x="500" y="59">in the shell</text>
+<text class="name" x="755" y="40">~/Videos</text><text class="note" x="755" y="59">Recording_….mp4</text>
+<text class="name" x="80" y="168">deskshell record</text><text class="note" x="80" y="187">second press</text>
+<text class="name" x="305" y="168">deskshell record</text><text class="note" x="305" y="187">owner, red edge</text>
+<text class="name" x="530" y="168">Recorder</text><text class="note" x="530" y="187">gpu-screen-recorder</text>
+<text class="name" x="755" y="168">Portal</text><text class="note" x="755" y="187">for Hyprland</text>
+<text class="name" x="980" y="168">share-picker</text><text class="note" x="980" y="187">a deskshell command</text>
+<text class="name" x="80" y="297">lock</text><text class="note" x="80" y="316">file</text>
+<text class="name" x="530" y="297">target</text><text class="note" x="530" y="316">file</text>
+<text class="note" x="191" y="164">SIGUSR1</text><text class="note" x="416" y="164">starts</text>
+<text class="note" x="641" y="152">asks</text><text class="note" x="641" y="182">picture</text>
+<text class="note" x="866" y="152">runs</text><text class="note" x="866" y="182">target</text>
+<text class="note start" x="88" y="242">who runs</text><text class="note start" x="273" y="242">its pid</text>
+<text class="note start" x="348" y="242">what to record</text><text class="note" x="790" y="292">taken once</text>
+<text class="note start" x="313" y="110">when data comes</text><text class="note" x="406" y="36">follows</text>
+<text class="note end" x="492" y="110">SIGINT</text><text class="note" x="668" y="98">video and sound</text>
+</svg>
+</div>
+<figcaption>The files are in <code>$XDG_RUNTIME_DIR/deskshell/record</code>, a folder that only the user can open. The owner is one process that lives as long as the recording. The shell only shows the pill, so a restart of the shell does not stop a recording.</figcaption>
+</figure>
+
+<h2 id="start">From key to video</h2>
+<p>gpu-screen-recorder gets its picture through the desktop portal, and the portal asks which screen or window to share. For a recording this is already decided, so the owner leaves the answer in a file and no picker shows. The recorder waits behind a gate until this file is there.</p>
+<table>
+<thead><tr><th></th><th>Step</th><th>Why</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td>The process locks the <code>lock</code> file and writes its process number and start time.</td><td>Only one process can own a recording. A second one finds the owner here.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/record_cmd/owner.rs#L24" data-at="owner.rs:24" data-find="pub fn take(dir">take</a></td></tr>
+<tr><td class="n">2</td><td>It chooses the target and the sound, and makes sure that <code>~/Videos</code> exists.</td><td>The recorder must know all of this when it starts. The file name has the date and the time.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/record_cmd/mod.rs#L129" data-at="mod.rs:129" data-find="async fn own(">own</a></td></tr>
+<tr><td class="n">3</td><td>It starts a gate process that waits for one byte on a pipe.</td><td>The recorder must not ask the portal before the answer is ready.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/record_cmd/mod.rs#L610" data-at="mod.rs:610" data-find="fn start_gated(">start_<wbr>gated</a></td></tr>
+<tr><td class="n">4</td><td>It writes the target file, then opens the gate. The gate process becomes gpu-screen-recorder and keeps its process number.</td><td>The target file names that process, so a file without a running recorder is not used.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/record_cmd/handoff.rs#L77" data-at="handoff.rs:77" data-find="pub fn write(dir">write</a></td></tr>
+<tr><td class="n">5</td><td>The portal runs <code>share-picker</code>, which takes the file away and answers with the target.</td><td>The file works once. If nobody takes it, it is removed after 5 s.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/record_cmd/handoff.rs#L99" data-at="handoff.rs:99" data-find="pub fn take(dir">take</a></td></tr>
+<tr><td class="n">6</td><td>Every 100 ms the owner looks at the video file. When it has data, the red edge and the pill show.</td><td>The signs mean that a video is being written, not only that a key was pressed.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/record_cmd/mod.rs#L497" data-at="mod.rs:497" data-find="async fn record&lt;F">record</a></td></tr>
+<tr><td class="n">7</td><td>The recorder ends. The signs go away, and a toast names the file. Its Open button opens the video.</td><td>The lock is free before the toast shows, so a new recording can start at once.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/record_cmd/mod.rs#L274" data-at="mod.rs:274" data-find="Ended::Saved(name) =&gt; {">Ended::<wbr>Saved</a></td></tr>
+</tbody></table>
+
+<h2 id="what">Target, sound and signs</h2>
+<p><code>deskshell record</code> takes the focused window, or the focused screen when no window has the focus. <code>deskshell record pick</code> opens the <a href="share-picker.html">share picker</a> first. The video is AV1 at 60 frames per second with Opus sound, with the pointer in the picture. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/record_cmd/mod.rs#L400" data-at="mod.rs:400" data-find="fn bare_target(">bare_<wbr>target</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/record_cmd/mod.rs#L422" data-at="mod.rs:422" data-find="fn recorder_args(">recorder_<wbr>args</a></p>
+<p>A window gets only the sound of its own app. deskshell asks the sound server for all playing streams and keeps those whose process is the window's process or a child of it. When the app plays nothing at the start, the recorder gets the class and the process name of the window instead. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/record_cmd/audio.rs#L35" data-at="audio.rs:35" data-find="fn for_window(">for_<wbr>window</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/record_cmd/audio.rs#L77" data-at="audio.rs:77" data-find="fn descends(">descends</a></p>
+<table>
+<thead><tr><th>Target</th><th>Sound</th><th>Red edge</th><th>Pill in the bar</th></tr></thead>
+<tbody>
+<tr><td>Window</td><td>The streams of that app</td><td>On the monitor where the window was at the start</td><td>Yes, with the time</td></tr>
+<tr><td>Screen</td><td>Everything from the default output</td><td>On that monitor</td><td>No, because the bar is in the picture</td></tr>
+<tr><td>Region, only from the picker</td><td>Everything from the default output</td><td>On the monitor of the region</td><td>No, because the bar can be in the picture</td></tr>
+</tbody></table>
+<h3>The red edge</h3>
+<p>The edge is a line of 3 points on all four sides of the monitor. It takes no clicks and no keys. The owner process draws it, not the shell, so it goes away with the recording and needs no message to anyone. It is a normal overlay surface, so the compositor decides whether a picture of the screen contains it. If the monitor is unplugged, the edge tries again every second and comes back. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/wl/src/edge.rs#L55" data-at="edge.rs:55" data-find="pub fn show(">Edge::<wbr>show</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/wl/src/edge.rs#L37" data-at="edge.rs:37" data-find="const STRIPS">STRIPS</a></p>
+<h3>The pill</h3>
+<p>The pill has a red dot and the time since the first data. A click stops the recording. The shell watches the <code>state</code> file and also the recorder process that the file names. So the pill shows again after a restart of the shell, and it goes away when the recorder is gone, even if the file stays. While a fullscreen window covers the bar on every monitor, the text is not updated. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/record_cmd/state.rs#L54" data-at="state.rs:54" data-find="pub fn follow(">follow</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/bar/recording.rs#L79" data-at="recording.rs:79" data-find="pub fn seconds(">seconds</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/bars.rs#L1426" data-at="bars.rs:1426" data-find="Request::StopRecording =&gt; {">StopRecording</a></p>
+
+<h2 id="press">The second press</h2>
+<p>A press is a new process that finds the lock taken. It reads the owner from the file, checks that this process still runs with the same start time and name, and sends it a signal. It tries for 500 ms, because a new owner may not have written its number yet. What the press does depends on how far the owner is. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/record_cmd/owner.rs#L56" data-at="owner.rs:56" data-find="pub fn press(">press</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/record_cmd/owner.rs#L90" data-at="owner.rs:90" data-find="pub fn send(proc">send</a></p>
+<div class="states">
+<div><b>Picker open</b>The picker closes and nothing is recorded.<span>No message shows.</span></div>
+<div><b>Before the start</b>The owner sees the press before it starts the recorder and stops.<span>No message shows.</span></div>
+<div><b>Recording</b>The recorder gets SIGINT, finishes the file and exits.<span>The toast shows the saved file.</span></div>
+<div><b>Toast shows</b>The lock is free already.<span>A press starts a new recording.</span></div>
+</div>
+<p>If the owner process is killed, the kernel sends SIGTERM to the recorder, so no recording goes on without its edge. If a recorder is still left from an earlier owner, the next press stops that one and starts nothing. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/record_cmd/mod.rs#L647" data-at="mod.rs:647" data-find="fn gate(fd">gate</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/record_cmd/mod.rs#L361" data-at="mod.rs:361" data-find="fn toggle(dir">toggle</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/record_cmd/mod.rs#L308" data-at="mod.rs:308" data-find="async fn pick_or_press(">pick_<wbr>or_<wbr>press</a></p>
+
+<h2 id="fail">When something fails</h2>
+<table>
+<thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
+<tbody>
+<tr><td>gpu-screen-recorder is not installed</td><td>Nothing starts.</td><td>A critical toast that says so</td></tr>
+<tr><td>The recorder writes nothing</td><td>The empty video file is removed. The output of the recorder stays in the <code>log</code> file.</td><td>A critical toast with the path of the log</td></tr>
+<tr><td>A press comes after the recorder starts, but before the first data</td><td>The recorder can end without a video. Then this counts as a recording that wrote nothing.</td><td>The critical toast from the row above</td></tr>
+<tr><td>The recorder crashes after some data</td><td>The edge and the pill go away. The file stays as it is.</td><td>The normal toast for a saved file</td></tr>
+<tr><td>The target file cannot be written</td><td>The gate process is killed before it becomes the recorder.</td><td>A critical toast with the reason</td></tr>
+<tr><td>The window closes before the portal asks</td><td>The focused screen is recorded instead.</td><td>The pill still shows, as for a window</td></tr>
+<tr><td>The sound server does not answer</td><td>The class and the process name of the window are used.</td><td>Nothing</td></tr>
+<tr><td>The red edge cannot be drawn</td><td>The recording goes on. The edge tries again every second.</td><td>No edge, one line on the error output</td></tr>
+<tr><td>The shell does not run</td><td>A recording without the picker still works. <code>record pick</code> ends with an error.</td><td>The edge, but no pill and no toast from deskshell. For <code>pick</code>, one line on the error output</td></tr>
+<tr><td>Hyprland does not answer</td><td>There is no target, so nothing starts.</td><td>One line on the error output</td></tr>
+</tbody></table>
+</main>
+</body>
+</html>

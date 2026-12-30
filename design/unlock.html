@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>PIN and key check · deskshell design</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a class="back" href="index.html">deskshell design</a>
+<h1>PIN and key check</h1>
+<p class="lead">The lock screen checks the PIN and the security key through PAM. Each try runs in a small process of its own, called <code>deskshell-pam</code>. So a try that waits for a touch can be ended at any time, and PAM modules never run inside the lock.</p>
+<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/auth</code>, <code>crates/deskshell-pam</code>, <code>crates/deskshell-lock/src/attempt.rs</code>.</p>
+<nav><a href="#where">What runs where</a><a href="#try">One try</a><a href="#view">What the field shows</a><a href="#pipe">The pipe</a><a href="#lockout">Lockout</a><a href="#fail">Failures</a></nav>
+</header>
+<main>
+
+<h2 id="where">What runs where</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1060 440" role="img" aria-label="Inside the lock process, the PIN field gives keys to the PIN flow. Polls read the key state and the failed tries from the faillock files. A touch reader follows the input devices of the key. The flow starts one attempt task for each try, which sends the PIN to a deskshell-pam process and gets prompts and the result back. That process calls PAM, which talks to the security key and writes failures to the faillock files.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="16" y="28" width="560" height="384" rx="12"/>
+<rect class="box" x="36" y="66" width="130" height="60" rx="8"/>
+<rect class="box" x="36" y="215" width="130" height="60" rx="8"/>
+<rect class="box" x="36" y="330" width="130" height="60" rx="8"/>
+<rect class="main" x="236" y="190" width="150" height="100" rx="8"/>
+<rect class="box" x="446" y="210" width="110" height="60" rx="8"/>
+<rect class="box" x="706" y="210" width="140" height="60" rx="8"/>
+<rect class="box" x="706" y="66" width="140" height="60" rx="8"/>
+<rect class="box" x="916" y="195" width="128" height="90" rx="8"/>
+<rect class="box" x="916" y="346" width="128" height="60" rx="8"/>
+<path class="flow" d="M166 245H233"/><path class="flow" d="M166 112H311V187"/><path class="flow" d="M166 352H311V293"/>
+<path class="flow" d="M386 226H443"/><path class="flow" d="M446 254H389"/><path class="flow" d="M556 226H703"/><path class="flow" d="M706 254H559"/>
+<path class="flow" d="M846 240H913"/><path class="flow" d="M980 285V343"/><path class="flow" d="M980 195V96H849"/><path class="flow" d="M706 82H169"/><path class="flow" d="M916 376H169"/>
+<text class="name start" x="34" y="50">deskshell-lock</text>
+<text class="name" x="101" y="92">Polls</text><text class="note" x="101" y="112">key, failed tries</text>
+<text class="name" x="101" y="241">PIN field</text><text class="note" x="101" y="261">one per monitor</text>
+<text class="name" x="101" y="356">Touch reader</text><text class="note" x="101" y="376">own thread</text>
+<text class="name" x="311" y="236">PIN flow</text><text class="note" x="311" y="256">holds the state</text>
+<text class="name" x="501" y="236">Attempt</text><text class="note" x="501" y="256">one per try</text>
+<text class="name" x="776" y="236">deskshell-pam</text><text class="note" x="776" y="256">one per try</text>
+<text class="name" x="776" y="92">/run/faillock</text><text class="note" x="776" y="112">one file per user</text>
+<text class="name" x="980" y="236">PAM</text><text class="note" x="980" y="256">service “login”</text>
+<text class="name" x="980" y="372">Security key</text><text class="note" x="980" y="392">USB</text>
+<text class="note" x="200" y="237">keys</text><text class="note" x="240" y="104">key in, lockout</text><text class="note" x="240" y="344">a touch waits</text>
+<text class="note" x="414" y="218">PIN</text><text class="note" x="418" y="247">result</text>
+<text class="note" x="640" y="218">answer</text><text class="note" x="642" y="247">prompt, info, result</text>
+<text class="note" x="915" y="88">failures</text><text class="note" x="640" y="74">read every 2 s</text>
+<text class="note start" x="990" y="319">touch</text><text class="note" x="740" y="368">reads the key's replies</text>
+</svg>
+</div>
+<figcaption>The PIN flow has no clock and does no input or output. It takes one event and answers with the actions to do. That makes every path testable without a key.</figcaption>
+</figure>
+
+<h2 id="try">One try</h2>
+<div class="states">
+<div><b>Idle</b>Characters go into the PIN, 63 at most.<span>Only while a key is plugged in and the account is not locked out.</span></div>
+<div><b>Key check</b>Enter takes the PIN out of the field and looks for the key once more.<span>No key: the PIN is dropped, and PAM does not start.</span></div>
+<div><b>PAM</b>A <code>deskshell-pam</code> process runs. Its first prompt gets the PIN.<span>Any failure leads back to Idle, with a message.</span></div>
+<div><b>Unlocked</b>PAM reported success.<span>The lock still confirms how the process ended, then unlocks.</span></div>
+</div>
+<p>The key check comes first for a reason. If PAM runs without a key, <code>pam_faillock</code> counts it as a failed try, and three of those lock the account. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/flow.rs#L217" data-at="flow.rs:217" data-find="fn key_checked(&amp;mut self">key_<wbr>checked</a></p>
+<p>These events end a try. An event of an older try has the wrong number and is ignored. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/flow.rs#L235" data-at="flow.rs:235" data-find="fn worker(&amp;mut self, attempt">worker</a></p>
+<table>
+<thead><tr><th>Event</th><th>What happens</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td>PAM reports a failure</td><td>Back to Idle. The number of tries left is read again.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/flow.rs#L264" data-at="flow.rs:264" data-find="fn fail(&amp;mut self, kill">fail</a></td></tr>
+<tr><td>PAM asks a second question</td><td>The process is killed, the try fails. The PIN answers one prompt only.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/flow.rs#L244" data-at="flow.rs:244" data-find="ToParent::Prompt { .. } =&gt; match pin.take() {">Prompt</a></td></tr>
+<tr><td>45 s pass without a result</td><td>The process is killed, the try fails.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/flow.rs#L10" data-at="flow.rs:10" data-find="pub const ATTEMPT_TIMEOUT">ATTEMPT_<wbr>TIMEOUT</a></td></tr>
+<tr><td>The process ends without a result</td><td>The try fails.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-lock/src/attempt.rs#L157" data-at="attempt.rs:157" data-find="the worker ended without a result">run</a></td></tr>
+<tr><td>PAM reports success</td><td>The checks of the next table run.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/worker/handle.rs#L223" data-at="handle.rs:223" data-find="async fn check(&amp;mut self)">Worker::<wbr>check</a></td></tr>
+</tbody></table>
+<p>A success counts only when all of these hold:</p>
+<table>
+<thead><tr><th></th><th>Check</th><th>If not</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td>The result message says success</td><td>The try fails</td></tr>
+<tr><td class="n">2</td><td>The process ends within 2 s</td><td>It is killed, the try fails</td></tr>
+<tr><td class="n">3</td><td>It sent nothing after the result</td><td>The try fails</td></tr>
+<tr><td class="n">4</td><td>Its exit status is 0</td><td>The try fails</td></tr>
+</tbody></table>
+<p>So a process that crashes after a success does not unlock. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/worker/handle.rs#L261" data-at="handle.rs:261" data-find="fn fail_closed(raw: &amp;Outcome">fail_<wbr>closed</a> What the lock does with a confirmed success is on the <a href="lock.html#unlock">lock page</a>.</p>
+<p>The lock holds the PIN in one block of memory. It asks the kernel to keep that block out of swap, and overwrites it after use. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/pin.rs#L13" data-at="pin.rs:13" data-find="pub struct PinBuffer {">PinBuffer</a></p>
+
+<h2 id="view">What the field shows</h2>
+<p>The first line that is true decides the view. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/flow.rs#L137" data-at="flow.rs:137" data-find="pub fn view(&amp;self) -&gt; View {">view</a></p>
+<table>
+<thead><tr><th></th><th>State</th><th>View</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td>The account is locked out</td><td>The time until the lockout ends</td></tr>
+<tr><td class="n">2</td><td>A try runs, and the key waits for a touch</td><td>“Touch your YubiKey” with a ring</td></tr>
+<tr><td class="n">3</td><td>A try runs</td><td>“Checking…”, the field takes no keys</td></tr>
+<tr><td class="n">4</td><td>No key is plugged in</td><td>“Insert your YubiKey”, the field takes no keys</td></tr>
+<tr><td class="n">5</td><td>The field has characters</td><td>One dot per character</td></tr>
+<tr><td class="n">6</td><td>The last try failed</td><td>“That didn't work, try again”, with the tries left</td></tr>
+<tr><td class="n">7</td><td>None of these</td><td>The empty field</td></tr>
+</tbody></table>
+<p>Whether the key waits for a touch is read from the key itself, in the replies that the kernel passes to every reader of the device. If the device cannot be read, a PAM message with the word “touch” switches the view instead. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/touch/mod.rs#L103" data-at="mod.rs:103" data-find="pub fn fido_waiting(">fido_<wbr>waiting</a> The reader is described on the page about <a href="touch.html#fido">key touch prompts</a>.</p>
+
+<h2 id="pipe">The pipe</h2>
+<p><code>deskshell-pam</code> takes one argument, the PAM service. The lock uses <code>login</code>. The user is always the one who runs it. The process gets a nearly empty environment and no open files besides its input, output and error output. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/worker/handle.rs#L66" data-at="handle.rs:66" data-find="pub fn spawn(program: &amp;Path">Worker::<wbr>spawn</a></p>
+<p>Lock and process talk in frames: one letter, the length in 4 bytes, then the content, 4096 bytes at most. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/worker/protocol.rs#L10" data-at="protocol.rs:10" data-find="pub const MAX_PAYLOAD">MAX_<wbr>PAYLOAD</a></p>
+<table>
+<thead><tr><th>Letter</th><th>Direction</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>P</code></td><td>To the lock</td><td>PAM asks a question, for example for the PIN</td></tr>
+<tr><td><code>I</code></td><td>To the lock</td><td>PAM has a message, for example to touch the key</td></tr>
+<tr><td><code>E</code></td><td>To the lock</td><td>PAM has an error message</td></tr>
+<tr><td><code>D</code></td><td>To the lock</td><td>The result: success, or a code and a text</td></tr>
+<tr><td><code>A</code></td><td>To the process</td><td>The answer to the last question</td></tr>
+<tr><td><code>X</code></td><td>To the process</td><td>Give up on the question. The lock does not use it, it ends the process instead.</td></tr>
+</tbody></table>
+<p>The order matters when a try is ended early. The lock first kills the process and only then closes the pipe. A process that saw the pipe close while PAM waits for a PIN would report an error to PAM, and <code>pam_faillock</code> would count a try that the user did not make. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/worker/handle.rs#L163" data-at="handle.rs:163" data-find="pub async fn kill(&amp;mut self) {">Worker::<wbr>kill</a></p>
+<p>If the lock itself dies before the PIN was sent, the process ends at once without going back into PAM, for the same reason. After the PIN was sent, PAM runs to its end and the try counts. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell-pam/src/conv.rs#L164" data-at="conv.rs:164" data-find="fn leave() -&gt; !">leave</a></p>
+
+<h2 id="lockout">Lockout</h2>
+<p>PAM alone decides whether an account is locked out. The lock only reads the same files to show it. It reads the limits from <code>/etc/security/faillock.conf</code> and the failed tries from the user's file in <code>/run/faillock</code>. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/auth/src/faillock.rs#L216" data-at="faillock.rs:216" data-find="pub fn evaluate(config">evaluate</a></p>
+<table>
+<thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>deny</code></td><td>3</td><td>This many failures lock the account. With 0 it never locks.</td></tr>
+<tr><td><code>fail_interval</code></td><td>900 s</td><td>Only failures within this time of the latest one count</td></tr>
+<tr><td><code>unlock_time</code></td><td>600 s</td><td>How long the lockout lasts after the latest failure. With 0 or <code>never</code> it does not end by itself.</td></tr>
+</tbody></table>
+<p>During a lockout the field takes no keys, and a half typed PIN is cleared. When the time is over, all tries are back.</p>
+
+<h2 id="fail">When something fails</h2>
+<table>
+<thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
+<tbody>
+<tr><td>The key is pulled before Enter</td><td>The PIN is cleared. No try counts.</td><td>“Insert your YubiKey”</td></tr>
+<tr><td>Nobody touches the key</td><td>PAM or the 45 s limit ends the try.</td><td>The message for a wrong try</td></tr>
+<tr><td><code>deskshell-pam</code> crashes or cannot start</td><td>The try fails. The next one starts a new process.</td><td>The message for a wrong try</td></tr>
+<tr><td>The process reports success but does not end cleanly</td><td>It counts as a failure.</td><td>The message for a wrong try</td></tr>
+<tr><td>The faillock files cannot be read</td><td>The lock does not know about lockouts. PAM still enforces them.</td><td>No count of the tries left, and a right PIN that fails during a lockout</td></tr>
+<tr><td>The key's device cannot be read</td><td>PAM's own message starts the touch view.</td><td>The ring, as usual</td></tr>
+</tbody></table>
+</main>
+</body>
+</html>

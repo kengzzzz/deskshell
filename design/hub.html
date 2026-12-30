@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Hub · deskshell design</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a class="back" href="index.html">deskshell design</a>
+<h1>Hub</h1>
+<p class="lead">The Hub is one popover with the notifications, the quick controls, the connections and the load of the machine. It does no work by itself. It shows what the services report and sends them commands.</p>
+<p class="about">Describes <span id="tag">v0.8.0</span>. Code: <code>crates/deskshell/src/panel/hub</code> and <code>crates/deskshell/src/shell/hub.rs</code>.</p>
+<nav><a href="#where">What runs where</a><a href="#parts">What it holds</a><a href="#click">From a click to the answer</a><a href="#list">Notifications</a><a href="#open">Open and close</a><a href="#fail">Failures</a></nav>
+</header>
+<main>
+
+<h2 id="where">What runs where</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1060 456" role="img" aria-label="Four services and the Hyprland store run as tasks in the shell process. Each talks to its own part of the system and publishes a state. The Hub in the message loop copies these states and sends commands to the four services.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="230" y="20" width="814" height="420" rx="12"/>
+<text class="name start" x="248" y="50">deskshell</text>
+<rect class="box" x="16" y="70" width="160" height="50" rx="8"/>
+<text class="name" x="96" y="100">Apps</text>
+<rect class="box" x="16" y="144" width="160" height="50" rx="8"/>
+<text class="name" x="96" y="165">NetworkManager</text>
+<text class="note" x="96" y="183">and BlueZ</text>
+<rect class="box" x="16" y="218" width="160" height="50" rx="8"/>
+<text class="name" x="96" y="248">PipeWire</text>
+<rect class="box" x="16" y="292" width="160" height="50" rx="8"/>
+<text class="name" x="96" y="313">Kernel, monitor</text>
+<text class="note" x="96" y="331">hyprsunset, pacman</text>
+<rect class="box" x="16" y="366" width="160" height="50" rx="8"/>
+<text class="name" x="96" y="396">Hyprland</text>
+<rect class="box" x="290" y="70" width="190" height="50" rx="8"/>
+<text class="name" x="385" y="100">Notification service</text>
+<rect class="box" x="290" y="144" width="190" height="50" rx="8"/>
+<text class="name" x="385" y="174">Network service</text>
+<rect class="box" x="290" y="218" width="190" height="50" rx="8"/>
+<text class="name" x="385" y="248">Audio service</text>
+<rect class="box" x="290" y="292" width="190" height="50" rx="8"/>
+<text class="name" x="385" y="322">System service</text>
+<rect class="box" x="290" y="366" width="190" height="50" rx="8"/>
+<text class="name" x="385" y="396">Hyprland store</text>
+<rect class="main" x="790" y="70" width="230" height="346" rx="8"/>
+<text class="name" x="905" y="206">Hub</text>
+<text class="note" x="905" y="230">in the message loop</text>
+<text class="note" x="905" y="262">holds a copy of each state</text>
+<text class="note" x="905" y="282">while it is open</text>
+<path class="flow" d="M179 95H287" marker-start="url(#arrow)"/>
+<path class="flow" d="M179 169H287" marker-start="url(#arrow)"/>
+<path class="flow" d="M179 243H287" marker-start="url(#arrow)"/>
+<path class="flow" d="M179 317H287" marker-start="url(#arrow)"/>
+<path class="flow" d="M179 391H287" marker-start="url(#arrow)"/>
+<path class="flow" d="M480 88H787"/>
+<text class="note start" x="500" y="80">history, do not disturb</text>
+<path class="flow" d="M790 106H483"/>
+<text class="note end" x="770" y="123">dismiss, reply, clear</text>
+<path class="flow" d="M480 162H787"/>
+<text class="note start" x="500" y="154">networks, Bluetooth devices</text>
+<path class="flow" d="M790 180H483"/>
+<text class="note end" x="770" y="197">switch, connect, scan</text>
+<path class="flow" d="M480 236H787"/>
+<text class="note start" x="500" y="228">volume, mute, devices</text>
+<path class="flow" d="M790 254H483"/>
+<text class="note end" x="770" y="271">set volume, mute, pick a device</text>
+<path class="flow" d="M480 310H787"/>
+<text class="note start" x="500" y="302">displays, CPU, load, updates</text>
+<path class="flow" d="M790 328H483"/>
+<text class="note end" x="770" y="345">brightness, modes, start the load</text>
+<path class="flow" d="M480 391H787"/>
+<text class="note start" x="500" y="383">HDR of the focused monitor</text>
+</svg>
+</div>
+<figcaption>Arrows to the right carry a new state. Arrows to the left carry commands. The Hub sends nothing to Hyprland itself, the system service does that.</figcaption>
+</figure>
+
+<h2 id="parts">What it holds</h2>
+<p>The Hub opens in the middle under the bar, from the status icons, the bell or <code>deskshell ipc hub toggle</code>. It has three columns. On a narrow monitor the middle column gives up the space. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/hub/mod.rs#L373" data-at="mod.rs:373" data-find="pub fn view&lt;&#x27;a&gt;(&amp;&#x27;a self, env">Hub::<wbr>view</a></p>
+<table>
+<thead><tr><th>Part</th><th>Shows</th><th>More about it</th></tr></thead>
+<tbody>
+<tr><td>Notifications</td><td>The history, one card for each app</td><td><a href="#list">Below</a> and <a href="notifications.html">Notifications</a></td></tr>
+<tr><td>Clock</td><td>Time and date, buttons for the clipboard, the lock and the power menu</td><td><a href="clipboard.html">Clipboard</a>, <a href="lock.html">Lock screen</a></td></tr>
+<tr><td>Eight tiles</td><td>Wi-Fi, Bluetooth, microphone, do not disturb, awake, night light, HDR, VRR</td><td><a href="network.html">Network and Bluetooth</a>, <a href="media.html">Media and volume</a>, <a href="displays.html">Displays</a>, <a href="idle.html">Idle</a></td></tr>
+<tr><td>Three sliders</td><td>Brightness, output volume, input volume</td><td><a href="displays.html">Displays</a>, <a href="media.html">Media and volume</a></td></tr>
+<tr><td>CPU card</td><td>Three modes, and the isolation switch where the CPU has it</td><td><a href="power.html">Power profiles and CPU</a></td></tr>
+<tr><td>Updates</td><td>How many wait, buttons to install or to check again</td><td><a href="updates.html">Package updates</a></td></tr>
+<tr><td>Connections</td><td>Tabs for network, Bluetooth, audio and devices with a battery. Devices shows only while there is one.</td><td><a href="network.html">Network and Bluetooth</a>, <a href="media.html">Media and volume</a>, <a href="stats.html">System stats</a></td></tr>
+<tr><td>Load</td><td>CPU, memory and GPU</td><td><a href="stats.html">System stats</a></td></tr>
+</tbody>
+</table>
+<h3>Right click</h3>
+<p>A right click on the Wi-Fi, Bluetooth or microphone tile opens its tab on the right side. So does a right click on a volume slider. A right click on night light goes back to its schedule. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/hub/controls.rs#L329" data-at="controls.rs:329" data-find="Some(Message::NightLightSchedule),">tile</a></p>
+
+<h2 id="click">From a click to the answer</h2>
+<p>The Hub has no function that changes the system. Each click goes this way:</p>
+<table>
+<thead><tr><th></th><th>Step</th><th>Detail</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td>Check</td><td>The click becomes a message. The Hub looks at its copy of the state. If the control has nothing to act on, it ends here.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/hub/controls.rs#L76" data-at="controls.rs:76" data-find="pub fn update(">controls::<wbr>update</a></td></tr>
+<tr><td class="n">2</td><td>Command</td><td>The Hub puts a command into a list.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/hub/mod.rs#L90" data-at="mod.rs:90" data-find="pub enum Effect {">Effect</a></td></tr>
+<tr><td class="n">3</td><td>Send</td><td>After the message, the shell gives each command to the queue of its service. It never waits for a service.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/hub.rs#L183" data-at="hub.rs:183" data-find="pub(super) fn hub_effects(&amp;mut self)">hub_<wbr>effects</a></td></tr>
+<tr><td class="n">4</td><td>Answer</td><td>The service does the work and publishes its new state.</td><td></td></tr>
+<tr><td class="n">5</td><td>Copy</td><td>The shell copies this one state into the Hub and builds its texts again.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/hub.rs#L147" data-at="hub.rs:147" data-find="pub(super) fn hub_changed(">hub_<wbr>changed</a></td></tr>
+<tr><td class="n">6</td><td>Draw</td><td>Only the Hub is drawn again, not the bars.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/hub.rs#L84" data-at="hub.rs:84" data-find="fn redraw(id: window::Id)">redraw</a></td></tr>
+</tbody>
+</table>
+<h3>When the change shows</h3>
+<p>The Hub always draws the state of the service, never its own guess. Some services publish the wanted value first and do the work after that, so their controls answer at once.</p>
+<table>
+<thead><tr><th>Control</th><th>The change shows</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td>Microphone, volume</td><td>At once. The audio service changes its state and then tells PipeWire.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/audio/service.rs#L333" data-at="service.rs:333" data-find="async fn set_volume(">set_<wbr>volume</a></td></tr>
+<tr><td>Brightness</td><td>At once. The monitor needs longer, so while it is busy only the last value counts.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/brightness.rs#L89" data-at="brightness.rs:89" data-find="fn next_job(&amp;mut self)">next_<wbr>job</a></td></tr>
+<tr><td>Night light, VRR</td><td>At once. After the work the service reads the real value and shows that.</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/service.rs#L929" data-at="service.rs:929" data-find="fn flip(&amp;self, action: DisplayAction)">flip</a></td></tr>
+<tr><td>HDR</td><td>When Hyprland reports the new color mode of the focused monitor</td><td><a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/hub.rs#L38" data-at="hub.rs:38" data-find="fn hdr(state: Option">hdr</a></td></tr>
+<tr><td>Wi-Fi, Bluetooth</td><td>When NetworkManager or BlueZ reports it</td><td></td></tr>
+<tr><td>CPU mode, isolation</td><td>When the change is done</td><td></td></tr>
+<tr><td>Do not disturb, awake</td><td>At once</td><td></td></tr>
+</tbody>
+</table>
+<h3>Sliders</h3>
+<p>A press or a drag sets the value under the pointer. The wheel moves it by 5%. A click on the icon of a volume slider mutes the device. During a drag the bar follows the pointer. Any other change slides there in 100 ms. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/hub/slider.rs#L13" data-at="slider.rs:13" data-find="const FILL_DURATION">FILL_<wbr>DURATION</a></p>
+<h3>CPU mode</h3>
+<p>A click on the mode that is already set does nothing. During a game the shell may have set Performance itself. Then a click on Performance keeps it after the game. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/hub/controls.rs#L177" data-at="controls.rs:177" data-find="if power.mode != Some(mode) || power.boosted">CpuMode</a></p>
+
+<h2 id="list">The notification list</h2>
+<p>The Hub groups the history by app name. The app with the newest entry is on top. A group of two or more starts as a stack that shows only the newest entry. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/notify/src/view.rs#L38" data-at="view.rs:38" data-find="pub fn group_by_app(">group_<wbr>by_<wbr>app</a></p>
+<table>
+<thead><tr><th>Click</th><th>On a stack</th><th>In an open group</th></tr></thead>
+<tbody>
+<tr><td>The card</td><td>Opens the group</td><td>Nothing. The arrow in its header closes the group.</td></tr>
+<tr><td>The X of an entry</td><td>Removes all entries of the app</td><td>Removes this entry. The X in the header removes all.</td></tr>
+<tr><td>An action button</td><td>Runs the action and closes the Hub</td><td>The same</td></tr>
+<tr><td>Reply</td><td>Sends the text, the Hub stays open</td><td>The same</td></tr>
+<tr><td>A link</td><td>Opens it, the Hub stays open</td><td>The same</td></tr>
+</tbody>
+</table>
+<ul>
+<li>A text is cut after three lines. An arrow to show all of it comes only when something is cut. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/hub/notifications.rs#L38" data-at="notifications.rs:38" data-find="const COLLAPSED_LINES">COLLAPSED_<wbr>LINES</a></li>
+<li>The age is <q>now</q>, minutes, hours, or the date after one day. It moves on once a minute.</li>
+<li>A group with a critical entry is red.</li>
+<li>Icons and pictures are read on a thread that may block. The list shows without them until they are there. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/hub/notifications.rs#L645" data-at="notifications.rs:645" data-find="fn load_missing&lt;">load_<wbr>missing</a></li>
+<li>The service removes the entries of a group one by one. The Hub hides all of them with the first one, so the group leaves in one piece. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/hub/notifications.rs#L783" data-at="notifications.rs:783" data-find="fn dismiss_group(">dismiss_<wbr>group</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/hub/notifications.rs#L519" data-at="notifications.rs:519" data-find="fn hide_dismissed(">hide_<wbr>dismissed</a></li>
+</ul>
+
+<h2 id="open">Open and close</h2>
+<p>Some work is only useful while someone looks at it. So it runs only while the Hub is open. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/hub/mod.rs#L194" data-at="mod.rs:194" data-find="// What went while the Hub was closed">Hub::<wbr>open</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/hub/mod.rs#L200" data-at="mod.rs:200" data-find="pub fn close(&amp;mut self)">Hub::<wbr>close</a></p>
+<div class="states">
+<div><b>Opens</b>Copies all states, reads the displays, starts the scans for Wi-Fi and Bluetooth and the load<span>all toasts leave</span></div>
+<div><b>Open</b>Follows every new state<span>load every 5 s, clock and ages every minute</span></div>
+<div><b>Closes</b>Stops the scans and the load, forgets a typed password and errors<span>the tab and open groups stay</span></div>
+</div>
+<p>The Hub keeps copies, because the drawing holds on to its data longer than a service can lend it. While the Hub is closed nothing is copied. Each opening listens to the services anew, so a change between the copy and the start of listening is not lost. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/hub.rs#L28" data-at="hub.rs:28" data-find="pub struct HubState {">HubState</a> <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/hub.rs#L74" data-at="hub.rs:74" data-find="fn changes&lt;T: Send">changes</a></p>
+<p><a href="shell.html">Shell loop and panels</a> describes what closes the Hub and what happens under a prompt or on the lock screen.</p>
+
+<h2 id="fail">When something fails</h2>
+<table>
+<thead><tr><th>What fails</th><th>What happens</th><th>What the user sees</th></tr></thead>
+<tbody>
+<tr><td>There is no microphone or speaker</td><td>The control takes no click.</td><td>A pale tile, and a pale slider with <q>None</q></td></tr>
+<tr><td>No monitor can change its brightness</td><td>The slider takes no click. Each opening of the Hub looks for a monitor again. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/brightness.rs#L73" data-at="brightness.rs:73" data-find="Msg::RefreshIfUnknown =&gt; {">RefreshIfUnknown</a></td><td>A pale slider with <q>No DDC display</q></td></tr>
+<tr><td>hyprsunset does not run</td><td>The night light tile takes no click.</td><td>A pale tile</td></tr>
+<tr><td>A service refuses a change</td><td>Its state stays or goes back.</td><td>The control as before. HDR and VRR also show a toast, connections a line under the list.</td></tr>
+<tr><td>NetworkManager does not run</td><td>The Wi-Fi tile takes no click.</td><td><q>NetworkManager is not running</q> on the network tab</td></tr>
+<tr><td>A picture of a notification cannot be read</td><td>The entry shows without it.</td><td>A bell in place of an app icon</td></tr>
+<tr><td>The service keeps an entry that the user removed with its group</td><td>The Hub shows it again at the next opening. <a class="code" href="https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/hub/notifications.rs#L697" data-at="notifications.rs:697" data-find="pub fn release(&amp;mut self)">release</a></td><td>The entry is back</td></tr>
+</tbody>
+</table>
+</main>
+</body>
+</html>

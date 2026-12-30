@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>deskshell design</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<h1>deskshell design</h1>
+<p class="lead">How each part of deskshell works, one page per part. The pages describe the design: what runs where, in which order things happen, what is checked, and what happens when something fails. Every claim that matters links to the code.</p>
+<nav><a href="#map">The processes</a><a href="#login">From login to desktop</a><a href="#pages">All pages</a></nav>
+</header>
+<main>
+
+<h2 id="map">The processes</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 870 548" role="img" aria-label="Hyprland on the left. deskshell-wallpaper draws on it, deskshell-idle turns the screen off, deskshell-lock locks it, and deskshell draws the bar and panels and gets key binds and events. The shell and the idle process start the lock. The lock starts one deskshell-pam per attempt. The shell talks to system services, gets touch waits from deskshell-gpg, and notifications and a tray item from deskshell-bridge.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="box" x="20" y="40" width="130" height="488" rx="8"/>
+<rect class="box" x="300" y="40" width="200" height="56" rx="8"/>
+<rect class="box" x="300" y="130" width="200" height="56" rx="8"/>
+<rect class="box" x="300" y="220" width="200" height="56" rx="8"/>
+<rect class="main" x="300" y="320" width="200" height="208" rx="8"/>
+<rect class="box" x="650" y="220" width="200" height="56" rx="8"/>
+<rect class="box" x="650" y="320" width="200" height="56" rx="8"/>
+<rect class="box" x="650" y="396" width="200" height="56" rx="8"/>
+<rect class="box" x="650" y="472" width="200" height="56" rx="8"/>
+<path class="flow" d="M300 68H153"/><path class="flow" d="M300 158H153"/><path class="flow" d="M300 248H153"/><path class="flow" d="M300 366H153"/><path class="flow" d="M150 482H297"/>
+<path class="flow" d="M400 186V217"/><path class="flow" d="M400 320V279"/>
+<path class="flow" d="M500 248H647"/><path class="flow" d="M500 348H647"/><path class="flow" d="M650 424H503"/><path class="flow" d="M650 500H503"/>
+<text class="name" x="85" y="280">Hyprland</text><text class="note" x="85" y="300">the compositor</text>
+<text class="name" x="400" y="64">deskshell-wallpaper</text><text class="note" x="400" y="84">the desktop picture</text>
+<text class="name" x="400" y="154">deskshell-idle</text><text class="note" x="400" y="174">lock, screen off, sleep</text>
+<text class="name" x="400" y="244">deskshell-lock</text><text class="note" x="400" y="264">the session lock</text>
+<text class="name" x="400" y="412">deskshell</text><text class="note" x="400" y="432">bar, panels, toasts,</text><text class="note" x="400" y="450">prompts, clipboard</text>
+<text class="name" x="750" y="244">deskshell-pam</text><text class="note" x="750" y="264">one per unlock attempt</text>
+<text class="name" x="750" y="344">System services</text><text class="note" x="750" y="364">network, audio, polkit, ...</text>
+<text class="name" x="750" y="420">deskshell-gpg</text><text class="note" x="750" y="440">in front of gpg-agent</text>
+<text class="name" x="750" y="496">deskshell-bridge</text><text class="note" x="750" y="516">from a second user</text>
+<text class="note" x="227" y="58">draws</text><text class="note" x="227" y="148">screen off</text><text class="note" x="227" y="238">locks</text><text class="note" x="227" y="356">draws, controls</text><text class="note" x="222" y="472">key binds, events</text>
+<text class="note start" x="410" y="207">starts</text><text class="note start" x="410" y="303">starts</text>
+<text class="note" x="572" y="238">PIN</text><text class="note" x="572" y="338">D-Bus, sockets</text><text class="note" x="576" y="414">touch waits</text><text class="note" x="576" y="490">toasts, tray</text>
+</svg>
+</div>
+<figcaption>Each box named deskshell is its own process, so one can crash or restart without the others. The lock never depends on the shell.</figcaption>
+</figure>
+<table>
+<thead><tr><th>Process</th><th>Started by</th><th>When it stops</th></tr></thead>
+<tbody>
+<tr><td><code>deskshell</code></td><td>The graphical session</td><td>systemd starts it again after 1 s. Apps it started, and the lock, keep running.</td></tr>
+<tr><td><code>deskshell-lock</code></td><td>The shell, the idle process, or the session start</td><td>After a crash systemd starts it again, and the screen stays locked meanwhile.</td></tr>
+<tr><td><code>deskshell-pam</code></td><td>The lock, once for each unlock attempt</td><td>The attempt fails.</td></tr>
+<tr><td><code>deskshell-idle</code></td><td>The graphical session</td><td>systemd starts it again after 1 s.</td></tr>
+<tr><td><code>deskshell-wallpaper</code></td><td>The graphical session</td><td>After a crash systemd starts it again.</td></tr>
+<tr><td><code>deskshell-gpg</code></td><td>The user's systemd, also without a desktop</td><td>systemd starts it again, and gpg-agent gets its own sockets back in between.</td></tr>
+<tr><td><code>deskshell-bridge</code></td><td>Units that the user sets up, one for each bridge</td><td>Only that bridge is gone.</td></tr>
+<tr><td><code>deskshell-greeter</code></td><td>greetd, before login</td><td>greetd starts it again.</td></tr>
+</tbody></table>
+
+<h2 id="login">From login to desktop</h2>
+<div class="states">
+<div><b>Login</b>greetd runs the greeter in its own Hyprland. The greeter passes the PIN and the messages between the person and greetd, which runs PAM.<span>Pages: <a href="greeter.html">Greeter</a>, <a href="unlock.html">PIN and key check</a></span></div>
+<div><b>Session</b>greetd runs <code>deskshell session</code>. It sets the environment and starts Hyprland as a systemd unit, then the graphical session.<span>Page: <a href="session.html">Session start</a></span></div>
+<div><b>Desktop</b>systemd starts the shell, the idle process and the wallpaper beside each other.<span>Page: <a href="shell.html">Shell loop and panels</a></span></div>
+</div>
+
+<h2 id="pages">All pages</h2>
+<h3>Session and lock</h3>
+<table class="pages"><tbody>
+<tr><td><a href="session.html">Session start</a></td><td>Starts Hyprland and the desktop, and cleans up at logout</td></tr>
+<tr><td><a href="greeter.html">Greeter</a></td><td>The login screen before any session</td></tr>
+<tr><td><a href="lock.html">Lock screen</a></td><td>Locks the session, draws the lock screen and unlocks it</td></tr>
+<tr><td><a href="unlock.html">PIN and key check</a></td><td>How a PIN and a security key are checked</td></tr>
+<tr><td><a href="idle.html">Idle</a></td><td>Lock, screen off and sleep when nobody uses the PC</td></tr>
+<tr><td><a href="wallpaper.html">Wallpaper</a></td><td>The desktop picture</td></tr>
+<tr><td><a href="hyprland.html">Hyprland connection</a></td><td>The copy of Hyprland's windows and workspaces, and the commands to it</td></tr>
+<tr><td><a href="ipc.html">Commands and IPC</a></td><td>Key binds and scripts that control the shell</td></tr>
+</tbody></table>
+<h3>Shell and panels</h3>
+<table class="pages"><tbody>
+<tr><td><a href="shell.html">Shell loop and panels</a></td><td>The one loop that holds the state, and the rules for panels</td></tr>
+<tr><td><a href="bar.html">Bar</a></td><td>The bar on each monitor</td></tr>
+<tr><td><a href="tray.html">Tray</a></td><td>App icons in the bar and their menus</td></tr>
+<tr><td><a href="launcher.html">Launcher</a></td><td>Finds apps, calculates and runs commands</td></tr>
+<tr><td><a href="overview.html">Overview</a></td><td>All workspaces with live windows</td></tr>
+<tr><td><a href="clipboard.html">Clipboard</a></td><td>The history of what was copied</td></tr>
+<tr><td><a href="calendar.html">Calendar</a></td><td>The month and the public holidays</td></tr>
+<tr><td><a href="hub.html">Hub</a></td><td>Notifications, quick controls and connections in one place</td></tr>
+<tr><td><a href="keyboard-layout.html">Keyboard layout</a></td><td>One keyboard layout for each window</td></tr>
+<tr><td><a href="thumbnails.html">Live thumbnails</a></td><td>Live pictures of windows and screens</td></tr>
+<tr><td><a href="toolkit.html">Theme and widgets</a></td><td>Colors, fonts, motion and the shared widgets</td></tr>
+</tbody></table>
+<h3>Prompts</h3>
+<table class="pages"><tbody>
+<tr><td><a href="polkit.html">Admin prompts</a></td><td>Asks for the PIN when a program needs admin rights</td></tr>
+<tr><td><a href="keyring.html">Keyring prompt</a></td><td>Asks for the keyring password and for GnuPG</td></tr>
+<tr><td><a href="touch.html">Key touch prompts</a></td><td>Shows that a security key waits for a touch</td></tr>
+</tbody></table>
+<h3>Notifications and capture</h3>
+<table class="pages"><tbody>
+<tr><td><a href="notifications.html">Notifications</a></td><td>Toasts, history and do not disturb</td></tr>
+<tr><td><a href="sounds.html">Sounds</a></td><td>The two events that make a sound</td></tr>
+<tr><td><a href="screenshot.html">Screenshots</a></td><td>Area and full screenshots</td></tr>
+<tr><td><a href="color-picker.html">Color picker</a></td><td>The color of one pixel</td></tr>
+<tr><td><a href="recording.html">Screen recording</a></td><td>Records a window</td></tr>
+<tr><td><a href="share-picker.html">Screen share picker</a></td><td>Chooses what an app may see of the screen</td></tr>
+</tbody></table>
+<h3>System</h3>
+<table class="pages"><tbody>
+<tr><td><a href="media.html">Media and volume</a></td><td>Players, volume and the spectrum</td></tr>
+<tr><td><a href="in-use.html">Mic and camera dots</a></td><td>Shows who uses the microphone or the camera</td></tr>
+<tr><td><a href="network.html">Network and Bluetooth</a></td><td>Wi-Fi, cable and Bluetooth</td></tr>
+<tr><td><a href="displays.html">Displays</a></td><td>Brightness, night light, VRR and HDR</td></tr>
+<tr><td><a href="power.html">Power profiles and CPU</a></td><td>CPU modes, the game boost and core isolation</td></tr>
+<tr><td><a href="stats.html">System stats</a></td><td>Load, temperatures and device batteries</td></tr>
+<tr><td><a href="ups.html">UPS</a></td><td>Power outages and the power off</td></tr>
+<tr><td><a href="updates.html">Package updates</a></td><td>Finds and installs package updates</td></tr>
+</tbody></table>
+<h3>Second user</h3>
+<table class="pages"><tbody>
+<tr><td><a href="bridge.html">Second user bridge</a></td><td>Windows, notifications and games of a second user</td></tr>
+<tr><td><a href="presence.html">Game presence</a></td><td>Shows the second user's game in Discord</td></tr>
+</tbody></table>
+</main>
+</body>
+</html>
