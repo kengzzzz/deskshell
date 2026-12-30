@@ -113,6 +113,42 @@ fn an_approval_comes_back_after_a_new_start() {
 }
 
 #[test]
+fn a_folder_that_others_can_read_becomes_private() {
+    let dir = TempDir::new("private");
+    let root = dir.path.join("aur");
+    let base = root.join("example-tool");
+    fs::create_dir_all(&base).unwrap();
+    let store = Store::new(root.clone());
+    let files = files("one");
+    let approved = approval("example-tool", &files);
+    let calls: [(&str, &dyn Fn()); 2] = [
+        ("approve", &|| {
+            store
+                .approve(&approved, &files)
+                .unwrap()
+        }),
+        ("installed", &|| {
+            store
+                .set_installed("example-tool", &approved.digest)
+                .unwrap();
+        }),
+    ];
+    for (name, call) in calls {
+        for folder in [&dir.path, &root, &base] {
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        call();
+        assert_eq!(mode(&root), 0o700, "{name}");
+        assert_eq!(mode(&base), 0o700, "{name}");
+        assert_eq!(
+            mode(&dir.path),
+            0o755,
+            "{name}: not a folder of the store"
+        );
+    }
+}
+
+#[test]
 fn a_crash_leaves_the_old_approval_or_the_new_one() {
     let dir = TempDir::new("crash");
     let store = Store::new(dir.path.clone());
