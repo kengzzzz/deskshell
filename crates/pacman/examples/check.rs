@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use deskshell_pacman::{AUR_INFO, Config, PACMAN_CONF, PacmanConf, check};
+use deskshell_pacman::{Config, PACMAN_CONF, PacmanConf, check};
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
@@ -40,15 +40,8 @@ fn servers(conf: &std::path::Path) -> ExitCode {
 }
 
 fn run(cache: OsString, conf: PathBuf) -> ExitCode {
-    let config = Config {
-        conf,
-        sync_dir: PathBuf::from(cache),
-        aur: AUR_INFO.to_owned(),
-        machine: std::env::consts::ARCH.to_owned(),
-        deadline: deskshell_pacman::DEADLINE,
-        limits: deskshell_pacman::Limits::default(),
-        env_proxy: true,
-    };
+    let cache = PathBuf::from(cache);
+    let config = Config { conf, sync_dir: cache.clone(), ..Config::system(&cache, &cache) };
     match check(&config) {
         Ok(report) => {
             let mut aur = false;

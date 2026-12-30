@@ -234,6 +234,20 @@ impl Store {
         }
     }
 
+    /// The files on the AUR are other ones than the approved, although their date is the
+    /// same. The server had sent an old archive under the new date.
+    pub(super) fn unseen(&self, base: &str, last_modified: i64) -> io::Result<()> {
+        let _lock = lock_approvals();
+        match self.approval(base) {
+            Some(approval) if approval.last_modified == last_modified => self.write(
+                base,
+                APPROVAL,
+                &Approval { last_modified: last_modified - 1, ..approval },
+            ),
+            _ => Ok(()),
+        }
+    }
+
     /// The digest that the installed packages of this base were built from.
     pub fn installed(&self, base: &str) -> Option<Digest> {
         self.read(base, INSTALLED)

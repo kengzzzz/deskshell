@@ -8,12 +8,14 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
+use deskshell_pacman::Config;
+use deskshell_pacman::review::{File, Files, Store};
 use jiff::Timestamp;
 use jiff::fmt::rfc2822;
 
@@ -132,11 +134,21 @@ pub enum Route {
         body: Vec<u8>,
         modified: Timestamp,
     },
+    /// Counts how many requests for such files are open at once.
+    Watched {
+        body: Vec<u8>,
+        modified: Timestamp,
+        open: &'static AtomicUsize,
+        most: &'static AtomicUsize,
+    },
     Status(u16),
     /// Takes the request and never answers.
     Stall,
     Redirect(String),
+    /// Versions by name, each package its own base.
     Aur(HashMap<String, String>),
+    /// The answer for each name as JSON.
+    Infos(HashMap<String, String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,6 +255,19 @@ fn serve(stream: &TcpStream, shared: &Shared) {
         .cloned();
     let (status, headers, body) = match route {
         None => (404, String::new(), Vec::new()),
+        Some(Route::Watched { body, modified, open, most }) => {
+            most.fetch_max(
+                open.fetch_add(1, Ordering::SeqCst) + 1,
+                Ordering::SeqCst,
+            );
+            thread::sleep(std::time::Duration::from_millis(30));
+            open.fetch_sub(1, Ordering::SeqCst);
+            (
+                200,
+                format!("Last-Modified: {}\r\n", http_date(modified)),
+                body,
+            )
+        }
         Some(Route::Status(status)) => (status, String::new(), Vec::new()),
         Some(Route::Redirect(location)) => (
             302,
@@ -271,29 +296,11 @@ fn serve(stream: &TcpStream, shared: &Shared) {
                 )
             }
         }
-        Some(Route::Aur(known)) => {
-            let results: Vec<String> = query
-                .split('&')
-                .filter_map(|pair| pair.strip_prefix("arg%5B%5D="))
-                .map(decode)
-                .filter_map(|name| {
-                    let version = known.get(&name)?;
-                    Some(format!(
-                        r#"{{"Name":"{name}","Version":"{version}","Description":"x"}}"#
-                    ))
-                })
-                .collect();
-            let body = format!(
-                r#"{{"resultcount":{},"results":[{}],"type":"multiinfo","version":5}}"#,
-                results.len(),
-                results.join(",")
-            );
-            (
-                200,
-                String::from("Content-Type: application/json\r\n"),
-                body.into_bytes(),
-            )
-        }
+        Some(Route::Aur(known)) => infos(query, |name| {
+            let version = known.get(name)?;
+            Some(info(name, name, version, 0))
+        }),
+        Some(Route::Infos(known)) => infos(query, |name| known.get(name).cloned()),
     };
     shared
         .seen
@@ -307,6 +314,36 @@ fn serve(stream: &TcpStream, shared: &Shared) {
         body.len()
     );
     let _ = stream.write_all(&body);
+    // A firewall can reject what a closed socket still sends, so the client closes first.
+    let _ = stream.shutdown(Shutdown::Write);
+    let _ = std::io::copy(&mut stream, &mut std::io::sink());
+}
+
+/// One package of an RPC answer.
+pub fn info(name: &str, base: &str, version: &str, modified: i64) -> String {
+    format!(
+        r#"{{"Name":"{name}","PackageBase":"{base}","Version":"{version}","Description":"x",
+        "Maintainer":"example","LastModified":{modified},"URLPath":"/snapshot/{base}.tar.gz"}}"#
+    )
+}
+
+fn infos(query: &str, known: impl Fn(&str) -> Option<String>) -> (u16, String, Vec<u8>) {
+    let results: Vec<String> = query
+        .split('&')
+        .filter_map(|pair| pair.strip_prefix("arg%5B%5D="))
+        .map(decode)
+        .filter_map(|name| known(&name))
+        .collect();
+    let body = format!(
+        r#"{{"resultcount":{},"results":[{}],"type":"multiinfo","version":5}}"#,
+        results.len(),
+        results.join(",")
+    );
+    (
+        200,
+        String::from("Content-Type: application/json\r\n"),
+        body.into_bytes(),
+    )
 }
 
 fn decode(text: &str) -> String {
@@ -384,4 +421,141 @@ pub fn srcinfo(base: &str, version: &str, lines: &str) -> String {
     format!(
         "pkgbase = {base}\n\tpkgver = {pkgver}\n\tpkgrel = {pkgrel}\n{lines}\npkgname = {base}\n"
     )
+}
+
+/// A made-up PC: one official repo, installed packages, an empty store and a fake AUR.
+pub struct Pc {
+    pub dir: TempDir,
+    pub server: Server,
+    pub config: Config,
+    pub store: Store,
+    infos: HashMap<String, String>,
+}
+
+impl Pc {
+    pub fn new(name: &str) -> Self {
+        let dir = TempDir::new(name);
+        let server = Server::start();
+        fs::write(
+            dir.path.join("pacman.conf"),
+            format!(
+                "[options]\nDBPath = {}/db/\nIgnorePkg = held-back\n[core]\nServer = {}/core\n",
+                dir.path.display(),
+                server.base
+            ),
+        )
+        .expect("conf");
+        fs::create_dir_all(dir.path.join("db/local")).expect("local");
+        let config = Config {
+            conf: dir.path.join("pacman.conf"),
+            aur: format!("{}/rpc", server.base),
+            gpg: dir.path.join("gpg"),
+            env_proxy: false,
+            ..Config::system(&dir.path, &dir.path)
+        };
+        let store = Store::new(config.state.clone());
+        let pc = Self { dir, server, config, store, infos: HashMap::new() };
+        pc.official(&[]);
+        pc.installed("glibc", "2.40-1", "");
+        pc
+    }
+
+    /// The official packages, each with more lines for its `desc`. They are downloaded at
+    /// once, as the last check did.
+    pub fn official(&self, packages: &[(&str, &str, &str)]) {
+        let glibc = [("glibc", "2.40-1", "")];
+        let files: Vec<(String, String)> = packages
+            .iter()
+            .chain(&glibc)
+            .map(|(name, version, more)| {
+                (
+                    format!("{name}-{version}/desc"),
+                    format!("%NAME%\n{name}\n\n%VERSION%\n{version}\n\n{more}"),
+                )
+            })
+            .collect();
+        let entries: Vec<Entry<'_>> = files
+            .iter()
+            .map(|(name, text)| plain(name, text.as_bytes()))
+            .collect();
+        let body = gzip(&entries_tar(&entries));
+        fs::create_dir_all(&self.config.sync_dir).expect("sync dir");
+        fs::write(self.config.sync_dir.join("core.db"), &body).expect("core.db");
+        self.server.route(
+            "/core/core.db",
+            Route::File { body, modified: Timestamp::from_second(1_700_000_000).expect("time") },
+        );
+    }
+
+    /// Installs or upgrades. `more` is for the `desc`, such as `%PROVIDES%`.
+    pub fn installed(&self, name: &str, version: &str, more: &str) {
+        self.removed(name);
+        let dir = self
+            .dir
+            .path
+            .join("db/local")
+            .join(format!("{name}-{version}"));
+        fs::create_dir(&dir).expect("package dir");
+        fs::write(
+            dir.join("desc"),
+            format!("%NAME%\n{name}\n\n%VERSION%\n{version}\n\n%BUILDDATE%\n500\n\n{more}"),
+        )
+        .expect("desc");
+    }
+
+    pub fn removed(&self, name: &str) {
+        for entry in fs::read_dir(self.dir.path.join("db/local"))
+            .expect("local")
+            .flatten()
+        {
+            let dir = entry
+                .file_name()
+                .into_string()
+                .expect("name");
+            if dir
+                .rsplitn(3, '-')
+                .nth(2)
+                .is_some_and(|own| own == name)
+            {
+                fs::remove_dir_all(entry.path()).expect("remove");
+            }
+        }
+    }
+
+    pub fn aur(&mut self, name: &str, base: &str, version: &str, modified: i64) {
+        self.infos.insert(
+            name.to_owned(),
+            info(name, base, version, modified),
+        );
+        self.server
+            .route("/rpc", Route::Infos(self.infos.clone()));
+    }
+
+    pub fn archive(&self, base: &str, files: &[(&str, &str)]) {
+        self.archive_bytes(base, snapshot(base, files));
+    }
+
+    pub fn archive_bytes(&self, base: &str, body: Vec<u8>) {
+        self.server.route(
+            &format!("/snapshot/{base}.tar.gz"),
+            Route::File { body, modified: Timestamp::from_second(1_700_000_000).expect("time") },
+        );
+    }
+
+    pub fn db(&self) -> PathBuf {
+        self.dir.path.join("db")
+    }
+}
+
+pub fn files(entries: &[(&str, &str)]) -> Files {
+    let mut files = Files::default();
+    for (name, text) in entries {
+        files
+            .add(
+                name,
+                File { exec: false, bytes: text.as_bytes().to_vec() },
+            )
+            .expect("a good name");
+    }
+    files
 }

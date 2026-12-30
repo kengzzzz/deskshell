@@ -200,6 +200,14 @@ impl SrcInfo {
     }
 }
 
+/// Whether `key` is a checksum array, for one architecture too.
+pub(super) fn is_sums(key: &str) -> bool {
+    let name = key
+        .split_once('_')
+        .map_or(key, |(name, _)| name);
+    SUMS.contains(&name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

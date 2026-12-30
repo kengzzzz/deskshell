@@ -440,6 +440,7 @@ pub fn pacman_config() -> deskshell_pacman::Config {
     pacman_config_from(
         env::var_os("DESKSHELL_PACMAN_CONF").as_deref(),
         env::var_os("XDG_CACHE_HOME").as_deref(),
+        env::var_os("XDG_STATE_HOME").as_deref(),
         env::var_os("HOME").as_deref(),
     )
 }
@@ -447,13 +448,15 @@ pub fn pacman_config() -> deskshell_pacman::Config {
 pub fn pacman_config_from(
     conf: Option<&OsStr>,
     cache: Option<&OsStr>,
+    state: Option<&OsStr>,
     home: Option<&OsStr>,
 ) -> deskshell_pacman::Config {
     let cache = cache
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(home.unwrap_or_default()).join(".cache"));
-    let mut config = deskshell_pacman::Config::system(&cache);
+    let state = state_home(state, home).unwrap_or_else(|| PathBuf::from(".local/state"));
+    let mut config = deskshell_pacman::Config::system(&cache, &state);
     if let Some(conf) = conf.filter(|conf| !conf.is_empty()) {
         config.conf = PathBuf::from(conf);
     }
@@ -564,16 +567,21 @@ mod tests {
 
     #[test]
     fn pacman_configs() {
-        let config = pacman_config_from(None, None, Some(OsStr::new("/home/u")));
+        let config = pacman_config_from(None, None, None, Some(OsStr::new("/home/u")));
         assert_eq!(config.conf, PathBuf::from("/etc/pacman.conf"));
         assert_eq!(
             config.sync_dir,
             PathBuf::from("/home/u/.cache/deskshell/pacman/sync")
         );
+        assert_eq!(
+            config.state,
+            PathBuf::from("/home/u/.local/state/deskshell/aur")
+        );
         assert_eq!(config.aur, deskshell_pacman::AUR_INFO);
         let config = pacman_config_from(
             Some(OsStr::new("/t/pacman.conf")),
             Some(OsStr::new("/t/cache")),
+            Some(OsStr::new("/t/state")),
             Some(OsStr::new("/home/u")),
         );
         assert_eq!(config.conf, PathBuf::from("/t/pacman.conf"));
@@ -581,7 +589,12 @@ mod tests {
             config.sync_dir,
             PathBuf::from("/t/cache/deskshell/pacman/sync")
         );
+        assert_eq!(
+            config.state,
+            PathBuf::from("/t/state/deskshell/aur")
+        );
         let config = pacman_config_from(
+            Some(OsStr::new("")),
             Some(OsStr::new("")),
             Some(OsStr::new("")),
             Some(OsStr::new("/h")),
@@ -590,6 +603,10 @@ mod tests {
         assert_eq!(
             config.sync_dir,
             PathBuf::from("/h/.cache/deskshell/pacman/sync")
+        );
+        assert_eq!(
+            config.state,
+            PathBuf::from("/h/.local/state/deskshell/aur")
         );
     }
 
@@ -639,6 +656,7 @@ mod tests {
                 (String::from("new"), update("new", true).new),
                 (String::from("tool"), update("tool", true).old),
             ],
+            ..Default::default()
         };
         let (packages, warning) = update_packages(report, &mut last_aur);
         assert_eq!(
@@ -677,6 +695,7 @@ mod tests {
         let config = pacman_config_from(
             Some(conf.as_os_str()),
             Some(dir.join("cache").as_os_str()),
+            Some(dir.join("state").as_os_str()),
             None,
         );
         let source = PacmanUpdates::new(config);
@@ -701,6 +720,7 @@ mod tests {
         runtime.spawn_blocking(move || held.recv());
         let config = pacman_config_from(
             Some(OsStr::new("/nonexistent/pacman.conf")),
+            None,
             None,
             None,
         );
