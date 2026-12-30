@@ -4,15 +4,15 @@ use std::fmt::Write as _;
 use std::time::SystemTime;
 
 use deskshell_auth::touch::{TouchState, fido_waiting};
+use deskshell_pacman::review::{Ready, Tool};
 use deskshell_system::Updates;
-use deskshell_system::install::{self, AuthStage};
+use deskshell_system::install::{self, AuthStage, Kind};
 use deskshell_ui::Theme;
 use tokio::sync::mpsc;
 use tracing::debug;
 
 use super::list::List;
-use crate::aur::review::{Ready, Tool};
-use crate::aur::runs::Kind;
+use crate::aur::desk;
 use crate::aur::step::tool_names;
 use crate::auth::{Outcome, Source, Stage, Text, UpdatesSheet};
 
@@ -110,7 +110,6 @@ pub fn command(outcome: Outcome, shown: &install::State) -> install::Command {
 pub struct Link {
     commands: Option<mpsc::UnboundedSender<install::Command>>,
     job: install::State,
-    kind: Kind,
     plan: Option<Plan>,
     count: u32,
     text: Text,
@@ -122,7 +121,6 @@ impl Default for Link {
         let mut link = Self {
             commands: None,
             job: install::State::default(),
-            kind: Kind::Install,
             plan: None,
             count: 0,
             text: Text::default(),
@@ -154,11 +152,6 @@ impl Link {
         true
     }
 
-    /// Until the job names its kind itself.
-    pub fn set_kind(&mut self, kind: Kind) -> bool {
-        std::mem::replace(&mut self.kind, kind) != kind
-    }
-
     /// Of the run that starts now.
     pub fn set_plan(&mut self, plan: Plan) {
         self.plan = Some(plan);
@@ -167,11 +160,12 @@ impl Link {
 
     /// The run was started by a shell before this one, so its plan has to be read from the disk.
     pub fn wants_plan(&self) -> Option<Kind> {
+        let kind = self.job.job.kind;
         let known = self
             .plan
             .as_ref()
-            .is_some_and(|plan| plan.is_for(self.kind));
-        (!known).then_some(self.kind)
+            .is_some_and(|plan| plan.is_for(kind));
+        (!known).then_some(kind)
     }
 
     pub fn set_updates(&mut self, updates: &Updates, now: SystemTime) {
@@ -189,7 +183,7 @@ impl Link {
             Some(Plan::Aur(ready)) => {
                 let count = ready
                     .as_ref()
-                    .map_or(0, |ready| ready.packages().count());
+                    .map_or(0, |ready| desk::packages(ready).count());
                 let total = usize::try_from(self.job.total()).unwrap_or(0);
                 aur_text(
                     if count == 0 { total } else { count },
@@ -203,6 +197,11 @@ impl Link {
 
     pub fn text(&self) -> &Text {
         &self.text
+    }
+
+    #[cfg(test)]
+    pub fn list(&self) -> &List {
+        &self.list
     }
 
     pub fn visible(&self) -> bool {

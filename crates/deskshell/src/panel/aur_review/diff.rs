@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::fmt::Write as _;
 
+use deskshell_pacman::review::{FileChange, Row};
 use deskshell_ui::Theme;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad, Renderer as _};
@@ -18,7 +19,6 @@ use iced::{
 
 use super::document::{At, Document, Line, Piece, place, text_of};
 use super::{Message, grouped};
-use crate::aur::review::{FileChange, Row};
 
 pub const ROW: f32 = 20.0;
 const SIZE: f32 = 12.0;

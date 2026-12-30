@@ -1,7 +1,9 @@
 //! Tests for the runner protocol lines, the PIN encoding and the line reader.
 
+use std::path::Path;
+
 use super::*;
-use crate::install::Phase;
+use crate::install::{Kind, Phase};
 
 #[test]
 fn a_state_line_reads_back_as_a_report() {
@@ -24,6 +26,41 @@ fn a_state_line_reads_back_as_a_report() {
         panic!("not a state");
     };
     assert_eq!(report.auth, AuthView::default());
+}
+
+#[test]
+fn each_kind_reads_back_from_a_state_line() {
+    for kind in [Kind::Install, Kind::AurBuild, Kind::AurInstall] {
+        let state = RunState {
+            kind,
+            item: Some(String::from("example-tool")),
+            index: 2,
+            count: 3,
+            failed: vec![String::from("example-theme-git")],
+            log: String::from("/cache/aur-build-example-tool.log"),
+            folder: Some(String::from("/cache/aur-build")),
+            tools_failed: true,
+            ..RunState::new("7", 3, 100)
+        };
+        let line = state_line(&state, AuthView::default());
+        let Some(FromRunner::State(report)) = FromRunner::parse(line.trim_end().as_bytes()) else {
+            panic!("not a state: {line}");
+        };
+        let job = report.job;
+        assert_eq!(job.kind, kind);
+        assert_eq!(job.item.as_deref(), Some("example-tool"));
+        assert_eq!((job.index, job.count), (2, 3));
+        assert_eq!(job.failed, ["example-theme-git"]);
+        assert_eq!(
+            job.log.as_deref(),
+            Some(Path::new("/cache/aur-build-example-tool.log"))
+        );
+        assert_eq!(
+            job.folder.as_deref(),
+            Some(Path::new("/cache/aur-build"))
+        );
+        assert!(job.tools_failed);
+    }
 }
 
 #[test]
@@ -254,6 +291,10 @@ fn a_state_of_control_bytes_stays_under_the_budget() {
     state.reboot = (0..40)
         .map(|_| "\u{3}".repeat(128))
         .collect();
+    state.failed.clone_from(&state.reboot);
+    state.item = Some("\u{4}".repeat(255));
+    state.log = "l".repeat(400);
+    state.folder = Some("f".repeat(400));
     let auth = AuthView { prompt: Some(2), pin_sent: Some(1), can_stop: true };
     let line = state_line(&state, auth);
     assert!(line.len() <= STATE_BUDGET, "{} bytes", line.len());

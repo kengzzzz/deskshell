@@ -1,6 +1,8 @@
 //! `deskshell update-run`: the runner inside the system update unit, serving its socket.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::os::fd::{BorrowedFd, OwnedFd};
@@ -13,6 +15,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use deskshell_pacman::review::{Ready, valid_name};
 use rustix::event::{EventfdFlags, PollFd, PollFlags};
 use rustix::fs::OFlags;
 use rustix::process::{Pid, Signal};
@@ -21,29 +24,52 @@ use rustix::termios::Winsize;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until};
 use tracing::{debug, info, warn};
 
+use super::aur::{self, Places};
+use super::build::{self, Built, Order, Step};
+use super::closed::{self, Stop};
 use super::fake::{self, Scenario};
 use super::gate::{CancelTaken, Gate, PinTaken, Turn};
+use super::launch::{Kind, Launch};
 use super::parse::{AUTH_MARKER, Progress, RunState, Splitter, Stripper};
 use super::protocol::{
     AuthView, FromClient, LineReader, Secret, answer_line, ok_line, refused_line, state_line,
 };
+use crate::systemd::Systemd;
 
-/// `sudo -v` in the pty sets the tty timestamp that the pacman call then uses. Nothing here may
-/// build a package, since the build would run beside that login.
+/// `sudo -v` in the pty sets the tty timestamp that the next sudo call then uses. Nothing here may
+/// build a package, since the build would run beside that login. The build tools are the arguments.
+/// They go in one call with the update, because the login can expire during a long one, and in a
+/// pacman call of their own, because `-Syu --asdeps` marks each upgraded package too.
 pub const CHILD_SCRIPT: &str = r#"
 sudo -A -v || exit 97
 echo "::system-update-auth-ok"
-sudo -A pacman -Syu --noconfirm --color never || exit $?
+if [ $# -eq 0 ]; then
+    sudo -A pacman -Syu --noconfirm --color never || exit $?
+else
+    sudo -A sh -c 'pacman -Syu --noconfirm --color never || exit $?
+        echo "::system-update-tools"
+        pacman -S --asdeps --needed --noconfirm --color never -- "$@" ||
+            echo "::system-update-tools-failed"' sh "$@" || exit $?
+fi
 sudo -k
 if command -v flatpak >/dev/null; then
     echo ":: Updating Flatpak apps..."
     flatpak update -y --noninteractive || echo "::system-update-flatpak-failed"
 fi
+"#;
+/// The package files are the arguments. They were checked before this starts.
+pub const AUR_INSTALL_SCRIPT: &str = r#"
+sudo -A -v || exit 97
+echo "::system-update-auth-ok"
+sudo -A pacman -U --noconfirm --color never -- "$@"
+status=$?
+sudo -k
+exit $status
 "#;
 /// A script, since `SUDO_ASKPASS` takes no arguments.
 pub const ASKPASS: &str = "/usr/lib/deskshell/update-askpass";
@@ -77,13 +103,25 @@ pub enum ChildScript {
     Fake(Scenario),
 }
 
+/// The bus of the user's systemd manager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bus {
+    Session,
+    At(String),
+    /// Only for a run with the fake child, which then cannot look for an old build.
+    None,
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub run_id: String,
-    pub total: i64,
+    pub launch: Launch,
+    /// A fake child also lets a run start outside [`UNIT`].
     pub child: ChildScript,
     pub dir: PathBuf,
-    pub log: PathBuf,
+    pub logs: PathBuf,
+    pub bus: Bus,
+    pub places: Places,
     pub pin_timeout: Duration,
     pub linger: Duration,
     pub modules: PathBuf,
@@ -186,7 +224,7 @@ fn remove_stale(dir: &Path, ours: &str) {
 }
 
 /// Truncated, mode 0600 also when it existed with another mode, never through a symlink.
-fn open_log(path: &Path) -> io::Result<File> {
+pub(super) fn open_log(path: &Path) -> io::Result<File> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -213,6 +251,38 @@ fn replace(path: &Path, text: &str) -> io::Result<()> {
     file.write_all(text.as_bytes())?;
     drop(file);
     fs::rename(&tmp, path)
+}
+
+async fn connect(bus: &Bus) -> zbus::Result<Option<Systemd>> {
+    const LIMIT: Duration = Duration::from_secs(10);
+    let connecting = async {
+        let conn = match bus {
+            Bus::Session => zbus::Connection::session().await?,
+            Bus::At(address) => {
+                zbus::connection::Builder::address(address.as_str())
+                    .build()
+                    .await?
+            }
+            Bus::None => return Ok(None),
+        };
+        Systemd::new(&conn).await.map(Some)
+    };
+    tokio::time::timeout(LIMIT, connecting)
+        .await
+        .unwrap_or_else(|_| {
+            Err(zbus::Error::Failure(String::from(
+                "the bus did not answer",
+            )))
+        })
+}
+
+fn log_file(kind: Kind) -> Option<&'static str> {
+    match kind {
+        Kind::Install => Some("system-update.log"),
+        Kind::AurInstall => Some("aur-install.log"),
+        // One for each package.
+        Kind::AurBuild => None,
+    }
 }
 
 fn kernel_gone(modules: &Path) -> bool {
@@ -252,6 +322,8 @@ enum Event {
     Synced(u64),
     PtyEnd,
     Exited(i32),
+    /// The check of the built packages, which comes between the PIN and sudo.
+    Checked(Result<Ready, String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,7 +339,7 @@ struct Runner {
     uid: u32,
     gate: Gate,
     progress: Progress,
-    log: File,
+    log: Option<File>,
     clients: HashMap<u64, Client>,
     next_client: u64,
     events_tx: mpsc::Sender<Event>,
@@ -279,7 +351,10 @@ struct Runner {
     /// handled, or a call right after the marker would be taken for a retry.
     held: Vec<(u64, u64)>,
     pty_done: bool,
-    forced: Option<&'static str>,
+    forced: Option<Cow<'static, str>>,
+    /// Set for a build, which can be cancelled until its end.
+    stop: Option<watch::Sender<bool>>,
+    installing: Option<Ready>,
     stripper: Stripper,
     splitter: Splitter,
     text: Vec<u8>,
@@ -297,6 +372,10 @@ struct Runner {
 pub async fn run(config: Config) -> u8 {
     if !valid_run_id(&config.run_id) {
         warn!(run_id = config.run_id, "not a run id");
+        return EXIT_FAILED;
+    }
+    if !valid_launch(&config.launch) {
+        warn!("not the names of packages");
         return EXIT_FAILED;
     }
     match &config.child {
@@ -336,16 +415,31 @@ pub async fn run(config: Config) -> u8 {
             return EXIT_FAILED;
         }
     };
-    let log = match open_log(&config.log) {
+    let kind = config.launch.kind();
+    let log_path = log_file(kind).map(|name| config.logs.join(name));
+    let log = match log_path
+        .as_deref()
+        .map(open_log)
+        .transpose()
+    {
         Ok(log) => log,
         Err(err) => {
-            warn!(%err, log = %config.log.display(), "cannot open the log");
+            warn!(%err, logs = %config.logs.display(), "cannot open the log");
             let _ = fs::remove_file(&socket);
             return EXIT_FAILED;
         }
     };
     let (events_tx, mut events) = mpsc::channel(EVENT_QUEUE);
-    let state = RunState::new(&config.run_id, config.total, now());
+    let total = config.launch.total();
+    let state = RunState {
+        kind,
+        phase: if kind.asks_pin() { "auth" } else { "running" },
+        count: if kind == Kind::AurBuild { total } else { 0 },
+        log: log_path.map_or_else(String::new, |path| {
+            path.to_string_lossy().into_owned()
+        }),
+        ..RunState::new(&config.run_id, i64::from(total), now())
+    };
     let mut runner = Runner {
         gate: Gate::new(&config.run_id),
         progress: Progress::new(state),
@@ -362,6 +456,8 @@ pub async fn run(config: Config) -> u8 {
         held: Vec::new(),
         pty_done: false,
         forced: None,
+        stop: None,
+        installing: None,
         stripper: Stripper::new(),
         splitter: Splitter::new(),
         text: Vec::with_capacity(8192),
@@ -375,20 +471,208 @@ pub async fn run(config: Config) -> u8 {
         ended: false,
         config,
     };
-    info!(
-        run_id = runner.config.run_id,
-        "the update waits for the PIN"
-    );
-    runner.publish(true);
-    let end = runner
-        .main(&listener, &mut events, &mut terms)
-        .await;
+    let end = match runner.clear_old_build(&mut terms).await {
+        Ok(Some(systemd)) if kind == Kind::AurBuild => {
+            info!(
+                run_id = runner.config.run_id,
+                "the AUR build starts"
+            );
+            runner
+                .build(systemd, &listener, &mut events, &mut terms)
+                .await
+        }
+        Ok(None) if kind == Kind::AurBuild => {
+            runner.forced = Some(Cow::Borrowed("There is no systemd to build with"));
+            End::Early { cancelled: false }
+        }
+        Ok(_) => {
+            info!(
+                run_id = runner.config.run_id,
+                "the update waits for the PIN"
+            );
+            runner.publish(true);
+            runner
+                .main(&listener, &mut events, &mut terms)
+                .await
+        }
+        Err(end) => end,
+    };
     runner
         .finish(end, &listener, &mut events, &mut terms)
         .await
 }
 
+fn valid_launch(launch: &Launch) -> bool {
+    match launch {
+        Launch::Install { tools, .. } => tools
+            .iter()
+            .all(|name| valid_name(name)),
+        Launch::AurBuild { bases } => {
+            !bases.is_empty()
+                && (0..)
+                    .zip(bases)
+                    .all(|(index, (base, _))| {
+                        valid_name(base)
+                            && bases[..index]
+                                .iter()
+                                .all(|(other, _)| other != base)
+                    })
+        }
+        Launch::AurInstall { .. } => true,
+    }
+}
+
 impl Runner {
+    /// No run may ask for a PIN or build beside a build of an earlier runner. No state goes out
+    /// before this is done.
+    async fn clear_old_build(
+        &mut self,
+        terms: &mut tokio::signal::unix::Signal,
+    ) -> Result<Option<Systemd>, End> {
+        let clear = async {
+            let systemd = connect(&self.config.bus)
+                .await
+                .map_err(|err| format!("systemd cannot be asked for an old build: {err}"))?;
+            match &systemd {
+                Some(systemd) if !closed::clear(systemd).await => Err(String::from(
+                    "An AUR build still runs and could not be stopped",
+                )),
+                None if self.config.child == ChildScript::Real => Err(String::from(
+                    "There is no bus to ask for an old build",
+                )),
+                _ => Ok(systemd),
+            }
+        };
+        let cleared = tokio::select! {
+            cleared = clear => cleared,
+            _ = terms.recv() => return Err(End::Terminated),
+        };
+        cleared.map_err(|why| {
+            warn!("{why}");
+            self.forced = Some(Cow::Owned(why));
+            End::Early { cancelled: false }
+        })
+    }
+
+    /// The build run has no gate, no PIN limit and no pty.
+    async fn build(
+        &mut self,
+        systemd: Systemd,
+        listener: &UnixListener,
+        events: &mut mpsc::Receiver<Event>,
+        terms: &mut tokio::signal::unix::Signal,
+    ) -> End {
+        let Launch::AurBuild { bases } = &self.config.launch else {
+            return End::Early { cancelled: false };
+        };
+        let order = Order {
+            systemd,
+            places: self.config.places.clone(),
+            logs: self.config.logs.clone(),
+            bases: bases.clone(),
+        };
+        let (stop, stopped) = watch::channel(false);
+        self.stop = Some(stop);
+        let (steps_tx, mut steps) = mpsc::channel(EVENT_QUEUE);
+        let mut task = tokio::spawn(build::run(order, steps_tx, Stop(stopped)));
+        self.publish(true);
+        let mut terminated = false;
+        loop {
+            tokio::select! {
+                accepted = listener.accept() => {
+                    if let Ok((stream, _)) = accepted {
+                        self.accept(stream);
+                    }
+                }
+                event = events.recv() => match event {
+                    Some(Event::Message(id, message)) => {
+                        let _ = self.message(id, message);
+                    }
+                    Some(Event::Bad(id) | Event::Gone(id)) => self.evict(id),
+                    Some(_) => {}
+                    None => return End::Terminated,
+                },
+                Some(step) = steps.recv() => self.step(step),
+                built = &mut task => {
+                    let end = self.built(built.unwrap_or_else(|_| Built {
+                        error: String::from("The build crashed"),
+                        ..Built::default()
+                    }));
+                    return if terminated { End::Terminated } else { end };
+                }
+                _ = terms.recv(), if !terminated => {
+                    info!("SIGTERM, the build is cancelled");
+                    terminated = true;
+                    self.stop_build();
+                }
+            }
+        }
+    }
+
+    fn step(&mut self, step: Step) {
+        let state = &mut self.progress.state;
+        match step {
+            Step::Building { index, base, log } => {
+                state.index = index;
+                state.item = Some(base);
+                state.log = log.to_string_lossy().into_owned();
+            }
+            Step::Built(count) => state.done = i64::from(count),
+            Step::Failed { base, error } => {
+                if state.failed.is_empty() {
+                    state.error = error;
+                }
+                state.failed.push(base);
+            }
+        }
+        self.publish(true);
+    }
+
+    fn built(&mut self, built: Built) -> End {
+        let state = &mut self.progress.state;
+        state.done = i64::from(built.ready);
+        state.failed = built.failed;
+        state.error = built.error;
+        match built.log {
+            Some(log) => state.log = log.to_string_lossy().into_owned(),
+            None if !state.failed.is_empty() => state.log.clear(),
+            None => {}
+        }
+        // A cancel that came as the result was written leaves the packages ready.
+        if built.cancelled || self.build_stops() {
+            return End::Early { cancelled: true };
+        }
+        End::Exited(if built.ready > 0 { 0 } else { 1 })
+    }
+
+    fn stop_build(&self) {
+        if let Some(stop) = &self.stop {
+            stop.send_replace(true);
+        }
+    }
+
+    fn build_stops(&self) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(|stop| *stop.borrow())
+    }
+
+    fn view(&self) -> AuthView {
+        if self.config.launch.kind().asks_pin() {
+            let view = self.gate.view();
+            if self.ended {
+                // A run that ends beside an old build never opened its first prompt.
+                return AuthView { prompt: None, can_stop: false, ..view };
+            }
+            return view;
+        }
+        AuthView {
+            prompt: None,
+            pin_sent: None,
+            can_stop: self.stop.is_some() && !self.build_stops() && !self.ended,
+        }
+    }
+
     async fn main(
         &mut self,
         listener: &UnixListener,
@@ -437,6 +721,11 @@ impl Runner {
                             }
                             exited = Some(rc);
                             drain_until = Some(Instant::now() + DRAIN);
+                        }
+                        Event::Checked(checked) => {
+                            if let Some(end) = self.checked(checked) {
+                                return end;
+                            }
                         }
                     }
                 }
@@ -609,6 +898,31 @@ impl Runner {
         let role = client.role;
         client.tx.as_ref()?;
         match (role, message) {
+            (Role::Shell, FromClient::Pin { .. }) if !self.config.launch.kind().asks_pin() => {
+                self.reply(id, Err("the run asks for no PIN"));
+            }
+            (Role::Shell, FromClient::Cancel { run_id })
+                if !self.config.launch.kind().asks_pin() =>
+            {
+                let refused = if run_id != self.config.run_id {
+                    Some("another run")
+                } else if self.ended {
+                    Some("the run ended")
+                } else if self.build_stops() {
+                    Some("the run was cancelled")
+                } else {
+                    None
+                };
+                if let Some(reason) = refused {
+                    info!(reason, "a cancel was refused");
+                    self.reply(id, Err(reason));
+                    return None;
+                }
+                info!("the build is cancelled");
+                self.stop_build();
+                self.publish(true);
+                self.reply(id, Ok(()));
+            }
             (Role::Shell, FromClient::Pin { run_id, prompt, pin }) => {
                 if self.ended {
                     self.reply(id, Err("the run ended"));
@@ -616,15 +930,9 @@ impl Runner {
                 }
                 match self.gate.pin(&run_id, prompt, pin) {
                     Ok(PinTaken::Start) => {
-                        info!(prompt, "the PIN came, sudo starts");
-                        if let Err(err) = self.start_child() {
-                            warn!(%err, "cannot start the update");
-                            self.forced = Some("The update could not start");
-                            self.reply(id, Ok(()));
-                            return Some(End::Early { cancelled: false });
-                        }
                         self.publish(true);
                         self.reply(id, Ok(()));
+                        return self.pin_came(prompt);
                     }
                     Ok(PinTaken::Answer(pin)) => {
                         info!(prompt, "the PIN goes to the askpass");
@@ -700,6 +1008,75 @@ impl Runner {
         None
     }
 
+    /// The built packages are checked after the PIN, so nothing can change them while it is typed.
+    fn pin_came(&mut self, prompt: i64) -> Option<End> {
+        match &self.config.launch {
+            Launch::Install { tools, .. } => {
+                info!(prompt, "the PIN came, sudo starts");
+                let tools: Vec<OsString> = tools
+                    .iter()
+                    .map(OsString::from)
+                    .collect();
+                self.start(CHILD_SCRIPT, &tools)
+            }
+            Launch::AurInstall { id, .. } => {
+                info!(
+                    prompt,
+                    "the PIN came, the built packages are checked"
+                );
+                let (places, id) = (self.config.places.clone(), *id);
+                let events = self.events_tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let checked = aur::check_ready(&places, &id);
+                    let _ = events.blocking_send(Event::Checked(checked));
+                });
+                None
+            }
+            Launch::AurBuild { .. } => None,
+        }
+    }
+
+    fn checked(&mut self, checked: Result<Ready, String>) -> Option<End> {
+        match checked {
+            Ok(ready) => {
+                info!("the built packages are unchanged, sudo starts");
+                let files: Vec<OsString> = ready
+                    .bases
+                    .iter()
+                    .flat_map(|base| &base.packages)
+                    .map(|package| package.file.clone().into_os_string())
+                    .collect();
+                self.installing = Some(ready);
+                if files.is_empty() {
+                    self.forced = Some(Cow::Borrowed("No built packages are there"));
+                    return Some(End::Early { cancelled: false });
+                }
+                self.start(AUR_INSTALL_SCRIPT, &files)
+            }
+            Err(why) => {
+                warn!(why, "the built packages are not installed");
+                self.log_line(&why);
+                self.forced = Some(Cow::Owned(why));
+                Some(End::Early { cancelled: false })
+            }
+        }
+    }
+
+    fn start(&mut self, script: &str, args: &[OsString]) -> Option<End> {
+        if let Err(err) = self.start_child(script, args) {
+            warn!(%err, "cannot start the update");
+            self.forced = Some(Cow::Borrowed("The update could not start"));
+            return Some(End::Early { cancelled: false });
+        }
+        None
+    }
+
+    fn log_line(&mut self, text: &str) {
+        if let Some(log) = &mut self.log {
+            let _ = writeln!(log, "{text}");
+        }
+    }
+
     fn ask_sync(&mut self) -> Option<u64> {
         if self.pty_done || self.gate.login() {
             return None;
@@ -747,7 +1124,7 @@ impl Runner {
             Turn::Refuse { fail } => {
                 if let Some(fail) = fail {
                     warn!("{fail}, the run fails");
-                    self.forced = Some(fail);
+                    self.forced = Some(Cow::Borrowed(fail));
                 }
                 self.send(
                     id,
@@ -768,11 +1145,33 @@ impl Runner {
 
     fn end_early(&mut self, cancelled: bool) {
         let kernel_gone = false;
-        self.progress
-            .finish(1, cancelled, self.forced, kernel_gone, now());
+        self.progress.finish(
+            1,
+            cancelled,
+            self.forced.as_deref(),
+            kernel_gone,
+            now(),
+        );
         self.write_last();
         self.ended = true;
         self.publish(true);
+    }
+
+    /// Packages that pacman did not take stay where they are.
+    fn settle_install(&mut self) {
+        let Some(ready) = self.installing.take() else {
+            return;
+        };
+        if self.progress.state.phase == "done" {
+            aur::installed(&self.config.places, &ready);
+        } else if self.progress.state.phase == "failed" {
+            let builds = self
+                .config
+                .places
+                .builds
+                .to_string_lossy();
+            self.progress.state.folder = Some(builds.into_owned());
+        }
     }
 
     fn write_last(&self) {
@@ -787,7 +1186,7 @@ impl Runner {
         }
     }
 
-    fn start_child(&mut self) -> io::Result<()> {
+    fn start_child(&mut self, script: &str, args: &[OsString]) -> io::Result<()> {
         let master =
             rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
         rustix::pty::grantpt(&master)?;
@@ -804,7 +1203,8 @@ impl Runner {
             ChildScript::Real => {
                 let mut command = tokio::process::Command::new("/bin/sh");
                 command
-                    .args(["-c", CHILD_SCRIPT])
+                    .args(["-c", script, "sh"])
+                    .args(args)
                     .env("SUDO_ASKPASS", ASKPASS);
                 command
             }
@@ -821,6 +1221,7 @@ impl Runner {
                 let mut command = tokio::process::Command::new("/proc/self/exe");
                 command
                     .args(["update-run", fake::CHILD_ARG, scenario.name()])
+                    .args(args)
                     .env_clear()
                     .env("PATH", &empty)
                     .env(fake::DIR_ENV, &dir);
@@ -894,7 +1295,7 @@ impl Runner {
     fn line(&mut self, text: &str, is_final: bool) {
         let handled = self.progress.handle(text, is_final);
         if handled.log {
-            let _ = writeln!(self.log, "{}", text.trim());
+            self.log_line(text.trim());
         }
         if handled.marker {
             info!("sudo took the PIN, pacman runs");
@@ -908,7 +1309,7 @@ impl Runner {
     }
 
     fn publish(&mut self, force: bool) {
-        let view = self.gate.view();
+        let view = self.view();
         let state = &self.progress.state;
         let force = force
             || view != self.last_view
@@ -961,16 +1362,25 @@ impl Runner {
                 End::Early { cancelled } => (1, cancelled),
                 End::Terminated => (1, true),
             };
-            let kernel_gone = rc == 0 && kernel_gone(&self.config.modules);
-            self.progress
-                .finish(rc, cancelled, self.forced, kernel_gone, now());
+            let kind = self.config.launch.kind();
+            let kernel_gone = rc == 0 && kind.asks_pin() && kernel_gone(&self.config.modules);
+            self.progress.finish(
+                rc,
+                cancelled,
+                self.forced.as_deref(),
+                kernel_gone,
+                now(),
+            );
+            self.settle_install();
             self.write_last();
             self.ended = true;
             self.publish(true);
         }
         let state = &self.progress.state;
         info!(phase = state.phase, rc = ?state.rc, error = state.error, "the update ended");
-        let _ = self.log.flush();
+        if let Some(log) = &mut self.log {
+            let _ = log.flush();
+        }
         let code = match state.phase {
             "done" => EXIT_DONE,
             "cancelled" => EXIT_CANCELLED,

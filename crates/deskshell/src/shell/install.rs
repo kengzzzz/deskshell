@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use deskshell_ipc::{self as ipc, Reply};
 use deskshell_notify::Command as NotifyCommand;
+use deskshell_pacman::review::Stand;
 use deskshell_system::State as SystemState;
 use deskshell_system::install;
 use iced::futures::{Stream, StreamExt, stream};
@@ -13,7 +14,6 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info};
 
 use super::{Message, Shell};
-use crate::aur::review::Stand;
 use crate::aur::step::Step;
 use crate::aur::toast;
 use crate::auth;
@@ -109,6 +109,7 @@ impl Shell {
             }
             Event::Status | Event::Tick => self.updates_sheet_sync(true),
             Event::Effects(effects) => {
+                let mut ends = Vec::new();
                 for effect in effects {
                     match effect {
                         install::Effect::RefreshUpdates => self.bar_refresh_updates(),
@@ -116,11 +117,11 @@ impl Shell {
                             let aur = self.aur.desk.count(Stand::ToReview) as u32;
                             self.send_notify(NotifyCommand::Post(updates::post(notice, aur)));
                         }
+                        install::Effect::Ended(ended) => ends.push(self.aur_ended(ended)),
                     }
                 }
-                Task::none()
+                Task::batch(ends)
             }
-            Event::Ended(ended) => self.aur_ended(ended),
         }
     }
 
@@ -396,10 +397,7 @@ mod tests {
         let (client, task) = ipc.call(&mut shell, "start").await;
         run(task).await;
         assert_matches!(client.await.unwrap(), Ok(Reply::Unit));
-        assert_matches!(
-            sent.try_recv(),
-            Ok(install::Command::Start { .. })
-        );
+        assert_matches!(sent.try_recv(), Ok(install::Command::Start(_)));
         let (client, task) = ipc.call(&mut shell, "cancel").await;
         cancel_current(&mut sent)
             .send(install::CancelReply::Cancelled)
@@ -467,7 +465,7 @@ mod tests {
         let mut total = |shell: &mut Shell| {
             let _ = shell.updates_request(Request::Start);
             match sent.try_recv() {
-                Ok(install::Command::Start { total }) => total,
+                Ok(install::Command::Start(launch)) => launch.total(),
                 other => panic!("expected a start, got {other:?}"),
             }
         };

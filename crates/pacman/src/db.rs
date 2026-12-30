@@ -1,6 +1,5 @@
 //! The `local` database dir and the sync database tars.
 
-use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
@@ -17,19 +16,20 @@ pub struct Local {
     pub name: String,
     pub version: String,
     pub ignored: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Sync {
-    pub version: String,
-    pub ignored: bool,
+    /// One on each line.
+    pub provides: String,
+    /// Unix time, 0 when unknown.
+    pub build_date: i64,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Desc<'a> {
-    name: &'a str,
-    version: &'a str,
-    groups: &'a str,
+pub struct Desc<'a> {
+    pub name: &'a str,
+    pub version: &'a str,
+    pub groups: &'a str,
+    /// One on each line.
+    pub provides: &'a str,
+    pub build_date: &'a str,
 }
 
 fn desc(text: &str) -> Desc<'_> {
@@ -46,6 +46,8 @@ fn desc(text: &str) -> Desc<'_> {
             "%NAME%" => out.name = value,
             "%VERSION%" => out.version = value,
             "%GROUPS%" => out.groups = value,
+            "%PROVIDES%" => out.provides = value,
+            "%BUILDDATE%" => out.build_date = value,
             _ => {}
         }
         rest = &body[end..];
@@ -108,6 +110,8 @@ pub fn read_local(dir: &Path, conf: &PacmanConf) -> io::Result<Vec<Local>> {
             name: desc.name.to_owned(),
             version: desc.version.to_owned(),
             ignored: conf.ignored(desc.name, desc.groups),
+            provides: desc.provides.to_owned(),
+            build_date: desc.build_date.parse().unwrap_or(0),
         });
     }
     Ok(packages)
@@ -119,31 +123,27 @@ pub enum ReadError {
     Bad(String),
 }
 
-/// The stream is read past the tar's end, so the gzip and zstd checksums are checked.
-/// `limits` bound the unpacked bytes and each `desc`.
-pub fn read_sync(
-    path: &Path,
-    installed: &HashSet<&str>,
-    conf: &PacmanConf,
-    limits: &Limits,
+impl ReadError {
+    fn at(deadline: Instant, err: &dyn std::fmt::Display) -> Self {
+        if Instant::now() >= deadline { Self::TimedOut } else { Self::Bad(err.to_string()) }
+    }
+}
+
+/// The unpacked bytes of a compressed or plain tar, told apart by its first bytes.
+pub fn unpacked<'a>(
+    source: impl BufRead + 'a,
+    limit: u64,
     deadline: Instant,
-) -> Result<HashMap<String, Sync>, ReadError> {
-    let bad = |err: &dyn std::fmt::Display| {
-        if Instant::now() >= deadline {
-            ReadError::TimedOut
-        } else {
-            ReadError::Bad(err.to_string())
-        }
-    };
-    let file = File::open(path).map_err(|err| bad(&err))?;
-    let mut reader = Clocked { inner: BufReader::with_capacity(64 * 1024, file), deadline };
+) -> Result<Bounded<Box<dyn Read + 'a>>, ReadError> {
+    let bad = |err: &dyn std::fmt::Display| ReadError::at(deadline, err);
+    let mut reader = Clocked { inner: source, deadline };
     let head = reader
         .fill_buf()
         .map_err(|err| bad(&err))?;
     if head.is_empty() {
         return Err(ReadError::Bad(String::from("the file is empty")));
     }
-    let stream: Box<dyn Read> = match Format::of(head) {
+    let stream: Box<dyn Read + 'a> = match Format::of(head) {
         Format::Gzip => Box::new(flate2::bufread::MultiGzDecoder::new(reader)),
         Format::Zstd => {
             Box::new(Zstd::new(reader, deadline).map_err(|err| bad(&format!("zstd: {err}")))?)
@@ -155,12 +155,26 @@ pub fn read_sync(
             )));
         }
     };
-    let bounded =
-        Bounded { inner: stream, read: 0, limit: limits.unpacked, deadline, next_check: 0 };
-    let mut packages = HashMap::new();
+    Ok(Bounded::new(stream, limit, deadline))
+}
+
+/// Calls `each` for every package in a sync database. The stream is read past the tar's end,
+/// so the gzip and zstd checksums are checked. `limits` bound the unpacked bytes and each `desc`.
+pub fn read_sync(
+    path: &Path,
+    limits: &Limits,
+    deadline: Instant,
+    mut each: impl FnMut(&Desc<'_>),
+) -> Result<(), ReadError> {
+    let bad = |err: &dyn std::fmt::Display| ReadError::at(deadline, err);
+    let file = File::open(path).map_err(|err| bad(&err))?;
     let mut text = String::new();
     let mut dir = Vec::new();
-    let mut archive = tar::Archive::new(bounded);
+    let mut archive = tar::Archive::new(unpacked(
+        BufReader::with_capacity(64 * 1024, file),
+        limits.unpacked,
+        deadline,
+    )?);
     for entry in archive
         .entries()
         .map_err(|err| bad(&err))?
@@ -191,22 +205,14 @@ pub fn read_sync(
         if let Some(error) = invalid(&dir, &desc) {
             return Err(ReadError::Bad(error));
         }
-        if installed.contains(desc.name) {
-            packages.insert(
-                desc.name.to_owned(),
-                Sync {
-                    version: desc.version.to_owned(),
-                    ignored: conf.ignored(desc.name, desc.groups),
-                },
-            );
-        }
+        each(&desc);
     }
     let mut rest = archive.into_inner();
     io::copy(&mut rest, &mut io::sink()).map_err(|err| bad(&err))?;
     if Instant::now() >= deadline {
         return Err(ReadError::TimedOut);
     }
-    Ok(packages)
+    Ok(())
 }
 
 fn expired(deadline: Instant) -> io::Result<()> {
@@ -247,12 +253,18 @@ impl<R: BufRead> BufRead for Clocked<R> {
 
 const CHECK_EVERY: u64 = 256 * 1024;
 
-struct Bounded<R> {
+pub struct Bounded<R> {
     inner: R,
     read: u64,
     limit: u64,
     deadline: Instant,
     next_check: u64,
+}
+
+impl<R> Bounded<R> {
+    pub fn new(inner: R, limit: u64, deadline: Instant) -> Self {
+        Self { inner, read: 0, limit, deadline, next_check: 0 }
+    }
 }
 
 impl<R: Read> Read for Bounded<R> {
@@ -399,25 +411,12 @@ mod tests {
         let mut tar = vec![0u8; 512 * 4];
         tar[257..262].copy_from_slice(b"ustar");
         fs::write(&path, &tar).unwrap();
-        let conf = PacmanConf {
-            db_path: path.clone(),
-            arch: String::from("x86_64"),
-            ignore_pkg: Vec::new(),
-            ignore_group: Vec::new(),
-            repos: Vec::new(),
-        };
-        let installed = HashSet::new();
         let limits = Limits::default();
-        let read = read_sync(&path, &installed, &conf, &limits, Instant::now());
+        let read = read_sync(&path, &limits, Instant::now(), |_| {});
         assert_eq!(read, Err(ReadError::TimedOut));
 
-        let mut slow = Bounded {
-            inner: io::repeat(0),
-            read: 0,
-            limit: u64::MAX,
-            deadline: Instant::now() + std::time::Duration::from_millis(50),
-            next_check: 0,
-        };
+        let deadline = Instant::now() + std::time::Duration::from_millis(50);
+        let mut slow = Bounded::new(io::repeat(0), u64::MAX, deadline);
         let error = io::copy(&mut slow, &mut io::sink()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         let _ = fs::remove_file(&path);
@@ -426,10 +425,17 @@ mod tests {
     #[test]
     fn descs() {
         let text = "%FILENAME%\nfoo-1.0-1-x86_64.pkg.tar.zst\n\n%NAME%\nfoo\n\n%BASE%\nfoo\n\n\
-                    %VERSION%\n1:1.0-1\n\n%GROUPS%\nbase-devel\nxorg\n\n%DEPENDS%\nbar\n\n";
+                    %VERSION%\n1:1.0-1\n\n%GROUPS%\nbase-devel\nxorg\n\n%DEPENDS%\nbar\n\n\
+                    %BUILDDATE%\n1700000000\n\n%PROVIDES%\nbar=2\nlibfoo.so=1-64\n\n";
         assert_eq!(
             desc(text),
-            Desc { name: "foo", version: "1:1.0-1", groups: "base-devel\nxorg" }
+            Desc {
+                name: "foo",
+                version: "1:1.0-1",
+                groups: "base-devel\nxorg",
+                provides: "bar=2\nlibfoo.so=1-64",
+                build_date: "1700000000",
+            }
         );
         assert_eq!(desc(""), Desc::default());
         assert_eq!(

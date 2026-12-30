@@ -305,6 +305,28 @@ fn inet_aton(text: &str) -> Option<Ipv4Addr> {
     Some(Ipv4Addr::from(value))
 }
 
+/// A small file, without a cache. One byte past `limit` is read, so the caller sees that it is
+/// larger.
+pub fn bytes(
+    agent: &ureq::Agent,
+    url: &str,
+    limit: u64,
+    deadline: Instant,
+) -> Result<Vec<u8>, String> {
+    let mut response = send(agent, url, deadline, None)?;
+    if response.status() != StatusCode::OK {
+        return Err(format!("HTTP {}", response.status()));
+    }
+    let mut bytes = Vec::new();
+    response
+        .body_mut()
+        .as_reader()
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| err.to_string())?;
+    Ok(bytes)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fetched {
     NotModified,

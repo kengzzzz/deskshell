@@ -1,10 +1,9 @@
 //! What comes next: the main button of the review, and what follows the end of a run.
 
 use deskshell_notify::Post;
+use deskshell_system::install::{Ended, Kind, Launch, Outcome};
 
 use super::desk::Desk;
-use super::review::{Digest, Stand};
-use super::runs::{Ended, Kind, Launch, Outcome};
 use super::{Inputs, toast};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,9 +66,9 @@ pub fn launch(step: Step, inputs: Inputs<'_>) -> Option<Launch> {
                 .collect(),
         }),
         Step::Build => {
-            let bases: Vec<(String, Digest)> = desk
+            let bases: Vec<_> = desk
                 .builds()
-                .map(|(entry, digest)| (entry.waiting.base.clone(), digest.clone()))
+                .map(|(entry, digest)| (entry.waiting.base.clone(), digest))
                 .collect();
             (!bases.is_empty()).then_some(Launch::AurBuild { bases })
         }
@@ -81,15 +80,6 @@ pub fn launch(step: Step, inputs: Inputs<'_>) -> Option<Launch> {
     }
 }
 
-/// What the ended run said of itself.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Said<'a> {
-    pub done: i64,
-    pub error: &'a str,
-    /// The bases of a build run, when this shell started it.
-    pub built: Option<&'a [(String, Digest)]>,
-}
-
 #[derive(Debug, Default, PartialEq)]
 pub struct Next {
     pub step: Option<Step>,
@@ -98,7 +88,7 @@ pub struct Next {
 
 /// The second PIN sheet opens by itself only over the open review. A run starts only when the unit
 /// of the one before is gone, and otherwise the toast offers it.
-pub fn after(ended: &Ended, said: Said<'_>, desk: &Desk, review_open: bool) -> Next {
+pub fn after(ended: &Ended, desk: &Desk, review_open: bool) -> Next {
     match (ended.kind, ended.outcome) {
         (_, Outcome::Cancelled) | (Kind::Install, Outcome::Failed) => Next::default(),
         (Kind::Install, Outcome::Done) => {
@@ -112,29 +102,17 @@ pub fn after(ended: &Ended, said: Said<'_>, desk: &Desk, review_open: bool) -> N
             }
         }
         (Kind::AurBuild, Outcome::Done | Outcome::Failed) => {
-            let failed: Vec<_> = desk
-                .entries
-                .iter()
-                .filter(|entry| entry.stand() == Stand::Failed)
-                .filter(|entry| {
-                    said.built.is_none_or(|built| {
-                        built
-                            .iter()
-                            .any(|(base, _)| *base == entry.waiting.base)
-                    })
-                })
-                .collect();
             let opens = desk.ready.is_some() && review_open && ended.unit_gone;
             Next {
                 step: opens.then_some(Step::Install),
-                post: toast::built(desk, &failed, said.error, opens),
+                post: toast::built(desk, &ended.job, opens),
             }
         }
         (Kind::AurInstall, Outcome::Done) => {
-            Next { step: None, post: Some(toast::installed(said.done)) }
+            Next { step: None, post: Some(toast::installed(&ended.job)) }
         }
         (Kind::AurInstall, Outcome::Failed) => {
-            Next { step: None, post: Some(toast::not_installed(desk, said.error)) }
+            Next { step: None, post: Some(toast::not_installed(&ended.job)) }
         }
     }
 }

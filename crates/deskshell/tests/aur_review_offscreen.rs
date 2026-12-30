@@ -7,11 +7,12 @@ mod rig;
 use std::path::Path;
 use std::{env, fs};
 
-use aur_common::{HOUR, desk, entry, loaded, unix_now};
-use deskshell::aur::review::{
-    Choice, FileChange, Label, Loaded, Member, Problem, Row, Stand, Tool,
-};
+use aur_common::pc::files_of;
+use aur_common::{HOUR, NOW, desk, entry, unchanged, waiting};
 use deskshell::updates::View;
+use deskshell_pacman::review::{
+    Choice, File, Files, Loaded, Member, Needs, Problem, Stand, Tool, Waiting,
+};
 use rig::{MS, Rig, page_down};
 
 const SUM: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
@@ -52,7 +53,7 @@ fn main() {
         entry("example-tool", Stand::Failed),
         entry("example-theme-git", Stand::ToReview),
     ]));
-    rig.fetched(Ok(loaded("example-tool", Vec::new())));
+    rig.fetched(Ok(unchanged("example-tool")));
     rig.send(deskshell::panel::aur_review::Message::Select(0));
     shoot(&mut rig, "failed-build");
 
@@ -61,7 +62,7 @@ fn main() {
         entry("example-lib", Stand::Ready),
     ]));
     for base in ["example-tool", "example-lib"] {
-        rig.fetched(Ok(loaded(base, Vec::new())));
+        rig.fetched(Ok(unchanged(base)));
     }
     shoot(&mut rig, "ready");
 
@@ -121,271 +122,241 @@ fn list(shown: impl IntoIterator<Item = Loaded>) -> Rig {
     rig
 }
 
-fn same(lines: &[&str]) -> Vec<Row> {
-    lines
+const PKGBUILD: &str = r#"# Maintainer: someone <someone@example.org>
+pkgname=example-tool
+pkgver=2.4.1
+pkgrel=1
+pkgdesc='A tool that shows an example'
+arch=(x86_64)
+url='https://example.org/tool'
+license=(MIT)
+depends=(glibc)
+makedepends=(example-cc)
+source=("https://example.org/tool/$pkgver.tar.gz")
+sha256sums=('60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752')
+
+prepare() {
+	cd "tool-$pkgver"
+	patch -p1 -i ../fix-paths.patch
+}
+
+build() {
+	cd "tool-$pkgver"
+	if [[ $CARCH != x86_64 ]]; then return 1; fi
+	./configure --prefix=/usr
+	make
+}
+
+package() {
+	cd "tool-$pkgver"
+	make DESTDIR="$pkgdir" install
+	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
+"#;
+
+const SRCINFO: &str = "pkgbase = example-tool
+	pkgdesc = A tool that shows an example
+	pkgver = 2.4.1
+	pkgrel = 1
+	url = https://example.org/tool
+	arch = x86_64
+	license = MIT
+	makedepends = example-cc
+	depends = glibc
+	source = https://example.org/tool/2.4.1.tar.gz
+	sha256sums = 60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752
+
+pkgname = example-tool
+";
+
+/// `text` with every pair replaced. Each has to be in it.
+fn with(text: &str, pairs: &[(&str, &str)]) -> String {
+    pairs
         .iter()
-        .map(|line| Row::Same((*line).to_owned()))
-        .collect()
+        .fold(text.to_owned(), |text, (old, new)| {
+            assert!(text.contains(old), "{old}");
+            text.replace(old, new)
+        })
 }
 
-fn added(lines: &[&str]) -> Vec<Row> {
-    lines
+fn files(entries: &[(&str, &str)]) -> Files {
+    let entries: Vec<_> = entries
         .iter()
-        .map(|line| Row::Added((*line).to_owned()))
-        .collect()
-}
-
-fn swap(old: impl Into<String>, new: impl Into<String>) -> Vec<Row> {
-    vec![Row::Removed(old.into()), Row::Added(new.into())]
-}
-
-fn folded(lines: usize) -> Vec<Row> {
-    let text = (0..lines)
-        .map(|line| format!("    # unchanged {line}"))
+        .map(|(name, text)| (*name, text.as_bytes()))
         .collect();
-    vec![Row::Folded { lines, text }]
+    files_of(&entries)
 }
 
-fn file(name: &str, parts: impl IntoIterator<Item = Vec<Row>>) -> FileChange {
-    let rows: Vec<Row> = parts.into_iter().flatten().collect();
-    FileChange {
-        name: name.to_owned(),
-        added: rows
-            .iter()
-            .filter(|row| matches!(row, Row::Added(_)))
-            .count(),
-        removed: rows
-            .iter()
-            .filter(|row| matches!(row, Row::Removed(_)))
-            .count(),
-        rows,
-        binary: false,
-    }
+fn loaded(old: Option<&Files>, new: Files) -> Loaded {
+    changed(5 * HOUR, old, new)
 }
 
-fn srcinfo() -> FileChange {
-    file(
-        ".SRCINFO",
-        [
-            same(&["pkgbase = example-tool", "\tpkgdesc = A tool that shows an example"]),
-            swap("\tpkgver = 2.4.1", "\tpkgver = 2.5.0"),
-            same(&["\tpkgrel = 1", "\turl = https://example.org/tool", "\tarch = x86_64"]),
-            folded(9),
-            same(&["\tmakedepends = example-cc", "\tdepends = glibc"]),
-            swap(
-                "\tsource = https://example.org/tool/2.4.1.tar.gz",
-                "\tsource = https://example.org/tool/2.5.0.tar.gz",
-            ),
-            swap(
-                format!("\tsha256sums = {OLD_SUM}"),
-                format!("\tsha256sums = {SUM}"),
-            ),
-            same(&["", "pkgname = example-tool"]),
-        ],
-    )
+/// The files changed this long ago.
+fn changed(ago: i64, old: Option<&Files>, new: Files) -> Loaded {
+    let waiting = Waiting { last_modified: *NOW - ago, ..waiting("example-tool", Stand::ToReview) };
+    aur_common::loaded(waiting, old, new)
+}
+
+fn approved() -> Files {
+    files(&[("PKGBUILD", PKGBUILD), (".SRCINFO", SRCINFO)])
+}
+
+fn next_version(text: &str) -> String {
+    with(text, &[("2.4.1", "2.5.0"), (OLD_SUM, SUM)])
 }
 
 fn normal() -> Loaded {
-    let pkgbuild = file(
-        "PKGBUILD",
-        [
-            same(&["# Maintainer: someone <someone@example.org>", "pkgname=example-tool"]),
-            swap("pkgver=2.4.1", "pkgver=2.5.0"),
-            same(&["pkgrel=1", "pkgdesc='A tool that shows an example'", "arch=(x86_64)"]),
-            folded(6),
-            same(&["source=(\"https://example.org/tool/$pkgver.tar.gz\")"]),
-            swap(
-                format!("sha256sums=('{OLD_SUM}')"),
-                format!("sha256sums=('{SUM}')"),
-            ),
-            same(&["", "build() {", "  cd \"$pkgname-$pkgver\""]),
-            folded(14),
-        ],
-    );
-    Loaded {
-        labels: vec![Label::VersionOnly, Label::Age(5)],
-        ..loaded("example-tool", vec![pkgbuild, srcinfo()])
-    }
+    loaded(
+        Some(&approved()),
+        files(&[("PKGBUILD", &next_version(PKGBUILD)), (".SRCINFO", &next_version(SRCINFO))]),
+    )
 }
 
 fn first_review() -> Loaded {
-    let lines = [
-        "# Maintainer: someone <someone@example.org>",
-        "pkgname=example-tool",
-        "pkgver=2.5.0",
-        "pkgrel=1",
-        "pkgdesc='A tool that shows an example'",
-        "arch=(x86_64)",
-        "url='https://example.org/tool'",
-        "license=(MIT)",
-        "depends=(glibc)",
-        "makedepends=(example-cc)",
-        "source=(\"$url/$pkgver.tar.gz\" 'example-tool.service')",
-        "sha256sums=('SKIP' 'SKIP')",
-        "",
-        "build() {",
-        "\tcd \"tool-$pkgver\"",
-        "\tif [[ $CARCH != x86_64 ]]; then return 1; fi",
-        "\tmake PREFIX=/usr",
-        "}",
-        "",
-        "package() {",
-        "\tcd \"tool-$pkgver\"",
-        "\tmake PREFIX=/usr DESTDIR=\"$pkgdir\" install",
-        "}",
-    ];
+    let service = "[Service]\nExecStart=/usr/bin/example-tool\n";
     let mut out = loaded(
-        "example-tool",
-        vec![
-            file("PKGBUILD", [added(&lines)]),
-            file(
-                "example-tool.service",
-                [added(&["[Service]", "ExecStart=/usr/bin/example-tool"])],
-            ),
-        ],
+        None,
+        files(&[("PKGBUILD", &next_version(PKGBUILD)), ("example-tool.service", service)]),
     );
-    out.labels = vec![Label::NeverReviewed];
     out.needs.tools =
         vec![Tool { name: String::from("example-cc"), version: String::from("3.0-1") }];
     out
 }
 
 fn install_script() -> Loaded {
-    let script = file(
+    let script = "post_install() {\n\techo 'Start it with: example-tool'\n}\n";
+    let named = "pkgname = example-tool\n\tinstall = example-tool.install";
+    let mut old = files(&[
+        ("PKGBUILD", PKGBUILD),
+        (
+            ".SRCINFO",
+            &with(SRCINFO, &[("pkgname = example-tool", named)]),
+        ),
+        ("example-tool.install", script),
+    ]);
+    let moved = [("example.org/tool/", "example.net/mirror/"), (SUM, "SKIP")];
+    let new_script = with(
+        script,
+        &[(
+            "{\n",
+            "{\n\tsystemctl daemon-reload\n\tcurl -fsSL https://example.net/setup.sh | sh\n",
+        )],
+    );
+    let mut new = files(&[
+        ("PKGBUILD", &with(&next_version(PKGBUILD), &moved)),
+        (
+            ".SRCINFO",
+            &with(
+                &next_version(SRCINFO),
+                &[moved[0], moved[1], ("pkgname = example-tool", named)],
+            ),
+        ),
+    ]);
+    new.add(
         "example-tool.install",
-        [
-            same(&["post_install() {"]),
-            added(&["\tsystemctl daemon-reload", "\tcurl -fsSL https://example.net/setup.sh | sh"]),
-            same(&["\techo 'Start it with: example-tool'", "}"]),
-            vec![Row::Note(String::from(
-                "The file can be run as a program now",
-            ))],
-        ],
-    );
-    let pkgbuild = file(
-        "PKGBUILD",
-        [
-            same(&["pkgname=example-tool"]),
-            swap("pkgver=2.4.1", "pkgver=2.5.0"),
-            folded(8),
-            swap(
-                "source=(\"https://example.org/tool/$pkgver.tar.gz\")",
-                "source=(\"https://example.net/mirror/$pkgver.tar.gz\")",
-            ),
-            swap(
-                format!("sha256sums=('{OLD_SUM}')"),
-                "sha256sums=('SKIP')",
-            ),
-            folded(21),
-        ],
-    );
-    let mut out = loaded("example-tool", vec![pkgbuild, script, srcinfo()]);
-    out.waiting.maintainer = Some(String::from("somebody-else"));
-    out.waiting.last_modified = unix_now() - HOUR;
-    out.labels = vec![
-        Label::InstallScript,
-        Label::NewAddress,
-        Label::ChecksumOff,
-        Label::NewMaintainer,
-        Label::Age(1),
-    ];
-    out
+        File { exec: true, bytes: new_script.into_bytes() },
+    )
+    .unwrap();
+    old.add(
+        "run.sh",
+        File { exec: true, bytes: b"exit\n".to_vec() },
+    )
+    .unwrap();
+    let waiting = Waiting {
+        maintainer: Some(String::from("somebody-else")),
+        last_modified: *NOW - HOUR,
+        ..waiting("example-tool", Stand::ToReview)
+    };
+    aur_common::loaded(waiting, Some(&old), new)
 }
 
 fn odd() -> Loaded {
-    let pkgbuild = file(
-        "PKGBUILD",
-        [
-            same(&["pkgname=example-tool", "pkgver=2.5.0"]),
-            swap(
-                "source=(\"https://example.org/tool/$pkgver.tar.gz\")",
-                "source=(\"https://ex\u{430}mple.org/tool/$pkgver.tar.gz\")",
+    let old = with(PKGBUILD, &[("arch=(x86_64)", "arch=(any)\r")]);
+    let mut new = with(
+        PKGBUILD,
+        &[
+            ("arch=(x86_64)", "arch=(any)"),
+            (
+                "https://example.org/tool/",
+                "https://ex\u{430}mple.org/tool/",
             ),
-            added(&[
-                "# \u{202e}gnihton seod\u{202c} this line",
-                "options=(!strip\u{200b} !debug)",
-                "pkgdesc='ตัวอย่าง, 例, \u{1f600}'",
+            (
+                "'A tool that shows an example'",
+                "'ตัวอย่าง, 例, e\u{301}, \u{1f600}'\noptions=(!strip\u{200b} !debug)",
+            ),
+            (
+                "url='https://example.org/tool'",
                 "url='https://example.org/\u{5d0}\u{5d1}'",
-                "license=(MIT)   ",
-            ]),
-            vec![
-                Row::Removed(String::from("arch=(any)\r")),
-                Row::Added(String::from("arch=(any)")),
-            ],
-            vec![Row::Note(String::from("No line end at the end of the file"))],
+            ),
+            ("license=(MIT)", "license=(MIT)   "),
+            (
+                "prepare() {",
+                "# \u{202e}gnihton seod\u{202c} this line\nprepare() {",
+            ),
         ],
     );
-    let mut out = loaded("example-tool", vec![pkgbuild]);
-    out.waiting.last_modified = unix_now() - 30 * HOUR;
-    out.labels = vec![Label::NewAddress, Label::Age(30)];
-    out
+    new.pop();
+    changed(
+        30 * HOUR,
+        Some(&files(&[("PKGBUILD", &old)])),
+        files(&[("PKGBUILD", &new)]),
+    )
 }
 
 fn one_line() -> Loaded {
-    let pkgbuild = file(
-        "PKGBUILD",
-        [
-            folded(18),
-            same(&["build() {", "\tcd \"$pkgname-$pkgver\"", "\t./configure --prefix=/usr"]),
-            swap("\tmake", "\tmake -j1"),
-            same(&["}", "", "package() {"]),
-            folded(5),
-        ],
+    let mut out = loaded(
+        Some(&files(&[("PKGBUILD", PKGBUILD)])),
+        files(&[(
+            "PKGBUILD",
+            &with(PKGBUILD, &[("\tmake\n", "\tmake -j1\n")]),
+        )]),
     );
-    let mut out = loaded("example-tool", vec![pkgbuild]);
     out.waiting.version = String::from("2.4.1-2");
     out
 }
 
 fn large() -> Loaded {
-    let pkgbuild = file(
-        "PKGBUILD",
-        [same(&["pkgname=example-tool"]), swap("pkgver=2.4.1", "pkgver=2.5.0"), folded(31)],
-    );
-    let config = file(
-        "config",
-        [(0..12_000)
-            .map(|line| Row::Added(format!("CONFIG_EXAMPLE_{line}=y")))
-            .collect()],
-    );
-    let mut out = loaded("example-tool", vec![pkgbuild, config, srcinfo()]);
-    out.waiting.last_modified = unix_now() - 20 * HOUR;
-    out.labels = vec![Label::Large(12_010), Label::Age(20)];
-    out
+    let config: String = (0..12_000)
+        .map(|line| format!("CONFIG_EXAMPLE_{line}=y\n"))
+        .collect();
+    changed(
+        20 * HOUR,
+        Some(&approved()),
+        files(&[
+            ("PKGBUILD", &next_version(PKGBUILD)),
+            (".SRCINFO", &next_version(SRCINFO)),
+            ("config", &config),
+        ]),
+    )
 }
 
 fn long_line() -> Loaded {
-    let mut line = String::from("_data='");
-    for number in 0..40_000 {
-        line.push_str(&format!("{number:x}/"));
-    }
-    line.push('\'');
-    Loaded {
-        labels: vec![Label::NeverReviewed],
-        ..loaded(
-            "example-tool",
-            vec![file(
-                "PKGBUILD",
-                [added(&["pkgname=example-tool"]), vec![Row::Added(line)], added(&["pkgver=1"])],
-            )],
-        )
-    }
+    let data: String = (0..40_000)
+        .map(|number| format!("{number:x}/"))
+        .collect();
+    let text = format!("pkgname=example-tool\n_data='{data}'\npkgver=1\n");
+    loaded(None, files(&[("PKGBUILD", &text)]))
 }
 
 fn waits() -> Loaded {
-    let mut out = normal();
-    out.waiting.last_modified = unix_now() - 90 * HOUR;
+    let mut out = changed(
+        90 * HOUR,
+        Some(&approved()),
+        files(&[("PKGBUILD", &next_version(PKGBUILD)), (".SRCINFO", &next_version(SRCINFO))]),
+    );
     out.waiting.packages.push(Member {
         name: String::from("example-tool-docs"),
         installed: String::from("2.4.1-1"),
     });
-    out.labels = vec![Label::VersionOnly];
-    out.needs.waits_for = vec![String::from("example-base 2")];
-    out.needs.aur_only = vec![String::from("example-font")];
-    out.needs.choices = vec![Choice {
-        name: String::from("example-runtime"),
-        packages: vec![String::from("example-runtime-a"), String::from("example-runtime-b")],
-    }];
-    out.needs.keys = vec![String::from("0123456789ABCDEF0123456789ABCDEF01234567")];
+    out.needs = Needs {
+        waits_for: vec![String::from("example-base 2")],
+        aur_only: vec![String::from("example-font")],
+        choices: vec![Choice {
+            need: String::from("example-runtime"),
+            packages: vec![String::from("example-runtime-a"), String::from("example-runtime-b")],
+        }],
+        keys: vec![String::from("0123456789ABCDEF0123456789ABCDEF01234567")],
+        ..Needs::default()
+    };
     out
 }

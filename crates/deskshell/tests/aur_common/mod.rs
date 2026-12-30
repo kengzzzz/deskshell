@@ -4,28 +4,29 @@
     reason = "each test file uses other parts of the fixtures"
 )]
 
+pub mod pc;
+
+use std::sync::LazyLock;
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use deskshell::aur::desk::{Desk, Entry};
-use deskshell::aur::review::{
-    Approval, Digest, File, FileChange, Files, Loaded, Member, Needs, Ready, ReadyBase,
-    ReadyPackage, SrcInfo, Stand, Waiting,
+use deskshell_pacman::review::{
+    Approval, Digest, Files, Loaded, Member, Needs, Ready, ReadyBase, ReadyPackage, SrcInfo, Stand,
+    Waiting,
 };
 
 pub const HOUR: i64 = 3600;
 
-pub fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+/// One instant for the whole test, so two fixtures of one package are equal.
+pub static NOW: LazyLock<i64> = LazyLock::new(|| {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64
-}
+});
 
-pub fn files(text: &str) -> Files {
-    let file = File { exec: false, bytes: text.as_bytes().to_vec() };
-    Files::new([(String::from("PKGBUILD"), file)])
-}
-
-pub fn digest(text: &str) -> Digest {
-    files(text).digest()
+fn digest(base: &str) -> Digest {
+    pc::files(base).digest()
 }
 
 pub fn waiting(base: &str, stand: Stand) -> Waiting {
@@ -34,32 +35,32 @@ pub fn waiting(base: &str, stand: Stand) -> Waiting {
         packages: vec![Member { name: base.to_owned(), installed: String::from("2.4.1-1") }],
         version: String::from("2.5.0-1"),
         maintainer: Some(String::from("someone")),
-        last_modified: unix_now() - 5 * HOUR,
+        last_modified: *NOW - 5 * HOUR,
         url_path: format!("/cgit/aur.git/snapshot/{base}.tar.gz"),
         stand,
     }
 }
 
-pub fn approval(waiting: &Waiting, digest: &Digest) -> Approval {
+fn approval(waiting: &Waiting, digest: Digest) -> Approval {
     Approval {
         base: waiting.base.clone(),
-        digest: digest.clone(),
+        digest,
         version: waiting.version.clone(),
         packages: waiting
             .packages
             .iter()
             .map(|member| member.name.clone())
             .collect(),
-        maintainer: waiting.maintainer.clone(),
+        maintainer: Some(String::from("someone")),
         last_modified: waiting.last_modified,
         time: waiting.last_modified,
     }
 }
 
-/// A package whose files are `files(base)`.
+/// A package whose approved files are `pc::files(base)`.
 pub fn entry(base: &str, stand: Stand) -> Entry {
     let waiting = waiting(base, stand);
-    let approval = (stand != Stand::ToReview).then(|| approval(&waiting, &digest(base)));
+    let approval = (stand != Stand::ToReview).then(|| approval(&waiting, digest(base)));
     let error =
         (stand == Stand::Failed).then(|| String::from("==> ERROR: A failure occurred in build()."));
     Entry { waiting, approval, needs: Needs::default(), error }
@@ -96,20 +97,28 @@ pub fn desk(entries: impl IntoIterator<Item = Entry>) -> Desk {
     Desk { entries, ready }
 }
 
-/// The fetched files of [`entry`] with these changes.
-pub fn loaded(base: &str, changes: Vec<FileChange>) -> Loaded {
-    let waiting = waiting(base, Stand::ToReview);
-    Loaded {
-        files: files(base),
-        digest: digest(base),
-        srcinfo: SrcInfo {
-            base: base.to_owned(),
-            version: waiting.version.clone(),
-            ..SrcInfo::default()
-        },
+/// The files on the AUR as the panel gets them, beside the ones approved before.
+pub fn loaded(waiting: Waiting, old: Option<&Files>, new: Files) -> Loaded {
+    let srcinfo = SrcInfo::of(&new, "x86_64").unwrap_or_default();
+    let before = old.map(|files| (approval(&waiting, files.digest()), files));
+    Loaded::new(
         waiting,
-        changes,
-        labels: Vec::new(),
-        needs: Needs::default(),
-    }
+        new,
+        srcinfo,
+        before
+            .as_ref()
+            .map(|(approval, files)| (approval, *files)),
+        Needs::default(),
+        *NOW,
+    )
+}
+
+/// The approved files of [`entry`], which are still the ones on the AUR.
+pub fn unchanged(base: &str) -> Loaded {
+    let files = pc::files(base);
+    loaded(
+        waiting(base, Stand::Approved),
+        Some(&files),
+        files.clone(),
+    )
 }

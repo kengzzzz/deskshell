@@ -5,15 +5,16 @@
 )]
 
 use std::borrow::Cow;
-use std::sync::Once;
+use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use deskshell::aur::desk::Desk;
-use deskshell::aur::review::{Loaded, Problem};
 use deskshell::aur::{Inputs, Request};
 use deskshell::panel::aur_review::{AurReview, Fetched, Message};
 use deskshell::panel::{self, Effect, Env};
 use deskshell::updates::View;
+use deskshell_pacman::Config;
+use deskshell_pacman::review::{Loaded, Problem};
 use deskshell_ui::anim::clock;
 use deskshell_ui::{Theme, fonts};
 use iced::advanced::graphics::text::font_system;
@@ -70,6 +71,8 @@ pub struct Rig {
     pub review: AurReview,
     pub desk: Desk,
     pub official: u32,
+    /// Without it the panel fetches nothing.
+    pub config: Option<Arc<Config>>,
     pub run: View,
     pub cursor: mouse::Cursor,
     pub now: Instant,
@@ -159,6 +162,7 @@ impl Rig {
             review: AurReview::default(),
             desk,
             official: 0,
+            config: None,
             run: View::default(),
             cursor: mouse::Cursor::Unavailable,
             now: Instant::now(),
@@ -174,7 +178,11 @@ impl Rig {
     ) -> T {
         let mut env = self.sources.env(&self.theme);
         env.updates = Some(&self.run);
-        env.aur = Some(Inputs { desk: &self.desk, official: self.official, config: None });
+        env.aur = Some(Inputs {
+            desk: &self.desk,
+            official: self.official,
+            config: self.config.as_ref(),
+        });
         clock::at(self.now, || {
             run(&mut self.review, &env, &mut self.effects)
         })
@@ -188,6 +196,24 @@ impl Rig {
     pub fn send(&mut self, message: Message) {
         let task = self.with_env(|review, env, effects| review.update(message, env, effects));
         self.operate(task);
+    }
+
+    /// Opens the panel and waits for the files that it fetches.
+    pub fn open_and_fetch(&mut self) {
+        let task = self.with_env(|review, env, _| review.open(env));
+        let messages: Vec<_> = into_stream(task).map_or_else(Vec::new, |stream| {
+            block_on(
+                stream
+                    .filter_map(async |action| match action {
+                        Action::Output(message) => Some(message),
+                        _ => None,
+                    })
+                    .collect(),
+            )
+        });
+        for message in messages {
+            self.send(message);
+        }
     }
 
     /// The files of a package arrive, in the first opening of the panel.
@@ -212,7 +238,11 @@ impl Rig {
         let cache = std::mem::replace(&mut self.cache, user_interface::Cache::new());
         let mut env = self.sources.env(&self.theme);
         env.updates = Some(&self.run);
-        env.aur = Some(Inputs { desk: &self.desk, official: self.official, config: None });
+        env.aur = Some(Inputs {
+            desk: &self.desk,
+            official: self.official,
+            config: self.config.as_ref(),
+        });
         let mut ui = clock::at(self.now, || {
             UserInterface::build(
                 self.review.view(&env),

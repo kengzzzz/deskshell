@@ -2,13 +2,13 @@
 
 use std::hash::{Hash, Hasher};
 use std::io;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use deskshell_notify::Command as NotifyCommand;
 use deskshell_pacman::Config;
+use deskshell_pacman::review::{Store, Waiting};
 use deskshell_system::State as SystemState;
+use deskshell_system::install::{Command, Ended, Kind, Launch};
 use iced::futures::{Stream, StreamExt, stream};
 use iced::{Subscription, Task, window};
 use tokio::sync::watch;
@@ -16,20 +16,19 @@ use tracing::{debug, info, warn};
 
 use super::{Message, Shell, bars, hub};
 use crate::aur::desk::Desk;
-use crate::aur::review::{Approval, Loaded, Store, Waiting};
-use crate::aur::runs::{Ended, Kind, Launch};
-use crate::aur::step::{self, Said, Step};
+use crate::aur::step::{self, Step};
 use crate::aur::{Inputs, Request};
 use crate::feed::Feed;
 use crate::panel::{self, aur_review};
 use crate::panels::{Op, Panel};
+use crate::services::AurWaits;
 use crate::updates::sheet::Plan;
 
-type Waits = watch::Receiver<Arc<[Waiting]>>;
+type Waits = watch::Receiver<AurWaits>;
 
 #[derive(Debug)]
 pub enum Event {
-    /// An update check ended.
+    /// An update check had an answer.
     Checked,
     /// The system service or a run changed, maybe the number of updates.
     Counted,
@@ -46,8 +45,6 @@ pub enum Event {
     },
     Ended {
         ended: Ended,
-        done: i64,
-        error: String,
         read: Option<Read>,
     },
 }
@@ -56,36 +53,33 @@ pub enum Event {
 #[derive(Debug)]
 pub struct Read {
     turn: u64,
-    desk: Desk,
+    /// None when the data of pacman cannot be read. The desk before it stays then.
+    desk: Option<Desk>,
     wrote: Result<(), String>,
 }
 
 pub(super) struct AurLink {
     config: Option<Arc<Config>>,
-    store: Option<Arc<Store>>,
     waits: Option<Waits>,
     feed: Feed<Waits>,
-    /// Writes and reads take turns, so a later desk has every earlier write in it.
+    /// What the AUR told the panel after the last check.
+    heard: Vec<Waiting>,
+    /// A read starts after its write, so the desk of a later turn has every earlier write in it.
     turns: Arc<Mutex<u64>>,
     turn: u64,
     pub(super) desk: Desk,
-    /// The last run that this shell started.
-    pub(super) launched: Option<Launch>,
 }
 
 impl AurLink {
     pub(super) fn new(config: Option<Arc<Config>>, waits: Option<Waits>) -> Self {
         Self {
-            store: config
-                .is_some()
-                .then(|| Arc::new(Store::new(PathBuf::new()))),
             config,
             feed: Feed::new(waits.clone()),
             waits,
+            heard: Vec::new(),
             turns: Arc::default(),
             turn: 0,
             desk: Desk::default(),
-            launched: None,
         }
     }
 
@@ -102,23 +96,47 @@ impl AurLink {
         let sources = self
             .config
             .clone()
-            .zip(self.store.clone())
             .zip(self.waits.clone());
         let turns = Arc::clone(&self.turns);
+        let heard = self.heard.clone();
         async move {
-            let ((config, store), waits) = sources?;
+            let (config, waits) = sources?;
             let job = move || {
-                let mut turn = turns
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                let wrote = write(&store).map_err(|err| err.to_string());
-                let waiting = Arc::clone(&waits.borrow());
-                let desk = Desk::read(&config, &store, &waiting);
-                *turn += 1;
-                Read { turn: *turn, desk, wrote }
+                let (turn, wrote) = {
+                    let mut turn = turns
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    let wrote = write(&Store::new(config.state.clone()));
+                    *turn += 1;
+                    (*turn, wrote.map_err(|err| err.to_string()))
+                };
+                let last = waits.borrow().clone();
+                let desk = Desk::read(&config, &heard, last.as_deref())
+                    .inspect_err(|err| warn!(%err, "cannot read which AUR packages wait"))
+                    .ok();
+                Read { turn, desk, wrote }
             };
             deskshell_system::on_thread("aur-desk", job).await
         }
+    }
+
+    /// Of two answers for one package the later one counts.
+    fn checked(&mut self) {
+        let Some(waits) = &self.waits else {
+            return;
+        };
+        let waits = waits.borrow();
+        let last = waits.as_deref().unwrap_or_default();
+        self.heard.retain(|heard| {
+            last.iter()
+                .any(|known| known.base == heard.base && known.last_modified < heard.last_modified)
+        });
+    }
+
+    fn hear(&mut self, waiting: Waiting) {
+        self.heard
+            .retain(|heard| heard.base != waiting.base);
+        self.heard.push(waiting);
     }
 
     pub(super) fn plan(&self, kind: Kind) -> Plan {
@@ -140,8 +158,11 @@ impl AurLink {
             return false;
         }
         self.turn = read.turn;
-        let changed = self.desk != read.desk;
-        self.desk = read.desk;
+        let Some(desk) = read.desk else {
+            return false;
+        };
+        let changed = self.desk != desk;
+        self.desk = desk;
         changed
     }
 }
@@ -179,25 +200,6 @@ fn official_changes(counts: &Counts) -> impl Stream<Item = ()> + use<> {
     .boxed()
 }
 
-fn approval_of(loaded: &Loaded) -> Approval {
-    let waiting = &loaded.waiting;
-    Approval {
-        base: waiting.base.clone(),
-        digest: loaded.digest.clone(),
-        version: loaded.srcinfo.version.clone(),
-        packages: waiting
-            .packages
-            .iter()
-            .map(|member| member.name.clone())
-            .collect(),
-        maintainer: waiting.maintainer.clone(),
-        last_modified: waiting.last_modified,
-        time: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs() as i64),
-    }
-}
-
 fn answer(read: Option<&Read>) -> Result<(), String> {
     match read {
         Some(read) => read.wrote.clone(),
@@ -208,11 +210,8 @@ fn answer(read: Option<&Read>) -> Result<(), String> {
 impl Shell {
     pub(super) fn aur_subscriptions(&self) -> Vec<Subscription<Message>> {
         let mut subscriptions = vec![
-            Subscription::run_with(
-                self.aur.feed.clone(),
-                bars::units::<Arc<[Waiting]>>,
-            )
-            .map(|()| Message::Aur(Event::Checked)),
+            Subscription::run_with(self.aur.feed.clone(), bars::units::<AurWaits>)
+                .map(|()| Message::Aur(Event::Checked)),
         ];
         if let (Some(open), Some((_, receiver))) = (self.panels.current(), &self.bar.links().system)
             && open.panel == Panel::AurReview
@@ -234,7 +233,10 @@ impl Shell {
 
     pub(super) fn aur_event(&mut self, event: Event) -> Task<Message> {
         match event {
-            Event::Checked => self.aur_read(),
+            Event::Checked => {
+                self.aur.checked();
+                self.aur_read()
+            }
             Event::Counted => self.aur_changed(),
             Event::Read(read) => self.aur_take(read),
             Event::Stored { token, read } => {
@@ -256,11 +258,11 @@ impl Shell {
                 let build = if cleared { self.aur_build_again(&base) } else { Task::none() };
                 Task::batch([taken, told, build])
             }
-            Event::Ended { mut ended, done, error, read } => {
+            Event::Ended { mut ended, read } => {
                 // Another run can have started since, and then the toast offers the next step.
                 ended.unit_gone &= !self.updates.busy();
                 let taken = self.aur_take(read);
-                Task::batch([taken, self.aur_after(&ended, done, &error)])
+                Task::batch([taken, self.aur_after(&ended)])
             }
         }
     }
@@ -297,8 +299,7 @@ impl Shell {
         match request {
             Request::Approve { token, loaded } => {
                 info!(base = loaded.waiting.base, digest = %loaded.digest, "an AUR package is approved");
-                let write =
-                    move |store: &Store| store.approve(&approval_of(&loaded), &loaded.files);
+                let write = move |store: &Store| store.approve(&loaded.approval(), &loaded.files);
                 Task::perform(self.aur.turn(write), move |read| {
                     Message::Aur(Event::Stored { token, read })
                 })
@@ -322,6 +323,12 @@ impl Shell {
                     move |read| Message::Aur(Event::Again { token, base, read }),
                 )
             }
+            Request::Heard(waiting) => {
+                if let Some(waiting) = waiting {
+                    self.aur.hear(*waiting);
+                }
+                self.aur_read()
+            }
             Request::Run(step) => self.aur_run(step),
         }
     }
@@ -335,9 +342,9 @@ impl Shell {
             .builds()
             .find(|(entry, _)| entry.waiting.base == base)
             .filter(|(entry, _)| entry.needs.tools.is_empty())
-            .map(|(_, digest)| Launch::AurBuild { bases: vec![(base.to_owned(), digest.clone())] });
+            .map(|(_, digest)| Launch::AurBuild { bases: vec![(base.to_owned(), digest)] });
         match build {
-            Some(launch) if self.aur.desk.ready.is_none() => self.aur_launch(launch, false),
+            Some(launch) if self.aur.desk.ready.is_none() => self.aur_launch(launch),
             _ => Task::none(),
         }
     }
@@ -345,7 +352,7 @@ impl Shell {
     pub(super) fn aur_run(&mut self, step: Step) -> Task<Message> {
         let inputs = self.aur.inputs(self.official_updates());
         match step::launch(step, inputs) {
-            Some(launch) => self.aur_launch(launch, false),
+            Some(launch) => self.aur_launch(launch),
             None => {
                 debug!(?step, "nothing is left to run");
                 Task::none()
@@ -353,51 +360,41 @@ impl Shell {
         }
     }
 
-    /// `by_itself` is a run that nobody pressed a button for, so its PIN sheet waits for a click.
-    pub(super) fn aur_launch(&mut self, launch: Launch, by_itself: bool) -> Task<Message> {
+    fn aur_launch(&mut self, launch: Launch) -> Task<Message> {
         if self.updates.busy() {
             debug!(?launch, "another run is active, dropped");
             return Task::none();
         }
-        info!(?launch, by_itself, "a run starts");
-        let run = launch.run();
-        let kind = run.kind;
+        info!(?launch, "a run starts");
         self.auth
             .state
             .updates
-            .set_plan(self.aur.plan(kind));
-        self.auth
-            .sheet_waits(by_itself && kind == Kind::AurInstall);
+            .set_plan(self.aur.plan(launch.kind()));
         if !self
             .updates
-            .launch(run, launch.command())
+            .launch(Command::Start(launch))
         {
-            warn!(?launch, "no runner for this run");
+            warn!("no runner for this run");
         }
-        self.aur.launched = Some(launch);
         Task::none()
     }
 
-    /// What the last run said is read now, because the next run replaces it.
     pub(super) fn aur_ended(&self, ended: Ended) -> Task<Message> {
-        let (done, error) = self.updates.last_words();
         Task::perform(self.aur.turn(|_| Ok(())), move |read| {
-            Message::Aur(Event::Ended { ended, done, error, read })
+            Message::Aur(Event::Ended { ended, read })
         })
     }
 
-    fn aur_after(&mut self, ended: &Ended, done: i64, error: &str) -> Task<Message> {
-        let built = match &self.aur.launched {
-            Some(Launch::AurBuild { bases }) => Some(bases.as_slice()),
-            _ => None,
-        };
-        let next = step::after(
-            ended,
-            Said { done, error, built },
-            &self.aur.desk,
-            self.aur_review_open(),
+    fn aur_after(&mut self, ended: &Ended) -> Task<Message> {
+        let next = step::after(ended, &self.aur.desk, self.aur_review_open());
+        info!(
+            run_id = ended.run_id,
+            kind = ended.kind.name(),
+            outcome = ?ended.outcome,
+            unit_gone = ended.unit_gone,
+            step = ?next.step,
+            "a run ended"
         );
-        info!(?ended, step = ?next.step, "a run ended");
         if let Some(post) = next.post {
             self.send_notify(NotifyCommand::Post(post));
         }
@@ -406,7 +403,7 @@ impl Shell {
             .step
             .and_then(|step| step::launch(step, inputs))
         {
-            Some(launch) => self.aur_launch(launch, true),
+            Some(launch) => self.aur_launch(launch),
             None => Task::none(),
         }
     }

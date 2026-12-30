@@ -1,19 +1,21 @@
 //! The update service's state machine with no I/O, fed by the runner's socket.
 
 use std::fmt::Write as _;
+use std::path::PathBuf;
 use std::time::Instant;
 
 use serde_json::{Map, Value};
 
+use super::launch::{Kind, Launch};
 use super::pin::Pin;
 use super::protocol::{AuthView, Report};
 
 pub const STEPS: [&str; 5] = ["sync", "download", "install", "hooks", "flatpak"];
 
-const START_FAILED_SUMMARY: &str = "Couldn't start the update";
 const START_FAILED_BODY: &str = "An update job is already running or systemd-run failed.";
 const AUTH_ERROR: &str = "Authentication failed";
 pub const STOPPED_ERROR: &str = "The update stopped unexpectedly";
+const BUILD_STOPPED_ERROR: &str = "The build stopped unexpectedly";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -44,6 +46,7 @@ impl Phase {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Job {
     pub id: Option<String>,
+    pub kind: Kind,
     pub phase: Option<Phase>,
     pub step: String,
     pub total: Option<i64>,
@@ -53,6 +56,17 @@ pub struct Job {
     pub error: String,
     pub reboot: Vec<String>,
     pub flatpak_failed: bool,
+    pub tools_failed: bool,
+    /// The AUR package that builds now, which is `index` of `count`.
+    pub item: Option<String>,
+    pub index: u32,
+    pub count: u32,
+    /// The AUR packages that a build run could not build. `error` is about the first one.
+    pub failed: Vec<String>,
+    /// The log of the run. For a build it is the one of the package that `error` is about.
+    pub log: Option<PathBuf>,
+    /// Where the built packages of a failed AUR install still are.
+    pub folder: Option<PathBuf>,
     pub started: Option<i64>,
     pub finished: Option<i64>,
 }
@@ -71,6 +85,38 @@ fn string(value: Option<&Value>) -> String {
         .to_owned()
 }
 
+fn strings(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn flag(value: Option<&Value>) -> bool {
+    value
+        .and_then(Value::as_bool)
+        .unwrap_or_default()
+}
+
+fn small(value: Option<&Value>) -> u32 {
+    number(value)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or_default()
+}
+
+fn path(value: Option<&Value>) -> Option<PathBuf> {
+    value
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
 impl Job {
     pub fn parse(text: &str) -> Option<Self> {
         let value: Value = serde_json::from_str(text).ok()?;
@@ -83,6 +129,11 @@ impl Job {
                 .get("id")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            kind: object
+                .get("kind")
+                .and_then(Value::as_str)
+                .and_then(Kind::parse)
+                .unwrap_or_default(),
             phase: object
                 .get("phase")
                 .and_then(Value::as_str)
@@ -93,21 +144,18 @@ impl Job {
             current: string(object.get("current")),
             download: number(object.get("download")),
             error: string(object.get("error")),
-            reboot: object
-                .get("reboot")
-                .and_then(Value::as_array)
-                .map(|names| {
-                    names
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default(),
-            flatpak_failed: object
-                .get("flatpak_failed")
-                .and_then(Value::as_bool)
-                .unwrap_or_default(),
+            reboot: strings(object.get("reboot")),
+            flatpak_failed: flag(object.get("flatpak_failed")),
+            tools_failed: flag(object.get("tools_failed")),
+            item: object
+                .get("item")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            index: small(object.get("index")),
+            count: small(object.get("count")),
+            failed: strings(object.get("failed")),
+            log: path(object.get("log")),
+            folder: path(object.get("folder")),
             started: number(object.get("started")),
             finished: number(object.get("finished")),
         }
@@ -201,7 +249,9 @@ impl State {
     }
 
     pub fn auth_visible(&self) -> bool {
-        self.active() && (self.launching || self.job.phase == Some(Phase::Auth))
+        self.active()
+            && self.job.kind.asks_pin()
+            && (self.launching || self.job.phase == Some(Phase::Auth))
     }
 
     /// `fido_waiting` is the detector's U2F state, or true when there is no detector.
@@ -222,11 +272,11 @@ impl State {
                 .is_some_and(|attempt| attempt > 1)
     }
 
-    /// Never once a PIN went out, because sudo may accept it and pacman start.
+    /// Never once a PIN went out, because sudo may accept it and pacman start. A build can stop
+    /// until its end.
     pub fn can_stop(&self) -> bool {
-        self.active()
-            && (self.launching || (self.job.phase == Some(Phase::Auth) && self.runner_can_stop))
-            && !self.pin_sent
+        let in_time = !self.job.kind.asks_pin() || self.job.phase == Some(Phase::Auth);
+        self.active() && (self.launching || (in_time && self.runner_can_stop)) && !self.pin_sent
     }
 
     /// A submit carries this, so a PIN typed for one prompt never answers another.
@@ -267,6 +317,19 @@ impl State {
             return;
         }
         let job = &self.job;
+        if job.kind == Kind::AurBuild {
+            match &job.item {
+                Some(item) => {
+                    let _ = write!(
+                        out,
+                        "Building {} of {} · {item}",
+                        job.index, job.count
+                    );
+                }
+                None => out.push_str("Starting"),
+            }
+            return;
+        }
         match job.step.as_str() {
             "sync" => out.push_str("Syncing databases"),
             "download"
@@ -300,67 +363,64 @@ impl State {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
+    pub kind: Kind,
     pub icon: &'static str,
     pub summary: String,
     pub body: String,
     pub actions: Vec<(&'static str, &'static str)>,
     /// The run ended well, so the poster may add what the run left out.
     pub done: bool,
+    /// What the `log` action opens. `None` when no run wrote one, or an older runner did.
+    pub log: Option<PathBuf>,
 }
 
+const LOG: (&str, &str) = ("log", "View log");
+
 impl Notice {
-    pub fn cancel_failed() -> Self {
-        Self {
-            icon: "dialog-error",
-            summary: String::from("Couldn't cancel the update"),
-            body: String::from(
+    pub fn cancel_failed(kind: Kind) -> Self {
+        let (summary, body) = match kind {
+            Kind::Install | Kind::AurInstall => (
+                "Couldn't cancel the update",
                 "The update did not answer. It goes on until it ends or its PIN wait runs out.",
             ),
-            actions: Vec::new(),
-            done: false,
-        }
+            Kind::AurBuild => (
+                "Couldn't cancel the build",
+                "The build did not answer. It goes on until it ends.",
+            ),
+        };
+        Self::error(kind, summary, body)
     }
 
-    pub fn start_failed() -> Self {
+    pub fn start_failed(kind: Kind) -> Self {
+        let summary = match kind {
+            Kind::Install => "Couldn't start the update",
+            Kind::AurBuild => "Couldn't start the AUR build",
+            Kind::AurInstall => "Couldn't start the AUR install",
+        };
+        Self::error(kind, summary, START_FAILED_BODY)
+    }
+
+    fn error(kind: Kind, summary: &str, body: &str) -> Self {
         Self {
+            kind,
             icon: "dialog-error",
-            summary: START_FAILED_SUMMARY.to_owned(),
-            body: START_FAILED_BODY.to_owned(),
+            summary: summary.to_owned(),
+            body: body.to_owned(),
             actions: Vec::new(),
             done: false,
+            log: None,
         }
     }
 
+    /// `None` for an AUR run, because its texts depend on what waits. The shell writes them from
+    /// the job in [`End`].
     pub fn finish(job: &Job) -> Option<Self> {
-        const LOG: (&str, &str) = ("log", "View log");
+        if job.kind != Kind::Install {
+            return None;
+        }
         let (summary, body, actions) = match job.phase {
             Some(Phase::Cancelled) => return None,
-            Some(Phase::Done) => {
-                let count = job.done.unwrap_or(0);
-                let summary = if count > 0 {
-                    format!(
-                        "{count} package{} updated",
-                        if count == 1 { "" } else { "s" }
-                    )
-                } else {
-                    String::from("System is up to date")
-                };
-                let (mut body, actions) = if job.reboot.is_empty() {
-                    let seconds = job.finished.unwrap_or(0) - job.started.unwrap_or(0);
-                    let body = format!("Finished in {}.", format_duration(seconds));
-                    (body, vec![LOG])
-                } else {
-                    let body = format!(
-                        "{} changed. Reboot to finish.",
-                        job.reboot.join(", ")
-                    );
-                    (body, vec![("reboot", "Reboot"), LOG])
-                };
-                if job.flatpak_failed {
-                    body.push_str(" Flatpak apps were not updated.");
-                }
-                (summary, body, actions)
-            }
+            Some(Phase::Done) => install_done(job),
             _ if job.error == AUTH_ERROR => (
                 String::from("Update not authorized"),
                 String::from("The security key check failed. Nothing was installed."),
@@ -379,9 +439,48 @@ impl Notice {
                 )
             }
         };
-        let done = job.phase == Some(Phase::Done);
-        Some(Self { icon: "system-software-update", summary, body, actions, done })
+        Some(Self {
+            kind: job.kind,
+            icon: "system-software-update",
+            summary,
+            body,
+            actions,
+            done: job.phase == Some(Phase::Done),
+            log: job.log.clone(),
+        })
     }
+}
+
+type Texts = (String, String, Vec<(&'static str, &'static str)>);
+
+fn install_done(job: &Job) -> Texts {
+    let count = job.done.unwrap_or(0);
+    let summary = if count > 0 {
+        format!(
+            "{count} package{} updated",
+            if count == 1 { "" } else { "s" }
+        )
+    } else {
+        String::from("System is up to date")
+    };
+    let (mut body, actions) = if job.reboot.is_empty() {
+        let seconds = job.finished.unwrap_or(0) - job.started.unwrap_or(0);
+        let body = format!("Finished in {}.", format_duration(seconds));
+        (body, vec![LOG])
+    } else {
+        let body = format!(
+            "{} changed. Reboot to finish.",
+            job.reboot.join(", ")
+        );
+        (body, vec![("reboot", "Reboot"), LOG])
+    };
+    if job.tools_failed {
+        body.push_str(" The build tools were not installed.");
+    }
+    if job.flatpak_failed {
+        body.push_str(" Flatpak apps were not updated.");
+    }
+    (summary, body, actions)
 }
 
 pub fn format_duration(seconds: i64) -> String {
@@ -389,15 +488,33 @@ pub fn format_duration(seconds: i64) -> String {
     if minutes > 0 { format!("{minutes} min {} s", seconds % 60) } else { format!("{seconds} s") }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Done,
+    Failed,
+    Cancelled,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
-    Launch { run_id: String, total: u32 },
+    Launch { run_id: String, launch: Launch },
     Cancel { run_id: String },
     WritePin { pin: Pin, run_id: String, attempt: i64, previous: Option<i64> },
     ReadLast,
-    Ended { run_id: String },
+    Ended(End),
     RefreshUpdates,
     Notify(Notice),
+}
+
+/// The end of a run, which the service reports once its unit is gone.
+#[derive(Debug, PartialEq, Eq)]
+pub struct End {
+    pub run_id: String,
+    pub outcome: Outcome,
+    /// The last state of the run. The next run can have replaced it in [`State`] by then.
+    pub job: Box<Job>,
+    /// The invocation of the unit that ran it, when it is known.
+    pub invocation: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -445,6 +562,13 @@ impl Default for Model {
     }
 }
 
+/// The runner died, so nothing else tells how the run ended.
+fn stopped(job: &mut Job) {
+    job.phase = Some(Phase::Failed);
+    let error = if job.kind == Kind::AurBuild { BUILD_STOPPED_ERROR } else { STOPPED_ERROR };
+    error.clone_into(&mut job.error);
+}
+
 impl Model {
     pub fn new() -> Self {
         Self {
@@ -475,14 +599,14 @@ impl Model {
         &self.state
     }
 
-    pub fn start(&mut self, now_ms: u128, total: u32, out: &mut Vec<Action>) -> bool {
+    pub fn start(&mut self, now_ms: u128, launch: Launch, out: &mut Vec<Action>) -> bool {
         if self.state.active() {
             return false;
         }
         self.end_auth();
         let state = &mut self.state;
         state.run_id = now_ms.to_string();
-        state.job = Job::default();
+        state.job = Job { kind: launch.kind(), ..Job::default() };
         state.furthest_step = -1;
         state.launching = true;
         state.runner_can_stop = false;
@@ -492,7 +616,7 @@ impl Model {
         self.stopping = false;
         self.gone = None;
         out.push(Action::RefreshUpdates);
-        out.push(Action::Launch { run_id: state.run_id.clone(), total });
+        out.push(Action::Launch { run_id: state.run_id.clone(), launch });
         true
     }
 
@@ -502,7 +626,9 @@ impl Model {
         } else {
             self.state.launching = false;
             self.end_auth();
-            out.push(Action::Notify(Notice::start_failed()));
+            out.push(Action::Notify(Notice::start_failed(
+                self.state.job.kind,
+            )));
         }
     }
 
@@ -586,8 +712,7 @@ impl Model {
                 if (launching || self.ours_running()) && !self.stopping {
                     let mut job = self.state.job.clone();
                     job.id = Some(self.state.run_id.clone());
-                    job.phase = Some(Phase::Failed);
-                    STOPPED_ERROR.clone_into(&mut job.error);
+                    stopped(&mut job);
                     self.state.launching = false;
                     self.apply_state(job, out);
                 }
@@ -640,16 +765,28 @@ impl Model {
         if state.job.phase != Some(Phase::Auth) {
             self.end_auth();
         }
-        let state = &mut self.state;
-        if state.job.phase.is_some_and(Phase::ends) && self.notified_id != state.run_id {
-            self.notified_id
-                .clone_from(&state.run_id);
+        let outcome = match self.state.job.phase {
+            Some(Phase::Done) => Outcome::Done,
+            Some(Phase::Failed) => Outcome::Failed,
+            Some(Phase::Cancelled) => Outcome::Cancelled,
+            Some(Phase::Auth | Phase::Running) | None => return,
+        };
+        if self.notified_id != self.state.run_id {
             out.push(Action::RefreshUpdates);
-            out.push(Action::Ended { run_id: state.run_id.clone() });
-            if let Some(notice) = Notice::finish(&state.job) {
-                out.push(Action::Notify(notice));
-            }
+            self.end(outcome, out);
         }
+    }
+
+    fn end(&mut self, outcome: Outcome, out: &mut Vec<Action>) {
+        let state = &self.state;
+        self.notified_id
+            .clone_from(&state.run_id);
+        out.push(Action::Ended(End {
+            run_id: state.run_id.clone(),
+            outcome,
+            job: Box::new(state.job.clone()),
+            invocation: self.invocation.clone(),
+        }));
     }
 
     fn apply_auth(&mut self, out: &mut Vec<Action>) {
@@ -711,19 +848,19 @@ impl Model {
             return;
         }
         if self.stopping {
-            if self.state.job.running_or_auth() {
-                self.state.job = Job::default();
-            }
+            self.state.job.phase = Some(Phase::Cancelled);
+            self.end(Outcome::Cancelled, out);
             return;
         }
         if launching && !self.reported {
-            out.push(Action::Notify(Notice::start_failed()));
+            out.push(Action::Notify(Notice::start_failed(
+                self.state.job.kind,
+            )));
             return;
         }
         if self.ours_running() {
             let mut job = self.state.job.clone();
-            job.phase = Some(Phase::Failed);
-            STOPPED_ERROR.clone_into(&mut job.error);
+            stopped(&mut job);
             self.apply_state(job, out);
         }
     }
@@ -809,7 +946,9 @@ impl Model {
     /// Nothing is stopped. The runner's own PIN limit and the stop at logout bound the run.
     pub fn cancel_failed(&mut self, out: &mut Vec<Action>) {
         self.cancel_refused(out);
-        out.push(Action::Notify(Notice::cancel_failed()));
+        out.push(Action::Notify(Notice::cancel_failed(
+            self.state.job.kind,
+        )));
     }
 }
 

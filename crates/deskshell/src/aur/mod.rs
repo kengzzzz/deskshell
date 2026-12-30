@@ -1,15 +1,14 @@
 //! AUR updates in the shell: what waits, what comes next, and the notifications.
 
 pub mod desk;
-pub mod review;
-pub mod runs;
 pub mod step;
 pub mod toast;
 
 use std::sync::Arc;
 
+use deskshell_pacman::review::{Loaded, Waiting};
+
 use self::desk::Desk;
-use self::review::Loaded;
 use self::step::Step;
 
 /// What the panel, the Hub and the popover read.
@@ -23,9 +22,21 @@ pub struct Inputs<'a> {
 /// What a surface asks the shell for. A step is the one its button showed.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Request {
-    Approve { token: u64, loaded: Arc<Loaded> },
-    TakeBack { token: u64, base: String },
-    BuildAgain { token: u64, base: String },
+    Approve {
+        token: u64,
+        loaded: Arc<Loaded>,
+    },
+    TakeBack {
+        token: u64,
+        base: String,
+    },
+    BuildAgain {
+        token: u64,
+        base: String,
+    },
+    /// The panel asked the AUR, and the package is not what the list says. `None` when nothing is
+    /// left to do for it.
+    Heard(Option<Box<Waiting>>),
     Run(Step),
 }
 
@@ -42,6 +53,7 @@ impl std::fmt::Debug for Request {
             }
             Self::TakeBack { token, base } => write!(f, "TakeBack({token}, {base})"),
             Self::BuildAgain { token, base } => write!(f, "BuildAgain({token}, {base})"),
+            Self::Heard(waiting) => write!(f, "Heard({waiting:?})"),
             Self::Run(step) => write!(f, "Run({step:?})"),
         }
     }

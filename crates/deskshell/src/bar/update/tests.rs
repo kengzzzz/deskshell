@@ -3,7 +3,6 @@
 use deskshell_system::install::{self, Job, Phase};
 
 use super::*;
-use crate::aur::runs::Run;
 
 #[test]
 fn sweeps() {
@@ -55,14 +54,19 @@ fn the_pill_texts() {
     assert_eq!(update.label(), "Authorize");
     assert!(!update.shows_count());
     let mut build = View::default();
-    let run =
-        Run { kind: Kind::AurBuild, item: Some(String::from("example-tool")), index: 1, count: 2 };
     let state = install::State {
         unit_active: true,
-        job: Job { phase: Some(Phase::Running), ..Job::default() },
+        job: Job {
+            kind: Kind::AurBuild,
+            phase: Some(Phase::Running),
+            item: Some(String::from("example-tool")),
+            index: 1,
+            count: 2,
+            ..Job::default()
+        },
         ..install::State::default()
     };
-    build.write_run(&state, &run, true);
+    build.write(&state, true);
     assert!(update.set(&build));
     assert_eq!(update.label(), "Building");
     assert_eq!(update.count, "1/2");

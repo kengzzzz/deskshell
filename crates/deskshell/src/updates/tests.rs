@@ -4,13 +4,13 @@ use std::assert_matches;
 use std::ffi::OsStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use deskshell_pacman::review::Tool;
 use deskshell_system::install::{Job, PamStage, Phase};
 use deskshell_system::{Package, Updates, is_reboot_package};
 
 use super::list::{List, ago, pkgver, version_parts};
 use super::sheet::{self, Plan};
 use super::*;
-use crate::aur::review::Tool;
 use crate::aur::tests::ready;
 use crate::auth::{Outcome, Source, Stage, Text, UpdatesLink, updates_outcome, updates_sheet};
 
@@ -88,15 +88,20 @@ fn the_install_phase() {
     );
 }
 
-fn build(item: Option<&str>) -> Run {
-    Run { kind: Kind::AurBuild, item: item.map(String::from), index: 1, count: 2 }
-}
-
 #[test]
 fn a_build_run() {
-    let state = job(Phase::Running, "", 0, 0);
-    let mut view = View::default();
-    view.write_run(&state, &build(Some("example-tool")), true);
+    let mut state = job(Phase::Running, "", 0, 0);
+    state.job.kind = Kind::AurBuild;
+    let starting = view(&state, true);
+    assert!(starting.active && !starting.can_stop && !starting.auth_visible);
+    assert_eq!(starting.hub_text, "Starting the build");
+
+    let log = log_dir().join("aur-build-example-tool.log");
+    state.runner_can_stop = true;
+    state.job.item = Some(String::from("example-tool"));
+    (state.job.index, state.job.count) = (1, 2);
+    state.job.log = Some(log.clone());
+    let mut view = view(&state, true);
     assert!(view.active && view.can_stop && !view.auth_visible);
     assert_eq!(view.hub_text, "Building 1 of 2 · example-tool");
     assert_eq!(view.subtitle, "1 of 2 · example-tool");
@@ -105,13 +110,8 @@ fn a_build_run() {
         view.indeterminate,
         "nobody knows how long a build takes"
     );
-    assert_eq!(
-        view.log(),
-        log_dir().join("aur-build-example-tool.log")
-    );
-    view.write_run(&state, &build(None), true);
-    assert_eq!(view.hub_text, "Starting the build");
-    view.write(&state, true);
+    assert_eq!(view.log(), log);
+    view.write(&job(Phase::Running, "", 0, 0), true);
     assert_eq!(
         view.log(),
         log_path(),
@@ -246,8 +246,11 @@ fn the_texts_of_both_sheets() {
 
 #[test]
 fn the_second_sheet_shows_what_the_run_was_launched_with() {
+    let mut state = job(Phase::Auth, "", 0, 2);
+    state.pam_stage = PamStage::Pin;
+    state.job.kind = Kind::AurInstall;
     let mut link = UpdatesLink::default();
-    link.set_kind(Kind::AurInstall);
+    link.set_job(&state);
     assert_eq!(link.wants_plan(), Some(Kind::AurInstall));
     let two = ready(&["example-tool", "example-lib"]);
     link.set_plan(Plan::Aur(Some(two)));
@@ -271,10 +274,7 @@ fn the_second_sheet_shows_what_the_run_was_launched_with() {
         [("2.4.1 → ", "2.", "5.0")]
     );
 
-    let mut state = job(Phase::Auth, "", 0, 2);
-    state.pam_stage = PamStage::Pin;
     let mut adopted = UpdatesLink::default();
-    adopted.set_kind(Kind::AurInstall);
     adopted.set_job(&state);
     adopted.set_plan(Plan::Aur(None));
     assert_eq!(
@@ -385,6 +385,8 @@ fn notifications_carry_the_owner() {
             body: "linux changed. Reboot to finish.".into(),
             actions: vec![("reboot", "Reboot"), ("log", "View log")],
             done: true,
+            kind: Kind::Install,
+            log: None,
         },
         0,
     );
@@ -399,6 +401,25 @@ fn notifications_carry_the_owner() {
 }
 
 #[test]
+fn the_log_of_a_notification_is_the_one_of_its_run() {
+    let notice = Notice {
+        icon: "system-software-update",
+        summary: String::new(),
+        body: String::new(),
+        actions: vec![("terminal", "Open in terminal"), ("log", "View log")],
+        done: false,
+        kind: Kind::Install,
+        log: Some(PathBuf::from("/logs/system-update.log")),
+    };
+    let keys: Vec<_> = post(notice, 0)
+        .actions
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(keys, ["terminal", "log:/logs/system-update.log"]);
+}
+
+#[test]
 fn a_finished_run_names_the_aur_updates_it_left_out() {
     let notice = |done, first| Notice {
         icon: "system-software-update",
@@ -406,6 +427,8 @@ fn a_finished_run_names_the_aur_updates_it_left_out() {
         body: "Finished in 5 s.".into(),
         actions: vec![first, ("log", "View log")],
         done,
+        kind: Kind::Install,
+        log: None,
     };
     let texts = |post: Post| {
         let keys: Vec<_> = post
@@ -490,13 +513,27 @@ fn notification_actions() {
     );
     assert_eq!(action_argv("default", logs), None);
     assert_eq!(
-        action_argv("log:aur-build-example-tool.log", logs)
-            .unwrap()
-            .last()
-            .unwrap(),
+        action_argv(
+            "log:/cache/desktop/aur-build-example-tool.log",
+            logs
+        )
+        .unwrap()
+        .last()
+        .unwrap(),
         "/cache/desktop/aur-build-example-tool.log"
     );
-    for odd in ["log:", "log:../aur-x.log", "log:aur-/../../x.log", "log:notes.log", "log:aur-x"] {
+    assert_eq!(
+        action_argv("log:/cache/desktop/system-update.log", logs),
+        action_argv("log", logs)
+    );
+    for odd in [
+        "log:",
+        "log:aur-x.log",
+        "log:/etc/aur-x.log",
+        "log:/cache/desktop/../aur-x.log",
+        "log:/cache/desktop/notes.log",
+        "log:/cache/desktop/aur-x",
+    ] {
         assert_eq!(action_argv(odd, logs), None, "{odd}");
     }
 }

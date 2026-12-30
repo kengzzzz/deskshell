@@ -673,6 +673,7 @@ fn updates<'a>(
     let install = pending && updates.official > 0;
     if review && !active {
         let mut button = pill_button(theme, "", "Review")
+            .ink(colors.text_primary)
             .height(40.0)
             .width(86.0)
             .on_press(Message::Review);

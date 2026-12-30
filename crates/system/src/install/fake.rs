@@ -1,11 +1,12 @@
 //! A built-in fake child for tests that stands in for the sudo and pacman script.
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use super::parse::{AUTH_MARKER, FLATPAK_MARKER};
+use super::parse::{AUTH_MARKER, FLATPAK_MARKER, TOOLS_FAILED_MARKER, TOOLS_MARKER};
 
 pub const CHILD_ARG: &str = "--fake-child-run";
 pub const DIR_ENV: &str = "DESKSHELL_UPDATE_FAKE_DIR";
@@ -18,6 +19,7 @@ pub enum Scenario {
     LateAuth,
     PkgFail,
     FlatpakFail,
+    ToolsFail,
     LongLines,
 }
 
@@ -28,6 +30,7 @@ impl Scenario {
             "late-auth" => Some(Self::LateAuth),
             "pkg-fail" => Some(Self::PkgFail),
             "flatpak-fail" => Some(Self::FlatpakFail),
+            "tools-fail" => Some(Self::ToolsFail),
             "long-lines" => Some(Self::LongLines),
             _ => None,
         }
@@ -39,6 +42,7 @@ impl Scenario {
             Self::LateAuth => "late-auth",
             Self::PkgFail => "pkg-fail",
             Self::FlatpakFail => "flatpak-fail",
+            Self::ToolsFail => "tools-fail",
             Self::LongLines => "long-lines",
         }
     }
@@ -108,8 +112,9 @@ fn fake_sudo(dir: &Path) -> bool {
     false
 }
 
-/// Exits 97 when the fake sudo fails, as the real script does.
-pub fn child(scenario: Scenario) -> u8 {
+/// Exits 97 when the fake sudo fails, as the real script does. `args` are the tools or the package
+/// files that the real script gets.
+pub fn child(scenario: Scenario, args: &[OsString]) -> u8 {
     let Some(dir) = std::env::var_os(DIR_ENV).map(PathBuf::from) else {
         eprintln!("the fake child needs {DIR_ENV}");
         return 2;
@@ -120,6 +125,11 @@ pub fn child(scenario: Scenario) -> u8 {
         .collect();
     names.sort_unstable();
     let _ = fs::write(dir.join("env.log"), names.join("\n"));
+    let args: Vec<_> = args
+        .iter()
+        .map(|arg| arg.to_string_lossy())
+        .collect();
+    let _ = fs::write(dir.join("args.log"), args.join("\n"));
     wait_gate(&dir, "auth");
     if !fake_sudo(&dir) {
         return 97;
@@ -147,6 +157,12 @@ pub fn child(scenario: Scenario) -> u8 {
         println!("error: failed to commit transaction (conflicting files)");
         return 1;
     }
+    if scenario == Scenario::ToolsFail {
+        println!("{TOOLS_MARKER}");
+        println!("(1/2) installing example-tool");
+        println!("error: failed to commit transaction (conflicting files)");
+        println!("{TOOLS_FAILED_MARKER}");
+    }
     if scenario == Scenario::FlatpakFail {
         println!(":: Updating Flatpak apps...");
         println!("error: Unable to load summary from remote flathub");
@@ -166,6 +182,7 @@ mod tests {
             Scenario::LateAuth,
             Scenario::PkgFail,
             Scenario::FlatpakFail,
+            Scenario::ToolsFail,
             Scenario::LongLines,
         ] {
             assert_eq!(Scenario::parse(scenario.name()), Some(scenario));

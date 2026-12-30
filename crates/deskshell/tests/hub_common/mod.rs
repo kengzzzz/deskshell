@@ -7,7 +7,6 @@
 
 use std::sync::Arc;
 
-use deskshell::aur::review::Stand;
 use deskshell::panel::hub::Sources;
 use deskshell_media::{Audio, Device, DeviceInfo};
 use deskshell_net::{
@@ -15,6 +14,7 @@ use deskshell_net::{
     WifiDevice, WifiNetwork, WiredDevice,
 };
 use deskshell_notify::{Action, Entry, Image, Pixels, Urgency};
+use deskshell_pacman::review::Stand;
 use deskshell_system::{
     Brightness, Charge, CpuPower, Display, NightLight, Peripheral, PeripheralKind, PowerMode,
     Stats, Updates,

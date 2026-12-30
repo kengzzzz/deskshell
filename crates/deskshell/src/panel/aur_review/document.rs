@@ -1,8 +1,9 @@
 //! A diff cut into rows of one height, so a list of any length draws only what is visible.
 
+use std::borrow::Cow;
 use std::fmt;
 
-use crate::aur::review::{FileChange, Part, Row, parts};
+use deskshell_pacman::review::{FileChange, Part, Row, parts};
 
 pub const TAB: usize = 4;
 /// The counts stand at the right end of a file's first row.
@@ -108,12 +109,17 @@ impl Document {
             add(At::Header, &change.name, self.columns - COUNTS);
             for (row, content) in (0u32..).zip(&change.rows) {
                 match content {
-                    Row::Same(text) | Row::Added(text) | Row::Removed(text) | Row::Note(text) => {
-                        add(At::Row(row), text, self.columns);
+                    Row::Same(line) | Row::Added(line) | Row::Removed(line) => {
+                        add(At::Row(row), line.text(), self.columns);
                     }
-                    Row::Folded { text, .. } if self.opened.contains(&(file, row)) => {
-                        for (line, text) in (0u32..).zip(text) {
-                            add(At::Opened { row, line }, text, self.columns);
+                    Row::Note(note) => add(At::Row(row), &note.to_string(), self.columns),
+                    Row::Folded { hidden, .. } if self.opened.contains(&(file, row)) => {
+                        for (index, line) in (0u32..).zip(hidden) {
+                            add(
+                                At::Opened { row, line: index },
+                                line.text(),
+                                self.columns,
+                            );
                         }
                     }
                     Row::Folded { .. } => add(At::Row(row), "", self.columns),
@@ -123,19 +129,22 @@ impl Document {
     }
 }
 
-pub fn text_of<'a>(changes: &'a [FileChange], line: &Line) -> Option<&'a str> {
+pub fn text_of<'a>(changes: &'a [FileChange], line: &Line) -> Option<Cow<'a, str>> {
     let change = changes.get(line.file as usize)?;
     let row = |row: u32| change.rows.get(row as usize);
     match line.at {
-        At::Header => Some(&change.name),
+        At::Header => Some(Cow::Borrowed(&change.name)),
         At::Row(at) => match row(at)? {
-            Row::Same(text) | Row::Added(text) | Row::Removed(text) | Row::Note(text) => Some(text),
+            Row::Same(line) | Row::Added(line) | Row::Removed(line) => {
+                Some(Cow::Borrowed(line.text()))
+            }
+            Row::Note(note) => Some(Cow::Owned(note.to_string())),
             Row::Folded { .. } => None,
         },
         At::Opened { row: at, line } => match row(at)? {
-            Row::Folded { text, .. } => text
+            Row::Folded { hidden, .. } => hidden
                 .get(line as usize)
-                .map(String::as_str),
+                .map(|line| Cow::Borrowed(line.text())),
             _ => None,
         },
     }
@@ -169,16 +178,10 @@ impl Piece<'_> {
     }
 }
 
-/// Each character has its own cells, so a combining mark would draw as an empty one. Rust escapes
-/// those for `Debug`, with the private and unassigned characters, and here they are codes.
-fn marked(run: &str) -> impl Iterator<Item = Piece<'_>> {
-    run.char_indices().map(|(at, c)| {
-        if c != '\t' && c.escape_debug().next() == Some('\\') {
-            Piece::Code(c)
-        } else {
-            Piece::Marked(&run[at..at + c.len_utf8()])
-        }
-    })
+/// Each character of a marked run has its own cells.
+fn marked(run: &str) -> impl Iterator<Item = &str> {
+    run.char_indices()
+        .map(|(at, c)| &run[at..at + c.len_utf8()])
 }
 
 fn wrap(text: &str, columns: usize, mut row: impl FnMut(usize, usize)) {
@@ -200,15 +203,7 @@ fn wrap(text: &str, columns: usize, mut row: impl FnMut(usize, usize)) {
                     take(cells, 1);
                 }
             }
-            Part::Marked(run) => {
-                for piece in marked(run) {
-                    let bytes = match piece {
-                        Piece::Plain(run) | Piece::Marked(run) => run.len(),
-                        Piece::Code(c) => c.len_utf8(),
-                    };
-                    take(piece.cells(), bytes);
-                }
-            }
+            Part::Marked(run) => marked(run).for_each(|c| take(MARKED, c.len())),
             Part::Code(c) => take(Piece::Code(c).cells(), c.len_utf8()),
         }
     }
@@ -230,7 +225,7 @@ pub fn place<'a>(row: &'a str, ends: bool, mut piece: impl FnMut(usize, usize, P
     for part in parts(row) {
         match part {
             Part::Marked(run) if ends || !run.starts_with([' ', '\t']) => {
-                marked(run).for_each(|next| put(Some(next)));
+                marked(run).for_each(|c| put(Some(Piece::Marked(c))));
             }
             Part::Code(c) => put(Some(Piece::Code(c))),
             Part::Plain(run) | Part::Marked(run) => {
@@ -249,6 +244,8 @@ pub fn place<'a>(row: &'a str, ends: bool, mut piece: impl FnMut(usize, usize, P
 
 #[cfg(test)]
 mod tests {
+    use deskshell_pacman::review::{File, Files, changes};
+
     use super::*;
 
     fn cut(text: &str, columns: usize) -> Vec<&str> {
@@ -259,8 +256,13 @@ mod tests {
         rows
     }
 
-    fn change(name: &str, rows: Vec<Row>) -> FileChange {
-        FileChange { name: name.to_owned(), rows, ..FileChange::default() }
+    fn files(entries: &[(&str, &str)]) -> Files {
+        let mut files = Files::default();
+        for (name, text) in entries {
+            let file = File { exec: false, bytes: text.as_bytes().to_vec() };
+            files.add(name, file).unwrap();
+        }
+        files
     }
 
     #[test]
@@ -300,45 +302,50 @@ mod tests {
 
     #[test]
     fn a_line_of_4_mib_is_cut_once_and_whole() {
-        let changes = [change("one-line", vec![Row::Added("x".repeat(4 << 20))])];
+        let line = "x".repeat(4 << 20);
+        let changes = changes(
+            None,
+            &files(&[("one-line", &format!("{line}\n"))]),
+            |_| false,
+        );
         let document = Document::new(&changes, 100);
         assert_eq!(
             document.lines().len(),
-            1 + (4usize << 20).div_ceil(100)
+            2 + line.len().div_ceil(100),
+            "with the name and the note of a new file"
         );
         let last = document.lines().last().unwrap();
-        assert_eq!(last.to, 4 << 20);
+        assert_eq!(last.to as usize, line.len());
     }
 
     #[test]
     fn a_fold_is_one_row_until_it_opens() {
-        let text: Vec<_> = (0..5)
-            .map(|n| format!("line {n}"))
+        let old: String = (0..8)
+            .map(|n| format!("line {n}\n"))
             .collect();
-        let changes = [
-            change(
-                "PKGBUILD",
-                vec![Row::Folded { lines: 5, text }, Row::Added(String::from("new"))],
-            ),
-            change("empty", Vec::new()),
-        ];
+        let new = format!("{old}new\n");
+        let changes = changes(
+            Some(&files(&[("PKGBUILD", &old)])),
+            &files(&[("PKGBUILD", &new), ("empty", "")]),
+            |_| false,
+        );
         let mut document = Document::new(&changes, 100);
-        assert_eq!(document.lines().len(), 4);
-        assert_eq!(document.ends().collect::<Vec<_>>(), [2, 3]);
-        assert_eq!(document.start_of(1), Some(3));
+        assert_eq!(document.lines().len(), 8);
+        assert_eq!(document.ends().collect::<Vec<_>>(), [5, 7]);
+        assert_eq!(document.start_of(1), Some(6));
         let before = document.version();
         document.open(&changes, 0, 0);
         assert_ne!(document.version(), before);
-        assert_eq!(document.lines().len(), 8);
-        assert_eq!(document.ends().collect::<Vec<_>>(), [6, 7]);
+        assert_eq!(document.ends().collect::<Vec<_>>(), [9, 11]);
         let texts: Vec<_> = document
             .lines()
             .iter()
             .filter_map(|line| text_of(&changes, line))
             .collect();
         assert_eq!(
-            texts,
-            ["PKGBUILD", "line 0", "line 1", "line 2", "line 3", "line 4", "new", "empty"]
+            texts.join("|"),
+            "PKGBUILD|line 0|line 1|line 2|line 3|line 4|line 5|line 6|line 7|new|\
+             empty|New empty file"
         );
     }
 
@@ -358,27 +365,24 @@ mod tests {
     }
 
     #[test]
-    fn no_character_draws_as_nothing() {
-        let pieces = |row| {
-            let mut out = Vec::new();
-            place(row, true, |column, _, piece| {
-                out.push((column, piece))
-            });
-            out
-        };
+    fn each_marked_character_has_cells_of_its_own() {
+        let mut pieces = Vec::new();
+        place(
+            "a\u{e01}\u{e31}\u{4e00}b",
+            true,
+            |column, _, piece| {
+                pieces.push((column, piece));
+            },
+        );
         assert_eq!(
-            pieces("a\u{e01}\u{e31}\u{4e00}\u{e000}"),
+            pieces,
             [
                 (0, Piece::Plain("a")),
                 (1, Piece::Marked("\u{e01}")),
                 (3, Piece::Code('\u{e31}')),
                 (9, Piece::Marked("\u{4e00}")),
-                (11, Piece::Code('\u{e000}')),
+                (11, Piece::Plain("b")),
             ]
-        );
-        assert_eq!(
-            pieces("e\u{301}"),
-            [(0, Piece::Plain("e")), (1, Piece::Code('\u{301}'))]
         );
     }
 }

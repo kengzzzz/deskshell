@@ -13,18 +13,19 @@ use deskshell_auth::touch::{TouchState, fido_waiting};
 use deskshell_core::terminal::{self, Exit, Window};
 use deskshell_notify::{Post, Urgency};
 use deskshell_system::Updates;
-use deskshell_system::install::{self, AuthStage, Notice, StepState};
+use deskshell_system::install::{self, AuthStage, Kind, Notice, StepState};
 use deskshell_system::systemd::Systemd;
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 
-use crate::aur::runs::{Ended, Kind, Run};
 use crate::aur::toast;
 use crate::feed::Feed;
 use crate::runtime;
 
 pub const OWNER: &str = "updates";
 pub const APP_NAME: &str = "System updates";
+
+const SYSTEM_LOG: &str = "system-update.log";
 
 pub const STEP_CHIPS: [(&str, &str); 4] =
     [("sync", "Sync"), ("download", "Download"), ("install", "Install"), ("hooks", "Hooks")];
@@ -39,7 +40,6 @@ pub enum Request {
 pub enum Event {
     Changed,
     Effects(Vec<install::Effect>),
-    Ended(Ended),
     Status,
     Tick,
 }
@@ -66,6 +66,7 @@ pub struct View {
     pub auth_failed: bool,
     pub queued: bool,
     pub run_id: String,
+    pub log: Option<PathBuf>,
     pub ended: Option<Instant>,
 }
 
@@ -91,6 +92,7 @@ impl Default for View {
             auth_stage: AuthStage::Idle,
             auth_failed: false,
             queued: false,
+            log: None,
             ended: None,
         };
         view.write(&install::State::default(), true);
@@ -100,13 +102,8 @@ impl Default for View {
 
 impl View {
     pub fn write(&mut self, job: &install::State, fido_waiting: bool) {
-        self.write_run(job, &Run::default(), fido_waiting);
-    }
-
-    /// Until the job names its kind and its package itself.
-    pub fn write_run(&mut self, job: &install::State, run: &Run, fido_waiting: bool) {
         self.run_id.clone_from(&job.run_id);
-        self.kind = run.kind;
+        self.kind = job.job.kind;
         self.item.clear();
         self.active = job.active();
         self.auth_visible = job.auth_visible();
@@ -142,32 +139,32 @@ impl View {
         self.auth_stage = job.auth_stage(fido_waiting);
         self.auth_failed = job.auth_failed();
         self.queued = job.queued;
+        self.log.clone_from(&job.job.log);
         self.ended = job.ended;
-        if run.kind == Kind::AurBuild {
-            self.write_build(run);
+        if self.kind == Kind::AurBuild {
+            self.write_build(&job.job);
         }
     }
 
     // A build counts its packages and nothing else, so it has no steps and no percentage.
-    fn write_build(&mut self, run: &Run) {
-        (self.done, self.total) = (i64::from(run.index), i64::from(run.count));
+    fn write_build(&mut self, job: &install::Job) {
+        let (index, count) = (job.index, job.count);
+        (self.done, self.total) = (i64::from(index), i64::from(count));
         self.count.clear();
         let _ = write!(self.count, "{}/{}", self.done, self.total);
-        self.can_stop = self.active;
         self.progress = 0.0;
         self.indeterminate = true;
         self.steps = [StepState::Todo; 4];
         self.step_label.clear();
         self.hub_text.clear();
         self.subtitle.clear();
-        let Some(item) = &run.item else {
+        let Some(item) = &job.item else {
             for text in [&mut self.step_label, &mut self.hub_text, &mut self.subtitle] {
                 text.push_str("Starting the build");
             }
             return;
         };
         self.item.push_str(item);
-        let (index, count) = (run.index, run.count);
         let _ = write!(self.step_label, "Building {item}");
         let _ = write!(
             self.hub_text,
@@ -176,13 +173,11 @@ impl View {
         let _ = write!(self.subtitle, "{index} of {count} · {item}");
     }
 
-    /// The log of this run.
+    /// The log of this run. A run that has not said it yet has written nothing.
     pub fn log(&self) -> PathBuf {
-        match self.kind {
-            Kind::Install => log_path(),
-            Kind::AurBuild => log_dir().join(toast::build_log(&self.item)),
-            Kind::AurInstall => log_dir().join(toast::INSTALL_LOG),
-        }
+        self.log
+            .clone()
+            .unwrap_or_else(log_path)
     }
 
     /// The count is from before the last run ended, so it still has what the run installed.
@@ -209,8 +204,6 @@ pub struct Link {
     touch: TouchState,
     pub view: View,
     scratch: View,
-    /// What the running job is, until the runner says it.
-    pub run: Run,
     /// A start went out and the job has not answered it.
     starting: bool,
     _service: Option<install::Service>,
@@ -226,7 +219,6 @@ impl Default for Link {
             touch: TouchState::default(),
             view: View::default(),
             scratch: View::default(),
-            run: Run::default(),
             starting: false,
             _service: None,
         }
@@ -297,11 +289,9 @@ impl Link {
     }
 
     pub fn sync_sheet(&self, sheet: &mut sheet::Link) -> bool {
-        let kind = sheet.set_kind(self.run.kind);
-        match &self.receiver {
-            Some(receiver) => sheet.set_job(&receiver.borrow()) || kind,
-            None => false,
-        }
+        self.receiver
+            .as_ref()
+            .is_some_and(|receiver| sheet.set_job(&receiver.borrow()))
     }
 
     /// From the job itself, because the view can be one event behind.
@@ -313,20 +303,9 @@ impl Link {
                 .is_some_and(|receiver| receiver.borrow().active())
     }
 
-    pub fn launch(&mut self, run: Run, command: Option<install::Command>) -> bool {
-        self.starting = command.is_some_and(|command| self.send(command));
-        self.run = run;
+    pub fn launch(&mut self, start: install::Command) -> bool {
+        self.starting = self.send(start);
         self.starting
-    }
-
-    /// How many packages the last run changed, and its error.
-    pub fn last_words(&self) -> (i64, String) {
-        self.receiver
-            .as_ref()
-            .map_or_else(Default::default, |receiver| {
-                let state = receiver.borrow();
-                (state.done(), state.job.error.clone())
-            })
     }
 
     pub fn send(&self, command: install::Command) -> bool {
@@ -348,7 +327,7 @@ impl Link {
         self.starting = false;
         let fido = fido_waiting(&self.touch, true);
         self.scratch
-            .write_run(&receiver.borrow(), &self.run, fido);
+            .write(&receiver.borrow(), fido);
         if self.scratch == self.view {
             return false;
         }
@@ -358,8 +337,7 @@ impl Link {
 
     pub fn sync_with(&mut self, state: &install::State) -> bool {
         let fido = fido_waiting(&self.touch, true);
-        self.scratch
-            .write_run(state, &self.run, fido);
+        self.scratch.write(state, fido);
         if self.scratch == self.view {
             return false;
         }
@@ -370,7 +348,7 @@ impl Link {
 
 /// `aur` is how many AUR updates wait for a review. A run leaves them out, so its end says it.
 pub fn post(mut notice: Notice, aur: u32) -> Post {
-    if notice.done && aur > 0 {
+    if notice.kind == Kind::Install && notice.done && aur > 0 {
         let _ = write!(
             notice.body,
             " {aur} AUR update{} for you to review.",
@@ -386,6 +364,7 @@ pub fn post(mut notice: Notice, aur: u32) -> Post {
                 .insert(0, (toast::REVIEW, "Review"));
         }
     }
+    let log = notice.log.as_deref();
     Post {
         owner: OWNER.to_owned(),
         app_name: APP_NAME.to_owned(),
@@ -395,7 +374,12 @@ pub fn post(mut notice: Notice, aur: u32) -> Post {
         actions: notice
             .actions
             .into_iter()
-            .map(|(key, label)| (key.to_owned(), label.to_owned()))
+            .map(|(key, label)| {
+                let key = log
+                    .filter(|_| key == "log")
+                    .map_or_else(|| key.to_owned(), toast::log_key);
+                (key, label.to_owned())
+            })
             .collect(),
         urgency: Urgency::Normal,
     }
@@ -417,7 +401,7 @@ pub fn log_dir() -> PathBuf {
 }
 
 pub fn log_path() -> PathBuf {
-    log_dir().join("system-update.log")
+    log_dir().join(SYSTEM_LOG)
 }
 
 pub fn log_argv(log: &Path) -> Vec<String> {
@@ -440,13 +424,14 @@ pub fn install_updates_argv() -> Vec<String> {
 pub fn action_argv(key: &str, logs: &Path) -> Option<Vec<String>> {
     match key {
         "reboot" => Some(vec!["systemctl".to_owned(), "reboot".to_owned()]),
-        "log" => Some(log_argv(&logs.join("system-update.log"))),
+        "log" => Some(log_argv(&logs.join(SYSTEM_LOG))),
         "terminal" => Some(install_updates_argv()),
-        // The notification history is a file, so the name is checked again here.
+        // The notification history is a file, so the path is checked again here.
         _ => {
-            let file = key.strip_prefix(toast::LOG)?;
-            let known = file.starts_with("aur-") && file.ends_with(".log") && !file.contains('/');
-            known.then(|| log_argv(&logs.join(file)))
+            let log = Path::new(key.strip_prefix(toast::LOG)?);
+            let name = log.file_name()?.to_str()?;
+            let known = name == SYSTEM_LOG || (name.starts_with("aur-") && name.ends_with(".log"));
+            (known && log.parent() == Some(logs)).then(|| log_argv(log))
         }
     }
 }

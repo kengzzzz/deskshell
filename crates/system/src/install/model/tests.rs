@@ -58,13 +58,55 @@ fn prompt(
     );
 }
 
+fn install(total: u32) -> Launch {
+    Launch::Install { total, tools: Vec::new() }
+}
+
+fn aur_build() -> Launch {
+    let digest = "0123456789abcdef"
+        .repeat(4)
+        .parse()
+        .unwrap();
+    let base = |name: &str| (name.to_owned(), digest);
+    Launch::AurBuild { bases: vec![base("example-tool"), base("example-theme-git")] }
+}
+
+/// The run ended once, and `post` is what the service says about it.
+fn assert_ended(out: &[Action], run_id: &str, outcome: Outcome, post: Option<&Notice>) {
+    let [Action::RefreshUpdates, Action::Ended(end)] = out else {
+        panic!("not one end: {out:?}");
+    };
+    assert_eq!(
+        (end.run_id.as_str(), end.outcome),
+        (run_id, outcome)
+    );
+    assert_eq!(Notice::finish(&end.job).as_ref(), post);
+}
+
+fn notice(
+    summary: &str,
+    body: &str,
+    actions: &[(&'static str, &'static str)],
+    done: bool,
+) -> Notice {
+    Notice {
+        kind: Kind::Install,
+        icon: "system-software-update",
+        summary: summary.to_owned(),
+        body: body.to_owned(),
+        actions: actions.to_vec(),
+        done,
+        log: None,
+    }
+}
+
 fn launched() -> Model {
     let mut model = Model::new();
     let mut out = Vec::new();
-    assert!(model.start(RUN, 12, &mut out));
+    assert!(model.start(RUN, install(12), &mut out));
     assert_eq!(
         out,
-        [Action::RefreshUpdates, Action::Launch { run_id: ID.to_owned(), total: 12 }]
+        [Action::RefreshUpdates, Action::Launch { run_id: ID.to_owned(), launch: install(12) }]
     );
     out.clear();
     model.launched(true, &mut out);
@@ -105,7 +147,7 @@ fn a_launch_shows_the_sheet_before_any_state() {
 fn start_does_nothing_while_active() {
     let mut model = at_pin();
     let mut out = Vec::new();
-    assert!(!model.start(RUN + 1, 3, &mut out));
+    assert!(!model.start(RUN + 1, install(3), &mut out));
     assert!(out.is_empty());
     assert_eq!(model.state().run_id, ID);
 }
@@ -151,19 +193,16 @@ fn a_whole_run() {
         r#""step":"hooks","total":12,"done":12,"reboot":["linux"],"started":100,"finished":160"#,
         &mut out,
     );
-    assert_eq!(
-        out,
-        [
-            Action::RefreshUpdates,
-            Action::Ended { run_id: ID.to_owned() },
-            Action::Notify(Notice {
-                icon: "system-software-update",
-                summary: String::from("12 packages updated"),
-                body: String::from("linux changed. Reboot to finish."),
-                actions: vec![("reboot", "Reboot"), ("log", "View log")],
-                done: true,
-            }),
-        ]
+    assert_ended(
+        &out,
+        ID,
+        Outcome::Done,
+        Some(&notice(
+            "12 packages updated",
+            "linux changed. Reboot to finish.",
+            &[("reboot", "Reboot"), ("log", "View log")],
+            true,
+        )),
     );
     out.clear();
     model.unit_checked(Unit::Inactive, &mut out);
@@ -354,7 +393,7 @@ fn a_queued_pin_dies_with_its_run() {
     model.unit_checked(Unit::Active, &mut out);
     model.unit_checked(Unit::Inactive, &mut out);
     out.clear();
-    assert!(model.start(RUN + 1, 1, &mut out));
+    assert!(model.start(RUN + 1, install(1), &mut out));
     model.launched(true, &mut out);
     out.clear();
     let next = (RUN + 1).to_string();
@@ -373,7 +412,7 @@ fn a_queued_pin_dies_with_its_run() {
     );
     assert!(!model.state().queued);
     out.clear();
-    assert!(model.start(RUN + 2, 1, &mut out));
+    assert!(model.start(RUN + 2, install(1), &mut out));
     model.launched(true, &mut out);
     out.clear();
     prompt(
@@ -398,7 +437,10 @@ fn the_waiting_pin_goes_when_the_auth_phase_ends() {
     assert!(!model.state().queued && !model.state().active());
     out.clear();
     model.apply_last(None, &mut out);
-    assert_eq!(out, [Action::Notify(Notice::start_failed())]);
+    assert_eq!(
+        out,
+        [Action::Notify(Notice::start_failed(Kind::Install))]
+    );
 }
 
 #[test]
@@ -436,19 +478,16 @@ fn an_ended_run_is_announced_once_when_adopted() {
         r#""done":0,"started":100,"finished":105"#,
     );
     model.apply_last(Some(&done), &mut out);
-    assert_eq!(
-        out,
-        [
-            Action::RefreshUpdates,
-            Action::Ended { run_id: String::from("7") },
-            Action::Notify(Notice {
-                icon: "system-software-update",
-                summary: String::from("System is up to date"),
-                body: String::from("Finished in 5 s."),
-                actions: vec![("log", "View log")],
-                done: true,
-            }),
-        ]
+    assert_ended(
+        &out,
+        "7",
+        Outcome::Done,
+        Some(&notice(
+            "System is up to date",
+            "Finished in 5 s.",
+            &[("log", "View log")],
+            true,
+        )),
     );
     out.clear();
     state(&mut model, &done, &mut out);
@@ -468,13 +507,13 @@ fn each_end_is_marked_once() {
     let at = |seconds| begin + std::time::Duration::from_secs(seconds);
     assert!(!model.mark_end(at(0)));
 
-    model.start(RUN, 3, &mut out);
+    model.start(RUN, install(3), &mut out);
     assert!(!model.mark_end(at(1)));
     model.launched(false, &mut out);
     assert!(model.mark_end(at(2)) && !model.mark_end(at(3)));
     assert_eq!(model.state().ended, Some(at(2)));
 
-    model.start(RUN, 3, &mut out);
+    model.start(RUN, install(3), &mut out);
     model.launched(true, &mut out);
     state(
         &mut model,
@@ -496,7 +535,7 @@ fn a_run_ends_once() {
     let mut out = Vec::new();
     let failed = r#""error":"conflicting files""#;
     state_fn(&mut model, "failed", failed, &mut out);
-    assert_eq!(out.len(), 3);
+    assert_eq!(out.len(), 2);
     out.clear();
     state_fn(&mut model, "failed", failed, &mut out);
     model.unit_checked(Unit::Inactive, &mut out);
@@ -521,19 +560,16 @@ fn a_unit_that_stops_mid_run_posts_a_failure() {
     model.apply_last(None, &mut out);
     assert_eq!(model.state().job.phase, Some(Phase::Failed));
     assert_eq!(model.state().job.error, STOPPED_ERROR);
-    assert_eq!(
-        out,
-        [
-            Action::RefreshUpdates,
-            Action::Ended { run_id: ID.to_owned() },
-            Action::Notify(Notice {
-                icon: "system-software-update",
-                summary: String::from("Update needs your input"),
-                body: String::from("The update stopped unexpectedly. Finish it in a terminal."),
-                actions: vec![("terminal", "Open in terminal"), ("log", "View log")],
-                done: false,
-            }),
-        ]
+    assert_ended(
+        &out,
+        ID,
+        Outcome::Failed,
+        Some(&notice(
+            "Update needs your input",
+            "The update stopped unexpectedly. Finish it in a terminal.",
+            &[("terminal", "Open in terminal"), ("log", "View log")],
+            false,
+        )),
     );
 }
 
@@ -557,8 +593,12 @@ fn last_json_tells_how_a_run_ended() {
         )),
         &mut out,
     );
-    assert_eq!(out.len(), 3);
-    assert_matches!(&out[2], Action::Notify(notice) if notice.summary == "Update not authorized");
+    assert_eq!(out.len(), 2);
+    assert_matches!(
+        &out[1],
+        Action::Ended(End { outcome: Outcome::Failed, job, .. })
+            if job.error == "Authentication failed"
+    );
     out.clear();
     model.apply_last(None, &mut out);
     assert!(out.is_empty());
@@ -579,10 +619,13 @@ fn a_unit_that_stops_after_the_last_state_keeps_it() {
 fn a_failed_start_says_so() {
     let mut model = Model::new();
     let mut out = Vec::new();
-    model.start(RUN, 1, &mut out);
+    model.start(RUN, install(1), &mut out);
     out.clear();
     model.launched(false, &mut out);
-    assert_eq!(out, [Action::Notify(Notice::start_failed())]);
+    assert_eq!(
+        out,
+        [Action::Notify(Notice::start_failed(Kind::Install))]
+    );
     assert!(!model.state().active());
 }
 
@@ -595,7 +638,10 @@ fn a_launch_whose_unit_ends_before_any_state_failed_to_start() {
     assert_eq!(out, [Action::ReadLast]);
     out.clear();
     model.apply_last(None, &mut out);
-    assert_eq!(out, [Action::Notify(Notice::start_failed())]);
+    assert_eq!(
+        out,
+        [Action::Notify(Notice::start_failed(Kind::Install))]
+    );
 }
 
 #[test]
@@ -605,10 +651,7 @@ fn a_launch_cancelled_before_any_state_ends_from_last_json() {
     model.unit_checked(Unit::Inactive, &mut out);
     out.clear();
     model.apply_last(Some(&state_json(ID, "cancelled", "")), &mut out);
-    assert_eq!(
-        out,
-        [Action::RefreshUpdates, Action::Ended { run_id: ID.to_owned() }]
-    );
+    assert_ended(&out, ID, Outcome::Cancelled, None);
 }
 
 #[test]
@@ -697,7 +740,10 @@ fn a_cancel_the_runner_does_not_answer_stops_nothing() {
     model.cancel(ID, &mut out);
     out.clear();
     model.cancel_failed(&mut out);
-    assert_eq!(out, [Action::Notify(Notice::cancel_failed())]);
+    assert_eq!(
+        out,
+        [Action::Notify(Notice::cancel_failed(Kind::Install))]
+    );
     assert_eq!(model.state().cancels_failed, 1);
     assert_eq!(
         model.state().pam_stage,
@@ -719,7 +765,10 @@ fn a_cancel_the_runner_does_not_answer_stops_nothing() {
     prompt(&mut model, ID, Some(1), Some(1), false, &mut out);
     out.clear();
     model.cancel_failed(&mut out);
-    assert_eq!(out, [Action::Notify(Notice::cancel_failed())]);
+    assert_eq!(
+        out,
+        [Action::Notify(Notice::cancel_failed(Kind::Install))]
+    );
     assert_eq!(model.state().pam_stage, PamStage::Touch);
     assert!(!model.state().can_stop());
 }
@@ -744,7 +793,7 @@ fn a_pending_cancel_takes_no_pin_and_a_failed_one_keeps_the_launch() {
     out.clear();
     assert!(model.state().launching && model.state().active());
     assert!(
-        !model.start(RUN + 5, 1, &mut out),
+        !model.start(RUN + 5, install(1), &mut out),
         "no start replaces it"
     );
     submit(&mut model, "1", &mut out).unwrap();
@@ -773,18 +822,19 @@ fn a_new_invocation_ends_the_old_run_without_an_inactive_unit() {
         out,
         [
             Action::RefreshUpdates,
-            Action::Ended { run_id: ID.to_owned() },
-            Action::Notify(
-                Notice::finish(&Job {
+            Action::Ended(End {
+                run_id: ID.to_owned(),
+                outcome: Outcome::Failed,
+                job: Box::new(Job {
                     id: Some(ID.to_owned()),
                     phase: Some(Phase::Failed),
                     total: Some(12),
                     done: Some(0),
                     error: STOPPED_ERROR.to_owned(),
                     ..Job::default()
-                })
-                .unwrap()
-            ),
+                }),
+                invocation: Some(String::from("aaaa")),
+            }),
         ]
     );
     out.clear();
@@ -824,10 +874,7 @@ fn a_cancelled_run_refreshes_and_posts_nothing() {
         r#""error":"Cancelled""#,
         &mut out,
     );
-    assert_eq!(
-        out,
-        [Action::RefreshUpdates, Action::Ended { run_id: ID.to_owned() }]
-    );
+    assert_ended(&out, ID, Outcome::Cancelled, None);
 }
 
 #[test]
@@ -1013,6 +1060,141 @@ fn finish_texts() {
     assert_eq!(Notice::finish(&job(Phase::Cancelled, "")), None);
 }
 
+/// A build shows no sheet, takes no PIN, and can be cancelled until its end.
+#[test]
+fn a_build_run() {
+    let mut model = Model::new();
+    let mut out = Vec::new();
+    assert!(model.start(RUN, aur_build(), &mut out));
+    model.launched(true, &mut out);
+    out.clear();
+    let state = model.state();
+    assert!(state.active() && state.can_stop() && !state.auth_visible());
+    assert_eq!(label(state, true), "Starting");
+    assert_eq!(
+        submit(&mut model, "123456", &mut out),
+        Err(Rejected::OtherRun)
+    );
+
+    let running = Job::parse(&state_json(
+        ID,
+        "running",
+        r#""kind":"aur-build","item":"example-tool","index":1,"count":2,"log":"/c/aur-build-example-tool.log""#,
+    ))
+    .unwrap();
+    let auth = AuthView { can_stop: true, ..AuthView::default() };
+    model.apply_report(Report { job: running.clone(), auth }, &mut out);
+    let state = model.state();
+    assert_eq!(state.job.kind, Kind::AurBuild);
+    assert!(state.active() && state.can_stop() && !state.auth_visible());
+    assert_eq!(
+        label(state, true),
+        "Building 1 of 2 · example-tool"
+    );
+    assert!(out.is_empty());
+
+    model.apply_report(
+        Report { job: running, auth: AuthView::default() },
+        &mut out,
+    );
+    assert!(!model.state().can_stop(), "the runner says when");
+    model.apply_report(
+        Report { job: model.state().job.clone(), auth },
+        &mut out,
+    );
+    assert!(model.cancel(ID, &mut out));
+    assert_eq!(out, [Action::Cancel { run_id: ID.to_owned() }]);
+    out.clear();
+
+    // The runner dies before it writes how the build ended.
+    model.unit_checked(Unit::Inactive, &mut out);
+    out.clear();
+    model.apply_last(None, &mut out);
+    assert_matches!(
+        &*out,
+        [Action::Ended(End { outcome: Outcome::Cancelled, job, .. })]
+            if job.kind == Kind::AurBuild
+    );
+}
+
+#[test]
+fn a_runner_that_dies_in_a_build_stopped_the_build() {
+    let mut model = Model::new();
+    let mut out = Vec::new();
+    model.start(RUN, aur_build(), &mut out);
+    model.launched(true, &mut out);
+    state_fn(
+        &mut model,
+        "running",
+        r#""kind":"aur-build","item":"example-tool","index":1,"count":2,"log":"/c/x.log""#,
+        &mut out,
+    );
+    model.unit_checked(Unit::Inactive, &mut out);
+    out.clear();
+    model.apply_last(None, &mut out);
+    assert_matches!(
+        out.last(),
+        Some(Action::Ended(End { outcome: Outcome::Failed, job, .. }))
+            if job.kind == Kind::AurBuild
+                && job.error == BUILD_STOPPED_ERROR
+                && job.log.as_deref() == Some(std::path::Path::new("/c/x.log")),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_run_that_did_not_start_names_its_kind() {
+    let mut model = Model::new();
+    let mut out = Vec::new();
+    model.start(RUN, aur_build(), &mut out);
+    out.clear();
+    model.launched(false, &mut out);
+    assert_matches!(
+        &*out,
+        [Action::Notify(Notice { kind: Kind::AurBuild, summary, .. })]
+            if summary == "Couldn't start the AUR build"
+    );
+}
+
+#[test]
+fn the_end_of_an_aur_run_has_no_notice() {
+    for kind in ["aur-build", "aur-install"] {
+        for phase in [Phase::Done, Phase::Failed, Phase::Cancelled] {
+            let extra = format!(r#""kind":"{kind}","done":1,"error":"no""#);
+            assert_eq!(
+                Notice::finish(&job(phase, &extra)),
+                None,
+                "{kind} {phase:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn build_tools_that_were_not_installed_are_named_beside_a_good_update() {
+    assert_eq!(
+        Notice::finish(&job(
+            Phase::Done,
+            r#""done":3,"started":1,"finished":6,"tools_failed":true,"flatpak_failed":true"#,
+        )),
+        Some(notice(
+            "3 packages updated",
+            "Finished in 5 s. The build tools were not installed. Flatpak apps were not updated.",
+            &[("log", "View log")],
+            true,
+        ))
+    );
+}
+
+#[test]
+fn a_state_without_a_kind_is_an_install() {
+    assert_eq!(job(Phase::Running, "").kind, Kind::Install);
+    assert_eq!(
+        job(Phase::Running, r#""kind":"aur-install""#).kind,
+        Kind::AurInstall
+    );
+}
+
 #[test]
 fn parsing_follows_javascript_fallbacks() {
     assert_eq!(Job::parse("nope"), None);
@@ -1074,7 +1256,7 @@ fn a_run_another_shell_started_replaces_an_ended_one() {
 fn an_adopted_run_keeps_its_invocation_for_the_next_one() {
     let mut model = Model::new();
     let mut out = Vec::new();
-    assert!(model.start(RUN, 1, &mut out));
+    assert!(model.start(RUN, install(1), &mut out));
     model.launched(false, &mut out);
     out.clear();
     // B, another shell's run, is active.
@@ -1089,7 +1271,7 @@ fn an_adopted_run_keeps_its_invocation_for_the_next_one() {
     model.bind_invocation("cccc", &mut out);
     assert_matches!(
         out.last(),
-        Some(Action::Notify(notice)) if notice.body.starts_with("The update stopped unexpectedly"),
+        Some(Action::Ended(End { job, .. })) if job.error == STOPPED_ERROR,
         "B ends: {out:?}"
     );
     out.clear();
@@ -1114,7 +1296,7 @@ fn a_launching_run_retires_when_another_invocation_shows() {
     model.bind_invocation("bbbb", &mut out);
     assert_matches!(
         out.last(),
-        Some(Action::Notify(notice)) if notice.body.starts_with("The update stopped unexpectedly"),
+        Some(Action::Ended(End { job, .. })) if job.error == STOPPED_ERROR,
         "{out:?}"
     );
     assert!(!model.state().queued && !model.state().launching);

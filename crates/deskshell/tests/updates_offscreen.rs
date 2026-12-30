@@ -9,8 +9,6 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use deskshell::aur;
-use deskshell::aur::review::{Stand, Tool};
-use deskshell::aur::runs::{Kind as RunKind, Run};
 use deskshell::auth::{self, Auth, SheetKind, Surface as AuthSurface};
 use deskshell::bar::{self, Bars, Highlight, Surface};
 use deskshell::panel::Sources;
@@ -19,7 +17,8 @@ use deskshell::panel::updates::{self as updates_panel, Updates};
 use deskshell::updates::View;
 use deskshell::updates::list::List;
 use deskshell::updates::sheet::Plan;
-use deskshell_system::install::{self, Job, PamStage, Phase};
+use deskshell_pacman::review::{Stand, Tool};
+use deskshell_system::install::{self, Job, Kind, PamStage, Phase};
 use deskshell_system::{Package, Updates as Pending, is_reboot_package};
 use deskshell_ui::anim::clock;
 use deskshell_ui::{Theme, fonts};
@@ -185,14 +184,11 @@ fn builds(dir: &Path, theme: &Theme, sources: &Sources) {
     ]);
     let mut state = job(Phase::Running, "", 0, 0);
     state.runner_can_stop = true;
-    let run = Run {
-        kind: RunKind::AurBuild,
-        item: Some(String::from("example-tool")),
-        index: 1,
-        count: 2,
-    };
+    state.job.kind = Kind::AurBuild;
+    state.job.item = Some(String::from("example-tool"));
+    (state.job.index, state.job.count) = (1, 2);
     let mut view = View::default();
-    view.write_run(&state, &run, true);
+    view.write(&state, true);
     let mut env = sources.env(theme);
     env.updates = Some(&view);
     env.aur = Some(aur::Inputs { desk: &desk, official: 0, config: None });
@@ -475,25 +471,24 @@ fn sheets(dir: &Path, theme: &Theme, checked: SystemTime) {
         (
             "sheet-tools",
             Plan::Update(vec![tool]),
-            RunKind::Install,
+            Kind::Install,
         ),
         (
             "sheet-aur",
             Plan::Aur(Some(ready)),
-            RunKind::AurInstall,
+            Kind::AurInstall,
         ),
     ] {
         let mut auth = Auth::default();
-        auth.updates.set_kind(kind);
+        let mut state = pin.clone();
+        state.job.kind = kind;
         auth.updates.set_plan(plan);
-        auth.updates.set_job(&pin);
+        auth.updates.set_job(&state);
         auth.updates.set_updates(
             &pending(checked),
             checked + Duration::from_secs(720),
         );
         let _ = auth.event(auth::Event::Updates, &mut Vec::new());
-        // It opened by itself, so it waits for a click.
-        auth.set_away(kind == RunKind::AurInstall);
         render_sheet(dir, name, &mut auth, theme, &mut renderer);
     }
 }

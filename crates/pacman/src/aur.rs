@@ -27,6 +27,14 @@ pub struct Info {
     pub name: String,
     #[serde(rename = "Version")]
     pub version: String,
+    #[serde(rename = "PackageBase")]
+    pub base: String,
+    #[serde(rename = "Maintainer")]
+    pub maintainer: Option<String>,
+    #[serde(rename = "LastModified")]
+    pub last_modified: i64,
+    #[serde(rename = "URLPath")]
+    pub url_path: Option<String>,
 }
 
 pub fn info(

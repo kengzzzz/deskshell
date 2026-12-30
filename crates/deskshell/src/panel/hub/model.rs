@@ -9,6 +9,7 @@ use deskshell_net::view::{self as net_view};
 use deskshell_net::{
     Addresses, Bluetooth, BtDevice, BtState, ConnState, Network, Security, WifiNetwork, WiredDevice,
 };
+use deskshell_pacman::review::Stand;
 use deskshell_system::{
     Brightness, Charge, CpuPower, NightLight, Peripheral, PeripheralKind, PowerMode, State, Stats,
     Updates, Ups,
@@ -16,7 +17,6 @@ use deskshell_system::{
 use jiff::ZonedDateTime;
 
 use crate::aur::desk::Desk;
-use crate::aur::review::Stand;
 
 pub const SLIDER_HEIGHT: f32 = 52.0;
 pub const WHEEL_STEP: f32 = 0.05;

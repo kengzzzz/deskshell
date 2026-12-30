@@ -12,6 +12,7 @@ use deskshell_media::{
     Audio, AudioConfig, AudioService, Frame, Mic, MicConfig, MicService, MprisService, OsdEvent,
     Players, SpectrumConfig, SpectrumService,
 };
+use deskshell_pacman::review::Waiting;
 use deskshell_system::ddc::LinuxI2c;
 use deskshell_system::display::{DisplayControl, HyprDisplay};
 use deskshell_system::isolation::Config as IsolationConfig;
@@ -28,7 +29,6 @@ use serde::Deserialize;
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 
-use crate::aur::review::{self, Waiting};
 use crate::record_cmd::handoff;
 use crate::record_cmd::state::{self, Running};
 
@@ -193,8 +193,8 @@ pub struct Links {
     /// The pulse socket for the event sounds. `None` keeps them off.
     pub sounds: Option<PathBuf>,
     pub pacman: Option<Arc<deskshell_pacman::Config>>,
-    /// What waits for a review or an install, by the last update check.
-    pub aur: Option<watch::Receiver<Arc<[Waiting]>>>,
+    /// What waits for a review or an install. `None` until an update check has an answer.
+    pub aur: Option<watch::Receiver<AurWaits>>,
 }
 
 #[derive(Default)]
@@ -382,7 +382,7 @@ pub fn start(
             });
         }
         let pacman = Arc::new(pacman_config());
-        let (waiting, aur) = watch::channel(Arc::default());
+        let (waiting, aur) = watch::channel(None);
         links.pacman = Some(Arc::clone(&pacman));
         links.aur = Some(aur);
         let backends = Backends {
@@ -448,6 +448,7 @@ pub fn pacman_config() -> deskshell_pacman::Config {
     pacman_config_from(
         env::var_os("DESKSHELL_PACMAN_CONF").as_deref(),
         env::var_os("XDG_CACHE_HOME").as_deref(),
+        env::var_os("XDG_STATE_HOME").as_deref(),
         env::var_os("HOME").as_deref(),
     )
 }
@@ -455,30 +456,31 @@ pub fn pacman_config() -> deskshell_pacman::Config {
 pub fn pacman_config_from(
     conf: Option<&OsStr>,
     cache: Option<&OsStr>,
+    state: Option<&OsStr>,
     home: Option<&OsStr>,
 ) -> deskshell_pacman::Config {
     let cache = cache
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(home.unwrap_or_default()).join(".cache"));
-    let mut config = deskshell_pacman::Config::system(&cache);
+    let state = state_home(state, home).unwrap_or_else(|| PathBuf::from(".local/state"));
+    let mut config = deskshell_pacman::Config::system(&cache, &state);
     if let Some(conf) = conf.filter(|conf| !conf.is_empty()) {
         config.conf = PathBuf::from(conf);
     }
     config
 }
 
+pub type AurWaits = Option<Arc<[Waiting]>>;
+
 pub struct PacmanUpdates {
     config: Arc<deskshell_pacman::Config>,
     last_aur: Arc<Mutex<Vec<Package>>>,
-    waiting: watch::Sender<Arc<[Waiting]>>,
+    waiting: watch::Sender<AurWaits>,
 }
 
 impl PacmanUpdates {
-    pub fn new(
-        config: Arc<deskshell_pacman::Config>,
-        waiting: watch::Sender<Arc<[Waiting]>>,
-    ) -> Self {
+    pub fn new(config: Arc<deskshell_pacman::Config>, waiting: watch::Sender<AurWaits>) -> Self {
         Self { config, last_aur: Arc::default(), waiting }
     }
 }
@@ -490,11 +492,16 @@ impl UpdateSource for PacmanUpdates {
         let waiting = self.waiting.clone();
         Box::pin(async move {
             let check = move || deskshell_pacman::check(&config);
-            let report = deskshell_system::on_thread("update-check", check)
+            let mut report = deskshell_system::on_thread("update-check", check)
                 .await
                 .ok_or("the update check stopped")?
                 .map_err(|err| err.to_string())?;
-            waiting.send_modify(|waiting| *waiting = still_waiting(&report, waiting));
+            let aur = std::mem::take(&mut report.aur);
+            let answered = report.aur_error.is_none();
+            waiting.send_modify(|waiting| {
+                let last = waiting.as_deref().unwrap_or_default();
+                *waiting = Some(still_waiting(aur, answered, last));
+            });
             let mut last_aur = last_aur
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
@@ -504,26 +511,20 @@ impl UpdateSource for PacmanUpdates {
     }
 }
 
-/// Without an answer from the AUR the packages of the last one stay, as long as they are installed
-/// as they were.
-fn still_waiting(report: &deskshell_pacman::Report, last: &[Waiting]) -> Arc<[Waiting]> {
-    let now = review::waiting(report);
-    if report.aur_error.is_none() {
+/// Without an answer from the AUR `now` has only what is approved, and the packages of the last
+/// answer stay. The installed ones among them go when the desk is read.
+fn still_waiting(now: Vec<Waiting>, answered: bool, last: &[Waiting]) -> Arc<[Waiting]> {
+    if answered {
         return now.into();
     }
-    let kept = last.iter().filter(|waiting| {
-        !now.iter()
+    let new = now.into_iter().filter(|waiting| {
+        !last
+            .iter()
             .any(|known| known.base == waiting.base)
-            && waiting.packages.iter().all(|member| {
-                report
-                    .foreign
-                    .iter()
-                    .any(|(name, version)| *name == member.name && *version == member.installed)
-            })
     });
-    now.iter()
-        .chain(kept)
+    last.iter()
         .cloned()
+        .chain(new)
         .collect()
 }
 
@@ -601,39 +602,44 @@ mod tests {
 
     #[test]
     fn without_an_answer_from_the_aur_the_last_packages_stay() {
-        let last = ["example-lib", "example-tool"].map(crate::aur::tests::waiting);
-        let names = |report: &deskshell_pacman::Report| {
-            still_waiting(report, &last)
+        use crate::aur::tests::waiting;
+        let names = |now: &[&str], answered| {
+            let last = ["example-lib", "example-tool"].map(waiting);
+            let now = now
+                .iter()
+                .map(|base| waiting(base))
+                .collect();
+            still_waiting(now, answered, &last)
                 .iter()
                 .map(|waiting| waiting.base.clone())
                 .collect::<Vec<_>>()
         };
-        let installed = |version: &str| (String::from("example-tool"), version.to_owned());
-        let mut report = deskshell_pacman::Report::default();
-        assert!(names(&report).is_empty(), "the AUR named none");
-        report.aur_error = Some(String::from("no answer"));
-        report.foreign = vec![installed("2.4.1-1")];
+        assert!(names(&[], true).is_empty(), "the AUR named none");
+        assert_eq!(names(&["example-font"], true), ["example-font"]);
         assert_eq!(
-            names(&report),
-            ["example-tool"],
-            "the other one is removed"
+            names(&["example-tool", "example-font"], false),
+            ["example-lib", "example-tool", "example-font"],
+            "an approval is in both"
         );
-        report.foreign = vec![installed("2.5.0-1")];
-        assert!(names(&report).is_empty(), "updated by hand");
     }
 
     #[test]
     fn pacman_configs() {
-        let config = pacman_config_from(None, None, Some(OsStr::new("/home/u")));
+        let config = pacman_config_from(None, None, None, Some(OsStr::new("/home/u")));
         assert_eq!(config.conf, PathBuf::from("/etc/pacman.conf"));
         assert_eq!(
             config.sync_dir,
             PathBuf::from("/home/u/.cache/deskshell/pacman/sync")
         );
+        assert_eq!(
+            config.state,
+            PathBuf::from("/home/u/.local/state/deskshell/aur")
+        );
         assert_eq!(config.aur, deskshell_pacman::AUR_INFO);
         let config = pacman_config_from(
             Some(OsStr::new("/t/pacman.conf")),
             Some(OsStr::new("/t/cache")),
+            Some(OsStr::new("/t/state")),
             Some(OsStr::new("/home/u")),
         );
         assert_eq!(config.conf, PathBuf::from("/t/pacman.conf"));
@@ -641,7 +647,12 @@ mod tests {
             config.sync_dir,
             PathBuf::from("/t/cache/deskshell/pacman/sync")
         );
+        assert_eq!(
+            config.state,
+            PathBuf::from("/t/state/deskshell/aur")
+        );
         let config = pacman_config_from(
+            Some(OsStr::new("")),
             Some(OsStr::new("")),
             Some(OsStr::new("")),
             Some(OsStr::new("/h")),
@@ -650,6 +661,10 @@ mod tests {
         assert_eq!(
             config.sync_dir,
             PathBuf::from("/h/.cache/deskshell/pacman/sync")
+        );
+        assert_eq!(
+            config.state,
+            PathBuf::from("/h/.local/state/deskshell/aur")
         );
     }
 
@@ -699,6 +714,7 @@ mod tests {
                 (String::from("new"), update("new", true).new),
                 (String::from("tool"), update("tool", true).old),
             ],
+            ..Default::default()
         };
         let (packages, warning) = update_packages(report, &mut last_aur);
         assert_eq!(
@@ -737,12 +753,10 @@ mod tests {
         let config = pacman_config_from(
             Some(conf.as_os_str()),
             Some(dir.join("cache").as_os_str()),
+            Some(dir.join("state").as_os_str()),
             None,
         );
-        let source = PacmanUpdates::new(
-            Arc::new(config),
-            watch::Sender::new(Arc::default()),
-        );
+        let source = PacmanUpdates::new(Arc::new(config), watch::Sender::new(None));
         assert_eq!(source.check().await, Ok(Checked::default()));
         std::fs::remove_file(&conf).unwrap();
         let error = source.check().await.unwrap_err();
@@ -766,11 +780,9 @@ mod tests {
             Some(OsStr::new("/nonexistent/pacman.conf")),
             None,
             None,
+            None,
         );
-        let source = PacmanUpdates::new(
-            Arc::new(config),
-            watch::Sender::new(Arc::default()),
-        );
+        let source = PacmanUpdates::new(Arc::new(config), watch::Sender::new(None));
         let check = source.check();
         let answer =
             runtime.block_on(async { tokio::time::timeout(Duration::from_secs(10), check).await });

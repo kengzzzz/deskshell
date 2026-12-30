@@ -3,19 +3,20 @@
 use std::path::Path;
 
 use deskshell_notify::{Post, Urgency};
+use deskshell_system::install::Job;
 
-use super::desk::{Desk, Entry};
+use super::desk::Desk;
 use crate::updates::{APP_NAME, OWNER};
 
 pub const REVIEW: &str = "review";
 pub const BUILD: &str = "aur-build";
 pub const INSTALL: &str = "aur-install";
-/// Before the file name of a log, so an old notification still opens the log of its own run.
+/// Before the path of a log, so an old notification still opens the log of its own run.
 pub const LOG: &str = "log:";
 
-pub const INSTALL_LOG: &str = "aur-install.log";
+type Actions = Vec<(String, &'static str)>;
 
-fn post(summary: String, body: String, actions: Vec<(String, &'static str)>) -> Post {
+fn post(summary: String, body: String, actions: Actions) -> Post {
     Post {
         owner: OWNER.to_owned(),
         app_name: APP_NAME.to_owned(),
@@ -34,12 +35,12 @@ fn packages(count: usize) -> &'static str {
     if count == 1 { "package" } else { "packages" }
 }
 
-pub fn build_log(base: &str) -> String {
-    format!("aur-build-{base}.log")
+pub fn log_key(log: &Path) -> String {
+    format!("{LOG}{}", log.display())
 }
 
-fn log_action(file: &str) -> (String, &'static str) {
-    (format!("{LOG}{file}"), "Open log")
+fn log_action(job: &Job) -> Option<(String, &'static str)> {
+    Some((log_key(job.log.as_deref()?), "Open log"))
 }
 
 pub fn not_built(builds: usize) -> Post {
@@ -66,10 +67,12 @@ fn names<'a>(names: impl Iterator<Item = &'a str>) -> String {
 }
 
 /// A tool that the Install run could not install is the reason of the build that needed it.
-fn missing_tools(failed: &[&Entry]) -> String {
+fn missing_tools(desk: &Desk, failed: &[String]) -> String {
     let mut tools: Vec<&str> = Vec::new();
-    for tool in failed
+    for tool in desk
+        .entries
         .iter()
+        .filter(|entry| failed.contains(&entry.waiting.base))
         .flat_map(|entry| &entry.needs.tools)
     {
         if !tools.contains(&tool.name.as_str()) {
@@ -86,33 +89,36 @@ fn missing_tools(failed: &[&Entry]) -> String {
     }
 }
 
+/// The error without its full stop, so that a sentence can go on after it.
+fn error_or(job: &Job, other: &str) -> String {
+    let error = if job.error.is_empty() { other } else { &job.error };
+    plain(error.trim_end_matches('.'))
+}
+
 /// None when the PIN sheet opens and every package was built.
-pub fn built(desk: &Desk, failed: &[&Entry], error: &str, sheet_opens: bool) -> Option<Post> {
+pub fn built(desk: &Desk, job: &Job, sheet_opens: bool) -> Option<Post> {
     let ready = if sheet_opens { 0 } else { desk.ready_packages().count() };
-    let failure = match failed {
+    let failure = match &job.failed[..] {
         [] => None,
-        [one] => Some(format!("{} did not build", one.waiting.base)),
+        [one] => Some(format!("{one} did not build")),
         several => Some(format!(
             "{} AUR packages did not build",
             several.len()
         )),
     };
-    let log = failed
-        .first()
-        .map(|entry| log_action(&build_log(&entry.waiting.base)));
     if ready > 0 {
         let mut body = names(
             desk.ready_packages()
                 .map(|package| package.name.as_str()),
         );
+        let mut actions = vec![(INSTALL.to_owned(), "Install")];
         if let Some(failure) = failure {
             body.push(' ');
             body.push_str(&plain(&failure));
             body.push('.');
-            body.push_str(&missing_tools(failed));
+            body.push_str(&missing_tools(desk, &job.failed));
+            actions.extend(log_action(job));
         }
-        let mut actions = vec![(INSTALL.to_owned(), "Install")];
-        actions.extend(log);
         let are = if ready == 1 { "is" } else { "are" };
         return Some(post(
             format!("{ready} AUR {} {are} ready", packages(ready)),
@@ -121,54 +127,53 @@ pub fn built(desk: &Desk, failed: &[&Entry], error: &str, sheet_opens: bool) -> 
         ));
     }
     if let Some(summary) = failure {
-        let mut body = match failed {
-            [one] => plain(one.error.as_deref().unwrap_or_default()),
-            several => names(
-                several
-                    .iter()
-                    .map(|entry| entry.waiting.base.as_str()),
+        let mut body = match &job.failed[..] {
+            [_] => format!(
+                "{}.",
+                error_or(job, "makepkg stopped with an error")
             ),
+            several => names(several.iter().map(String::as_str)),
         };
-        body.push_str(&missing_tools(failed));
-        return Some(post(summary, body, log.into_iter().collect()));
+        body.push_str(&missing_tools(desk, &job.failed));
+        return Some(post(
+            summary,
+            body,
+            log_action(job).into_iter().collect(),
+        ));
     }
     if sheet_opens {
         return None;
     }
-    let reason = if error.is_empty() { String::new() } else { format!("{}. ", plain(error)) };
+    let reason =
+        if job.error.is_empty() { String::new() } else { format!("{}. ", error_or(job, "")) };
+    let mut actions = vec![(REVIEW.to_owned(), "Review")];
+    actions.extend(log_action(job));
     Some(post(
         String::from("The AUR build stopped"),
         format!("{reason}The packages stay approved."),
-        vec![(REVIEW.to_owned(), "Review")],
+        actions,
     ))
 }
 
-pub fn installed(done: i64) -> Post {
-    let count = usize::try_from(done).unwrap_or_default();
+pub fn installed(job: &Job) -> Post {
+    let count = usize::try_from(job.done.unwrap_or(0)).unwrap_or_default();
+    let summary = format!("{count} AUR {} updated", packages(count));
+    if job.reboot.is_empty() {
+        return post(summary, String::new(), Vec::new());
+    }
     post(
-        format!("{count} AUR {} updated", packages(count)),
-        String::new(),
-        Vec::new(),
+        summary,
+        format!(
+            "{} changed. Reboot to finish.",
+            plain(&job.reboot.join(", "))
+        ),
+        vec![(String::from("reboot"), "Reboot")],
     )
 }
 
-/// The one folder that holds every built package.
-fn folder(desk: &Desk) -> Option<&Path> {
-    let mut files = desk
-        .ready_packages()
-        .map(|package| package.file.as_path());
-    let first = files.next()?.parent()?;
-    files.try_fold(first, |folder, file| {
-        folder
-            .ancestors()
-            .find(|folder| file.starts_with(folder))
-    })
-}
-
 /// pacman stops at a question, such as a conflict, and the maintainer goes on by hand from there.
-pub fn not_installed(desk: &Desk, error: &str) -> Post {
-    let error = if error.is_empty() { "pacman stopped with an error" } else { error };
-    let after = match folder(desk) {
+pub fn not_installed(job: &Job) -> Post {
+    let after = match &job.folder {
         Some(folder) => format!(
             "The built packages stay in {}.",
             plain(&folder.to_string_lossy())
@@ -177,7 +182,10 @@ pub fn not_installed(desk: &Desk, error: &str) -> Post {
     };
     post(
         String::from("The AUR packages were not installed"),
-        format!("{}. {after}", plain(error.trim_end_matches('.'))),
-        vec![log_action(INSTALL_LOG)],
+        format!(
+            "{}. {after}",
+            error_or(job, "pacman stopped with an error")
+        ),
+        log_action(job).into_iter().collect(),
     )
 }

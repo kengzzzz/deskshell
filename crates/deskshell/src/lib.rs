@@ -54,7 +54,9 @@ const USAGE: &str = "usage: deskshell
        deskshell notify [--image PATH] [--wait SECONDS] --action KEY=LABEL... SUMMARY [BODY]
        deskshell clipboard serve
        deskshell clipboard copy --png
-       deskshell update-run --id ID --total N
+       deskshell update-run --id ID --total N [--tools NAME...]
+       deskshell update-run --id ID --aur-build BASE=DIGEST...
+       deskshell update-run --id ID --total N --aur-install READY
        deskshell record [pick]
        deskshell update-terminal";
 

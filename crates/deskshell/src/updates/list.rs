@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use deskshell_pacman::review::{Ready, Tool};
 use deskshell_system::Updates;
 use deskshell_ui::fade_through::{self, inked};
 use deskshell_ui::{Theme, clip_x, icon, scroll};
@@ -11,7 +12,7 @@ use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{Column, Space, container, row, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
-use crate::aur::review::{Ready, Tool};
+use crate::aur::desk;
 
 pub const ROW: f32 = 32.0;
 const HEADER_ROW: f32 = 26.0;
@@ -141,8 +142,8 @@ impl List {
                 self.header
                     .push_str("Built from the files that you approved");
                 self.rows
-                    .resize_with(ready.packages().count(), Row::default);
-                for (package, out) in ready.packages().zip(&mut self.rows) {
+                    .resize_with(desk::packages(ready).count(), Row::default);
+                for (package, out) in desk::packages(ready).zip(&mut self.rows) {
                     write_row(&package.name, &package.old, &package.version, out);
                     out.reboot = false;
                 }

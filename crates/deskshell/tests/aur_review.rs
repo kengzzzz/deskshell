@@ -4,24 +4,41 @@ mod aur_common;
 #[path = "aur_common/rig.rs"]
 mod rig;
 
-use aur_common::{approval, desk, digest, entry, loaded};
+use std::sync::Arc;
+
+use aur_common::pc::{Aur, Pc, files_of};
+use aur_common::{NOW, desk, entry, unchanged, waiting};
 use deskshell::aur::Request;
-use deskshell::aur::review::{FileChange, Row, Stand};
 use deskshell::panel::aur_review::Message;
+use deskshell_pacman::Config;
+use deskshell_pacman::review::{Loaded, Member, Problem, Stand, Waiting};
 use iced::keyboard::{self, Modifiers};
 use iced::{Event, window};
 use rig::{HOLD, LET_GO, MS, Rig, down, page_down, press, release, up};
 
-fn change(name: &str, lines: usize) -> FileChange {
-    FileChange {
-        name: name.to_owned(),
-        added: lines,
-        removed: 0,
-        rows: (0..lines)
-            .map(|line| Row::Added(format!("line {line}")))
-            .collect(),
-        binary: false,
+fn text(base: &str, lines: usize) -> String {
+    let mut text = format!("pkgname={base}\n");
+    for line in 1..lines {
+        text.push_str(&format!("line {line}\n"));
     }
+    text
+}
+
+/// A first review with new files of this many lines.
+fn loaded(base: &str, files: &[(&str, usize)]) -> Loaded {
+    let texts: Vec<_> = files
+        .iter()
+        .map(|(name, lines)| (*name, text(base, *lines)))
+        .collect();
+    let files: Vec<_> = texts
+        .iter()
+        .map(|(name, text)| (*name, text.as_bytes()))
+        .collect();
+    aur_common::loaded(
+        waiting(base, Stand::ToReview),
+        None,
+        files_of(&files),
+    )
 }
 
 /// Packages that wait for a review, each with this many lines in its one file.
@@ -31,7 +48,7 @@ fn rig(lines: usize) -> Rig {
         bases.map(|base| entry(base, Stand::ToReview)),
     ));
     for base in bases {
-        rig.fetched(Ok(loaded(base, vec![change("PKGBUILD", lines)])));
+        rig.fetched(Ok(loaded(base, &[("PKGBUILD", lines)])));
     }
     rig
 }
@@ -41,12 +58,18 @@ fn approved(rig: &mut Rig) -> Vec<String> {
         .into_iter()
         .map(|request| match request {
             Request::Approve { loaded, .. } => {
-                assert_eq!(
-                    loaded.digest,
-                    digest(&loaded.waiting.base),
+                assert_eq!(loaded.digest, loaded.files.digest());
+                let base = &loaded.waiting.base;
+                let pkgbuild = &loaded
+                    .files
+                    .get("PKGBUILD")
+                    .unwrap()
+                    .bytes;
+                assert!(
+                    pkgbuild.starts_with(format!("pkgname={base}\n").as_bytes()),
                     "the bytes and the name belong together"
                 );
-                loaded.waiting.base.clone()
+                base.clone()
             }
             other => panic!("no approval: {other:?}"),
         })
@@ -65,7 +88,7 @@ fn stored(rig: &mut Rig) -> Vec<String> {
         for entry in &mut rig.desk.entries {
             if entry.waiting.base == *base {
                 entry.waiting.stand = Stand::Approved;
-                entry.approval = Some(approval(&loaded.waiting, &loaded.digest));
+                entry.approval = Some(loaded.approval());
             }
         }
         rig.send(Message::Refresh);
@@ -110,7 +133,7 @@ fn approve_waits_for_the_end_of_every_file() {
     let mut rig = Rig::new(desk([entry("example-tool", Stand::ToReview)]));
     rig.fetched(Ok(loaded(
         "example-tool",
-        vec![change("PKGBUILD", 40), change("example-tool.install", 60)],
+        &[("PKGBUILD", 40), ("example-tool.install", 60)],
     )));
     rig.read();
     tap(&mut rig);
@@ -146,7 +169,7 @@ fn a_jump_over_a_file_does_not_show_its_end() {
     let mut rig = Rig::new(desk([entry("example-tool", Stand::ToReview)]));
     rig.fetched(Ok(loaded(
         "example-tool",
-        vec![change("PKGBUILD", 200), change("config", 5), change(".SRCINFO", 5)],
+        &[("PKGBUILD", 200), ("config", 5), (".SRCINFO", 5)],
     )));
     rig.read();
     rig.send(Message::Jump(2));
@@ -160,7 +183,7 @@ fn a_jump_over_a_file_does_not_show_its_end() {
     let mut far = Rig::new(desk([entry("example-tool", Stand::ToReview)]));
     far.fetched(Ok(loaded(
         "example-tool",
-        vec![change("PKGBUILD", 200), change("config", 50)],
+        &[("PKGBUILD", 200), ("config", 50)],
     )));
     far.read();
     far.send(Message::Jump(1));
@@ -380,16 +403,12 @@ fn a_late_message_of_the_package_before_approves_nothing() {
 #[test]
 fn a_file_that_is_no_text_blocks_the_approval() {
     let mut rig = Rig::new(desk([entry("example-tool", Stand::ToReview)]));
-    let icon = FileChange {
-        name: String::from("icon.png"),
-        rows: vec![Row::Note(String::from("no text, 2 KiB"))],
-        binary: true,
-        ..FileChange::default()
-    };
-    rig.fetched(Ok(loaded(
-        "example-tool",
-        vec![change("PKGBUILD", 3), icon],
-    )));
+    let files = files_of(&[
+        ("PKGBUILD", text("example-tool", 3).as_bytes()),
+        ("icon.png", &[0x89, 0x50, 0, 0xff]),
+    ]);
+    let waiting = waiting("example-tool", Stand::ToReview);
+    rig.fetched(Ok(aur_common::loaded(waiting, None, files)));
     rig.read();
     tap(&mut rig);
     assert_eq!(approved(&mut rig), [""; 0]);
@@ -406,10 +425,7 @@ fn nothing_can_be_approved_without_its_files() {
     tap(&mut rig);
     assert_eq!(approved(&mut rig), [""; 0]);
     // The second starts when the files are there.
-    rig.fetched(Ok(loaded(
-        "example-tool",
-        vec![change("PKGBUILD", 3)],
-    )));
+    rig.fetched(Ok(loaded("example-tool", &[("PKGBUILD", 3)])));
     rig.play(500 * MS);
     tap(&mut rig);
     assert_eq!(approved(&mut rig), [""; 0]);
@@ -444,7 +460,7 @@ fn approve_goes_on_to_the_next_package_and_never_back_to_a_skipped_one() {
 #[test]
 fn the_same_key_takes_an_approval_back_after_its_second() {
     let mut rig = Rig::new(desk([entry("example-tool", Stand::Approved)]));
-    rig.fetched(Ok(loaded("example-tool", Vec::new())));
+    rig.fetched(Ok(unchanged("example-tool")));
     rig.frame(MS);
     tap(&mut rig);
     assert!(rig.requests().is_empty(), "too early");
@@ -460,10 +476,7 @@ fn the_same_key_takes_an_approval_back_after_its_second() {
 #[test]
 fn a_second_press_does_not_take_the_new_approval_back() {
     let mut rig = Rig::new(desk([entry("example-tool", Stand::ToReview)]));
-    rig.fetched(Ok(loaded(
-        "example-tool",
-        vec![change("PKGBUILD", 3)],
-    )));
+    rig.fetched(Ok(loaded("example-tool", &[("PKGBUILD", 3)])));
     rig.read();
     tap(&mut rig);
     assert_eq!(stored(&mut rig), ["example-tool"]);
@@ -474,23 +487,15 @@ fn a_second_press_does_not_take_the_new_approval_back() {
 }
 
 #[test]
-fn a_new_opening_forgets_the_skips_the_ends_and_the_files() {
+fn a_new_opening_forgets_the_skips_and_the_seen_ends() {
     let mut rig = rig(3);
     rig.read();
     rig.batch(&[press('s', false), release('s')]);
+    assert!(rig.find("Skipped").is_some());
     rig.review.release();
     rig.open();
-    rig.read();
-    tap(&mut rig);
-    assert_eq!(
-        approved(&mut rig),
-        [""; 0],
-        "the files are asked for again"
-    );
-    rig.fetched(Ok(loaded(
-        "example-lib",
-        vec![change("PKGBUILD", 3)],
-    )));
+    assert!(rig.find("Skipped").is_none());
+    rig.fetched(Ok(loaded("example-lib", &[("PKGBUILD", 3)])));
     rig.read();
     tap(&mut rig);
     assert_eq!(
@@ -498,4 +503,71 @@ fn a_new_opening_forgets_the_skips_the_ends_and_the_files() {
         [""; 0],
         "an answer to the closed panel is dropped"
     );
+}
+
+#[test]
+fn a_later_answer_of_the_aur_goes_to_the_shell() {
+    let mut rig = Rig::new(desk([entry("example-tool", Stand::ToReview)]));
+    rig.fetched(Ok(loaded("example-tool", &[("PKGBUILD", 3)])));
+    assert!(rig.requests().is_empty(), "nothing new");
+    let mut later = loaded("example-tool", &[("PKGBUILD", 3)]);
+    later.waiting.version = String::from("2.6.0-1");
+    let waiting = later.waiting.clone();
+    rig.fetched(Ok(later));
+    assert_eq!(
+        rig.requests(),
+        [Request::Heard(Some(Box::new(waiting)))]
+    );
+    rig.fetched(Err(("example-tool", Problem::Done)));
+    assert_eq!(rig.requests(), [Request::Heard(None)]);
+    assert!(rig.find("It is up to date").is_some());
+}
+
+#[test]
+fn an_archive_is_asked_for_only_once() {
+    let pc = Pc::new();
+    pc.installed("example-tool", "1.1-1");
+    let aur = Aur::start(*NOW - 100);
+    let mut rig = Rig::new(desk([]));
+    rig.config = Some(Arc::new(Config {
+        aur: aur.url.clone(),
+        ..pc.config.clone()
+    }));
+    let mut entry = entry("example-tool", Stand::ToReview);
+    entry.waiting = Waiting {
+        packages: vec![Member {
+            name: String::from("example-tool"),
+            installed: String::from("1.1-1"),
+        }],
+        version: String::from("1.2-1"),
+        ..entry.waiting
+    };
+    rig.desk = desk([entry]);
+
+    rig.open_and_fetch();
+    assert_eq!(aur.asked(), ["/rpc", "/example-tool.tar.gz"]);
+    let requests = rig.requests();
+    assert!(
+        matches!(&requests[..], [Request::Heard(Some(waiting))]
+            if waiting.last_modified == *NOW - 100),
+        "{requests:?}"
+    );
+
+    rig.review.release();
+    rig.open_and_fetch();
+    assert_eq!(aur.asked(), ["/rpc"], "the files are kept");
+    assert!(
+        rig.find("example-tool.install")
+            .is_some()
+    );
+    assert!(
+        rig.find("Scroll to the end of 5 files to approve")
+            .is_some(),
+        "but no end of them counts as seen"
+    );
+
+    aur.change(*NOW);
+    rig.review.release();
+    rig.open_and_fetch();
+    assert_eq!(aur.asked(), ["/rpc", "/example-tool.tar.gz"]);
 }

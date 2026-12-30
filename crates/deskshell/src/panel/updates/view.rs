@@ -1,6 +1,6 @@
 //! The updates popover layout.
 
-use deskshell_system::install::StepState;
+use deskshell_system::install::{Kind, StepState};
 use deskshell_ui::{Theme, clip_x, icon, panel_frame, pill_button};
 use iced::font::Weight;
 use iced::widget::text::{LineHeight, Span, Wrapping};
@@ -9,7 +9,6 @@ use iced::{Alignment, Background, Border, Color, Element, Length, padding};
 
 use super::Message;
 use super::progress::progress_bar;
-use crate::aur::runs::Kind;
 use crate::updates::{STEP_CHIPS, View};
 
 /// Plex's line box is 1.3 em.

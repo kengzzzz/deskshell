@@ -40,7 +40,9 @@ impl Setup {
         let config = Config {
             conf: dir.path.join("pacman.conf"),
             sync_dir: dir.path.join("cache/sync"),
+            state: dir.path.join("state"),
             aur: format!("{}/rpc/v5/info", server.base),
+            gpg: PathBuf::from("/nonexistent/gpg"),
             machine: String::from("x86_64"),
             deadline: deskshell_pacman::DEADLINE,
             limits: Limits::default(),
@@ -327,16 +329,14 @@ fn foreign_packages_go_to_the_aur_in_batches() {
         .route("/rpc/v5/info", Route::Aur(known));
     let report = check(&setup.config).unwrap();
     assert_eq!(
-        report,
-        Report {
-            updates: vec![
-                aur("c++utils", "1.0-1", "1.0-2"),
-                aur("tool005", "1.0-1", "1.1-1"),
-                aur("tool120", "1.0-1", "1:0.1-1"),
-            ],
-            ..Default::default()
-        }
+        report.updates,
+        [
+            aur("c++utils", "1.0-1", "1.0-2"),
+            aur("tool005", "1.0-1", "1.1-1"),
+            aur("tool120", "1.0-1", "1:0.1-1"),
+        ]
     );
+    assert_eq!(report.aur_error, None);
     let requests: Vec<Seen> = setup
         .server
         .take()

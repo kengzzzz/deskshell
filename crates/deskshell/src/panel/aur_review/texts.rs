@@ -3,10 +3,10 @@
 use std::fmt::Write as _;
 
 use deskshell_core::launcher::web::encode_uri_component;
+use deskshell_pacman::review::{Label, Loaded, Needs, Problem, Stand, Waiting, shown};
 
 use super::Fetched;
 use crate::aur::desk::Entry;
-use crate::aur::review::{Label, Loaded, Needs, Part, Problem, Stand, Waiting, parts};
 
 const PAGE: &str = "https://aur.archlinux.org/pkgbase/";
 const HOUR: i64 = 3600;
@@ -36,41 +36,17 @@ pub fn grouped(number: usize, out: &mut String) {
     }
 }
 
-/// Text from the AUR on one line, with hidden characters as codes.
-fn coded(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for part in parts(text) {
-        match part {
-            Part::Plain(run) | Part::Marked(run) => out.push_str(run),
-            Part::Code(c) => {
-                let _ = write!(out, "U+{:04X}", u32::from(c));
-            }
-        }
-    }
-    out
-}
-
-fn follows_a_branch(name: &str) -> bool {
-    ["-git", "-svn", "-hg", "-bzr"]
-        .iter()
-        .any(|suffix| name.ends_with(suffix))
-}
-
 fn change(waiting: &Waiting) -> String {
     let installed = waiting
         .packages
         .first()
         .map_or("", |member| member.installed.as_str());
-    let old = coded(installed);
+    let old = shown(installed);
     // The version of such a package is known only after its build.
-    if waiting
-        .packages
-        .iter()
-        .any(|member| follows_a_branch(&member.name))
-    {
+    if waiting.from_vcs() {
         return format!("{old}, new files on the AUR");
     }
-    format!("{old} → {}", coded(&waiting.version))
+    format!("{old} → {}", shown(&waiting.version))
 }
 
 fn age(now: i64, then: i64) -> String {
@@ -89,7 +65,7 @@ fn age(now: i64, then: i64) -> String {
 fn by(waiting: &Waiting, now: i64) -> String {
     let changed = age(now, waiting.last_modified);
     match &waiting.maintainer {
-        Some(name) => format!("by {}, changed {changed}", coded(name)),
+        Some(name) => format!("by {}, changed {changed}", shown(name)),
         None => format!("without a maintainer, changed {changed}"),
     }
 }
@@ -112,18 +88,6 @@ fn hue(label: &Label) -> Hue {
     }
 }
 
-fn label_text(label: &Label) -> String {
-    match label {
-        Label::Large(lines) => {
-            let mut out = String::from("Large change, ");
-            grouped(*lines, &mut out);
-            out.push_str(" lines");
-            out
-        }
-        label => label.to_string(),
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Need {
     pub symbol: &'static str,
@@ -138,7 +102,7 @@ fn list(names: &[String], last: &str) -> String {
         if index > 0 {
             out.push_str(if index + 1 == names.len() { last } else { ", " });
         }
-        out.push_str(&coded(name));
+        out.push_str(&shown(name));
     }
     out
 }
@@ -151,7 +115,7 @@ fn needs(needs: &Needs) -> Vec<Need> {
             "warning",
             format!(
                 "The check for missing packages failed: {}",
-                coded(reason)
+                shown(reason)
             ),
             None,
         );
@@ -159,14 +123,14 @@ fn needs(needs: &Needs) -> Vec<Need> {
     for base in &needs.waits_for {
         add(
             "hourglass_top",
-            format!("Needs {} first", coded(base)),
+            format!("Needs {} first", shown(base)),
             None,
         );
     }
     for name in &needs.aur_only {
         add(
             "block",
-            format!("Needs {}, which is only in the AUR", coded(name)),
+            format!("Needs {}, which is only in the AUR", shown(name)),
             None,
         );
     }
@@ -175,7 +139,7 @@ fn needs(needs: &Needs) -> Vec<Need> {
             "alt_route",
             format!(
                 "Needs {}. Install {} first",
-                coded(&choice.name),
+                shown(&choice.need),
                 list(&choice.packages, " or ")
             ),
             None,
@@ -184,7 +148,7 @@ fn needs(needs: &Needs) -> Vec<Need> {
     for (index, key) in needs.keys.iter().enumerate() {
         add(
             "key",
-            format!("Needs key {}", coded(key)),
+            format!("Needs key {}", shown(key)),
             key_command(key).map(|_| index),
         );
     }
@@ -233,13 +197,13 @@ impl Texts {
             labels: loaded
                 .labels
                 .iter()
-                .map(|label| (label_text(label), hue(label)))
+                .map(|label| (label.to_string(), hue(label)))
                 .collect(),
             files: loaded
                 .changes
                 .iter()
                 .map(|change| FileText {
-                    name: coded(&change.name),
+                    name: shown(&change.name),
                     added: count("+", change.added),
                     removed: count("-", change.removed),
                 })
@@ -287,6 +251,7 @@ impl ListRow {
                     Some(Err(Problem::NotPublished)) => {
                         (String::from("Not published yet"), Hue::Calm)
                     }
+                    Some(Err(Problem::Done)) => (String::from("Up to date"), Hue::Calm),
                     Some(Err(Problem::Refused(_))) => {
                         (String::from("Cannot be reviewed"), Hue::Look)
                     }
@@ -301,7 +266,7 @@ impl ListRow {
             }
         };
         Self {
-            base: coded(&entry.waiting.base),
+            base: shown(&entry.waiting.base),
             change: texts.map_or_else(
                 || change(&entry.waiting),
                 |texts| texts.change.clone(),
@@ -316,8 +281,9 @@ impl ListRow {
 
 #[cfg(test)]
 mod tests {
+    use deskshell_pacman::review::{Choice, Member, Tool};
+
     use super::*;
-    use crate::aur::review::{Choice, Member, Tool};
 
     fn waiting(name: &str, installed: &str, version: &str) -> Waiting {
         Waiting {
@@ -356,7 +322,7 @@ mod tests {
 
     #[test]
     fn hidden_characters_in_names_are_codes() {
-        assert_eq!(coded("a\u{202e}b"), "aU+202Eb");
+        assert_eq!(shown("a\u{202e}b"), "aU+202Eb");
         let mut odd = waiting("example-tool", "1", "2");
         odd.maintainer = Some(String::from("some\u{200b}one"));
         assert_eq!(
@@ -403,7 +369,7 @@ mod tests {
         let all = Needs {
             tools: vec![tool("example-cc"), tool("example-make")],
             choices: vec![Choice {
-                name: String::from("example-runtime"),
+                need: String::from("example-runtime"),
                 packages: owned(&["example-a", "example-b", "example-c"]),
             }],
             aur_only: owned(&["example-lib"]),

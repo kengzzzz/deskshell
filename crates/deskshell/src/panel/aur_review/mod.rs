@@ -7,9 +7,11 @@ mod texts;
 mod view;
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use deskshell_pacman::review::{self, Digest, Loaded, Problem, Stand};
+use deskshell_system::install::build::log_name;
 use iced::Task;
 use iced::widget::{Id, operation, scrollable};
 use tracing::debug;
@@ -21,16 +23,13 @@ pub(super) use self::texts::grouped;
 use self::texts::{ListRow, Texts};
 use super::{Effect, Env, clipboard, open_url};
 use crate::aur::desk::{Desk, Entry};
-use crate::aur::review::{self, Digest, Loaded, Problem, Stand};
 use crate::aur::step::{self, Step};
-use crate::aur::{Inputs, Request, toast};
+use crate::aur::{Inputs, Request};
 use crate::updates;
 
 const DIFF: Id = Id::new("aur-review-diff");
 /// What fits at the full width of the card. The diff cuts itself again where it has less.
 const COLUMNS: usize = 114;
-/// The AUR packs an archive when it is asked for one, and refuses some of several at once.
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 static NOTHING: LazyLock<Desk> = LazyLock::new(Desk::default);
 
@@ -156,6 +155,8 @@ pub struct AurReview {
     selected: Option<String>,
     skipped: Vec<String>,
     packages: HashMap<String, Result<Fetched, Problem>>,
+    /// The files of the last openings. The AUR takes seconds to pack an archive.
+    kept: HashMap<String, Arc<Loaded>>,
     fetching: Option<String>,
     /// Counts what the diff showed, so its place starts new for each package.
     showing: u64,
@@ -175,11 +176,17 @@ pub struct AurReview {
 impl AurReview {
     pub fn open(&mut self, env: &Env<'_>) -> Task<Message> {
         self.release();
+        let entries = &inputs_of(env).desk.entries;
+        self.kept.retain(|base, _| {
+            entries
+                .iter()
+                .any(|entry| entry.waiting.base == *base)
+        });
         self.sync(env);
         self.fetch(env)
     }
 
-    /// Nothing of an opening goes on into the next one, a skip and a seen end neither.
+    /// Only the fetched files go on into the next opening, and no skip or seen end.
     pub fn release(&mut self) {
         let Self { opening, showing, token, columns, .. } = *self;
         *self = Self {
@@ -187,6 +194,7 @@ impl AurReview {
             showing: showing + 1,
             token: token + 1,
             columns,
+            kept: std::mem::take(&mut self.kept),
             ..Self::default()
         };
     }
@@ -256,11 +264,32 @@ impl AurReview {
                 }
             }
             Message::Fetched { opening, base, result } => {
+                if let Ok(fetched) = &result {
+                    self.kept
+                        .insert(base.clone(), Arc::clone(&fetched.loaded));
+                }
                 if opening != self.opening {
                     return Task::none();
                 }
-                if let Err(problem) = &result {
-                    debug!(base, ?problem, "no files to review");
+                match &result {
+                    Ok(fetched) => {
+                        let waiting = &fetched.loaded.waiting;
+                        if !desk
+                            .entries
+                            .iter()
+                            .any(|entry| entry.waiting == *waiting)
+                        {
+                            effects.push(Effect::Aur(Request::Heard(Some(Box::new(
+                                waiting.clone(),
+                            )))));
+                        }
+                    }
+                    Err(problem) => {
+                        debug!(base, ?problem, "no files to review");
+                        if *problem == Problem::Done {
+                            effects.push(Effect::Aur(Request::Heard(None)));
+                        }
+                    }
                 }
                 self.fetching = None;
                 if self.selected.as_ref() == Some(&base) {
@@ -294,7 +323,7 @@ impl AurReview {
             }
             Message::OpenLog => {
                 if let Some(base) = &self.selected {
-                    let log = updates::log_dir().join(toast::build_log(base));
+                    let log = updates::log_dir().join(log_name(base));
                     effects.push(Effect::Spawn { argv: updates::log_argv(&log), cwd: None });
                 }
             }
@@ -459,7 +488,7 @@ impl AurReview {
                 .map(|decision| decision.action)
             {
                 Some(Action::Approve) => self.shown().is_some_and(|fetched| {
-                    fetched.binary().is_none() && fetched.seen.iter().all(|seen| *seen)
+                    fetched.loaded.approvable() && fetched.seen.iter().all(|seen| *seen)
                 }),
                 Some(Action::TakeBack) => true,
                 None => false,
@@ -472,10 +501,10 @@ impl AurReview {
         let approved = entry
             .approval
             .as_ref()
-            .map(|approval| &approval.digest);
+            .map(|approval| approval.digest);
         let files = self
             .shown()
-            .map(|fetched| &fetched.loaded.digest);
+            .map(|fetched| fetched.loaded.digest);
         let (digest, action) = match (files, approved) {
             (Some(files), Some(approved)) if files == approved => (files, Action::TakeBack),
             (Some(files), _) => (files, Action::Approve),
@@ -484,7 +513,7 @@ impl AurReview {
             }
             (None, _) => return None,
         };
-        Some(Decision { base: base.clone(), digest: digest.clone(), action })
+        Some(Decision { base: base.clone(), digest, action })
     }
 
     /// Brings the selection, the decision and the texts in line with the desk.
@@ -549,13 +578,12 @@ impl AurReview {
         let base = waiting.base.clone();
         self.fetching = Some(base.clone());
         let config = Arc::clone(config);
+        let kept = self.kept.get(&base).cloned();
         let columns = self.columns.unwrap_or(COLUMNS);
         let opening = self.opening;
         let load = move || {
-            let _one = ONE_AT_A_TIME
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            review::load(&config, &waiting).map(|loaded| Box::new(Fetched::new(loaded, columns)))
+            review::load(&config, &waiting, kept.as_deref())
+                .map(|loaded| Box::new(Fetched::new(loaded, columns)))
         };
         Task::perform(
             deskshell_system::on_thread("aur-review", load),

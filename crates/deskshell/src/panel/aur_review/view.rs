@@ -1,5 +1,6 @@
 //! The review card: the packages on the left, and the files of one of them on the right.
 
+use deskshell_pacman::review::{Problem, Stand};
 use deskshell_ui::theme::{dim, lift};
 use deskshell_ui::{
     FULL_OUTPUT_FADE, Theme, card, clip_x, divider, icon, inner_radius, pill_button, pressable,
@@ -15,7 +16,6 @@ use super::gate::Gate;
 use super::texts::{FileText, Hue, ListRow, Need};
 use super::{Action, AurReview, DIFF, Fetched, Message, inputs_of};
 use crate::aur::desk::Entry;
-use crate::aur::review::{Problem, Stand};
 use crate::aur::step;
 use crate::panel::clipboard::row::{Colors as RowColors, Row as PackageRow};
 use crate::panel::updates::view_of;
@@ -264,6 +264,13 @@ impl AurReview {
                 "schedule",
                 "The AUR has not published the files yet",
                 "The next update check tries again.",
+                None,
+            ),
+            Some(Err(Problem::Done)) => notice(
+                theme,
+                "check_circle",
+                "It is up to date",
+                "",
                 None,
             ),
             Some(Ok(files)) if files.loaded.changes.is_empty() => match entry.stand() {

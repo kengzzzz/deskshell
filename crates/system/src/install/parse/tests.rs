@@ -202,6 +202,48 @@ fn a_failed_flatpak_leaves_the_run_done() {
     assert!(progress.state.flatpak_failed);
 }
 
+/// The tools are neither counted nor in the reboot list, and a failed one fails nothing.
+#[test]
+fn build_tools_are_not_updates() {
+    for failed in [false, true] {
+        let mut progress = Progress::new(RunState::new("7", 1, 100));
+        progress.handle("(1/1) upgrading alpha", true);
+        let handled = progress.handle(TOOLS_MARKER, true);
+        assert!(!handled.log);
+        progress.handle("(1/2) installing linux-example", true);
+        progress.handle("(2/2) installing example-make", true);
+        assert_eq!(progress.state.current, "example-make");
+        if failed {
+            progress.handle("error: target not found: example-other", true);
+            let handled = progress.handle(TOOLS_FAILED_MARKER, true);
+            assert!(handled.changed && !handled.log);
+        }
+        progress.finish(0, false, None, false, 110);
+        assert_eq!(progress.state.phase, "done");
+        assert_eq!(progress.state.done, 1);
+        assert!(progress.state.reboot.is_empty());
+        assert_eq!(progress.state.error, "");
+        assert_eq!(progress.state.tools_failed, failed);
+    }
+}
+
+#[test]
+fn a_build_that_lost_a_package_keeps_the_reason() {
+    let mut state = RunState { kind: Kind::AurBuild, ..RunState::new("7", 2, 100) };
+    state.phase = "running";
+    state.item = Some(String::from("example-tool"));
+    state.failed = vec![String::from("example-tool")];
+    state.error = String::from("A failure occurred in build().");
+    let mut progress = Progress::new(state);
+    progress.finish(0, false, None, false, 110);
+    assert_eq!(progress.state.phase, "done");
+    assert_eq!(
+        progress.state.error,
+        "A failure occurred in build()."
+    );
+    assert_eq!(progress.state.item, None);
+}
+
 #[test]
 fn errors() {
     let mut progress = Progress::new(RunState::new("7", 0, 100));
@@ -325,21 +367,30 @@ fn the_state_json_fields() {
     assert_eq!(
         keys,
         [
+            "count",
             "current",
             "done",
             "download",
             "error",
+            "failed",
             "finished",
             "flatpak_failed",
+            "folder",
             "id",
+            "index",
+            "item",
+            "kind",
+            "log",
             "phase",
             "rc",
             "reboot",
             "started",
             "step",
+            "tools_failed",
             "total"
         ]
     );
+    assert_eq!(object["kind"], "install");
     assert_eq!(object["rc"], Value::Null);
     assert_eq!(object["download"], -1);
 }

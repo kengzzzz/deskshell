@@ -5,6 +5,7 @@ pub mod conf;
 mod db;
 mod fetch;
 mod glob;
+pub mod review;
 mod vercmp;
 
 use std::cmp::Ordering;
@@ -22,8 +23,9 @@ pub use conf::{PacmanConf, Repo};
 pub use glob::fnmatch;
 pub use vercmp::vercmp;
 
-use crate::db::{Local, ReadError, Sync};
+use crate::db::{Local, ReadError};
 use crate::fetch::Fetched;
+use crate::review::{Disk, Store, Waiting, by_base, from_approval};
 
 pub const PACMAN_CONF: &str = "/etc/pacman.conf";
 pub const AUR_INFO: &str = "https://aur.archlinux.org/rpc/v5/info";
@@ -35,7 +37,11 @@ const PARALLEL: usize = 5;
 pub struct Config {
     pub conf: PathBuf,
     pub sync_dir: PathBuf,
+    /// The root of the approvals, see [`review::Store`].
+    pub state: PathBuf,
     pub aur: String,
+    /// The program that knows the maintainer's signing keys.
+    pub gpg: PathBuf,
     pub machine: String,
     pub deadline: Duration,
     pub limits: Limits,
@@ -57,11 +63,13 @@ impl Default for Limits {
 }
 
 impl Config {
-    pub fn system(cache_home: &Path) -> Self {
+    pub fn system(cache_home: &Path, state_home: &Path) -> Self {
         Self {
             conf: PathBuf::from(PACMAN_CONF),
             sync_dir: cache_home.join("deskshell/pacman/sync"),
+            state: state_home.join("deskshell/aur"),
             aur: AUR_INFO.to_owned(),
+            gpg: PathBuf::from("gpg"),
             machine: std::env::consts::ARCH.to_owned(),
             deadline: DEADLINE,
             limits: Limits::default(),
@@ -81,7 +89,9 @@ pub struct Update {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
     pub updates: Vec<Update>,
-    /// When set, `updates` holds the official half only.
+    /// The AUR half of `updates` by base, and the approved ones that are not installed yet.
+    pub aur: Vec<Waiting>,
+    /// When set, `updates` holds the official half only, and `aur` only what is approved.
     pub aur_error: Option<String>,
     /// Name and version of the installed packages that no repo has. Set only with `aur_error`.
     pub foreign: Vec<(String, String)>,
@@ -124,12 +134,18 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-pub fn check(config: &Config) -> Result<Report, Error> {
-    let deadline = Instant::now() + config.deadline;
+/// The configuration and the installed packages, sorted by name.
+fn read_system(config: &Config) -> Result<(PacmanConf, Vec<Local>), Error> {
     let conf = PacmanConf::load(&config.conf, &config.machine).map_err(Error::Conf)?;
     let mut local = db::read_local(&conf.db_path.join("local"), &conf)
         .map_err(|err| Error::Local(err.to_string()))?;
     local.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    Ok((conf, local))
+}
+
+pub fn check(config: &Config) -> Result<Report, Error> {
+    let deadline = Instant::now() + config.deadline;
+    let (conf, local) = read_system(config)?;
     let installed: HashSet<&str> = local
         .iter()
         .map(|package| package.name.as_str())
@@ -176,6 +192,9 @@ pub fn check(config: &Config) -> Result<Report, Error> {
         }
     }
 
+    let store = Store::new(config.state.clone());
+    let disk = Disk::new(&store, &local, &conf);
+    let mut bases = Vec::new();
     let mut aur_error = None;
     let mut unanswered = Vec::new();
     if !foreign.is_empty() {
@@ -184,26 +203,7 @@ pub fn check(config: &Config) -> Result<Report, Error> {
             .map(|package| package.name.as_str())
             .collect();
         match aur::info(&agent, &config.aur, &names, deadline) {
-            Ok(infos) => {
-                let start = updates.len();
-                for info in infos {
-                    let Ok(at) = names.binary_search(&info.name.as_str()) else {
-                        continue;
-                    };
-                    let package = foreign[at];
-                    if !package.ignored
-                        && vercmp(&info.version, &package.version) == Ordering::Greater
-                    {
-                        updates.push(Update {
-                            name: info.name,
-                            old: package.version.clone(),
-                            new: info.version,
-                            aur: true,
-                        });
-                    }
-                }
-                updates[start..].sort_unstable_by(|a, b| a.name.cmp(&b.name));
-            }
+            Ok(infos) => bases = by_base(infos, &names),
             Err(error) => {
                 aur_error = Some(error);
                 unanswered = foreign
@@ -212,8 +212,37 @@ pub fn check(config: &Config) -> Result<Report, Error> {
                     .collect();
             }
         }
+        for approval in store.approvals() {
+            if !bases
+                .iter()
+                .any(|waiting| waiting.base == approval.base)
+            {
+                let mut waiting = from_approval(approval);
+                waiting.packages.retain(|member| {
+                    names
+                        .binary_search(&member.name.as_str())
+                        .is_ok()
+                });
+                bases.push(waiting);
+            }
+        }
     }
-    Ok(Report { updates, aur_error, foreign: unanswered })
+    let mut aur: Vec<Waiting> = bases
+        .into_iter()
+        .filter_map(|waiting| disk.settle(waiting))
+        .collect();
+    aur.sort_unstable_by(|a, b| a.base.cmp(&b.base));
+    if aur_error.is_none() {
+        let start = updates.len();
+        updates.extend(aur.iter().flat_map(Waiting::updates));
+        updates[start..].sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    }
+    Ok(Report { updates, aur, aur_error, foreign: unanswered })
+}
+
+struct Sync {
+    version: String,
+    ignored: bool,
 }
 
 type Synced = (HashMap<String, Sync>, Fetched);
@@ -312,13 +341,18 @@ fn sync_repo(run: &Run<'_>, repo: &Repo) -> Result<Synced, Error> {
         }
         return Err(Error::Repo { repo: repo.name.clone(), error: last });
     };
-    let packages = db::read_sync(
-        &path,
-        run.installed,
-        run.conf,
-        run.limits,
-        deadline,
-    )
+    let mut packages = HashMap::new();
+    db::read_sync(&path, run.limits, deadline, |desc| {
+        if run.installed.contains(desc.name) {
+            packages.insert(
+                desc.name.to_owned(),
+                Sync {
+                    version: desc.version.to_owned(),
+                    ignored: run.conf.ignored(desc.name, desc.groups),
+                },
+            );
+        }
+    })
     .map_err(|error| match error {
         ReadError::TimedOut => timed_out(),
         ReadError::Bad(error) => {

@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+use deskshell_system::install::Kind;
 use deskshell_ui::Leaving;
 use deskshell_ui::anim::{Easing, Tween, clock};
 use iced::advanced::image::{self as advanced_image, Allocation, Renderer as _};
@@ -12,7 +13,6 @@ use iced::advanced::{Clipboard, Shell, renderer};
 use iced::widget::image::{FilterMethod, Handle};
 use iced::{Color, Element, Event, Length, Radians, Rectangle, Size, Theme, mouse, window};
 
-use crate::aur::runs::Kind;
 use crate::updates::View;
 
 pub const RING: f32 = 26.0;

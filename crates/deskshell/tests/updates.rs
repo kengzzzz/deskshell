@@ -2,14 +2,13 @@
 
 use std::time::{Duration, Instant};
 
-use deskshell::aur::runs::{Kind as RunKind, Run};
 use deskshell::bar::update::ring;
 use deskshell::panel::updates::progress::progress_bar;
 use deskshell::panel::updates::{self as popover, Updates};
 use deskshell::panel::{Effect, Sources};
 use deskshell::panels::Panel;
 use deskshell::updates::{self, Request, View};
-use deskshell_system::install::{self, Job, PamStage, Phase};
+use deskshell_system::install::{self, Job, Kind, PamStage, Phase};
 use deskshell_ui::anim::clock;
 use deskshell_ui::{Theme, fonts};
 use iced::advanced::clipboard;
@@ -263,7 +262,7 @@ fn the_slide_and_its_easing() {
     );
 }
 
-fn running_view(can_stop: bool, run: &Run) -> View {
+fn running_view(can_stop: bool) -> View {
     let mut state = install::State {
         run_id: "1".into(),
         unit_active: true,
@@ -277,7 +276,7 @@ fn running_view(can_stop: bool, run: &Run) -> View {
     };
     state.pam_stage = PamStage::Pin;
     let mut view = View::default();
-    view.write_run(&state, run, true);
+    view.write(&state, true);
     view
 }
 
@@ -286,7 +285,7 @@ fn the_popover_buttons() {
     let theme = Theme::default();
     let sources = Sources::default();
     let mut env = sources.env(&theme);
-    let auth = running_view(true, &Run::default());
+    let auth = running_view(true);
     env.updates = Some(&auth);
     let mut popover = Updates;
     let mut effects = Vec::new();
@@ -302,7 +301,7 @@ fn the_popover_buttons() {
             Effect::Spawn { argv: updates::log_argv(&updates::log_path()), cwd: None },
         ]
     );
-    let running = running_view(false, &Run::default());
+    let running = running_view(false);
     env.updates = Some(&running);
     effects.clear();
     popover.update(popover::Message::Stop, &env, &mut effects);
@@ -315,20 +314,26 @@ fn the_popover_buttons() {
 fn log_opens_the_log_of_the_run_that_runs() {
     let theme = Theme::default();
     let sources = Sources::default();
-    let build = Run {
-        kind: RunKind::AurBuild,
-        item: Some(String::from("example-tool")),
-        index: 1,
-        count: 2,
-    };
-    let install = Run { kind: RunKind::AurInstall, ..Run::default() };
-    for (run, file) in [(build, "aur-build-example-tool.log"), (install, "aur-install.log")] {
-        let view = running_view(true, &run);
+    for (kind, file) in
+        [(Kind::AurBuild, "aur-build-example-tool.log"), (Kind::AurInstall, "aur-install.log")]
+    {
+        let log = updates::log_dir().join(file);
+        let state = install::State {
+            unit_active: true,
+            job: Job {
+                kind,
+                phase: Some(Phase::Running),
+                log: Some(log.clone()),
+                ..Job::default()
+            },
+            ..install::State::default()
+        };
+        let mut view = View::default();
+        view.write(&state, true);
         let mut env = sources.env(&theme);
         env.updates = Some(&view);
         let mut effects = Vec::new();
         Updates.update(popover::Message::Log, &env, &mut effects);
-        let log = updates::log_dir().join(file);
         assert_eq!(
             effects,
             [Effect::Spawn { argv: updates::log_argv(&log), cwd: None }]
