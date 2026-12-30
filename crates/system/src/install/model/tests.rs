@@ -1157,6 +1157,22 @@ fn a_run_that_did_not_start_names_its_kind() {
 }
 
 #[test]
+fn an_aur_run_whose_unit_ends_before_any_state_says_so() {
+    let mut model = Model::new();
+    let mut out = Vec::new();
+    model.start(RUN, aur_build(), &mut out);
+    model.launched(true, &mut out);
+    model.unit_checked(Unit::Active, &mut out);
+    model.unit_checked(Unit::Inactive, &mut out);
+    out.clear();
+    model.apply_last(None, &mut out);
+    assert_eq!(
+        out,
+        [Action::Notify(Notice::start_failed(Kind::AurBuild))]
+    );
+}
+
+#[test]
 fn the_end_of_an_aur_run_has_no_notice() {
     for kind in ["aur-build", "aur-install"] {
         for phase in [Phase::Done, Phase::Failed, Phase::Cancelled] {
