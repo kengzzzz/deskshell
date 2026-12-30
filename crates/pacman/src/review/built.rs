@@ -14,8 +14,8 @@ use super::digest::Digest;
 use super::files::Files;
 use super::from_vcs;
 use super::srcinfo::SrcInfo;
-use super::store::{Approval, ReadyPackage};
-use crate::db::{ReadError, unpacked};
+use super::store::{Approval, ReadyPackage, valid_name};
+use crate::db::{ReadError, is_tar, unpacked};
 use crate::vercmp::vercmp;
 
 /// For `.PKGINFO` and `.INSTALL` each.
@@ -175,7 +175,7 @@ fn read_package(path: &Path, covered: &[String]) -> Result<Option<Built>, String
     let mut info = None;
     let mut script = None;
     {
-        let stream = unpacked(
+        let mut stream = unpacked(
             &mut source,
             MAX_UNPACKED,
             Instant::now() + DEADLINE,
@@ -184,7 +184,16 @@ fn read_package(path: &Path, covered: &[String]) -> Result<Option<Built>, String
             ReadError::TimedOut => String::from("it took too long"),
             ReadError::Bad(error) => error,
         })?;
-        let mut archive = tar::Archive::new(stream);
+        let mut head = Vec::with_capacity(512);
+        stream
+            .by_ref()
+            .take(512)
+            .read_to_end(&mut head)
+            .map_err(text)?;
+        if !is_tar(&head) {
+            return Err(String::from("it holds no tar archive"));
+        }
+        let mut archive = tar::Archive::new(head.as_slice().chain(stream));
         for entry in archive.entries().map_err(text)? {
             let mut entry = entry.map_err(text)?;
             // pacman's libarchive takes such a name for another one than the tar crate does.
@@ -251,33 +260,44 @@ struct Info {
 }
 
 impl Info {
+    /// libalpm wants `key = value` and trims nothing. A line of another form is an error here.
     fn parse(bytes: &[u8]) -> Result<Self, String> {
         let text = str::from_utf8(bytes).map_err(|_| "its .PKGINFO is not UTF-8")?;
+        if text.contains(['\r', '\0']) {
+            return Err(String::from("its .PKGINFO has an odd character"));
+        }
         let (mut name, mut version) = (None, None);
         let (mut depends, mut provides) = (Vec::new(), Vec::new());
-        for line in text.lines() {
-            let line = line.trim();
-            let Some((key, value)) = line.split_once('=') else {
-                continue;
-            };
-            if line.starts_with('#') {
+        for line in text.split('\n') {
+            if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let value = value.trim();
-            let once = match key.trim() {
-                "depend" => {
-                    depends.push(value.to_owned());
+            let (key, value) = line
+                .split_once(" = ")
+                .ok_or("its .PKGINFO has an odd line")?;
+            let (slot, good) = match key {
+                "pkgname" => (&mut name, valid_name(value)),
+                "pkgver" => (
+                    &mut version,
+                    !value.is_empty()
+                        && value
+                            .bytes()
+                            .all(|b| b.is_ascii_graphic()),
+                ),
+                "depend" | "provides" => {
+                    if value.trim() != value {
+                        return Err(format!("its .PKGINFO has an odd {key}"));
+                    }
+                    let list = if key == "depend" { &mut depends } else { &mut provides };
+                    list.push(value.to_owned());
                     continue;
                 }
-                "provides" => {
-                    provides.push(value.to_owned());
-                    continue;
-                }
-                "pkgname" => &mut name,
-                "pkgver" => &mut version,
                 _ => continue,
             };
-            if once.replace(value.to_owned()).is_some() {
+            if !good {
+                return Err(format!("its .PKGINFO has an odd {key}"));
+            }
+            if slot.replace(value.to_owned()).is_some() {
                 return Err(String::from("its .PKGINFO repeats a value"));
             }
         }

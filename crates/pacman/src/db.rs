@@ -312,16 +312,23 @@ impl Format {
             Self::Gzip
         } else if head.starts_with(b"\x28\xb5\x2f\xfd") {
             Self::Zstd
+        } else if let Some((_, name)) = MAGIC
+            .iter()
+            .find(|(magic, _)| head.starts_with(magic))
+        {
+            Self::Other(name)
         } else if head.get(257..262) == Some(b"ustar") {
             Self::Tar
         } else {
-            let name = MAGIC
-                .iter()
-                .find(|(magic, _)| head.starts_with(magic))
-                .map_or("an unknown", |(_, name)| name);
-            Self::Other(name)
+            Self::Other("an unknown")
         }
     }
+}
+
+/// Whether libarchive takes a stream for a plain tar. Its first bytes can name a compression
+/// too, and then it is unpacked once more.
+pub fn is_tar(head: &[u8]) -> bool {
+    Format::of(head) == Format::Tar
 }
 
 /// ruzstd's `StreamingDecoder` reads one frame only.

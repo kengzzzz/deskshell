@@ -313,6 +313,100 @@ fn names_that_pacman_reads_in_another_way_are_refused() {
     }
 }
 
+/// libalpm wants exactly `key = value` and trims nothing, so another line is another value.
+#[test]
+fn a_pkginfo_that_pacman_reads_in_another_way() {
+    let mut setup = Setup::new("example-tool-git", "");
+    let good = "pkgname = example-tool-git\npkgver = r97.def-1\n";
+    let put = |setup: &Setup, info: &str| {
+        setup.put(
+            "x.pkg.tar.zst",
+            &zstd(&package(&[(".PKGINFO", info)])),
+        )
+    };
+    let fine = format!(
+        "# a = comment\n#\n\n{good}url = \npkgdesc = A tool = with more \ndepend = glibc\n"
+    );
+    for info in [fine.as_str(), good.trim_end()] {
+        put(&setup, info);
+        let built = setup.check().unwrap();
+        assert_eq!(built[0].name, "example-tool-git");
+        assert_eq!(built[0].version, "r97.def-1");
+    }
+    setup.absent = vec!["glibc"];
+    put(&setup, &fine);
+    setup.fails("It needs glibc, which is not installed");
+    setup.absent.clear();
+    for (from, to) in [
+        ("tool-git\n", "tool-git \n"),
+        ("tool-git\n", "tool-git\t\n"),
+        ("tool-git\n", "tool-git\r\n"),
+        ("tool-git\n", "tool-git\0\n"),
+        ("tool-git\n", "tool-git\u{a0}\n"),
+        ("= example", "=  example"),
+        ("= example", "=example"),
+        ("= example", "= ../example"),
+        ("pkgname =", "pkgname  ="),
+        ("pkgname =", "pkgname="),
+        ("pkgname =", "pkgname\t="),
+        ("pkgname =", " pkgname ="),
+        ("pkgname =", "\tpkgname ="),
+        ("pkgname =", " # x\npkgname ="),
+        ("pkgname =", "pkgname\npkgname ="),
+        ("pkgname =", "pkgname = example-docs\npkgname ="),
+        ("pkgname =", "pkgver = r97.def-1\npkgname ="),
+        ("def-1\n", "def-1 \n"),
+        ("def-1\n", "def-1\r\n"),
+        ("def-1\n", "def-1\0\n"),
+        ("def-1\n", "def-1\u{85}\n"),
+        ("def-1\n", "def-1\u{202e}\n"),
+        ("def-1\n", "def-1\npkgdesc = a\rb\n"),
+        ("def-1\n", "def-1\ndepend = glibc \n"),
+        ("def-1\n", "def-1\ndepend = glibc\0x\n"),
+        ("def-1\n", "def-1\ndepend =  glibc\n"),
+        ("def-1\n", "def-1\nprovides = glibc\t\n"),
+        ("= r97.def-1", "= "),
+        ("= r97.def-1", "="),
+    ] {
+        assert!(good.contains(from), "{from:?}");
+        put(&setup, &good.replacen(from, to, 1));
+        let error = setup.check().unwrap_err();
+        assert!(
+            error.starts_with("x.pkg.tar.zst cannot be read: its .PKGINFO"),
+            "{to:?}: {error}"
+        );
+    }
+}
+
+/// libarchive picks the format from the first bytes, once more after each decompression.
+#[test]
+fn a_stream_that_pacman_can_take_for_another_format() {
+    let setup = Setup::new(TOOL, "");
+    let info = info(TOOL, "2.0-1", "");
+    let good = package(&[(".PKGINFO", &info)]);
+    let mut old_header = good.clone();
+    old_header[257..265].fill(0);
+    let sum: u32 = old_header[..512]
+        .iter()
+        .enumerate()
+        .map(|(at, byte)| if (148..156).contains(&at) { 32 } else { u32::from(*byte) })
+        .sum();
+    old_header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let named = |name: &str| entries_tar(&[plain(name, b"x"), plain(".PKGINFO", info.as_bytes())]);
+    for tar in [old_header, named("BZh91AY"), named("LZIP"), gzip(&good)] {
+        for bytes in [zstd(&tar), gzip(&tar)] {
+            setup.put("x.pkg.tar.zst", &bytes);
+            setup.fails("x.pkg.tar.zst cannot be read: it holds no tar archive");
+        }
+    }
+    setup.put("x.pkg.tar.zst", &named("BZh91AY"));
+    setup.fails("x.pkg.tar.zst cannot be read: bzip2 compression is not supported");
+    for bytes in [zstd(&good), gzip(&good), good] {
+        setup.put("x.pkg.tar.zst", &bytes);
+        assert!(setup.check().is_ok());
+    }
+}
+
 #[test]
 fn a_dependency_that_only_the_package_names() {
     let mut setup = Setup::new(TOOL, "");
