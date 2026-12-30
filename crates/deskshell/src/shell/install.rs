@@ -140,7 +140,10 @@ impl Shell {
 
     pub(super) fn updates_auth_event(&mut self, event: auth::Event) -> Task<Message> {
         let touch = matches!(event, auth::Event::Touch(_));
-        let task = self.auth_event(event);
+        let mut task = self.auth_event(event);
+        if touch {
+            task = Task::batch([task, self.touch_sound()]);
+        }
         if touch
             && self
                 .updates

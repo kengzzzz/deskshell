@@ -339,10 +339,13 @@ pub(crate) async fn run(
                     warn!("mains is back, the power off is cancelled");
                 }
                 policy.observe(reply.as_ref().ok(), &mut actions);
-                for action in actions.drain(..) {
+                let loud = actions
+                    .iter()
+                    .rposition(|action| matches!(action, Action::Toast(toast) if toast.alarm()));
+                for (index, action) in actions.drain(..).enumerate() {
                     match action {
                         Action::Toast(toast) => {
-                            let _ = effects.send(toast.effect());
+                            let _ = effects.send(toast.effect(loud == Some(index)));
                         }
                         Action::PowerOff => {
                             if let Some(power_off) = &backend.power_off
@@ -373,7 +376,7 @@ pub(crate) async fn run(
                 if let Err(error) = done {
                     warn!(%error, "the power off failed");
                     if let Some(toast) = policy.power_off_failed(error) {
-                        let _ = effects.send(toast.effect());
+                        let _ = effects.send(toast.effect(true));
                     }
                 }
             }

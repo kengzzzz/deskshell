@@ -300,6 +300,11 @@ impl Auth {
         &self.touch
     }
 
+    /// Whether the touch wait began under the session lock, or that is not known yet.
+    pub fn wait_locked(&self) -> bool {
+        self.wait_lock.locked() || self.wait_lock.pending()
+    }
+
     /// Whether the open prompt says that it is without the keyboard. True when that changed.
     pub fn set_away(&mut self, away: bool) -> bool {
         for sheet in &mut self.sheets {

@@ -74,6 +74,9 @@ pub const KEEPALIVE_ENV: &str = "DESKSHELL_GPU_KEEPALIVE";
 /// `0` stops games from turning isolation on. The switch still works.
 pub const GAME_ISOLATION_ENV: &str = "DESKSHELL_GAME_ISOLATION";
 
+/// `0` turns the event sounds off.
+pub const SOUNDS_ENV: &str = "DESKSHELL_SOUNDS";
+
 /// For the switches that are on unless set to `0`.
 pub fn enabled(value: Option<&OsStr>) -> bool {
     value.is_none_or(|value| value != "0")
@@ -186,6 +189,8 @@ pub struct Links {
     pub net_commands: Option<mpsc::UnboundedSender<deskshell_net::Command>>,
     pub systemd: Option<Systemd>,
     pub recording: Option<watch::Receiver<Option<Running>>>,
+    /// The pulse socket for the event sounds. `None` keeps them off.
+    pub sounds: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -310,6 +315,11 @@ pub fn start(
                 links.osd = Some(osd);
                 links.spectrum = Some((spectrum, frames));
                 handles.audio = Some(service);
+                if enabled(env::var_os(SOUNDS_ENV).as_deref()) {
+                    links.sounds = Some(socket);
+                } else {
+                    info!("{SOUNDS_ENV}=0, no event sounds");
+                }
             }
             None => warn!("XDG_RUNTIME_DIR is not set, the bar shows no audio"),
         }

@@ -6,8 +6,9 @@ use std::time::Instant;
 
 use deskshell_apps::Snapshot;
 use deskshell_hypr::{Address, Notice};
+use deskshell_media::sound::Sound;
 use deskshell_media::{Audio, Frame, OsdEvent, Players};
-use deskshell_notify::{Command as NotifyCommand, Post, State as NotifyState, Urgency};
+use deskshell_notify::{Command as NotifyCommand, Extra, Post, State as NotifyState, Urgency};
 use deskshell_system::Effect as SystemEffect;
 use deskshell_tray::{ClickAction, State as TrayState};
 use iced::futures::{Stream, StreamExt, stream};
@@ -209,6 +210,12 @@ impl BarState {
 impl BarState {
     pub(super) fn links(&self) -> &Links {
         &self.links
+    }
+
+    pub(super) fn dnd(&self) -> bool {
+        self.notify
+            .as_ref()
+            .is_some_and(|state| state.borrow().dnd)
     }
 }
 
@@ -712,6 +719,15 @@ impl Shell {
                             self.send_notify(NotifyCommand::Post(system_post(
                                 summary, body, critical,
                             )));
+                        }
+                        SystemEffect::Alarm { summary, body, sound } => {
+                            self.send_notify(NotifyCommand::PostWith(
+                                system_post(summary, body, true),
+                                Extra { through_dnd: true, ..Extra::default() },
+                            ));
+                            if sound {
+                                task = Task::batch([task, self.play(Sound::Alert)]);
+                            }
                         }
                         SystemEffect::Popup { icon, text } => {
                             if self.bar.bars.covered() {

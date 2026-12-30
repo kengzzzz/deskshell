@@ -254,6 +254,13 @@ pub enum Effect {
         body: String,
         critical: bool,
     },
+    /// A critical toast that do not disturb does not hide. Of the alarms of one UPS reading only
+    /// the last has `sound`.
+    Alarm {
+        summary: String,
+        body: String,
+        sound: bool,
+    },
     /// One line over a fullscreen window, which hides toasts.
     Popup {
         icon: &'static str,

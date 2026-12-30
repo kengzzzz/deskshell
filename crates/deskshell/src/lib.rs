@@ -26,6 +26,7 @@ pub mod services;
 mod session;
 mod share_picker;
 mod shell;
+mod sounds;
 pub mod toasts;
 mod unit_cmd;
 mod update_cmd;

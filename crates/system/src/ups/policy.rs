@@ -14,38 +14,41 @@ pub(crate) enum Toast {
 }
 
 impl Toast {
-    pub(crate) fn effect(self) -> Effect {
-        let (summary, body, critical) = match self {
+    pub(crate) fn alarm(&self) -> bool {
+        !matches!(self, Self::MainsBack)
+    }
+
+    /// Only an alarm can have a sound.
+    pub(crate) fn effect(self, sound: bool) -> Effect {
+        let (summary, body) = match self {
+            Self::MainsBack => {
+                return Effect::Notify {
+                    summary: String::from("UPS back on mains"),
+                    body: String::from("Mains power is back."),
+                    critical: false,
+                };
+            }
             Self::OnBattery(charge) => (
                 "UPS on battery",
                 match charge {
                     Some(charge) => format!("Mains power is out. About {charge}% left."),
                     None => String::from("Mains power is out."),
                 },
-                true,
             ),
             Self::LowBattery { power_off: true } => (
                 "UPS battery is low",
                 String::from("The computer powers off in a few seconds."),
-                true,
             ),
             Self::LowBattery { power_off: false } => (
                 "UPS battery is low",
                 String::from("Save your work and shut down now."),
-                true,
-            ),
-            Self::MainsBack => (
-                "UPS back on mains",
-                String::from("Mains power is back."),
-                false,
             ),
             Self::PowerOffFailed(error) => (
                 "Cannot power off",
                 format!("The UPS battery is low, but the power off failed: {error}"),
-                true,
             ),
         };
-        Effect::Notify { summary: summary.to_owned(), body, critical }
+        Effect::Alarm { summary: summary.to_owned(), body, sound }
     }
 }
 
@@ -255,15 +258,15 @@ mod tests {
     #[test]
     fn toast_texts() {
         assert_eq!(
-            Toast::OnBattery(Some(80)).effect(),
-            Effect::Notify {
+            Toast::OnBattery(Some(80)).effect(true),
+            Effect::Alarm {
                 summary: String::from("UPS on battery"),
                 body: String::from("Mains power is out. About 80% left."),
-                critical: true,
+                sound: true,
             }
         );
         assert_eq!(
-            Toast::MainsBack.effect(),
+            Toast::MainsBack.effect(false),
             Effect::Notify {
                 summary: String::from("UPS back on mains"),
                 body: String::from("Mains power is back."),

@@ -421,7 +421,7 @@ impl Fixture {
                     break text;
                 }
                 Effect::RefreshMonitors => {}
-                effect @ Effect::Notify { .. } => panic!("a toast before its popup: {effect:?}"),
+                effect => panic!("a toast before its popup: {effect:?}"),
             }
         };
         let Effect::Notify { summary, body, critical } = self.effect().await else {

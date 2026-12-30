@@ -175,13 +175,16 @@ fn start_with(
     (root, service, state, effects)
 }
 
-async fn notices(effects: &mut mpsc::UnboundedReceiver<Effect>) -> Vec<(String, bool)> {
+/// The summary of each toast, with whether it has a sound for an alarm.
+async fn notices(effects: &mut mpsc::UnboundedReceiver<Effect>) -> Vec<(String, Option<bool>)> {
     let mut notices = Vec::new();
     while let Ok(Some(effect)) =
         tokio::time::timeout(Duration::from_millis(300), effects.recv()).await
     {
-        if let Effect::Notify { summary, critical, .. } = effect {
-            notices.push((summary, critical));
+        match effect {
+            Effect::Alarm { summary, sound, .. } => notices.push((summary, Some(sound))),
+            Effect::Notify { summary, .. } => notices.push((summary, None)),
+            _ => {}
         }
     }
     notices
@@ -238,7 +241,10 @@ async fn shows_the_status_and_toasts_an_outage() {
     .await;
     assert_eq!(
         notices(&mut effects).await,
-        vec![(String::from("UPS on battery"), true), (String::from("UPS back on mains"), false),]
+        vec![
+            (String::from("UPS on battery"), Some(true)),
+            (String::from("UPS back on mains"), None),
+        ]
     );
     assert_eq!(
         script.opens.load(Ordering::SeqCst),
@@ -270,7 +276,10 @@ async fn powers_off_after_three_low_reads() {
     );
     assert_eq!(
         notices(&mut effects).await,
-        vec![(String::from("UPS on battery"), true), (String::from("UPS battery is low"), true),]
+        vec![
+            (String::from("UPS on battery"), Some(true)),
+            (String::from("UPS battery is low"), Some(true)),
+        ]
     );
     assert_eq!(
         power_off.calls.load(Ordering::SeqCst),
@@ -292,9 +301,9 @@ async fn a_refused_power_off_toasts_once_and_tries_again() {
     assert_eq!(
         notices(&mut effects).await,
         vec![
-            (String::from("UPS on battery"), true),
-            (String::from("UPS battery is low"), true),
-            (String::from("Cannot power off"), true),
+            (String::from("UPS on battery"), Some(false)),
+            (String::from("UPS battery is low"), Some(true)),
+            (String::from("Cannot power off"), Some(true)),
         ]
     );
     service.shutdown().await;
@@ -332,9 +341,9 @@ async fn mains_cancels_a_power_off_logind_has_not_got() {
     assert_eq!(
         notices(&mut effects).await,
         vec![
-            (String::from("UPS on battery"), true),
-            (String::from("UPS battery is low"), true),
-            (String::from("UPS back on mains"), false),
+            (String::from("UPS on battery"), Some(false)),
+            (String::from("UPS battery is low"), Some(true)),
+            (String::from("UPS back on mains"), None),
         ]
     );
     service.shutdown().await;
@@ -396,9 +405,9 @@ async fn a_power_off_that_hangs_times_out_and_tries_again() {
     assert_eq!(
         notices(&mut effects).await,
         vec![
-            (String::from("UPS on battery"), true),
-            (String::from("UPS battery is low"), true),
-            (String::from("Cannot power off"), true),
+            (String::from("UPS on battery"), Some(false)),
+            (String::from("UPS battery is low"), Some(true)),
+            (String::from("Cannot power off"), Some(true)),
         ]
     );
     service.shutdown().await;
@@ -432,7 +441,10 @@ async fn no_power_off_without_the_setting() {
     wait_for("several reads", || script.statuses() >= 6).await;
     assert_eq!(
         notices(&mut effects).await,
-        vec![(String::from("UPS on battery"), true), (String::from("UPS battery is low"), true),]
+        vec![
+            (String::from("UPS on battery"), Some(false)),
+            (String::from("UPS battery is low"), Some(true)),
+        ]
     );
     service.shutdown().await;
 }

@@ -35,7 +35,7 @@ fn root() -> bool {
 fn notify(effect: &Effect) -> (&str, &str, bool) {
     match effect {
         Effect::Notify { summary, body, critical } => (summary, body, *critical),
-        Effect::RefreshMonitors | Effect::Popup { .. } => panic!("not a toast"),
+        effect => panic!("not a toast: {effect:?}"),
     }
 }
 

@@ -55,6 +55,7 @@ use crate::panel::share;
 use crate::panel::{self, Contents, Effect, Env};
 use crate::panels::{self, Manager, Op, Open, Panel, Route};
 use crate::screenshot::clearance::{Clearance, Fade};
+use crate::sounds::TouchSound;
 use crate::toasts::wiring;
 use crate::toasts::{self, Toasts};
 use crate::updates;
@@ -76,6 +77,7 @@ mod pick_link;
 mod popover;
 mod screenshot_link;
 mod share_link;
+mod sound_link;
 
 use popover::{Hang, Room};
 
@@ -567,6 +569,11 @@ pub enum Message {
     Auth(window::Id, crate::auth::Message),
     AuthEvent(crate::auth::Event),
     AuthTakeKeyboard,
+    /// The session lock, read for the overdue touch `generation`.
+    TouchSound {
+        generation: u64,
+        locked: bool,
+    },
     Layer(Notice),
     Clipboard(clipboard_link::Change),
     ShareHangup(u64),
@@ -686,6 +693,7 @@ struct Shell {
     systemd: Option<Systemd>,
     updates: updates::Link,
     auth: auth_link::AuthLink,
+    touch_sound: TouchSound,
 }
 
 /// The session counts as locked while the unit runs or restarts, because the compositor keeps a
@@ -805,6 +813,7 @@ impl Shell {
             updates: updates::Link::start(systemd.as_ref()),
             systemd,
             auth: auth_link::AuthLink::new(boot.auth),
+            touch_sound: TouchSound::default(),
         }
     }
 
@@ -941,6 +950,7 @@ impl Shell {
             Message::Updates(event) => self.updates_event(event),
             Message::Auth(id, message) => self.auth_message(id, message),
             Message::AuthEvent(event) => self.updates_auth_event(event),
+            Message::TouchSound { generation, locked } => self.touch_sound_read(generation, locked),
             Message::AuthTakeKeyboard => self.auth_take_keyboard(),
             Message::Layer(notice) => {
                 self.auth_layer(notice);
