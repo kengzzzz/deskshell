@@ -914,6 +914,8 @@ async fn the_unit_has_every_setting() {
              \"SRCDEST=/tmp/build/src\", \"FAKEROOTDONTTRYCHOWN=1\", \"/usr/bin/makepkg\", \
              \"--nocolor\", \"--noconfirm\"], false)]",
         ),
+        ("InaccessiblePaths", "as", "[\"/dev/pts\"]"),
+        ("KeyringMode", "s", "\"private\""),
         ("LimitCORE", "t", "uint64 0"),
         ("LimitCORESoft", "t", "uint64 0"),
         ("NoNewPrivileges", "b", "true"),
@@ -921,6 +923,7 @@ async fn the_unit_has_every_setting() {
         ("PrivateIPC", "b", "true"),
         ("PrivatePIDs", "s", "\"yes\""),
         ("PrivateUsers", "b", "true"),
+        ("ProtectControlGroups", "b", "true"),
         (
             "RestrictAddressFamilies",
             "(bas)",
@@ -938,7 +941,8 @@ async fn the_unit_has_every_setting() {
         (
             "TemporaryFileSystem",
             "a(ss)",
-            "[(\"/\", \"ro\"), (\"/tmp\", \"\"), (\"/home\", \"\"), (\"/run\", \"\")]",
+            "[(\"/\", \"ro\"), (\"/tmp\", \"\"), (\"/home\", \"\"), (\"/run\", \"\"), \
+             (\"/dev/shm\", \"\")]",
         ),
         ("TimeoutStopUSec", "t", "uint64 5000000"),
         ("Type", "s", "\"exec\""),
@@ -1008,6 +1012,9 @@ async fn a_refused_setting_fails_the_build() {
         "PrivateIPC",
         "PrivatePIDs",
         "PrivateDevices",
+        "InaccessiblePaths",
+        "ProtectControlGroups",
+        "KeyringMode",
         "TemporaryFileSystem",
         "BindReadOnlyPaths",
         "BindPaths",
