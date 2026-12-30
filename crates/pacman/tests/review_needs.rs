@@ -122,7 +122,7 @@ fn several_official_packages_fit() {
 
 #[test]
 fn none_fits() {
-    let pc = Pc::new("none");
+    let mut pc = Pc::new("none");
     pc.official(&[(
         "example-lib",
         "1-1",
@@ -135,15 +135,93 @@ fn none_fits() {
     assert_eq!(
         needs,
         Needs {
-            aur_only: vec![
-                String::from("example-lib>=2"),
-                String::from("example-api=1"),
-                String::from("example-nowhere"),
+            aur_only: vec![String::from("example-nowhere")],
+            unfit: vec![
+                String::from("Needs example-lib>=2. The repository has example-lib 1-1"),
+                String::from("Needs example-api=1. The repository has example-lib 1-1"),
             ],
             ..Needs::default()
         }
     );
     waits(&needs);
+    pc.official(&[
+        (
+            "example-java-1",
+            "1-1",
+            "%PROVIDES%\nexample-java=1\n\n",
+        ),
+        (
+            "example-java-2",
+            "2-1",
+            "%PROVIDES%\nexample-java=2\n\n",
+        ),
+    ]);
+    let lines = "\tdepends = example-java>=3";
+    let needs = ask(&pc, lines);
+    assert_eq!(
+        needs,
+        Needs {
+            unfit: vec![String::from(
+                "Needs example-java>=3. The repository has example-java-1 1-1 and example-java-2 2-1"
+            )],
+            ..Needs::default()
+        }
+    );
+    waits(&needs);
+    // The installed one is from the AUR, so its update can help.
+    pc.installed("example-java", "1-1", "");
+    pc.aur("example-java", "example-java", "3-1", 0);
+    assert_eq!(ask(&pc, lines).waits_for, ["example-java 3-1"]);
+    pc.official(&[("example-java", "2-1", "")]);
+    assert_eq!(
+        ask(&pc, lines).unfit,
+        ["Needs example-java>=3. The repository has example-java 2-1"]
+    );
+}
+
+/// `pacman -S` without questions upgrades these too.
+#[test]
+fn a_tool_that_pacman_conf_holds_back() {
+    let pc = Pc::new("held");
+    let conf = fs::read_to_string(&pc.config.conf).unwrap();
+    fs::write(
+        &pc.config.conf,
+        conf.replace("[core]", "IgnoreGroup = example-group\n[core]"),
+    )
+    .unwrap();
+    let group = "%GROUPS%\nexample-group\n\n";
+    pc.official(&[
+        ("held-back", "2-1", "%PROVIDES%\nexample-cc=2\n\n"),
+        ("example-lib", "2-1", group),
+        ("example-old", "2-1", ""),
+        ("example-api", "2-1", ""),
+    ]);
+    let reason = |need: &str, name: &str| format!("Needs {need}. pacman.conf holds {name} back");
+    let lines = "\tdepends = held-back>=2\n\tdepends = example-cc\n\tdepends = example-lib\n\
+                 \tdepends = example-old>=2\n\tdepends = example-api>=2";
+    pc.installed("example-old", "1-1", group);
+    pc.installed("example-api", "1-1", "");
+    for installed in [false, true] {
+        if installed {
+            pc.installed("held-back", "1-1", "");
+        }
+        let needs = ask(&pc, lines);
+        assert_eq!(
+            needs,
+            Needs {
+                tools: vec![tool("example-api", "2-1")],
+                unfit: vec![
+                    reason("held-back>=2", "held-back"),
+                    reason("example-cc", "held-back"),
+                    reason("example-lib", "example-lib"),
+                    reason("example-old>=2", "example-old"),
+                ],
+                ..Needs::default()
+            },
+            "{installed}"
+        );
+        waits(&needs);
+    }
 }
 
 #[test]
@@ -171,10 +249,11 @@ fn the_first_repo_has_the_package() {
     );
     let needs = ask(&pc, "\tmakedepends = sassc>=4");
     assert_eq!(
-        needs.aur_only,
-        ["sassc>=4"],
+        needs.unfit,
+        ["Needs sassc>=4. The repository has sassc 3-1"],
         "pacman would install the older one"
     );
+    assert_eq!(needs.aur_only, [""; 0]);
 }
 
 #[test]

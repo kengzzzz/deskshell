@@ -134,6 +134,9 @@ fn needs(needs: &Needs) -> Vec<Need> {
             None,
         );
     }
+    for reason in &needs.unfit {
+        add("block", shown(reason), None);
+    }
     for choice in &needs.choices {
         add(
             "alt_route",
@@ -373,6 +376,7 @@ mod tests {
                 packages: owned(&["example-a", "example-b", "example-c"]),
             }],
             aur_only: owned(&["example-lib"]),
+            unfit: owned(&["Needs example-tool>=4. The repository has example-tool 3-1"]),
             waits_for: owned(&["example-base 2"]),
             keys: owned(&["nokey"]),
             unknown: Some(String::from("core is not there")),
@@ -383,6 +387,7 @@ mod tests {
                 "The check for missing packages failed: core is not there",
                 "Needs example-base 2 first",
                 "Needs example-lib, which is only in the AUR",
+                "Needs example-tool>=4. The repository has example-tool 3-1",
                 "Needs example-runtime. Install example-a, example-b or example-c first",
                 "Needs key nokey",
                 "Installs example-cc and example-make too",

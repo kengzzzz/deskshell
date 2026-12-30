@@ -22,6 +22,8 @@ pub struct Needs {
     pub choices: Vec<Choice>,
     /// Dependencies as `.SRCINFO` writes them.
     pub aur_only: Vec<String>,
+    /// Sentences about dependencies that the official package of that name does not help with.
+    pub unfit: Vec<String>,
     /// Name and version of an update that waits too.
     pub waits_for: Vec<String>,
     /// The signing keys when none of them is there. Each is 40 hex digits.
@@ -48,6 +50,7 @@ impl Needs {
     pub fn blocks(&self) -> bool {
         !(self.choices.is_empty()
             && self.aur_only.is_empty()
+            && self.unfit.is_empty()
             && self.waits_for.is_empty()
             && self.keys.is_empty()
             && self.unknown.is_none())
@@ -88,10 +91,9 @@ fn depends(
     let found = official(config, &conf, &missing)?;
     for (need, found) in missing.into_iter().zip(found) {
         let name = Dep::parse(need).name;
-        let mut fitting = found
+        let (mut fitting, others): (Vec<_>, Vec<_>) = found
             .into_iter()
-            .filter(|found| found.fits)
-            .collect::<Vec<_>>();
+            .partition(|found| found.fits);
         // As pacman does, the package with the name goes before the ones that provide it.
         if let Some(own) = fitting
             .iter()
@@ -100,10 +102,38 @@ fn depends(
             fitting.swap(0, own);
             fitting.truncate(1);
         }
-        match fitting.len() {
-            0 if waits(&local, name) => old.push(need),
-            0 => needs.aur_only.push(need.to_owned()),
-            1 => needs.tools.extend(
+        match fitting.as_slice() {
+            [] if !others
+                .iter()
+                .any(|other| other.name == name)
+                && waits(&local, name) =>
+            {
+                old.push(need);
+            }
+            [] if others.is_empty() => needs.aur_only.push(need.to_owned()),
+            [] => {
+                let others: Vec<String> = others
+                    .iter()
+                    .map(|other| format!("{} {}", other.name, other.version))
+                    .collect();
+                needs.unfit.push(format!(
+                    "Needs {need}. The repository has {}",
+                    others.join(" and ")
+                ));
+            }
+            // `pacman -S` without questions upgrades it all the same.
+            [own]
+                if own.ignored
+                    || local
+                        .iter()
+                        .any(|package| package.name == own.name && package.ignored) =>
+            {
+                needs.unfit.push(format!(
+                    "Needs {need}. pacman.conf holds {} back",
+                    own.name
+                ));
+            }
+            [_] => needs.tools.extend(
                 fitting
                     .pop()
                     .map(|found| Tool { name: found.name, version: found.version }),
@@ -171,6 +201,7 @@ struct Found {
     name: String,
     version: String,
     fits: bool,
+    ignored: bool,
 }
 
 /// For each of `missing` the official packages that have or provide its name. The first repo
@@ -210,6 +241,7 @@ fn official(
                         version: desc.version.to_owned(),
                         fits: dep.fits(desc.name, desc.version)
                             || dep.provided(desc.provides.lines()),
+                        ignored: conf.ignored(desc.name, desc.groups),
                     });
                 }
             }
