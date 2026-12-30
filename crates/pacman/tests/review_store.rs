@@ -290,6 +290,210 @@ fn an_approval_is_taken_back_until_it_is_installed() {
 }
 
 #[test]
+fn the_installed_approval_comes_back() {
+    let dir = TempDir::new("again");
+    let store = Store::new(dir.path.clone());
+    let base = dir.path.join("example-tool");
+    let [one, two, three] = ["one", "two", "three"].map(files);
+    let first = Approval {
+        version: String::from("1.1-1"),
+        maintainer: Some(String::from("before")),
+        last_modified: 50,
+        ..approval("example-tool", &one)
+    };
+    store.approve(&first, &one).unwrap();
+    store
+        .set_installed("example-tool", &first.digest)
+        .unwrap();
+    for files in [&two, &three] {
+        store
+            .approve(&approval("example-tool", files), files)
+            .unwrap();
+        let mut named = [first.digest, files.digest()].map(|digest| digest.to_string());
+        named.sort();
+        assert_eq!(folders(&base), named);
+        assert_eq!(
+            store.installed("example-tool"),
+            Some(first.digest)
+        );
+    }
+
+    store.take_back("example-tool").unwrap();
+    assert_eq!(
+        store.approval("example-tool"),
+        Some(first.clone())
+    );
+    assert_eq!(
+        store
+            .files("example-tool", &first.digest)
+            .unwrap(),
+        one
+    );
+    assert_eq!(folders(&base), [first.digest.to_string()]);
+    assert!(
+        store.take_back("example-tool").is_err(),
+        "it is installed"
+    );
+
+    let second = approval("example-tool", &two);
+    store.approve(&second, &two).unwrap();
+    store
+        .set_installed("example-tool", &second.digest)
+        .unwrap();
+    assert_eq!(
+        store.installed("example-tool"),
+        Some(second.digest)
+    );
+    assert_eq!(
+        folders(&base),
+        [second.digest.to_string()],
+        "nothing names the first files any more"
+    );
+}
+
+/// The approval changed while pacman ran, so the installed files are gone.
+#[test]
+fn an_installed_digest_without_its_approval() {
+    let dir = TempDir::new("raced");
+    let store = Store::new(dir.path.clone());
+    let base = dir.path.join("example-tool");
+    let [one, two] = ["one", "two"].map(files);
+    let second = approval("example-tool", &two);
+    store.approve(&second, &two).unwrap();
+    store
+        .set_installed("example-tool", &one.digest())
+        .unwrap();
+    assert_eq!(
+        store.installed("example-tool"),
+        Some(one.digest())
+    );
+    assert_eq!(
+        store.approval("example-tool"),
+        Some(second.clone())
+    );
+    assert_eq!(folders(&base), [second.digest.to_string()]);
+    store.take_back("example-tool").unwrap();
+    assert_eq!(store.approval("example-tool"), None);
+    assert!(folders(&base).is_empty());
+
+    store
+        .approve(&approval("example-tool", &one), &one)
+        .unwrap();
+    store
+        .set_installed("example-tool", &one.digest())
+        .unwrap();
+    store.approve(&second, &two).unwrap();
+    fs::remove_dir_all(base.join(one.digest().to_string())).unwrap();
+    store.take_back("example-tool").unwrap();
+    assert_eq!(
+        store.approval("example-tool"),
+        None,
+        "an approval without its files cannot come back"
+    );
+}
+
+/// The shell and the update runner are two processes, so the lock is on the folder.
+#[test]
+fn a_change_waits_for_another_process() {
+    let dir = TempDir::new("lock");
+    let store = Store::new(dir.path.clone());
+    let one = files("one");
+    let approved = approval("example-tool", &one);
+    let result = ready(&[("example-tool", one.digest())]);
+    let changes: [&(dyn Fn() -> std::io::Result<()> + Sync); 6] = [
+        &|| store.approve(&approved, &one),
+        &|| store.seen("example-tool", 500),
+        &|| store.write_ready(&result),
+        &|| store.take_back("example-tool"),
+        &|| store.drop_ready(),
+        &|| store.set_installed("example-tool", &one.digest()),
+    ];
+    for (at, change) in changes.into_iter().enumerate() {
+        let other = fs::File::open(&dir.path).unwrap();
+        other.lock().unwrap();
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(change);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            assert!(!waits.is_finished(), "change {at}");
+            other.unlock().unwrap();
+            waits.join().unwrap().unwrap();
+        });
+    }
+}
+
+fn ready(bases: &[(&str, Digest)]) -> Ready {
+    Ready {
+        stamp: String::from("1.2"),
+        bases: bases
+            .iter()
+            .map(|(base, digest)| ReadyBase {
+                base: (*base).to_owned(),
+                digest: *digest,
+                packages: vec![ReadyPackage {
+                    name: (*base).to_owned(),
+                    old: String::from("1-1"),
+                    version: String::from("2-1"),
+                    file: Path::new("/made-up").join(base),
+                    sha256: Digest::of(base.as_bytes()),
+                }],
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn another_approval_takes_only_its_base_out_of_the_result() {
+    let dir = TempDir::new("cut");
+    let store = Store::new(dir.path.clone());
+    let path = dir.path.join("ready.json");
+    let [one, two] = ["one", "two"].map(files);
+    let approve = |base: &str, files: &Files| {
+        store
+            .approve(&approval(base, files), files)
+            .unwrap();
+    };
+    let whole = [("example-a", one.digest()), ("example-b", one.digest())];
+    for (base, _) in whole {
+        approve(base, &one);
+    }
+    // Written by hand, so writing it again would change its bytes.
+    let spaced = serde_json::to_string_pretty(&ready(&whole)).unwrap();
+    fs::write(&path, &spaced).unwrap();
+    approve("example-a", &one);
+    approve("example-c", &one);
+    store.take_back("example-c").unwrap();
+    store.take_back("never-there").unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        spaced,
+        "nothing of it changed"
+    );
+
+    approve("example-a", &two);
+    assert_eq!(store.ready(), Some(ready(&whole[1..])));
+    assert_eq!(mode(&path), 0o600);
+    store.take_back("example-b").unwrap();
+    assert!(!path.exists(), "no base is left");
+
+    store
+        .write_ready(&ready(&whole))
+        .unwrap();
+    store.take_back("example-a").unwrap();
+    assert_eq!(store.ready(), Some(ready(&whole[1..])));
+
+    approve("example-b", &one);
+    store
+        .set_installed("example-b", &one.digest())
+        .unwrap();
+    assert!(store.take_back("example-b").is_err());
+    assert_eq!(
+        store.ready(),
+        Some(ready(&whole[1..])),
+        "a refused step changes nothing"
+    );
+}
+
+#[test]
 fn the_date_only_moves_forward() {
     let dir = TempDir::new("seen");
     let store = Store::new(dir.path.clone());

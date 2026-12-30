@@ -1,7 +1,10 @@
 //! What has to be installed before a package can be built.
 
+use std::io::Read as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use super::dep::Dep;
@@ -10,6 +13,7 @@ use crate::db::{self, Local, ReadError};
 use crate::{Config, PacmanConf, aur, fetch};
 
 const DEADLINE: Duration = Duration::from_secs(30);
+const GPG_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Needs {
@@ -18,6 +22,8 @@ pub struct Needs {
     pub choices: Vec<Choice>,
     /// Dependencies as `.SRCINFO` writes them.
     pub aur_only: Vec<String>,
+    /// Sentences about dependencies that the official package of that name does not help with.
+    pub unfit: Vec<String>,
     /// Name and version of an update that waits too.
     pub waits_for: Vec<String>,
     /// The signing keys when none of them is there. Each is 40 hex digits.
@@ -44,6 +50,7 @@ impl Needs {
     pub fn blocks(&self) -> bool {
         !(self.choices.is_empty()
             && self.aur_only.is_empty()
+            && self.unfit.is_empty()
             && self.waits_for.is_empty()
             && self.keys.is_empty()
             && self.unknown.is_none())
@@ -55,7 +62,7 @@ impl Needs {
 pub fn needs(config: &Config, srcinfo: &SrcInfo, packages: &[String]) -> Needs {
     let mut needs = Needs::default();
     let result = depends(config, srcinfo, packages, &mut needs)
-        .and_then(|()| keys(&config.gpg, srcinfo, &mut needs));
+        .and_then(|()| keys(&config.gpg, GPG_LIMIT, srcinfo, &mut needs));
     needs.unknown = result.err();
     needs
 }
@@ -84,10 +91,9 @@ fn depends(
     let found = official(config, &conf, &missing)?;
     for (need, found) in missing.into_iter().zip(found) {
         let name = Dep::parse(need).name;
-        let mut fitting = found
+        let (mut fitting, others): (Vec<_>, Vec<_>) = found
             .into_iter()
-            .filter(|found| found.fits)
-            .collect::<Vec<_>>();
+            .partition(|found| found.fits);
         // As pacman does, the package with the name goes before the ones that provide it.
         if let Some(own) = fitting
             .iter()
@@ -96,10 +102,38 @@ fn depends(
             fitting.swap(0, own);
             fitting.truncate(1);
         }
-        match fitting.len() {
-            0 if waits(&local, name) => old.push(need),
-            0 => needs.aur_only.push(need.to_owned()),
-            1 => needs.tools.extend(
+        match fitting.as_slice() {
+            [] if !others
+                .iter()
+                .any(|other| other.name == name)
+                && waits(&local, name) =>
+            {
+                old.push(need);
+            }
+            [] if others.is_empty() => needs.aur_only.push(need.to_owned()),
+            [] => {
+                let others: Vec<String> = others
+                    .iter()
+                    .map(|other| format!("{} {}", other.name, other.version))
+                    .collect();
+                needs.unfit.push(format!(
+                    "Needs {need}. The repository has {}",
+                    others.join(" and ")
+                ));
+            }
+            // `pacman -S` without questions upgrades it all the same.
+            [own]
+                if own.ignored
+                    || local
+                        .iter()
+                        .any(|package| package.name == own.name && package.ignored) =>
+            {
+                needs.unfit.push(format!(
+                    "Needs {need}. pacman.conf holds {} back",
+                    own.name
+                ));
+            }
+            [_] => needs.tools.extend(
                 fitting
                     .pop()
                     .map(|found| Tool { name: found.name, version: found.version }),
@@ -167,6 +201,7 @@ struct Found {
     name: String,
     version: String,
     fits: bool,
+    ignored: bool,
 }
 
 /// For each of `missing` the official packages that have or provide its name. The first repo
@@ -206,6 +241,7 @@ fn official(
                         version: desc.version.to_owned(),
                         fits: dep.fits(desc.name, desc.version)
                             || dep.provided(desc.provides.lines()),
+                        ignored: conf.ignored(desc.name, desc.groups),
                     });
                 }
             }
@@ -263,7 +299,7 @@ fn older(config: &Config, old: &[&str], needs: &mut Needs) -> Result<(), String>
 }
 
 /// A key goes to gpg and into a command to copy, so nothing but 40 hex digits passes.
-fn keys(gpg: &Path, srcinfo: &SrcInfo, needs: &mut Needs) -> Result<(), String> {
+fn keys(gpg: &Path, limit: Duration, srcinfo: &SrcInfo, needs: &mut Needs) -> Result<(), String> {
     if srcinfo.keys.is_empty() {
         return Ok(());
     }
@@ -283,13 +319,14 @@ fn keys(gpg: &Path, srcinfo: &SrcInfo, needs: &mut Needs) -> Result<(), String> 
         ));
     }
     // gpg fails when one of the keys is missing, so only its output counts.
-    let output = Command::new(gpg)
-        .args(["--batch", "--no-auto-check-trustdb", "--with-colons", "--list-keys", "--"])
-        .args(&keys)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| format!("gpg did not start: {err}"))?;
-    let output = String::from_utf8_lossy(&output.stdout);
+    let output = output_within(
+        Command::new(gpg)
+            .args(["--batch", "--no-auto-check-trustdb", "--with-colons", "--list-keys", "--"])
+            .args(&keys),
+        limit,
+    )
+    .map_err(|error| format!("the signing keys could not be checked: {error}"))?;
+    let output = String::from_utf8_lossy(&output);
     let there = output
         .lines()
         .filter_map(|line| line.strip_prefix("fpr:"))
@@ -302,4 +339,66 @@ fn keys(gpg: &Path, srcinfo: &SrcInfo, needs: &mut Needs) -> Result<(), String> 
         needs.keys = keys.into_iter().cloned().collect();
     }
     Ok(())
+}
+
+fn output_within(gpg: &mut Command, limit: Duration) -> Result<Vec<u8>, String> {
+    let mut child = gpg
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("gpg did not start: {err}"))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or("gpg has no output")?;
+    let (send, receive) = mpsc::channel();
+    // Not joined, because a program that gpg started can hold the pipe open.
+    thread::spawn(move || {
+        let mut output = Vec::new();
+        if stdout.read_to_end(&mut output).is_ok() {
+            let _ = send.send(output);
+        }
+    });
+    let output = receive.recv_timeout(limit);
+    if output.is_err() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    output.map_err(|_| String::from("gpg did not answer"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_gpg_that_does_not_answer() {
+        let srcinfo = SrcInfo {
+            keys: vec![String::from("0123456789ABCDEF0123456789ABCDEF01234567")],
+            ..SrcInfo::default()
+        };
+        let gpg = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/slow-gpg"
+        ));
+        let mut needs = Needs::default();
+        let started = Instant::now();
+        assert_eq!(
+            keys(
+                gpg,
+                Duration::from_millis(50),
+                &srcinfo,
+                &mut needs
+            )
+            .unwrap_err(),
+            "the signing keys could not be checked: gpg did not answer"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(
+            needs,
+            Needs::default(),
+            "it does not say that a key is missing"
+        );
+    }
 }

@@ -291,7 +291,7 @@ impl<R: Read> Read for Bounded<R> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Format {
+pub enum Format {
     Gzip,
     Zstd,
     Tar,
@@ -299,7 +299,18 @@ enum Format {
 }
 
 impl Format {
-    fn of(head: &[u8]) -> Self {
+    /// How the name of a package ends. `None` for a format that is not read.
+    pub fn ending(&self) -> Option<&'static [u8]> {
+        match self {
+            Self::Gzip => Some(b".pkg.tar.gz"),
+            Self::Zstd => Some(b".pkg.tar.zst"),
+            Self::Tar => Some(b".pkg.tar"),
+            Self::Other(_) => None,
+        }
+    }
+
+    /// A tar can start with the magic of a compression too, and libarchive goes by that one.
+    pub fn of(head: &[u8]) -> Self {
         const MAGIC: &[(&[u8], &str)] = &[
             (b"\xfd7zXZ\0", "xz"),
             (b"BZh", "bzip2"),
@@ -312,14 +323,15 @@ impl Format {
             Self::Gzip
         } else if head.starts_with(b"\x28\xb5\x2f\xfd") {
             Self::Zstd
+        } else if let Some((_, name)) = MAGIC
+            .iter()
+            .find(|(magic, _)| head.starts_with(magic))
+        {
+            Self::Other(name)
         } else if head.get(257..262) == Some(b"ustar") {
             Self::Tar
         } else {
-            let name = MAGIC
-                .iter()
-                .find(|(magic, _)| head.starts_with(magic))
-                .map_or("an unknown", |(_, name)| name);
-            Self::Other(name)
+            Self::Other("an unknown")
         }
     }
 }

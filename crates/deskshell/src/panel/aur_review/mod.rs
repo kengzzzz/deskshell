@@ -582,8 +582,13 @@ impl AurReview {
         let columns = self.columns.unwrap_or(COLUMNS);
         let opening = self.opening;
         let load = move || {
-            review::load(&config, &waiting, kept.as_deref())
-                .map(|loaded| Box::new(Fetched::new(loaded, columns)))
+            review::load(
+                &config,
+                &waiting,
+                kept.as_deref(),
+                SystemTime::now(),
+            )
+            .map(|loaded| Box::new(Fetched::new(loaded, columns)))
         };
         Task::perform(
             deskshell_system::on_thread("aur-review", load),

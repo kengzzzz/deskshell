@@ -2,20 +2,21 @@
 
 use std::cmp::Ordering;
 use std::fs;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufRead as _, BufReader, Read};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest as _, Sha256};
-use tar::EntryType;
+use tar::{Entry, EntryType};
 
 use super::dep::Dep;
 use super::digest::Digest;
 use super::files::Files;
 use super::from_vcs;
 use super::srcinfo::SrcInfo;
-use super::store::{Approval, ReadyPackage};
-use crate::db::{ReadError, unpacked};
+use super::store::{Approval, ReadyPackage, valid_name};
+use crate::db::{Format, ReadError, unpacked};
 use crate::vercmp::vercmp;
 
 /// For `.PKGINFO` and `.INSTALL` each.
@@ -172,10 +173,18 @@ fn read_package(path: &Path, covered: &[String]) -> Result<Option<Built>, String
     let text = |err: io::Error| err.to_string();
     let file = fs::File::open(path).map_err(text)?;
     let mut source = BufReader::with_capacity(256 * 1024, Hashing { file, hash: Sha256::new() });
+    if let Some(ending) = Format::of(source.fill_buf().map_err(text)?).ending()
+        && !path
+            .as_os_str()
+            .as_bytes()
+            .ends_with(ending)
+    {
+        return Err(String::from("its name says another format"));
+    }
     let mut info = None;
     let mut script = None;
     {
-        let stream = unpacked(
+        let mut stream = unpacked(
             &mut source,
             MAX_UNPACKED,
             Instant::now() + DEADLINE,
@@ -184,24 +193,20 @@ fn read_package(path: &Path, covered: &[String]) -> Result<Option<Built>, String
             ReadError::TimedOut => String::from("it took too long"),
             ReadError::Bad(error) => error,
         })?;
-        let mut archive = tar::Archive::new(stream);
+        let mut head = Vec::with_capacity(512);
+        stream
+            .by_ref()
+            .take(512)
+            .read_to_end(&mut head)
+            .map_err(text)?;
+        if Format::of(&head) != Format::Tar {
+            return Err(String::from("it holds no tar archive"));
+        }
+        let mut archive = tar::Archive::new(head.as_slice().chain(stream));
         for entry in archive.entries().map_err(text)? {
             let mut entry = entry.map_err(text)?;
-            // pacman's libarchive takes such a name for another one than the tar crate does.
-            let odd = entry.path_bytes().contains(&0)
-                || entry
-                    .pax_extensions()
-                    .map_err(text)?
-                    .is_some_and(|mut all| {
-                        all.any(|one| {
-                            one.is_ok_and(|one| {
-                                one.key_bytes()
-                                    .starts_with(b"GNU.sparse.")
-                            })
-                        })
-                    });
-            if odd {
-                return Err(String::from("an entry has an odd name"));
+            if odd(&mut entry).map_err(text)? {
+                return Err(String::from("it has an odd entry"));
             }
             let slot = match &*entry.path_bytes() {
                 b".PKGINFO" => &mut info,
@@ -243,6 +248,36 @@ fn read_package(path: &Path, covered: &[String]) -> Result<Option<Built>, String
     }))
 }
 
+/// Whether pacman's libarchive can read an entry in another way than the tar crate. makepkg
+/// writes none of these.
+fn odd(entry: &mut Entry<'_, impl Read>) -> io::Result<bool> {
+    let header = entry.header();
+    let known = header.as_ustar().is_some() || header.as_gnu().is_some();
+    let empty = entry.size() == 0 && header.entry_size()? == 0;
+    let path = entry.path_bytes().into_owned();
+    let expected = match header.entry_type() {
+        EntryType::Regular => true,
+        // libarchive takes the bytes behind these for the next entry.
+        EntryType::Directory | EntryType::Symlink | EntryType::Link => empty,
+        _ => false,
+    };
+    if !known || !expected || path.contains(&0) {
+        return Ok(true);
+    }
+    let size = entry.size();
+    let Some(mut pax) = entry.pax_extensions()? else {
+        return Ok(false);
+    };
+    // The first value of a key counts here, and the last one for libarchive.
+    Ok(!pax.all(|one| {
+        one.is_ok_and(|one| match one.key_bytes() {
+            b"path" => one.value_bytes() == path,
+            b"size" => one.value_bytes() == size.to_string().as_bytes(),
+            key => !key.starts_with(b"GNU.sparse.") && !key.starts_with(b"SUN."),
+        })
+    }))
+}
+
 struct Info {
     name: String,
     version: String,
@@ -251,33 +286,44 @@ struct Info {
 }
 
 impl Info {
+    /// libalpm wants `key = value` and trims nothing. A line of another form is an error here.
     fn parse(bytes: &[u8]) -> Result<Self, String> {
         let text = str::from_utf8(bytes).map_err(|_| "its .PKGINFO is not UTF-8")?;
+        if text.contains(['\r', '\0']) {
+            return Err(String::from("its .PKGINFO has an odd character"));
+        }
         let (mut name, mut version) = (None, None);
         let (mut depends, mut provides) = (Vec::new(), Vec::new());
-        for line in text.lines() {
-            let line = line.trim();
-            let Some((key, value)) = line.split_once('=') else {
-                continue;
-            };
-            if line.starts_with('#') {
+        for line in text.split('\n') {
+            if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let value = value.trim();
-            let once = match key.trim() {
-                "depend" => {
-                    depends.push(value.to_owned());
+            let (key, value) = line
+                .split_once(" = ")
+                .ok_or("its .PKGINFO has an odd line")?;
+            let (slot, good) = match key {
+                "pkgname" => (&mut name, valid_name(value)),
+                "pkgver" => (
+                    &mut version,
+                    !value.is_empty()
+                        && value
+                            .bytes()
+                            .all(|b| b.is_ascii_graphic()),
+                ),
+                "depend" | "provides" => {
+                    if value.trim() != value {
+                        return Err(format!("its .PKGINFO has an odd {key}"));
+                    }
+                    let list = if key == "depend" { &mut depends } else { &mut provides };
+                    list.push(value.to_owned());
                     continue;
                 }
-                "provides" => {
-                    provides.push(value.to_owned());
-                    continue;
-                }
-                "pkgname" => &mut name,
-                "pkgver" => &mut version,
                 _ => continue,
             };
-            if once.replace(value.to_owned()).is_some() {
+            if !good {
+                return Err(format!("its .PKGINFO has an odd {key}"));
+            }
+            if slot.replace(value.to_owned()).is_some() {
                 return Err(String::from("its .PKGINFO repeats a value"));
             }
         }
