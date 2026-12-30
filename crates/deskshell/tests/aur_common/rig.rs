@@ -46,20 +46,16 @@ fn load_fonts() {
     });
 }
 
-struct Find<'a> {
-    wanted: &'a str,
-    found: Vec<Rectangle>,
-}
+#[derive(Default)]
+struct Texts(Vec<(String, Rectangle)>);
 
-impl Operation for Find<'_> {
+impl Operation for Texts {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
         operate(self);
     }
 
     fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
-        if text == self.wanted {
-            self.found.push(bounds);
-        }
+        self.0.push((text.to_owned(), bounds));
     }
 }
 
@@ -404,10 +400,19 @@ impl Rig {
         self.play(1100 * MS);
     }
 
+    /// Every text on the panel.
+    pub fn texts(&mut self) -> Vec<(String, Rectangle)> {
+        let mut texts = Texts::default();
+        self.with_ui(|ui, renderer| ui.operate(renderer, &mut texts));
+        texts.0
+    }
+
     pub fn find_all(&mut self, wanted: &str) -> Vec<Rectangle> {
-        let mut find = Find { wanted, found: Vec::new() };
-        self.with_ui(|ui, renderer| ui.operate(renderer, &mut find));
-        find.found
+        self.texts()
+            .into_iter()
+            .filter(|(text, _)| text == wanted)
+            .map(|(_, bounds)| bounds)
+            .collect()
     }
 
     pub fn find(&mut self, wanted: &str) -> Option<Rectangle> {

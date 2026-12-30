@@ -1,5 +1,6 @@
 //! The review of AUR updates: what changed in each package, and the approval.
 
+mod cut;
 mod diff;
 mod document;
 mod fresh;

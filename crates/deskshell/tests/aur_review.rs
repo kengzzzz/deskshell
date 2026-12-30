@@ -17,12 +17,16 @@ use deskshell::updates::{Gap, View};
 use deskshell_pacman::Config;
 use deskshell_pacman::review::{Loaded, Member, Problem, Stand, Waiting};
 use deskshell_system::install::Kind;
+use deskshell_ui::Theme;
+use iced::advanced::text::{self, Paragraph as _};
+use iced::alignment::Vertical;
+use iced::font::Weight;
 use iced::keyboard::{self, Modifiers};
 use iced::mouse;
-use iced::{Event, window};
+use iced::{Event, Size, window};
 use rig::{FRAME, HOLD, LET_GO, MS, Rig, down, page_down, page_up, press, release, space, up};
 
-fn text(base: &str, lines: usize) -> String {
+fn lines_of(base: &str, lines: usize) -> String {
     let mut text = format!("pkgname={base}\n");
     for line in 1..lines {
         text.push_str(&format!("{base} line {line}\n"));
@@ -34,7 +38,7 @@ fn text(base: &str, lines: usize) -> String {
 fn loaded(base: &str, files: &[(&str, usize)]) -> Loaded {
     let texts: Vec<_> = files
         .iter()
-        .map(|(name, lines)| (*name, text(base, *lines)))
+        .map(|(name, lines)| (*name, lines_of(base, *lines)))
         .collect();
     let files: Vec<_> = texts
         .iter()
@@ -410,7 +414,7 @@ fn a_late_message_of_the_package_before_approves_nothing() {
 fn a_file_that_is_no_text_blocks_the_approval() {
     let mut rig = Rig::new(desk([entry("example-tool", Stand::ToReview)]));
     let files = files_of(&[
-        ("PKGBUILD", text("example-tool", 3).as_bytes()),
+        ("PKGBUILD", lines_of("example-tool", 3).as_bytes()),
         ("icon.png", &[0x89, 0x50, 0, 0xff]),
     ]);
     let waiting = waiting("example-tool", Stand::ToReview);
@@ -1011,4 +1015,64 @@ fn the_main_button_is_gone_between_two_runs() {
             .is_none()
     );
     assert_eq!(click(&mut rig, "Starting the build"), []);
+}
+
+fn width(theme: &Theme, content: &str, size: f32, weight: Weight) -> f32 {
+    <iced::Renderer as text::Renderer>::Paragraph::with_text(text::Text {
+        content,
+        bounds: Size::INFINITE,
+        size: size.into(),
+        line_height: text::LineHeight::default(),
+        font: theme.font(weight),
+        align_x: text::Alignment::Left,
+        align_y: Vertical::Top,
+        shaping: text::Shaping::default(),
+        wrapping: text::Wrapping::None,
+    })
+    .min_width()
+}
+
+#[test]
+fn a_long_text_in_the_list_ends_with_an_ellipsis() {
+    let name = "example-tool-with-a-name-that-is-longer-than-the-list";
+    let version = "2.5.0.r1234.gabcdef0.really.long-1";
+    let mut long = entry(name, Stand::ToReview);
+    long.waiting.version = version.to_owned();
+    let mut rig = Rig::new(desk([
+        entry("example-lib", Stand::ToReview),
+        long,
+    ]));
+    let list = rig.lists()[0].0;
+    let texts: Vec<_> = rig
+        .texts()
+        .into_iter()
+        .filter(|(_, bounds)| bounds.x < list.x + list.width)
+        .collect();
+    for whole in ["example-lib", "2.4.1-1 → 2.5.0-1", "Fetching the files…"] {
+        assert!(
+            texts
+                .iter()
+                .any(|(text, _)| text == whole),
+            "{whole}: {texts:?}"
+        );
+    }
+    let change = format!("2.4.1-1 → {version}");
+    for (whole, size, weight) in
+        [(name, 14.0, Weight::Semibold), (change.as_str(), 12.0, Weight::Normal)]
+    {
+        let (shown, bounds) = texts
+            .iter()
+            .rfind(|(text, _)| text.starts_with(&whole[..12]))
+            .unwrap_or_else(|| panic!("{whole}: {texts:?}"));
+        let start = shown
+            .strip_suffix('…')
+            .unwrap_or_else(|| panic!("{shown}"));
+        assert!(whole.starts_with(start), "{shown}");
+        assert!(width(&rig.theme, shown, size, weight) <= bounds.width);
+        let more = format!("{}…", &whole[..=start.len()]);
+        assert!(
+            width(&rig.theme, &more, size, weight) > bounds.width,
+            "{shown} has room for more"
+        );
+    }
 }

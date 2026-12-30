@@ -663,7 +663,7 @@ fn only_a_broken_approval_is_worth_a_warning() {
         .unwrap();
     let lines = Lines::default();
     let list = || tracing::subscriber::with_default(lines.clone(), || store.approvals());
-    assert_eq!(list(), [approval.clone()]);
+    assert_eq!(list(), std::slice::from_ref(&approval));
     assert_eq!(
         lines.0.load(Ordering::Relaxed),
         0,

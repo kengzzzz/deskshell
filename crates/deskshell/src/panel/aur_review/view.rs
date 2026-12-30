@@ -11,6 +11,7 @@ use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{Column, Row, Space, column, container, row, text};
 use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding};
 
+use super::cut::Cut;
 use super::diff::Diff;
 use super::fresh::Fresh;
 use super::gate::Gate;
@@ -41,7 +42,7 @@ const EMPTY: f32 = 120.0;
 const PACKAGE: f32 = 70.0;
 
 /// Plex's line box is 1.3 em.
-const PLEX: f32 = 1.3;
+pub(super) const PLEX: f32 = 1.3;
 
 fn line<'a>(
     theme: &Theme,
@@ -470,29 +471,22 @@ fn package_row<'a>(
     let colors = &theme.colors;
     let fade = if package.skipped { 0.6 } else { 1.0 };
     let (ink, _) = hue(theme, package.hue);
-    let cut = |content| clip_x(container(content).width(Length::Fill));
+    let cut =
+        |content, size, weight, ink| Cut::new(content, theme.font(weight), size, dim(ink, fade));
     let texts = column![
-        cut(line(
-            theme,
+        cut(
             &package.base,
             14.0,
             Weight::Semibold,
-            dim(colors.text_primary, fade),
-        )),
-        cut(line(
-            theme,
+            colors.text_primary
+        ),
+        cut(
             &package.change,
             12.0,
             Weight::Normal,
-            dim(colors.text_secondary, fade),
-        )),
-        cut(line(
-            theme,
-            &package.label,
-            12.0,
-            Weight::Normal,
-            dim(ink, fade)
-        )),
+            colors.text_secondary
+        ),
+        cut(&package.label, 12.0, Weight::Normal, ink),
     ]
     .width(Length::Fill);
     let content = row![
