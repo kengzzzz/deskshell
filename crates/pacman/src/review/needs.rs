@@ -1,7 +1,10 @@
 //! What has to be installed before a package can be built.
 
+use std::io::Read as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use super::dep::Dep;
@@ -10,6 +13,7 @@ use crate::db::{self, Local, ReadError};
 use crate::{Config, PacmanConf, aur, fetch};
 
 const DEADLINE: Duration = Duration::from_secs(30);
+const GPG_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Needs {
@@ -55,7 +59,7 @@ impl Needs {
 pub fn needs(config: &Config, srcinfo: &SrcInfo, packages: &[String]) -> Needs {
     let mut needs = Needs::default();
     let result = depends(config, srcinfo, packages, &mut needs)
-        .and_then(|()| keys(&config.gpg, srcinfo, &mut needs));
+        .and_then(|()| keys(&config.gpg, GPG_LIMIT, srcinfo, &mut needs));
     needs.unknown = result.err();
     needs
 }
@@ -263,7 +267,7 @@ fn older(config: &Config, old: &[&str], needs: &mut Needs) -> Result<(), String>
 }
 
 /// A key goes to gpg and into a command to copy, so nothing but 40 hex digits passes.
-fn keys(gpg: &Path, srcinfo: &SrcInfo, needs: &mut Needs) -> Result<(), String> {
+fn keys(gpg: &Path, limit: Duration, srcinfo: &SrcInfo, needs: &mut Needs) -> Result<(), String> {
     if srcinfo.keys.is_empty() {
         return Ok(());
     }
@@ -283,13 +287,14 @@ fn keys(gpg: &Path, srcinfo: &SrcInfo, needs: &mut Needs) -> Result<(), String> 
         ));
     }
     // gpg fails when one of the keys is missing, so only its output counts.
-    let output = Command::new(gpg)
-        .args(["--batch", "--no-auto-check-trustdb", "--with-colons", "--list-keys", "--"])
-        .args(&keys)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| format!("gpg did not start: {err}"))?;
-    let output = String::from_utf8_lossy(&output.stdout);
+    let output = output_within(
+        Command::new(gpg)
+            .args(["--batch", "--no-auto-check-trustdb", "--with-colons", "--list-keys", "--"])
+            .args(&keys),
+        limit,
+    )
+    .map_err(|error| format!("the signing keys could not be checked: {error}"))?;
+    let output = String::from_utf8_lossy(&output);
     let there = output
         .lines()
         .filter_map(|line| line.strip_prefix("fpr:"))
@@ -302,4 +307,66 @@ fn keys(gpg: &Path, srcinfo: &SrcInfo, needs: &mut Needs) -> Result<(), String> 
         needs.keys = keys.into_iter().cloned().collect();
     }
     Ok(())
+}
+
+fn output_within(gpg: &mut Command, limit: Duration) -> Result<Vec<u8>, String> {
+    let mut child = gpg
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("gpg did not start: {err}"))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or("gpg has no output")?;
+    let (send, receive) = mpsc::channel();
+    // Not joined, because a program that gpg started can hold the pipe open.
+    thread::spawn(move || {
+        let mut output = Vec::new();
+        if stdout.read_to_end(&mut output).is_ok() {
+            let _ = send.send(output);
+        }
+    });
+    let output = receive.recv_timeout(limit);
+    if output.is_err() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    output.map_err(|_| String::from("gpg did not answer"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_gpg_that_does_not_answer() {
+        let srcinfo = SrcInfo {
+            keys: vec![String::from("0123456789ABCDEF0123456789ABCDEF01234567")],
+            ..SrcInfo::default()
+        };
+        let gpg = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/slow-gpg"
+        ));
+        let mut needs = Needs::default();
+        let started = Instant::now();
+        assert_eq!(
+            keys(
+                gpg,
+                Duration::from_millis(50),
+                &srcinfo,
+                &mut needs
+            )
+            .unwrap_err(),
+            "the signing keys could not be checked: gpg did not answer"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(
+            needs,
+            Needs::default(),
+            "it does not say that a key is missing"
+        );
+    }
 }
