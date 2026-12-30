@@ -117,14 +117,10 @@ impl Files {
                         }
                     };
                     let exec = entry.header().mode().map_err(damaged)? & 0o111 != 0;
-                    let size = entry.size();
-                    let mut bytes = Vec::with_capacity(size as usize);
+                    let mut bytes = Vec::with_capacity(entry.size() as usize);
                     entry
                         .read_to_end(&mut bytes)
                         .map_err(damaged)?;
-                    if bytes.len() as u64 != size {
-                        return Err(damaged(io::ErrorKind::UnexpectedEof.into()));
-                    }
                     files.add(name, File { exec, bytes })?;
                 }
                 _ => {

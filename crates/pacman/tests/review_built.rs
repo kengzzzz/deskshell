@@ -162,6 +162,18 @@ fn a_good_result() {
 }
 
 #[test]
+fn the_digest_covers_the_bytes_behind_the_archive() {
+    let setup = Setup::new("example-tool", "");
+    let mut bytes = package(&[(".PKGINFO", &info("example-tool", "2.0-1", ""))]);
+    bytes.resize(bytes.len() + (1 << 20), 0);
+    setup.put("example-tool-2.0-1-any.pkg.tar", &bytes);
+    assert_eq!(
+        setup.check().unwrap()[0].sha256,
+        Digest::of(&bytes)
+    );
+}
+
+#[test]
 fn exactly_one_file_for_each_name() {
     let setup = Setup::new(TOOL, "");
     setup.fails("example-tool was not built");

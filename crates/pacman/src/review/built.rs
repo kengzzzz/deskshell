@@ -230,7 +230,6 @@ fn read_package(path: &Path, covered: &[String]) -> Result<Option<Built>, String
         }
         io::copy(&mut archive.into_inner(), &mut io::sink()).map_err(text)?;
     }
-    io::copy(&mut source, &mut io::sink()).map_err(text)?;
     let Info { name, version, depends, provides } =
         Info::parse(&info.ok_or("it has no .PKGINFO")?)?;
     Ok(Some(Built {
