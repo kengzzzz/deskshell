@@ -356,6 +356,7 @@ fn waits() -> Loaded {
             packages: vec![String::from("example-runtime-a"), String::from("example-runtime-b")],
         }],
         keys: vec![String::from("0123456789ABCDEF0123456789ABCDEF01234567")],
+        tools: vec![Tool { name: String::from("example-cc"), version: String::from("3.0-1") }],
         ..Needs::default()
     };
     out

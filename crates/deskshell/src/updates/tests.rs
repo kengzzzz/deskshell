@@ -644,10 +644,10 @@ fn the_list_texts() {
         "2 packages · checked 5 min ago",
         "without the AUR one"
     );
-    let rows: Vec<_> = list.highlights().collect();
+    let rows = [("6.17.8.arch1 → ", "6.17.", "9.arch1"), ("1:25.2.6 → ", "1:25.", "3.0")];
     assert_eq!(
+        list.highlights().collect::<Vec<_>>(),
         rows,
-        [("6.17.8.arch1 → ", "6.17.", "9.arch1"), ("1:25.2.6 → ", "1:25.", "3.0"),],
         "no AUR package is on it"
     );
     assert_eq!(list.content_height(), 2.0 * 32.0);
@@ -655,11 +655,17 @@ fn the_list_texts() {
     let tools = [tool("example-cc", "3.0-1")];
     list.sync(&updates, &tools, checked);
     assert_eq!(
-        list.highlights().last(),
-        Some(("", "", "3.0-1")),
-        "a build tool is new and has one version"
+        list.highlights().collect::<Vec<_>>(),
+        [("", "", "3.0-1"), rows[0], rows[1]],
+        "a build tool is new and has one version, and it is above what may not fit"
     );
-    assert_eq!(list.content_height(), 3.0 * 32.0 + 26.0);
+    assert_eq!(
+        list.content_height(),
+        3.0 * 32.0 + 2.0 * 26.0,
+        "each part has a heading"
+    );
+    list.sync(&Updates::default(), &tools, checked);
+    assert_eq!(list.content_height(), 32.0 + 26.0);
 
     let checking = Updates { checking: true, ..Updates::default() };
     list.sync(&checking, &[], SystemTime::now());
