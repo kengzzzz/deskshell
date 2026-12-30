@@ -390,6 +390,7 @@ async fn what_the_panel_hears_counts_until_a_check_knows_it_too() {
         rig.settle(task).await;
         assert_eq!(version(&rig), wanted);
     }
+    assert_eq!(rig.shell.aur.heard, []);
     rig.pc
         .installed("example-tool", "2.7.0-1");
     rig.request(Request::Heard(None)).await;
@@ -578,6 +579,53 @@ async fn a_failed_build_starts_again_only_by_its_button() {
     rig.request(request).await;
     assert_eq!(rig.pc.store.failed("example-lib"), None);
     assert_eq!(rig.starts(), [build("example-lib", digest)]);
+}
+
+#[tokio::test]
+async fn a_failed_build_does_not_replace_a_result_that_waits() {
+    let mut rig = Rig::new(&["example-tool", "example-lib"]).await;
+    for base in ["example-tool", "example-lib"] {
+        rig.pc.approve(base);
+    }
+    rig.pc.build(&["example-tool"]);
+    let failure = Failure { digest: files("example-lib").digest(), error: String::from("cc") };
+    rig.pc
+        .store
+        .set_failed("example-lib", &failure)
+        .unwrap();
+    rig.read().await;
+    assert_eq!(rig.button(), Some(Step::Install));
+
+    let request = Request::BuildAgain { token: 3, base: String::from("example-lib") };
+    rig.request(request).await;
+    assert_eq!(rig.starts(), []);
+    assert_eq!(rig.stand("example-tool"), Some(Stand::Ready));
+    assert_eq!(rig.stand("example-lib"), Some(Stand::Approved));
+}
+
+#[tokio::test]
+async fn a_failed_build_waits_for_its_missing_tool() {
+    let mut rig = Rig::new(&["example-tool"]).await;
+    rig.pc.official(&["example-cc"]);
+    let loaded = loaded(
+        &rig.pc,
+        "example-tool",
+        files_with("example-tool", TOOL),
+    );
+    let failure = Failure { digest: loaded.digest, error: String::from("cc") };
+    rig.request(Request::Approve { token: 1, loaded })
+        .await;
+    rig.pc
+        .store
+        .set_failed("example-tool", &failure)
+        .unwrap();
+    rig.read().await;
+    assert_eq!(rig.stand("example-tool"), Some(Stand::Failed));
+
+    let request = Request::BuildAgain { token: 3, base: String::from("example-tool") };
+    rig.request(request).await;
+    assert_eq!(rig.starts(), []);
+    assert_eq!(rig.button(), Some(Step::Update));
 }
 
 #[tokio::test]
