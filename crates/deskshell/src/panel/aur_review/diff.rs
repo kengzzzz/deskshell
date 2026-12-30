@@ -1,6 +1,6 @@
-//! The rows of a diff. It draws only the visible ones and tells when the end of a file was on screen.
+//! The rows of a diff. It draws only the visible ones and tells which ones a frame has drawn.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 
 use deskshell_pacman::review::{FileChange, Row};
@@ -30,13 +30,28 @@ const RADIUS: f32 = 4.0;
 /// Half a pixel for a scroll offset between two rows.
 const SLACK: f32 = 0.5;
 
+/// What a frame has drawn of a document.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Place {
+    /// Of the document.
+    pub version: u64,
+    pub top: f32,
+    pub height: f32,
+}
+
+impl Place {
+    pub fn shows(&self, row: usize) -> bool {
+        let y = row as f32 * ROW;
+        y >= self.top - SLACK && y + ROW <= self.top + self.height + SLACK
+    }
+}
+
 type Paragraph = <iced::Renderer as text::Renderer>::Paragraph;
 
 pub struct Diff<'a> {
     theme: &'a Theme,
     changes: &'a [FileChange],
     document: &'a Document,
-    seen: &'a [bool],
     showing: u64,
 }
 
@@ -45,10 +60,17 @@ impl<'a> Diff<'a> {
         theme: &'a Theme,
         changes: &'a [FileChange],
         document: &'a Document,
-        seen: &'a [bool],
         showing: u64,
     ) -> Self {
-        Self { theme, changes, document, seen, showing }
+        Self { theme, changes, document, showing }
+    }
+
+    fn place(&self, bounds: Rectangle, viewport: &Rectangle) -> Place {
+        Place {
+            version: self.document.version(),
+            top: viewport.y - bounds.y,
+            height: viewport.height,
+        }
     }
 
     fn fold_at(&self, y: f32) -> Option<(u32, u32)> {
@@ -223,6 +245,9 @@ struct State {
     cell: f32,
     asked: Option<usize>,
     pressed: Option<(u32, u32)>,
+    /// Only a draw sets it. An event or a layout can be about a place that no frame shows.
+    drawn: Cell<Option<Place>>,
+    told: Option<Place>,
     rows: RefCell<Rows>,
 }
 
@@ -297,6 +322,13 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Diff<'_> {
     ) {
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
+        let drawn = state.drawn.get();
+        if drawn != state.told {
+            state.told = drawn;
+            if let Some(place) = drawn {
+                shell.publish(Message::Drawn { showing: self.showing, place });
+            }
+        }
         match event {
             Event::Window(window::Event::RedrawRequested(_)) => {
                 let room = (bounds.width - SIGN - RIGHT) / state.cell;
@@ -306,13 +338,9 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Diff<'_> {
                     shell.publish(Message::Columns(columns));
                     return;
                 }
-                let top = viewport.y - bounds.y - SLACK;
-                let bottom = viewport.y + viewport.height - bounds.y + SLACK;
-                for (file, end) in self.document.ends().enumerate() {
-                    let y = end as f32 * ROW;
-                    if y >= top && y + ROW <= bottom && self.seen.get(file) == Some(&false) {
-                        shell.publish(Message::End { showing: self.showing, file });
-                    }
+                // The frame after this one tells what this one draws.
+                if drawn != Some(self.place(bounds, viewport)) {
+                    shell.request_redraw();
                 }
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
@@ -349,10 +377,13 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Diff<'_> {
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
+        let state = tree.state.downcast_ref::<State>();
+        state
+            .drawn
+            .set(Some(self.place(bounds, viewport)));
         let Some(clip) = bounds.intersection(viewport) else {
             return;
         };
-        let state = tree.state.downcast_ref::<State>();
         let first = ((clip.y - bounds.y) / ROW) as usize;
         let last = ((clip.y + clip.height - bounds.y) / ROW).ceil() as usize;
         let last = last.min(self.document.lines().len());
@@ -440,12 +471,14 @@ mod tests {
     fn another_showing_drops_what_the_one_before_left() {
         let theme = Theme::default();
         let document = Document::default();
-        let show = |showing| Diff::new(&theme, &[], &document, &[], showing);
+        let show = |showing| Diff::new(&theme, &[], &document, showing);
         let mut tree = Tree::new(&show(1) as &dyn Widget<_, _, _>);
         let leave = |tree: &mut Tree| {
             let state = tree.state.downcast_mut::<State>();
             state.asked = Some(80);
             state.pressed = Some((0, 3));
+            let place = Place { version: 1, top: 0.0, height: ROW };
+            state.drawn.set(Some(place));
             state
                 .rows
                 .get_mut()
@@ -455,12 +488,17 @@ mod tests {
         let left = |tree: &Tree| {
             let state = tree.state.downcast_ref::<State>();
             let rows = state.rows.borrow();
-            (state.asked, state.pressed, rows.kept.len())
+            (
+                state.asked,
+                state.pressed,
+                state.drawn.get().is_some(),
+                rows.kept.len(),
+            )
         };
         leave(&mut tree);
         show(1).diff(&mut tree);
-        assert_eq!(left(&tree), (Some(80), Some((0, 3)), 1));
+        assert_eq!(left(&tree), (Some(80), Some((0, 3)), true, 1));
         show(2).diff(&mut tree);
-        assert_eq!(left(&tree), (None, None, 0));
+        assert_eq!(left(&tree), (None, None, false, 0));
     }
 }

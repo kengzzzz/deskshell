@@ -4,6 +4,7 @@ mod aur_common;
 #[path = "aur_common/rig.rs"]
 mod rig;
 
+use std::ops::Add as _;
 use std::sync::Arc;
 
 use aur_common::pc::{Aur, Pc, files_of};
@@ -15,7 +16,7 @@ use deskshell_pacman::review::{Loaded, Member, Problem, Stand, Waiting};
 use iced::keyboard::{self, Modifiers};
 use iced::mouse;
 use iced::{Event, window};
-use rig::{FRAME, HOLD, LET_GO, MS, Rig, down, page_down, press, release, up};
+use rig::{FRAME, HOLD, LET_GO, MS, Rig, down, page_down, page_up, press, release, space, up};
 
 fn text(base: &str, lines: usize) -> String {
     let mut text = format!("pkgname={base}\n");
@@ -730,6 +731,168 @@ fn a_scroll_of_the_package_before_moves_nothing() {
     rig.now += FRAME;
     let redraw = Event::Window(window::Event::RedrawRequested(rig.now));
     rig.batch(&[down(), wheel, redraw]);
+    rig.frame(FRAME);
     rig.batch(&[page_down()]);
     assert_eq!(places(&mut rig)[1], 21.0 * ROW);
+}
+
+#[test]
+fn one_press_shows_its_page_in_the_next_frame() {
+    let mut rig = pair();
+    assert!(!rig.asks, "at rest it draws nothing");
+    let mut before = package(&mut rig);
+    for (event, row) in [(page_down(), 21.0), (space(), 42.0), (page_up(), 21.0)] {
+        rig.batch(&[event]);
+        assert!(rig.asks, "nothing draws the page at row {row}");
+        rig.frame(FRAME);
+        assert_eq!(places(&mut rig)[1], row * ROW);
+        let after = package(&mut rig);
+        assert!(after != before, "row {row}");
+        before = after;
+        rig.read();
+        assert!(!rig.asks, "at rest again");
+    }
+    rig.point_at("example-lib-a.patch");
+    rig.batch(&[HOLD, LET_GO]);
+    assert!(rig.asks, "nothing draws the start of the file");
+    rig.frame(FRAME);
+    assert_eq!(places(&mut rig)[1], 66.0 * ROW);
+}
+
+#[test]
+fn no_press_goes_over_a_page_that_was_not_drawn() {
+    let mut rig = pair();
+    rig.batch(&[page_down(), page_down()]);
+    rig.batch(&[space()]);
+    assert_eq!(places(&mut rig)[1], 21.0 * ROW);
+    rig.lost_frame(FRAME);
+    rig.batch(&[page_down()]);
+    assert_eq!(
+        places(&mut rig)[1],
+        21.0 * ROW,
+        "that frame was lost"
+    );
+    rig.frame(FRAME);
+    rig.batch(&[page_down()]);
+    assert_eq!(
+        places(&mut rig)[1],
+        42.0 * ROW,
+        "one frame is enough"
+    );
+
+    rig.batch(&[down()]);
+    rig.batch(&[page_down()]);
+    assert_eq!(
+        places(&mut rig)[1],
+        0.0,
+        "its first page was not drawn"
+    );
+}
+
+#[test]
+fn an_end_counts_only_when_it_was_drawn() {
+    let left = "Scroll to the end of the file to approve";
+    let mut rig = Rig::new(desk([entry("example-tool", Stand::ToReview)]));
+    rig.fetched(Ok(loaded("example-tool", &[("PKGBUILD", 3)])));
+    for _ in 0..80 {
+        rig.lost_frame(FRAME);
+    }
+    tap(&mut rig);
+    assert_eq!(approved(&mut rig), [""; 0]);
+    assert!(rig.find(left).is_some());
+    rig.play(2 * FRAME);
+    tap(&mut rig);
+    assert_eq!(approved(&mut rig), ["example-tool"]);
+
+    let mut rig = Rig::new(desk([entry("example-tool", Stand::ToReview)]));
+    rig.fetched(Ok(loaded(
+        "example-tool",
+        &[("PKGBUILD", 40), ("config", 60)],
+    )));
+    rig.read();
+    rig.send(Message::Jump(1));
+    rig.lost_frame(FRAME);
+    rig.send(Message::Jump(0));
+    rig.read();
+    assert!(
+        rig.find("Scroll to the end of 2 files to approve")
+            .is_some(),
+        "the end of the first file was above a page that nobody saw"
+    );
+}
+
+#[test]
+fn what_a_frame_showed_counts_without_another_event() {
+    let mut rig = Rig::new(desk([entry("example-tool", Stand::ToReview)]));
+    rig.fetched(Ok(loaded("example-tool", &[("PKGBUILD", 40)])));
+    rig.rest();
+    rig.batch(&[page_down()]);
+    rig.rest();
+    assert!(
+        rig.find("Scroll to the end of the file to approve")
+            .is_none()
+    );
+    tap(&mut rig);
+    assert_eq!(approved(&mut rig), ["example-tool"]);
+}
+
+#[test]
+fn a_late_word_of_a_frame_counts_only_for_what_it_showed() {
+    let mut rig = pair();
+    rig.batch(&[page_down()]);
+    rig.frame(FRAME);
+    let late = rig.messages(&[release('a')], false);
+    assert_eq!(late.len(), 1, "{late:?}");
+    rig.send(Message::Select(1));
+    rig.send(Message::Select(0));
+    for message in late {
+        rig.send(message);
+    }
+    rig.batch(&[page_down()]);
+    assert_eq!(
+        places(&mut rig)[1],
+        0.0,
+        "it came from the showing before"
+    );
+}
+
+/// `lines` lines that are one row each at 100 columns and three at 40.
+fn wide(lines: usize) -> Rig {
+    let text = "#".repeat(99).add("\n").repeat(lines);
+    let mut rig = Rig::new(desk([entry("example-tool", Stand::ToReview)]));
+    rig.fetched(Ok(aur_common::loaded(
+        waiting("example-tool", Stand::ToReview),
+        None,
+        files_of(&[("PKGBUILD", text.as_bytes())]),
+    )));
+    rig.send(Message::Columns(40));
+    rig.frame(FRAME);
+    rig
+}
+
+#[test]
+fn the_rows_of_another_width_do_not_count() {
+    let mut rig = wide(15);
+    let late = rig.messages(&[release('a')], false);
+    assert_eq!(late.len(), 1, "{late:?}");
+    rig.send(Message::Columns(100));
+    for message in late {
+        rig.send(message);
+    }
+    assert!(
+        rig.find("Scroll to the end of the file to approve")
+            .is_some(),
+        "no frame showed the end at this width"
+    );
+
+    let mut rig = wide(90);
+    rig.rest();
+    rig.batch(&[release('a')]);
+    rig.send(Message::Columns(40));
+    rig.batch(&[page_down()]);
+    assert_eq!(
+        places(&mut rig)[1],
+        0.0,
+        "no frame showed the rows of this width"
+    );
 }

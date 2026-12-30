@@ -77,6 +77,8 @@ pub struct Rig {
     pub cursor: mouse::Cursor,
     pub now: Instant,
     pub effects: Vec<Effect>,
+    /// Something asked for another frame since the last one.
+    pub asks: bool,
 }
 
 pub fn press(key: char, repeat: bool) -> Event {
@@ -142,6 +144,24 @@ pub fn page_down() -> Event {
     named(Named::PageDown, Code::PageDown)
 }
 
+fn draw(
+    ui: &mut UserInterface<'_, panel::Message, iced::Theme, iced::Renderer>,
+    renderer: &mut iced::Renderer,
+    cursor: mouse::Cursor,
+) {
+    let text_color = Theme::default().colors.text_primary;
+    let style = iced::advanced::renderer::Style { text_color };
+    ui.draw(renderer, &iced::Theme::Dark, &style, cursor);
+}
+
+pub fn space() -> Event {
+    named(Named::Space, Code::Space)
+}
+
+pub fn page_up() -> Event {
+    named(Named::PageUp, Code::PageUp)
+}
+
 pub const HOLD: Event = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
 pub const LET_GO: Event = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
 
@@ -167,6 +187,7 @@ impl Rig {
             cursor: mouse::Cursor::Unavailable,
             now: Instant::now(),
             effects: Vec::new(),
+            asks: true,
         };
         rig.open();
         rig
@@ -194,6 +215,7 @@ impl Rig {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        self.asks = true;
         self.with_env(|review, env, effects| review.update(message, env, effects))
     }
 
@@ -264,10 +286,21 @@ impl Rig {
         let Some(mut stream) = into_stream(task) else {
             return;
         };
-        while let Some(Some(action)) = stream.next().now_or_never() {
-            let Action::Widget(mut operation) = action else {
-                continue;
+        // A task that is ready still yields once. A download is not waited for.
+        while let Some(action) = (0..3)
+            .find_map(|_| stream.next().now_or_never())
+            .flatten()
+        {
+            let mut operation = match action {
+                Action::Widget(operation) => operation,
+                Action::Output(message) => {
+                    self.send(message);
+                    continue;
+                }
+                _ => continue,
             };
+            // The frame that the message before it asked for can be over by now.
+            self.asks = false;
             self.with_ui(|ui, renderer| {
                 loop {
                     ui.operate(renderer, operation.as_mut());
@@ -283,35 +316,79 @@ impl Rig {
     /// Everything that came since the last frame goes into one view, as in the shell. Only then do
     /// the messages change anything, and what they do to the widgets comes last.
     pub fn batch(&mut self, events: &[Event]) {
-        let cursor = self.cursor;
-        let mut messages = Vec::new();
-        self.with_ui(|ui, renderer| {
-            let _ = ui.update(
-                events,
-                cursor,
-                renderer,
-                &mut clipboard::Null,
-                &mut messages,
-            );
-        });
-        let tasks: Vec<_> = messages
+        let redraw = |event: &Event| {
+            matches!(
+                event,
+                Event::Window(window::Event::RedrawRequested(_))
+            )
+        };
+        self.events(events, events.iter().any(redraw));
+    }
+
+    fn events(&mut self, events: &[Event], draws: bool) {
+        let tasks: Vec<_> = self
+            .messages(events, draws)
             .into_iter()
-            .map(|message| {
-                let panel::Message::AurReview(message) = message else {
-                    panic!("a message of another panel");
-                };
-                self.update(message)
-            })
+            .map(|message| self.update(message))
             .collect();
         for task in tasks {
             self.operate(task);
         }
     }
 
+    /// What the events say, before the panel hears it.
+    pub fn messages(&mut self, events: &[Event], draws: bool) -> Vec<Message> {
+        let cursor = self.cursor;
+        let mut messages = Vec::new();
+        let state = self.with_ui(|ui, renderer| {
+            let (state, _) = ui.update(
+                events,
+                cursor,
+                renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+            if draws {
+                draw(ui, renderer, cursor);
+            }
+            state
+        });
+        let waits = matches!(
+            state,
+            user_interface::State::Updated { redraw_request: window::RedrawRequest::Wait, .. }
+        );
+        self.asks = !waits || self.asks && !draws;
+        messages
+            .into_iter()
+            .map(|message| match message {
+                panel::Message::AurReview(message) => message,
+                _ => panic!("a message of another panel"),
+            })
+            .collect()
+    }
+
+    /// Only the frames that something asks for.
+    pub fn rest(&mut self) {
+        for _ in 0..100 {
+            if !self.asks {
+                return;
+            }
+            self.frame(FRAME);
+        }
+        panic!("it never stops to draw");
+    }
+
     pub fn frame(&mut self, after: Duration) {
         self.now += after;
         let redraw = Event::Window(window::Event::RedrawRequested(self.now));
         self.batch(&[redraw]);
+    }
+
+    /// The event of a frame, but the frame itself is lost.
+    pub fn lost_frame(&mut self, after: Duration) {
+        self.now += after;
+        let redraw = Event::Window(window::Event::RedrawRequested(self.now));
+        self.events(&[redraw], false);
     }
 
     /// Frames for this long.
@@ -398,15 +475,7 @@ impl Rig {
 
     pub fn pixels(&mut self, scale: f32) -> (u32, u32, Vec<u8>) {
         let cursor = self.cursor;
-        let theme = self.theme.clone();
-        self.with_ui(|ui, renderer| {
-            ui.draw(
-                renderer,
-                &iced::Theme::Dark,
-                &iced::advanced::renderer::Style { text_color: theme.colors.text_primary },
-                cursor,
-            );
-        });
+        self.with_ui(|ui, renderer| draw(ui, renderer, cursor));
         let (width, height) = (
             (SIZE.width * scale) as u32,
             (SIZE.height * scale) as u32,

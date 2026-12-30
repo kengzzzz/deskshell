@@ -303,15 +303,9 @@ impl AurReview {
                 theme,
                 &files.loaded.changes,
                 &files.document,
-                &files.seen,
                 self.showing,
             ))
             .id(self.diff.0.clone())
-            .on_scroll(|viewport| Message::Scrolled {
-                showing: self.showing,
-                offset: viewport.absolute_offset().y,
-                height: viewport.bounds().height,
-            })
             .width(Length::Fill)
             .height(Length::Fill)
             .into(),

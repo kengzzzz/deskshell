@@ -153,6 +153,17 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Gate<'_> {
                 );
             }
         }
+        // The content goes first, so a key already counts from what the last frame showed.
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
         let state = tree.state.downcast_mut::<State>();
         match event {
             Event::Window(window::Event::RedrawRequested(now)) if self.waits && !state.told => {
@@ -188,16 +199,6 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Gate<'_> {
             }
             _ => {}
         }
-        self.content.as_widget_mut().update(
-            &mut tree.children[0],
-            event,
-            layout,
-            cursor,
-            renderer,
-            clipboard,
-            shell,
-            viewport,
-        );
     }
 
     fn draw(

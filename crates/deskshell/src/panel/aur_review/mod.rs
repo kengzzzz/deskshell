@@ -17,6 +17,7 @@ use iced::Task;
 use iced::widget::{Id, operation, scrollable};
 use tracing::debug;
 
+use self::diff::Place;
 pub use self::diff::ROW;
 use self::document::Document;
 pub use self::gate::READING;
@@ -88,11 +89,8 @@ pub enum Message {
     Move(i32),
     Select(usize),
     Page(i32),
-    Scrolled {
-        showing: u64,
-        offset: f32,
-        height: f32,
-    },
+    /// Only draws the panel, because iced applies a scroll operation without drawing it.
+    Scrolled,
     Columns(usize),
     Jump(usize),
     Unfold {
@@ -100,10 +98,10 @@ pub enum Message {
         file: u32,
         row: u32,
     },
-    /// The last row of a file was on the screen.
-    End {
+    /// A frame has drawn this much of the diff.
+    Drawn {
         showing: u64,
-        file: usize,
+        place: Place,
     },
     /// What `token` stands for was on the screen for [`READING`].
     Due(u64),
@@ -179,8 +177,8 @@ pub struct AurReview {
     storing: Option<Storing>,
     error: Option<String>,
     columns: Option<usize>,
-    scroll: f32,
-    viewport: f32,
+    /// What the last frame showed of the diff.
+    drawn: Option<Place>,
     list: Vec<ListRow>,
     button: String,
 }
@@ -219,10 +217,10 @@ impl AurReview {
     ) -> Task<Message> {
         let desk = inputs_of(env).desk;
         match message {
-            Message::Scrolled { showing, offset, height } => {
+            Message::Scrolled => return Task::none(),
+            Message::Drawn { showing, place } => {
                 if showing == self.showing {
-                    self.scroll = offset;
-                    self.viewport = height;
+                    self.saw(place);
                 }
                 return Task::none();
             }
@@ -250,15 +248,6 @@ impl AurReview {
                     fetched
                         .document
                         .open(&fetched.loaded.changes, file, row);
-                }
-            }
-            Message::End { showing, file } => {
-                if showing == self.showing
-                    && let Some(seen) = self
-                        .shown_mut()
-                        .and_then(|fetched| fetched.seen.get_mut(file))
-                {
-                    *seen = true;
                 }
             }
             Message::Due(token) => self.due |= token == self.token,
@@ -402,7 +391,7 @@ impl AurReview {
     fn shows_anew(&mut self) {
         self.showing += 1;
         self.diff = DiffId::default();
-        self.scroll = 0.0;
+        self.drawn = None;
         self.error = None;
         if let Some(fetched) = self.shown_mut() {
             fetched.seen.fill(false);
@@ -446,18 +435,36 @@ impl AurReview {
         }
     }
 
-    fn page(&mut self, pages: i32) -> Task<Message> {
-        let Some(fetched) = self.shown() else {
+    fn saw(&mut self, place: Place) {
+        let Some(fetched) = self.shown_mut() else {
+            return;
+        };
+        if fetched.document.version() != place.version {
+            return;
+        }
+        let ends = fetched.document.ends();
+        for (seen, end) in fetched.seen.iter_mut().zip(ends) {
+            *seen |= place.shows(end);
+        }
+        self.drawn = Some(place);
+    }
+
+    /// Counts from the last drawn frame, so no press goes over a page that was not drawn.
+    fn page(&self, pages: i32) -> Task<Message> {
+        let (Some(fetched), Some(place)) = (self.shown(), self.drawn) else {
             return Task::none();
         };
-        let step = ((self.viewport / ROW).floor() - 1.0).max(1.0) * ROW;
+        if fetched.document.version() != place.version {
+            return Task::none();
+        }
+        let step = ((place.height / ROW).floor() - 1.0).max(1.0) * ROW;
         let height = fetched.document.lines().len() as f32 * ROW;
-        let most = (height - self.viewport).max(0.0);
-        let target = ((self.scroll / ROW).round() * ROW + pages as f32 * step).clamp(0.0, most);
+        let most = (height - place.height).max(0.0);
+        let target = ((place.top / ROW).round() * ROW + pages as f32 * step).clamp(0.0, most);
         self.scroll_to(target)
     }
 
-    fn jump(&mut self, file: usize) -> Task<Message> {
+    fn jump(&self, file: usize) -> Task<Message> {
         let Some(line) = self
             .shown()
             .and_then(|fetched| fetched.document.start_of(file))
@@ -467,12 +474,12 @@ impl AurReview {
         self.scroll_to(line as f32 * ROW)
     }
 
-    fn scroll_to(&mut self, target: f32) -> Task<Message> {
-        self.scroll = target;
+    fn scroll_to(&self, target: f32) -> Task<Message> {
         operation::scroll_to(
             self.diff.0.clone(),
             scrollable::AbsoluteOffset { x: None, y: Some(target) },
         )
+        .chain(Task::done(Message::Scrolled))
     }
 
     /// The rules of the approval. The digest of the request is the one of the drawn files, because
