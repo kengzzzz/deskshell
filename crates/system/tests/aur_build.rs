@@ -2134,6 +2134,37 @@ async fn a_result_that_cannot_be_installed_asks_for_no_pin() {
 }
 
 /// After the PIN and before sudo.
+/// The run is over before the shell connects, and a start fails until the unit is gone.
+#[tokio::test]
+async fn a_shell_that_comes_after_the_end_does_not_wait_for_the_linger() {
+    let (world, _) = two_ready().await;
+    let mut config = world.config(Launch::AurInstall { id: Digest::of(b"other"), total: 2 });
+    config.linger = WAIT * 10;
+    let task = tokio::spawn(runner::run(config));
+    let last = world
+        .root
+        .join("run/update")
+        .join(LAST_FILE);
+    let ended = async {
+        while !last.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, ended)
+        .await
+        .expect("the run ends");
+    assert!(!task.is_finished(), "it waits for a shell");
+    let mut shell = world.shell().await;
+    shell
+        .until(|report| report.job.phase == Some(Phase::Failed))
+        .await;
+    let code = tokio::time::timeout(WAIT, task)
+        .await
+        .expect("the runner goes once a shell has the end")
+        .unwrap();
+    assert_eq!(code, 1);
+}
+
 #[tokio::test]
 async fn an_aur_install_takes_only_what_the_sheet_showed() {
     let changed = "The built package example-a changed";

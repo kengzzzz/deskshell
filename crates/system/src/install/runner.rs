@@ -1403,14 +1403,15 @@ impl Runner {
         };
         // The unit keeps its name while the runner lingers, so a start from a shell that
         // read the end would fail. Only a run that no shell saw end waits for one.
-        let shell_saw_it = self
-            .clients
-            .values()
-            .any(|client| client.role == Role::Shell && client.tx.is_some());
-        let linger =
-            if end == End::Terminated || shell_saw_it { FLUSH } else { self.config.linger };
-        let until = Instant::now() + linger;
+        let mut until = Instant::now() + self.config.linger;
         loop {
+            let shell_saw_it = self
+                .clients
+                .values()
+                .any(|client| client.role == Role::Shell && client.tx.is_some());
+            if end == End::Terminated || shell_saw_it {
+                until = until.min(Instant::now() + FLUSH);
+            }
             tokio::select! {
                 accepted = listener.accept() => {
                     if let Ok((stream, _)) = accepted {
