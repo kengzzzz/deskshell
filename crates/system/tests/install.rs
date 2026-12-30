@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use common::{tar, write_script};
 use deskshell_pacman::review::{
     Approval, Digest, File, Files, Ready, ReadyBase, ReadyPackage, stamp,
 };
@@ -168,7 +169,7 @@ fn places(root: &Path) -> Places {
         state: root.join("aur"),
         builds: root.join("aur-build"),
         db: root.join("db"),
-        pacman: root.join("no-pacman"),
+        pacman: root.join("pacman"),
         gpg: root.join("no-gpg"),
     }
 }
@@ -2365,16 +2366,23 @@ async fn service_start_and_launch(fake: &Fake, state: &mut watch::Receiver<insta
 fn built(root: &Path) -> Ready {
     let places = places(root);
     std::fs::create_dir_all(places.db.join("local")).unwrap();
+    write_script(
+        &places.pacman,
+        "#!/bin/sh\n[ \"$1\" = -Q ] && echo \"$3 1-1\"\n",
+    );
     let store = places.store();
     let mut bases = Vec::new();
     for base in ["example-theme-git", "example-tool"] {
         let mut files = Files::default();
-        files
-            .add(
-                "PKGBUILD",
-                File { exec: false, bytes: base.as_bytes().to_vec() },
-            )
-            .unwrap();
+        let srcinfo = format!("pkgbase = {base}\n\tpkgver = 2\n\tpkgrel = 1\n\npkgname = {base}\n");
+        for (name, text) in [("PKGBUILD", base), (".SRCINFO", &srcinfo)] {
+            files
+                .add(
+                    name,
+                    File { exec: false, bytes: text.as_bytes().to_vec() },
+                )
+                .unwrap();
+        }
         let digest = files.digest();
         let approval = Approval {
             base: base.to_owned(),
@@ -2390,14 +2398,16 @@ fn built(root: &Path) -> Ready {
             .unwrap();
         let out = places.folder(base).join("out");
         std::fs::create_dir_all(&out).unwrap();
-        let file = out.join(format!("{base}-2-1-any.pkg.tar.zst"));
-        std::fs::write(&file, base).unwrap();
+        let file = out.join(format!("{base}-2-1-any.pkg.tar"));
+        let info = format!("pkgname = {base}\npkgver = 2-1\n");
+        let bytes = tar(&[(".PKGINFO", &info)]);
+        std::fs::write(&file, &bytes).unwrap();
         let package = ReadyPackage {
             name: base.to_owned(),
             old: String::from("1-1"),
             version: String::from("2-1"),
             file,
-            sha256: Digest::of(base.as_bytes()),
+            sha256: Digest::of(&bytes),
         };
         bases.push(ReadyBase { base: base.to_owned(), digest, packages: vec![package] });
     }

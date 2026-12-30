@@ -1,14 +1,18 @@
 //! What a build run leaves on the disk for the AUR install run, and the checks before `pacman -U`.
 
-use std::fs::{self, File, Permissions};
-use std::io::{self, Read as _};
+use std::fs::{self, Permissions};
+use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use deskshell_pacman::review::{self, Digest, Ready, Store};
-use sha2::{Digest as _, Sha256};
+use deskshell_pacman::review::{
+    self, Approval, Digest, Files, Ready, ReadyBase, ReadyPackage, Store,
+};
 use tracing::warn;
+
+/// Where a build folder has its packages.
+pub const OUT: &str = "out";
 
 #[derive(Debug, Clone)]
 pub struct Places {
@@ -41,6 +45,31 @@ impl Places {
         }
     }
 
+    /// Removes the build folders of all packages but these.
+    pub fn remove_others(&self, keep: &[ReadyBase]) {
+        let entries = match fs::read_dir(&self.builds) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return,
+            Err(err) => {
+                warn!(%err, "cannot list the build folders");
+                return;
+            }
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if entry
+                .file_type()
+                .is_ok_and(|kind| kind.is_dir())
+                && keep
+                    .iter()
+                    .all(|ready| name != *ready.base)
+                && let Err(err) = remove_tree(&entry.path())
+            {
+                warn!(%err, ?name, "cannot remove an old build folder");
+            }
+        }
+    }
+
     pub fn remove_folder(&self, base: &str) {
         if let Err(err) = remove_tree(&self.folder(base)) {
             warn!(%err, base, "cannot remove a build folder");
@@ -70,94 +99,107 @@ pub fn remove_tree(root: &Path) -> io::Result<()> {
     }
 }
 
-pub fn is_real_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
-}
-
-pub fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
-}
-
-fn sha256(path: &Path) -> io::Result<Digest> {
-    let mut file = File::open(path)?;
-    let mut hash = Sha256::new();
-    let mut buf = vec![0; 128 * 1024];
-    loop {
-        match file.read(&mut buf) {
-            Ok(0) => break,
-            Ok(read) => hash.update(&buf[..read]),
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-            Err(err) => return Err(err),
-        }
+/// The packages that a build left, when they are what the approval says.
+pub fn packages(
+    places: &Places,
+    files: &Files,
+    approval: &Approval,
+) -> Result<Vec<ReadyPackage>, String> {
+    let out = places.folder(&approval.base).join(OUT);
+    // The build can put a link here. The packages are read through it, and files are deleted.
+    if !fs::symlink_metadata(&out).is_ok_and(|meta| meta.is_dir()) {
+        return Err(String::from(
+            "The build replaced its output folder",
+        ));
     }
-    let mut hex = String::with_capacity(64);
-    for byte in hash.finalize() {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex.parse()
-        .map_err(|_| io::Error::other("not a digest"))
+    review::check_built(
+        &out,
+        files,
+        approval,
+        &|name| installed_version(places, name),
+        &|depends| missing(places, depends),
+    )
 }
-
-/// The files for `pacman -U`, when they still are what the sheet showed. An old result is
-/// removed, other than one that was built after the sheet opened.
-pub fn check_ready(places: &Places, id: &Digest) -> Result<Ready, String> {
-    let ready = places
-        .store()
+/// What `ready.json` says, when nothing that it is about has changed. This is quick, so it also
+/// comes before the PIN. An old result is removed, other than one that the sheet did not show.
+pub fn still_ready(places: &Places, id: &Digest) -> Result<Ready, String> {
+    let store = places.store();
+    let ready = store
         .ready()
         .ok_or("No built packages are there")?;
     if ready.id() != *id {
         return Err(String::from(
-            "Other packages were built since the question",
+            "The built packages changed since the question",
         ));
     }
-    match check_result(places, &ready) {
-        Ok(()) => Ok(ready),
-        Err(why) => {
-            places.drop_ready(&ready);
-            Err(why)
-        }
+    let now = review::stamp(&places.db);
+    if now.as_ref().ok() != Some(&ready.stamp) {
+        places.drop_ready(&ready);
+        return Err(match now {
+            Ok(_) => String::from("The system changed since the build. Build the packages again"),
+            Err(err) => format!("The package database cannot be read: {err}"),
+        });
     }
+    let Ready { stamp, bases } = ready;
+    let (bases, changed): (Vec<_>, Vec<_>) = bases.into_iter().partition(|ready| {
+        store
+            .approval(&ready.base)
+            .is_some_and(|approval| approval.digest == ready.digest)
+    });
+    let ready = Ready { stamp, bases };
+    let Some(first) = changed.first() else {
+        return Ok(ready);
+    };
+    let written =
+        if ready.bases.is_empty() { store.drop_ready() } else { store.write_ready(&ready) };
+    if let Err(err) = written {
+        warn!(%err, "cannot write ready.json");
+    }
+    for base in &changed {
+        places.remove_folder(&base.base);
+    }
+    Err(format!(
+        "The approval of {} changed since the build",
+        first.base
+    ))
 }
 
-fn check_result(places: &Places, ready: &Ready) -> Result<(), String> {
-    let stamp = review::stamp(&places.db)
-        .map_err(|err| format!("The package database cannot be read: {err}"))?;
-    if stamp != ready.stamp {
-        return Err(String::from(
-            "The system changed since the build. Build the packages again",
-        ));
-    }
-    let store = places.store();
+/// The files for `pacman -U`. Each package is checked as after its build, because the sheet
+/// showed only what `ready.json` says about it.
+pub fn check_ready(places: &Places, id: &Digest) -> Result<Ready, String> {
+    let ready = still_ready(places, id)?;
     for base in &ready.bases {
-        if store
-            .approval(&base.base)
-            .is_none_or(|approval| approval.digest != base.digest)
-        {
-            return Err(format!(
-                "The approval of {} changed since the build",
-                base.base
-            ));
-        }
-        for package in &base.packages {
-            // pacman downloads a target that has `://` in it.
-            let ours = package
-                .file
-                .starts_with(places.folder(&base.base))
-                && !package
-                    .file
-                    .to_string_lossy()
-                    .contains("://")
-                && is_real_file(&package.file);
-            if !ours || sha256(&package.file).ok().as_ref() != Some(&package.sha256) {
-                return Err(format!(
-                    "The built package {} changed",
-                    package.name
-                ));
-            }
+        if let Err(why) = unchanged(places, base) {
+            warn!(base = base.base, why, "a built package changed");
+            places.drop_ready(&ready);
+            return Err(format!("The built package {} changed", base.base));
         }
     }
-    Ok(())
+    Ok(ready)
+}
+
+fn unchanged(places: &Places, ready: &ReadyBase) -> Result<(), String> {
+    let store = places.store();
+    let approval = store
+        .approval(&ready.base)
+        .filter(|approval| approval.digest == ready.digest)
+        .ok_or("it is not approved")?;
+    let files = store
+        .files(&ready.base, &ready.digest)
+        .map_err(|err| err.to_string())?;
+    let packages = packages(places, &files, &approval)?;
+    // pacman downloads a target that has `://` in it.
+    let local = packages.iter().all(|package| {
+        !package
+            .file
+            .to_string_lossy()
+            .contains("://")
+    });
+    if packages == ready.packages && local {
+        Ok(())
+    } else {
+        Err(String::from("ready.json says something else"))
+    }
 }
 
 /// `pacman -U` ended well.

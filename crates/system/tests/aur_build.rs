@@ -4,8 +4,8 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write as _;
 use std::os::fd::AsFd as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use common::PrivateBus;
-use deskshell_pacman::review::{Approval, Digest, File, Files, Store, stamp};
+use common::{PrivateBus, tar, write_script};
+use deskshell_pacman::review::{Approval, Digest, File, Files, ReadyBase, Store, stamp};
 use deskshell_system::install::aur::Places;
 use deskshell_system::install::closed::UNIT;
 use deskshell_system::install::fake::Scenario;
@@ -57,6 +57,9 @@ struct Units {
     stop_delay: Duration,
     /// `StopUnit` ends nothing.
     stubborn: bool,
+    unref_delay: Duration,
+    /// The state of the runner's own unit and the id of its job, which is 0 without one.
+    runner: Option<(&'static str, u32)>,
     /// How the unit ends in place of what its process says.
     ends_as: Option<(&'static str, i32, i32)>,
 }
@@ -218,40 +221,40 @@ impl Manager {
     async fn reloading(emitter: &SignalEmitter<'_>, active: bool) -> zbus::Result<()>;
 
     fn get_unit(&self, name: &str) -> Result<OwnedObjectPath, Refusal> {
-        assert_eq!(
-            name, UNIT,
-            "a run asks only for its own build unit"
-        );
-        if self
-            .units
-            .lock()
-            .unwrap()
-            .unit
-            .is_none()
-        {
+        let units = self.units.lock().unwrap();
+        let loaded = match name {
+            UNIT => units.unit.is_some(),
+            runner::UNIT => units.runner.is_some(),
+            _ => panic!("a run asks only for its own units"),
+        };
+        if !loaded {
             return Err(no_unit());
         }
-        Ok(OwnedObjectPath::try_from(unit_path(UNIT)).unwrap())
+        Ok(OwnedObjectPath::try_from(unit_path(name)).unwrap())
     }
 
-    fn unref_unit(&self, name: &str) -> Result<(), Refusal> {
+    async fn unref_unit(&self, name: &str) -> Result<(), Refusal> {
         assert_eq!(name, UNIT);
-        let mut units = self.units.lock().unwrap();
-        let unit = units
-            .unit
-            .as_mut()
-            .ok_or_else(no_unit)?;
-        if !unit.referenced {
-            return Err(Refusal::NotReferenced(String::from(
-                "Unit has not been referenced yet.",
-            )));
-        }
-        unit.referenced = false;
-        let ended = unit.state != "active";
-        if ended {
-            units.unit = None;
-        }
-        units.calls.push("unref");
+        let delay = {
+            let mut units = self.units.lock().unwrap();
+            let unit = units
+                .unit
+                .as_mut()
+                .ok_or_else(no_unit)?;
+            if !unit.referenced {
+                return Err(Refusal::NotReferenced(String::from(
+                    "Unit has not been referenced yet.",
+                )));
+            }
+            unit.referenced = false;
+            let ended = unit.state != "active";
+            if ended {
+                units.unit = None;
+            }
+            units.calls.push("unref");
+            units.unref_delay
+        };
+        tokio::time::sleep(delay).await;
         Ok(())
     }
 
@@ -389,6 +392,33 @@ impl Unit {
     }
 }
 
+struct RunnerUnit(Arc<Mutex<Units>>);
+
+#[interface(name = "org.freedesktop.systemd1.Unit")]
+impl RunnerUnit {
+    #[zbus(property)]
+    fn active_state(&self) -> &str {
+        self.0
+            .lock()
+            .unwrap()
+            .runner
+            .map_or("inactive", |(state, _)| state)
+    }
+
+    #[zbus(property)]
+    fn job(&self) -> (u32, OwnedObjectPath) {
+        let id = self
+            .0
+            .lock()
+            .unwrap()
+            .runner
+            .map_or(0, |(_, job)| job);
+        let path =
+            if id == 0 { String::from("/") } else { format!("/org/freedesktop/systemd1/job/{id}") };
+        (id, OwnedObjectPath::try_from(path).unwrap())
+    }
+}
+
 struct ServiceUnit(Arc<Mutex<Units>>);
 
 impl ServiceUnit {
@@ -419,49 +449,6 @@ impl ServiceUnit {
     fn exec_main_status(&self) -> fdo::Result<i32> {
         self.read(|unit| unit.status)
     }
-}
-
-/// A child `sh` writes it, so a fork of another test never holds it open for writing (ETXTBSY).
-fn write_script(path: &Path, text: &str) {
-    let mut child = Command::new("/bin/sh")
-        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(text.as_bytes())
-        .unwrap();
-    assert!(child.wait().unwrap().success());
-}
-
-fn tar(files: &[(&str, &str)]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for (name, text) in files {
-        let mut header = [0_u8; 512];
-        header[..name.len()].copy_from_slice(name.as_bytes());
-        header[100..108].copy_from_slice(b"0000644\0");
-        header[108..116].copy_from_slice(b"0000000\0");
-        header[116..124].copy_from_slice(b"0000000\0");
-        header[124..136].copy_from_slice(format!("{:011o}\0", text.len()).as_bytes());
-        header[136..148].copy_from_slice(b"00000000000\0");
-        header[148..156].copy_from_slice(b"        ");
-        header[156] = b'0';
-        header[257..265].copy_from_slice(b"ustar\x0000");
-        let sum: u32 = header
-            .iter()
-            .map(|b| u32::from(*b))
-            .sum();
-        header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
-        out.extend_from_slice(&header);
-        out.extend_from_slice(text.as_bytes());
-        out.resize(out.len().next_multiple_of(512), 0);
-    }
-    out.resize(out.len() + 1024, 0);
-    out
 }
 
 struct World {
@@ -543,6 +530,13 @@ printf 'public keys'
             .unwrap();
         objects
             .at(unit_path(UNIT), Unit(Arc::clone(&units)))
+            .await
+            .unwrap();
+        objects
+            .at(
+                unit_path(runner::UNIT),
+                RunnerUnit(Arc::clone(&units)),
+            )
             .await
             .unwrap();
         objects
@@ -678,17 +672,20 @@ printf 'public keys'
         end
     }
 
-    async fn install(&self, id: Digest) -> (u8, Job) {
-        let task = self.spawn(Launch::AurInstall { id, total: 1 });
+    /// `change` comes while the sheet asks for the PIN.
+    async fn install(&self, id: Digest, change: impl FnOnce(&Self)) -> u8 {
+        let mut config = self.config(Launch::AurInstall { id, total: 2 });
+        config.pin_timeout = WAIT;
+        let task = tokio::spawn(runner::run(config));
         let mut shell = self.shell().await;
         shell
             .until(|report| report.auth.prompt == Some(1))
             .await;
+        change(self);
         shell
             .send(&pin_line(RUN_ID, 1, b"123456"))
             .await;
-        let code = task.await.unwrap();
-        (code, self.last())
+        task.await.unwrap()
     }
 
     async fn shell(&self) -> Shell {
@@ -932,6 +929,11 @@ async fn the_unit_has_every_setting() {
         ("RuntimeMaxUSec", "t", "uint64 10800000000"),
         ("Slice", "s", "\"app.slice\""),
         ("SystemCallArchitectures", "as", "[\"native\"]"),
+        (
+            "SystemCallFilter",
+            "(bas)",
+            "(false, [\"io_uring_setup:EPERM\"])",
+        ),
         ("TasksMax", "t", "uint64 8192"),
         (
             "TemporaryFileSystem",
@@ -1011,6 +1013,7 @@ async fn a_refused_setting_fails_the_build() {
         "BindPaths",
         "RestrictAddressFamilies",
         "SystemCallArchitectures",
+        "SystemCallFilter",
         "BindsTo",
         "AddRef",
         "LimitCORE",
@@ -1062,19 +1065,19 @@ async fn a_lost_reply_is_a_failed_build() {
     assert_eq!(world.calls(), ["start", "unref", "stop"]);
 }
 
-fn launches(world: &World) -> [Launch; 3] {
-    [
-        Launch::Install { total: 1, tools: Vec::new() },
-        Launch::AurBuild { bases: vec![world.good("example-tool")] },
-        Launch::AurInstall { id: Digest::of(b""), total: 1 },
-    ]
-}
+/// In this order, since the last one takes what the build made.
+const LAUNCHES: [fn(&World) -> Launch; 3] = [
+    |_| Launch::Install { total: 1, tools: Vec::new() },
+    |world| Launch::AurBuild { bases: vec![world.good("example-tool")] },
+    |world| Launch::AurInstall { id: world.store().ready().unwrap().id(), total: 1 },
+];
 
 /// A build of a runner that died is over before a prompt shows or another build starts.
 #[tokio::test]
 async fn every_run_first_ends_an_old_build() {
     let world = World::new(Units::default()).await;
-    for launch in launches(&world) {
+    for launch in LAUNCHES {
+        let launch = launch(&world);
         *world.units.lock().unwrap() = Units::left_over("active", Duration::from_millis(400));
         let kind = launch.kind();
         let task = world.spawn(launch);
@@ -1111,7 +1114,7 @@ async fn every_run_first_ends_an_old_build() {
 #[tokio::test]
 async fn no_run_goes_on_beside_a_build_that_stays() {
     let world = World::new(Units::default()).await;
-    let [install, build, _] = launches(&world);
+    let [install, build] = [LAUNCHES[0], LAUNCHES[1]].map(|launch| launch(&world));
     let stays = || Units { stubborn: true, ..Units::left_over("active", Duration::ZERO) };
     let other = World::new(stays()).await;
     *world.units.lock().unwrap() = stays();
@@ -1321,6 +1324,97 @@ async fn a_cancel_in_each_step_leaves_only_the_approval() {
             world.release("hold-gpg");
         }
     }
+}
+
+/// systemd ends the build before it tells the runner, for example at a reboot.
+#[tokio::test]
+async fn a_build_that_ends_with_its_runner_did_not_fail() {
+    for (runner, cancelled) in [
+        (Some(("active", 0)), false),
+        (Some(("active", 7)), true),
+        (Some(("deactivating", 0)), true),
+        (None, false),
+    ] {
+        let world = World::new(Units { runner, ..Units::default() }).await;
+        let failing = world.approve("example-b", "exit 1\n", "");
+        let bases = [world.good("example-a"), (String::from("example-b"), failing)];
+        let (code, job) = world.build(&bases).await;
+        let failed = world.store().failed("example-b");
+        if cancelled {
+            assert_eq!(
+                (code, job.phase),
+                (2, Some(Phase::Cancelled)),
+                "{runner:?}"
+            );
+            assert!(job.failed.is_empty());
+            for (base, digest) in bases {
+                world.assert_only_approved(&base, digest);
+            }
+        } else {
+            assert_eq!((code, job.phase), (0, Some(Phase::Done)));
+            assert_eq!(job.failed, ["example-b"], "{runner:?}");
+            assert!(failed.is_some());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_just_after_a_failed_build_is_a_cancel() {
+    let units = Units { unref_delay: Duration::from_millis(400), ..Units::default() };
+    let world = World::new(units).await;
+    let digest = world.approve("example-tool", "exit 1\n", "");
+    let bases = vec![(String::from("example-tool"), digest)];
+    let task = world.spawn(Launch::AurBuild { bases });
+    let mut shell = world.shell().await;
+    world
+        .until("the end of the unit", |world| {
+            world.calls() == ["start", "unref"]
+        })
+        .await;
+    assert_eq!(shell.cancel().await, FromRunner::Ok);
+    assert_eq!(task.await.unwrap(), 2);
+    world.assert_only_approved("example-tool", digest);
+}
+
+/// What a runner that was killed left, and the folder of an approval that is gone.
+#[tokio::test]
+async fn a_build_first_removes_folders_that_nothing_names() {
+    let world = World::new(Units::default()).await;
+    let ready = world.good("example-ready");
+    world.build(&[ready]).await;
+    let elsewhere = world.root.join("made");
+    std::os::unix::fs::symlink(&elsewhere, world.folder("a-link")).unwrap();
+    let left = world.folder("example-left");
+    fs::create_dir_all(left.join("work/module")).unwrap();
+    let locked = fs::Permissions::from_mode(0o500);
+    fs::set_permissions(left.join("work/module"), locked).unwrap();
+    let digest = world.approve(
+        "example-tool",
+        &format!("ls '{}'\nexit 1\n", world.places.builds.display()),
+        "",
+    );
+    world
+        .build(&[(String::from("example-tool"), digest)])
+        .await;
+    assert_eq!(
+        world.log("aur-build-example-tool.log"),
+        "a-link\nexample-ready\nexample-tool\n==> deskshell: makepkg exited with status 1\n"
+    );
+    assert!(elsewhere.exists());
+    assert_eq!(
+        names(
+            &world
+                .folder("example-ready")
+                .join("out")
+        ),
+        ["example-ready-2-1-any.pkg.tar"]
+    );
+
+    world.store().drop_ready().unwrap();
+    world
+        .build(&[(String::from("example-tool"), digest)])
+        .await;
+    assert_eq!(names(&world.places.builds), ["a-link"]);
 }
 
 #[tokio::test]
@@ -1763,83 +1857,165 @@ async fn a_build_of_nothing_or_of_the_same_twice_does_not_run() {
     }
 }
 
-/// After the PIN and before sudo. The fake child would leave its folder.
-#[tokio::test]
-async fn an_aur_install_takes_only_what_the_sheet_showed() {
-    type Change = fn(&World);
-    let changes: [(&str, bool, Change); 5] = [
-        (
-            "The system changed since the build. Build the packages again",
-            false,
-            pacman_runs,
-        ),
-        (
-            "The approval of example-tool changed since the build",
-            false,
-            |world| {
-                world.approve("example-tool", "exit 1\n", "");
-            },
-        ),
-        (
-            "The built package example-tool changed",
-            false,
-            |world| {
-                let file = &world.store().ready().unwrap().bases[0].packages[0].file;
-                fs::write(file, "x").unwrap();
-            },
-        ),
-        (
-            "The built package example-tool changed",
-            false,
-            |world| {
-                let file = &world.store().ready().unwrap().bases[0].packages[0].file;
-                let copy = world.root.join("copy");
-                fs::rename(file, &copy).unwrap();
-                std::os::unix::fs::symlink(&copy, file).unwrap();
-            },
-        ),
-        (
-            "Other packages were built since the question",
-            true,
-            |world| {
-                let mut ready = world.store().ready().unwrap();
-                ready.bases[0].packages[0].old = String::from("1-0");
-                world
-                    .store()
-                    .write_ready(&ready)
-                    .unwrap();
-            },
-        ),
-    ];
-    for (error, stays, change) in changes {
-        let world = World::new(Units::default()).await;
-        let base = world.good("example-tool");
-        world.build(&[base]).await;
-        let id = world.store().ready().unwrap().id();
-        change(&world);
-        let (code, job) = world.install(id).await;
-        assert_eq!(code, 1);
-        assert_eq!(job.kind, Kind::AurInstall);
+type Change = fn(&World);
+
+/// Leaves the entry in `ready.json`, as an approval from between two reads would.
+fn approve_again(world: &World) {
+    let ready = world.store().ready().unwrap();
+    world.approve("example-a", "exit 1\n", "");
+    world
+        .store()
+        .write_ready(&ready)
+        .unwrap();
+}
+
+fn edit_ready(world: &World, edit: impl FnOnce(&mut ReadyBase)) {
+    let mut ready = world.store().ready().unwrap();
+    edit(&mut ready.bases[0]);
+    world
+        .store()
+        .write_ready(&ready)
+        .unwrap();
+}
+
+fn built_file(world: &World) -> PathBuf {
+    world.store().ready().unwrap().bases[0].packages[0]
+        .file
+        .clone()
+}
+
+/// The bases that are still ready, and have their packages.
+fn still_ready(world: &World) -> Vec<String> {
+    let ready = world.store().ready();
+    let bases: Vec<String> = ready
+        .into_iter()
+        .flat_map(|ready| ready.bases)
+        .map(|base| base.base)
+        .collect();
+    for base in ["example-a", "example-b"] {
         assert_eq!(
-            (job.phase, job.error.as_str()),
-            (Some(Phase::Failed), error)
+            world.folder(base).exists(),
+            bases.iter().any(|ready| ready == base),
+            "{base}"
         );
-        assert_eq!(world.store().ready().is_some(), stays, "{error}");
-        assert_eq!(world.folder("example-tool").exists(), stays);
-        assert_eq!(world.store().installed("example-tool"), None);
-        assert!(
-            !world
-                .root
-                .join("run/update-fake")
-                .exists(),
-            "sudo was started"
-        );
-        assert_eq!(world.log("aur-install.log"), format!("{error}\n"));
+    }
+    bases
+}
+
+async fn two_ready() -> (World, Digest) {
+    let world = World::new(Units::default()).await;
+    let bases = [world.good("example-a"), world.good("example-b")];
+    world.build(&bases).await;
+    let id = world.store().ready().unwrap().id();
+    (world, id)
+}
+
+const REFUSED: [(&str, &[&str], Change); 3] = [
+    (
+        "The system changed since the build. Build the packages again",
+        &[],
+        pacman_runs,
+    ),
+    (
+        "The approval of example-a changed since the build",
+        &["example-b"],
+        approve_again,
+    ),
+    (
+        "The built packages changed since the question",
+        &["example-a", "example-b"],
+        |world| {
+            edit_ready(world, |base| {
+                base.packages[0].old = String::from("1-0")
+            })
+        },
+    ),
+];
+
+#[track_caller]
+fn assert_not_installed(world: &World, error: &str, stays: &[&str]) {
+    let job = world.last();
+    assert_eq!(job.kind, Kind::AurInstall);
+    assert_eq!(
+        (job.phase, job.error.as_str()),
+        (Some(Phase::Failed), error)
+    );
+    assert_eq!(still_ready(world), stays, "{error}");
+    assert_eq!(world.store().installed("example-a"), None);
+    // The fake child would leave its folder.
+    assert!(
+        !world
+            .root
+            .join("run/update-fake")
+            .exists(),
+        "sudo was started"
+    );
+    assert_eq!(world.log("aur-install.log"), format!("{error}\n"));
+}
+
+#[tokio::test]
+async fn a_result_that_cannot_be_installed_asks_for_no_pin() {
+    for (error, stays, change) in REFUSED {
+        let (world, id) = two_ready().await;
+        change(&world);
+        // A run that asks ends as cancelled when no PIN comes.
+        world
+            .run(Launch::AurInstall { id, total: 2 })
+            .await;
+        assert_not_installed(&world, error, stays);
     }
 
     let world = World::new(Units::default()).await;
-    let (_, job) = world.install(Digest::of(b"")).await;
+    let (code, job) = world
+        .run(Launch::AurInstall { id: Digest::of(b""), total: 1 })
+        .await;
+    assert_eq!(code, 1);
     assert_eq!(job.error, "No built packages are there");
+}
+
+/// After the PIN and before sudo.
+#[tokio::test]
+async fn an_aur_install_takes_only_what_the_sheet_showed() {
+    let changed = "The built package example-a changed";
+    let files: [(&str, &[&str], Change); 2] = [
+        (changed, &[], |world| {
+            fs::write(built_file(world), "x").unwrap();
+        }),
+        (changed, &[], |world| {
+            let file = built_file(world);
+            let copy = world.root.join("copy");
+            fs::rename(&file, &copy).unwrap();
+            std::os::unix::fs::symlink(&copy, &file).unwrap();
+        }),
+    ];
+    for (error, stays, change) in REFUSED.into_iter().chain(files) {
+        let (world, id) = two_ready().await;
+        assert_eq!(world.install(id, change).await, 1);
+        assert_not_installed(&world, error, stays);
+    }
+}
+
+/// The sheet showed what `ready.json` says, so that has to be true.
+#[tokio::test]
+async fn an_aur_install_trusts_only_the_packages_themselves() {
+    let edits: [fn(&mut ReadyBase); 6] = [
+        |base| base.packages[0].version = String::from("3-1"),
+        |base| base.packages[0].old = String::from("1-0"),
+        |base| base.packages[0].name = String::from("example-other"),
+        |base| base.packages[0].sha256 = Digest::of(b""),
+        |base| base.packages.clear(),
+        |base| {
+            base.packages
+                .push(base.packages[0].clone())
+        },
+    ];
+    for (index, edit) in edits.into_iter().enumerate() {
+        let (world, _) = two_ready().await;
+        edit_ready(&world, edit);
+        let id = world.store().ready().unwrap().id();
+        assert_eq!(world.install(id, |_| {}).await, 1, "edit {index}");
+        assert_not_installed(&world, "The built package example-a changed", &[]);
+    }
 }
 
 /// The built packages wait for the next try.

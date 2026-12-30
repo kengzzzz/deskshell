@@ -129,6 +129,11 @@ pub async fn run(order: Order, steps: mpsc::Sender<Step>, mut stop: Stop) -> Bui
                 result.cancelled = true;
                 break;
             }
+            Err(Failure::Failed(error)) if closed::ending(&systemd, &stop).await => {
+                info!(base, error, "the build ended with its run");
+                result.cancelled = true;
+                break;
+            }
             Err(Failure::Failed(error)) => {
                 warn!(base, error, "the build failed");
                 log.note(&format!("==> deskshell: {error}"));
@@ -177,8 +182,14 @@ pub async fn run(order: Order, steps: mpsc::Sender<Step>, mut stop: Stop) -> Bui
     result
 }
 
-/// The packages of an earlier run stay ready, when this run does not build them again.
 fn begin(places: &Places, bases: &[(String, Digest)]) -> io::Result<(String, Vec<ReadyBase>)> {
+    let (stamp, earlier) = keep_ready(places, bases)?;
+    places.remove_others(&earlier);
+    Ok((stamp, earlier))
+}
+
+/// The packages of an earlier run stay ready, when this run does not build them again.
+fn keep_ready(places: &Places, bases: &[(String, Digest)]) -> io::Result<(String, Vec<ReadyBase>)> {
     let stamp = review::stamp(&places.db)?;
     let store = places.store();
     let Some(ready) = store.ready() else {
@@ -238,7 +249,7 @@ async fn one(
     closed::build(systemd, base, path, log, stop).await?;
     let work = {
         let places = Arc::clone(places);
-        move || check(&places, &folder, &files, &approval)
+        move || check(&places, &files, &approval)
     };
     let packages = blocking(work)
         .await
@@ -339,39 +350,16 @@ async fn export_keys(gpg: &Path, keys: &[String], folder: &Path, log: &mut Log) 
     }
 }
 
-fn check(
-    places: &Places,
-    folder: &Path,
-    files: &Files,
-    approval: &Approval,
-) -> Result<Vec<ReadyPackage>, String> {
-    let out = folder.join("out");
-    // The build can put a link here, and what follows also deletes files in it.
-    if !aur::is_real_dir(&out) {
-        return Err(String::from(
-            "The build replaced its output folder",
-        ));
-    }
-    let packages = review::check_built(
-        &out,
-        files,
-        approval,
-        &|name| aur::installed_version(places, name),
-        &|depends| aur::missing(places, depends),
-    )?;
-    if let Some(package) = packages
-        .iter()
-        .find(|package| package.file.parent() != Some(&out) || !aur::is_real_file(&package.file))
-    {
-        return Err(format!("{} is not a package file", package.name));
-    }
-    keep_only(folder, &out, &packages)
+fn check(places: &Places, files: &Files, approval: &Approval) -> Result<Vec<ReadyPackage>, String> {
+    let packages = aur::packages(places, files, approval)?;
+    keep_only(&places.folder(&approval.base), &packages)
         .map_err(|err| format!("The build folder cannot be emptied: {err}"))?;
     Ok(packages)
 }
 
-fn keep_only(folder: &Path, out: &Path, packages: &[ReadyPackage]) -> io::Result<()> {
-    for entry in fs::read_dir(folder)?.chain(fs::read_dir(out)?) {
+fn keep_only(folder: &Path, packages: &[ReadyPackage]) -> io::Result<()> {
+    let out = folder.join(aur::OUT);
+    for entry in fs::read_dir(folder)?.chain(fs::read_dir(&out)?) {
         let entry = entry?;
         let path = entry.path();
         if path == out

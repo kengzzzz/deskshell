@@ -947,7 +947,6 @@ dependencies = [
  "libloading 0.9.1",
  "rustix 1.1.6",
  "serde_json",
- "sha2 0.11.3",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

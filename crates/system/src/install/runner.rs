@@ -485,16 +485,19 @@ pub async fn run(config: Config) -> u8 {
             runner.forced = Some(Cow::Borrowed("There is no systemd to build with"));
             End::Early { cancelled: false }
         }
-        Ok(_) => {
-            info!(
-                run_id = runner.config.run_id,
-                "the update waits for the PIN"
-            );
-            runner.publish(true);
-            runner
-                .main(&listener, &mut events, &mut terms)
-                .await
-        }
+        Ok(_) => match runner.refused().await {
+            Some(why) => runner.not_installed(why),
+            None => {
+                info!(
+                    run_id = runner.config.run_id,
+                    "the update waits for the PIN"
+                );
+                runner.publish(true);
+                runner
+                    .main(&listener, &mut events, &mut terms)
+                    .await
+            }
+        },
         Err(end) => end,
     };
     runner
@@ -552,6 +555,24 @@ impl Runner {
             self.forced = Some(Cow::Owned(why));
             End::Early { cancelled: false }
         })
+    }
+
+    /// Why the built packages cannot be installed, so that nobody gives a PIN for them.
+    async fn refused(&self) -> Option<String> {
+        let Launch::AurInstall { id, .. } = &self.config.launch else {
+            return None;
+        };
+        let (places, id) = (self.config.places.clone(), *id);
+        tokio::task::spawn_blocking(move || aur::still_ready(&places, &id).err())
+            .await
+            .unwrap_or_else(|err| Some(format!("The check crashed: {err}")))
+    }
+
+    fn not_installed(&mut self, why: String) -> End {
+        warn!(why, "the built packages are not installed");
+        self.log_line(&why);
+        self.forced = Some(Cow::Owned(why));
+        End::Early { cancelled: false }
     }
 
     /// The build run has no gate, no PIN limit and no pty.
@@ -1051,12 +1072,7 @@ impl Runner {
                 }
                 self.start(AUR_INSTALL_SCRIPT, &files)
             }
-            Err(why) => {
-                warn!(why, "the built packages are not installed");
-                self.log_line(&why);
-                self.forced = Some(Cow::Owned(why));
-                Some(End::Early { cancelled: false })
-            }
+            Err(why) => Some(self.not_installed(why)),
         }
     }
 

@@ -276,6 +276,12 @@ fn closed_properties<'a>(build: &ClosedBuild<'a>) -> Vec<(&'static str, Variant<
             "SystemCallArchitectures",
             Variant::from(vec!["native"]),
         ),
+        // io_uring makes its sockets without the calls that the address rule sees. A kernel can
+        // lack what systemd needs to filter that, so the build gets no io_uring.
+        (
+            "SystemCallFilter",
+            Variant::from((false, vec!["io_uring_setup:EPERM"])),
+        ),
         (
             "TemporaryFileSystem",
             Variant::from(vec![
@@ -811,6 +817,20 @@ impl Systemd {
             code: take(&mut properties, "ExecMainCode")?,
             status: take(&mut properties, "ExecMainStatus")?,
         })
+    }
+
+    /// The unit stops, or will once the units that are ordered after it have ended.
+    pub async fn stopping(&self, name: &str) -> zbus::Result<bool> {
+        let Some(path) = self.loaded(name).await? else {
+            return Ok(false);
+        };
+        let mut properties = self
+            .properties(&path, UNIT_INTERFACE)
+            .await?;
+        let state: String = take(&mut properties, "ActiveState")?;
+        // A unit that runs has a job only for its stop.
+        let (job, _): (u32, OwnedObjectPath) = take(&mut properties, "Job")?;
+        Ok(state == "deactivating" || job != 0)
     }
 
     /// Stops the unit and waits until systemd has dropped it. Ok(false) when it is still there

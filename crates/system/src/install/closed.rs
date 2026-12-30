@@ -64,6 +64,28 @@ pub async fn clear(systemd: &Systemd) -> bool {
     }
 }
 
+/// The run is cancelled, or systemd ends it. A stop from outside ends the build first, and the
+/// runner gets its SIGTERM only after that.
+pub async fn ending(systemd: &Systemd, stop: &Stop) -> bool {
+    if stop.is_set() {
+        return true;
+    }
+    match timeout(CALL, systemd.stopping(runner::UNIT)).await {
+        Ok(Ok(stopping)) => stopping,
+        Ok(Err(err)) => {
+            warn!(%err, "cannot tell whether {} stops", runner::UNIT);
+            false
+        }
+        Err(_) => {
+            warn!(
+                "the user manager did not answer for {}",
+                runner::UNIT
+            );
+            false
+        }
+    }
+}
+
 /// Runs `makepkg` on `folder`. The unit is gone when this returns, other than after
 /// [`Failure::Stuck`].
 pub async fn build(
