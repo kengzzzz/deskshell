@@ -10,6 +10,7 @@ use std::sync::Arc;
 use aur_common::pc::{Aur, Pc, files_of};
 use aur_common::{NOW, desk, entry, unchanged, waiting};
 use deskshell::aur::Request;
+use deskshell::panel::Effect;
 use deskshell::panel::aur_review::Message;
 use deskshell_pacman::Config;
 use deskshell_pacman::review::{Loaded, Member, Problem, Stand, Waiting};
@@ -895,4 +896,55 @@ fn the_rows_of_another_width_do_not_count() {
         0.0,
         "no frame showed the rows of this width"
     );
+}
+
+#[test]
+fn a_window_that_the_review_opens_is_not_behind_it() {
+    let mut rig = Rig::new(desk([entry("example-tool", Stand::Failed)]));
+    rig.fetched(Ok(unchanged("example-tool")));
+    let files = files_of(&[("PKGBUILD", &[0, 0xff])]);
+    let mut by_hand = Rig::new(desk([entry("example-tool", Stand::ToReview)]));
+    by_hand.fetched(Ok(aur_common::loaded(
+        waiting("example-tool", Stand::ToReview),
+        None,
+        files,
+    )));
+    let log = "aur-build-example-tool.log";
+    let page = "https://aur.archlinux.org/pkgbase/example-tool";
+    for (rig, button, target) in
+        [(&mut rig, "Open log", log), (&mut by_hand, "Open the AUR page", page)]
+    {
+        rig.effects.clear();
+        rig.point_at(button);
+        rig.batch(&[HOLD, LET_GO]);
+        let effects = std::mem::take(&mut rig.effects);
+        let [Effect::Close, Effect::Spawn { argv, .. }] = &effects[..] else {
+            panic!("{button}: {effects:?}");
+        };
+        assert!(argv.last().unwrap().ends_with(target), "{argv:?}");
+    }
+}
+
+#[test]
+fn an_approval_ends_the_skip_of_its_package() {
+    let mut rig = rig(3);
+    rig.read();
+    rig.batch(&[press('s', false), release('s')]);
+    rig.batch(&[press('s', false), release('s')]);
+    rig.send(Message::Select(0));
+    rig.read();
+    tap(&mut rig);
+    let Some(Request::Approve { token, .. }) = rig.requests().pop() else {
+        panic!("no approval");
+    };
+    let result = Err(String::from("no"));
+    rig.send(Message::Stored { token, result });
+    assert_eq!(
+        rig.find_all("Skipped").len(),
+        2,
+        "nothing was stored"
+    );
+    tap(&mut rig);
+    assert_eq!(stored(&mut rig), ["example-lib"]);
+    assert_eq!(rig.find_all("Skipped").len(), 1);
 }

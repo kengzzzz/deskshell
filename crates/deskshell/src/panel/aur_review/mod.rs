@@ -327,11 +327,13 @@ impl AurReview {
             Message::OpenLog => {
                 if let Some(base) = &self.selected {
                     let log = updates::log_dir().join(log_name(base));
+                    effects.push(Effect::Close);
                     effects.push(Effect::Spawn { argv: updates::log_argv(&log), cwd: None });
                 }
             }
             Message::OpenPage => {
                 if let Some(base) = &self.selected {
+                    effects.push(Effect::Close);
                     effects.push(Effect::Spawn { argv: open_url(texts::page(base)), cwd: None });
                 }
             }
@@ -354,6 +356,10 @@ impl AurReview {
                 else {
                     return Task::none();
                 };
+                if stored.approves && result.is_ok() {
+                    self.skipped
+                        .retain(|base| *base != stored.base);
+                }
                 if self.selected.as_ref() == Some(&stored.base) {
                     match result {
                         Ok(()) if stored.approves => self.advance(desk),

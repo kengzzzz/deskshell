@@ -48,7 +48,7 @@ fn load_fonts() {
 
 struct Find<'a> {
     wanted: &'a str,
-    found: Option<Rectangle>,
+    found: Vec<Rectangle>,
 }
 
 impl Operation for Find<'_> {
@@ -58,7 +58,7 @@ impl Operation for Find<'_> {
 
     fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
         if text == self.wanted {
-            self.found.get_or_insert(bounds);
+            self.found.push(bounds);
         }
     }
 }
@@ -404,10 +404,14 @@ impl Rig {
         self.play(1100 * MS);
     }
 
-    pub fn find(&mut self, wanted: &str) -> Option<Rectangle> {
-        let mut find = Find { wanted, found: None };
+    pub fn find_all(&mut self, wanted: &str) -> Vec<Rectangle> {
+        let mut find = Find { wanted, found: Vec::new() };
         self.with_ui(|ui, renderer| ui.operate(renderer, &mut find));
         find.found
+    }
+
+    pub fn find(&mut self, wanted: &str) -> Option<Rectangle> {
+        self.find_all(wanted).first().copied()
     }
 
     pub fn point_at(&mut self, wanted: &str) {
