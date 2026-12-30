@@ -10,9 +10,11 @@ repository.workspace = true
 [dependencies]
 ash = { workspace = true, features = ["loaded"] }
 deskshell-hypr.workspace = true
+deskshell-pacman.workspace = true
 libloading.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "process", "pty", "rand", "termios", "thread"] }
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 tracing.workspace = true

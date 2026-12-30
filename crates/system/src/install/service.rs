@@ -14,7 +14,8 @@ use tokio::time::{Instant, sleep_until};
 use tracing::{debug, info, warn};
 
 use super::UNIT;
-use super::model::{Action, Job, Model, Notice, State, Unit, Written};
+use super::launch::{Kind, Launch};
+use super::model::{Action, End, Job, Model, Notice, Outcome, State, Unit, Written};
 use super::pin::Pin;
 use super::protocol::{FromRunner, LineReader, Report, cancel_line, pin_line};
 use super::runner::LAST_FILE;
@@ -29,6 +30,9 @@ pub struct Config {
     pub connect_retry: Duration,
     pub unit_check: Duration,
     pub reply_timeout: Duration,
+    /// How often and how long the unit of an ended run is watched until it is gone.
+    pub gone_check: Duration,
+    pub gone_limit: Duration,
 }
 
 impl Config {
@@ -39,12 +43,14 @@ impl Config {
             connect_retry: Duration::from_millis(100),
             unit_check: Duration::from_millis(1500),
             reply_timeout: Duration::from_secs(5),
+            gone_check: Duration::from_millis(100),
+            gone_limit: Duration::from_secs(15),
         }
     }
 }
 
 pub enum Command {
-    Start { total: u32 },
+    Start(Launch),
     Cancel { run_id: String },
     SubmitPin { pin: Pin, run_id: String, prompt: Option<i64> },
     CancelCurrent { answer: oneshot::Sender<CancelReply> },
@@ -73,9 +79,9 @@ impl Command {
 impl std::fmt::Debug for Command {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Start { total } => f
-                .debug_struct("Start")
-                .field("total", total)
+            Self::Start(launch) => f
+                .debug_tuple("Start")
+                .field(launch)
                 .finish(),
             Self::Cancel { run_id } => f
                 .debug_struct("Cancel")
@@ -97,6 +103,17 @@ impl std::fmt::Debug for Command {
 pub enum Effect {
     RefreshUpdates,
     Notify(Notice),
+    /// Comes after the notice of the same run.
+    Ended(Ended),
+}
+
+/// The end of a run, sent once per run. The next run can start when `unit_gone` is set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ended {
+    pub run_id: String,
+    pub kind: Kind,
+    pub outcome: Outcome,
+    pub unit_gone: bool,
 }
 
 /// Dropping it stops the task. A running unit is left alone.
@@ -131,6 +148,8 @@ impl Service {
             answers: Vec::new(),
             held: None,
             run_invocation: None,
+            ending: None,
+            next_gone: None,
         };
         let task = tokio::spawn(task.run(commands_rx));
         (
@@ -204,6 +223,9 @@ struct Task {
     /// existed. It goes out once there is one, or fails at `.1`.
     held: Option<(String, Instant)>,
     run_invocation: Option<String>,
+    /// A run that ended and still has its unit, reported at `.1` at the latest.
+    ending: Option<(End, Instant)>,
+    next_gone: Option<Instant>,
 }
 
 fn now_ms() -> u128 {
@@ -306,6 +328,7 @@ impl Task {
             let far = Instant::now() + Duration::from_secs(3600);
             let connect_at = self.next_connect.unwrap_or(far);
             let check_at = self.next_check.unwrap_or(far);
+            let gone_at = self.next_gone.unwrap_or(far);
             let held_until = self
                 .held
                 .as_ref()
@@ -326,6 +349,10 @@ impl Task {
                 () = sleep_until(check_at), if self.next_check.is_some() => {
                     self.next_check = Some(check_at + self.config.unit_check);
                     self.check_unit().await;
+                }
+                () = sleep_until(gone_at), if self.next_gone.is_some() => {
+                    self.next_gone = Some(gone_at + self.config.gone_check);
+                    self.settle_ending().await;
                 }
             }
         }
@@ -490,12 +517,13 @@ impl Task {
         let mut actions = std::mem::take(&mut self.actions);
         let mut cancelling = None;
         match command {
-            Command::Start { total } => {
+            Command::Start(launch) => {
+                let (kind, total) = (launch.kind(), launch.total());
                 if self
                     .model
-                    .start(now_ms(), total, &mut actions)
+                    .start(now_ms(), launch, &mut actions)
                 {
-                    info!(total, "the system update starts");
+                    info!(kind = kind.name(), total, "a run starts");
                 }
             }
             Command::Cancel { run_id } if self.held_for(&run_id) => {
@@ -676,11 +704,18 @@ impl Task {
             };
             let mut more = Vec::new();
             match action {
-                Action::Launch { run_id, total } => {
+                Action::Launch { run_id, launch } => {
                     // The sheet shows while the start job runs, so a cancel can be pressed.
                     self.publish();
+                    // The unit's name is taken until the unit of the last run is gone.
+                    while self.ending.is_some() {
+                        self.settle_ending().await;
+                        if self.ending.is_some() {
+                            tokio::time::sleep(self.config.gone_check).await;
+                        }
+                    }
                     self.run_invocation = None;
-                    let ok = self.launch(&run_id, total).await;
+                    let ok = self.launch(&run_id, &launch).await;
                     if ok && let Ok((invocation, _)) = self.unit_main().await {
                         self.model
                             .bind_invocation(&invocation, &mut more);
@@ -756,15 +791,14 @@ impl Task {
                     self.model
                         .apply_last(text.as_deref(), &mut more);
                 }
-                Action::Ended { run_id } => {
-                    let path = self.config.dir.join(LAST_FILE);
-                    let ours = read(&path)
-                        .await
-                        .and_then(|text| Job::parse(&text))
-                        .is_some_and(|job| job.id.as_deref() == Some(run_id.as_str()));
-                    if ours {
-                        let _ = tokio::fs::remove_file(&path).await;
+                Action::Ended(end) => {
+                    // Another run ended after it, so its own unit is gone.
+                    if let Some((earlier, _)) = self.ending.take() {
+                        self.report(earlier, true).await;
                     }
+                    let now = Instant::now();
+                    self.ending = Some((end, now + self.config.gone_limit));
+                    self.next_gone = Some(now);
                 }
                 Action::RefreshUpdates => {
                     unchecked = false;
@@ -792,19 +826,92 @@ impl Task {
         }
     }
 
-    async fn launch(&self, run_id: &str, total: u32) -> bool {
-        let total = total.to_string();
+    async fn settle_ending(&mut self) {
+        let Some((end, until)) = &self.ending else {
+            self.next_gone = None;
+            return;
+        };
+        let loaded = tokio::time::timeout(CALL_TIMEOUT, self.systemd.loaded_invocation(UNIT)).await;
+        let gone = match loaded {
+            Ok(Ok(None)) => true,
+            // The unit runs the next run already.
+            Ok(Ok(Some(now))) => {
+                !now.is_empty()
+                    && end
+                        .invocation
+                        .as_ref()
+                        .is_some_and(|ran| *ran != now)
+            }
+            Ok(Err(err)) => {
+                debug!(%err, "cannot tell whether the unit is gone");
+                false
+            }
+            Err(_) => false,
+        };
+        if !gone && Instant::now() < *until {
+            return;
+        }
+        if !gone {
+            warn!(
+                run_id = end.run_id,
+                "the unit of the ended run is still there"
+            );
+        }
+        self.next_gone = None;
+        if let Some((end, _)) = self.ending.take() {
+            self.report(end, gone).await;
+        }
+    }
+
+    /// `last.json` goes first, so no other shell reports this run again.
+    async fn report(&self, end: End, unit_gone: bool) {
+        let path = self.config.dir.join(LAST_FILE);
+        let ours = read(&path)
+            .await
+            .and_then(|text| Job::parse(&text))
+            .is_some_and(|job| job.id.as_deref() == Some(end.run_id.as_str()));
+        if ours {
+            let _ = tokio::fs::remove_file(&path).await;
+        }
+        let End { run_id, kind, outcome, notice, .. } = end;
+        if let Some(notice) = notice {
+            let _ = self
+                .effects
+                .send(Effect::Notify(notice));
+        }
+        info!(
+            run_id,
+            kind = kind.name(),
+            ?outcome,
+            unit_gone,
+            "a run ended"
+        );
+        let _ = self.effects.send(Effect::Ended(Ended {
+            run_id,
+            kind,
+            outcome,
+            unit_gone,
+        }));
+    }
+
+    async fn launch(&self, run_id: &str, launch: &Launch) -> bool {
+        let args = launch.args();
         let mut argv: Vec<&str> = self
             .config
             .runner
             .iter()
             .map(String::as_str)
             .collect();
-        argv.extend(["--id", run_id, "--total", total.as_str()]);
+        argv.extend(["--id", run_id]);
+        argv.extend(args.iter().map(String::as_str));
         let service = TransientService {
             name: UNIT,
             argv: &argv,
-            description: "System update",
+            description: match launch.kind() {
+                Kind::Install => "System update",
+                Kind::AurBuild => "AUR build",
+                Kind::AurInstall => "AUR install",
+            },
             collect: true,
             oom_omit: true,
             no_core: true,

@@ -4,6 +4,7 @@ mod common;
 
 use std::assert_matches;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::future::Future;
 use std::io::{BufRead, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -15,11 +16,14 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use deskshell_system::install::aur::Places;
 use deskshell_system::install::fake::{self, Scenario};
+use deskshell_system::install::launch::parse_base;
 use deskshell_system::install::protocol::{FromRunner, LineReader, cancel_line, pin_line};
-use deskshell_system::install::runner::{self, ChildScript};
+use deskshell_system::install::runner::{self, Bus, ChildScript};
 use deskshell_system::install::{
-    self, CancelReply, Config, Effect, Notice, PamStage, Phase, Pin, STOPPED_ERROR, Service,
+    self, CancelReply, Config, Effect, Ended, Kind, Launch, Notice, Outcome, PamStage, Phase, Pin,
+    STOPPED_ERROR, Service,
 };
 use deskshell_system::systemd::{Systemd, TransientService};
 use tokio::io::AsyncWriteExt as _;
@@ -31,6 +35,8 @@ use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, fdo, interface
 const UNIT_PATH: &str = "/org/freedesktop/systemd1/unit/system_2dupdate_2eservice";
 const RIGHT_PIN: &str = "123456";
 const ROLE: &str = "DESKSHELL_TEST_ROLE";
+/// The private bus, for the runner. Without it the run looks for no old build.
+const BUS: &str = "DESKSHELL_TEST_BUS";
 
 /// `(name, properties)` of an auxiliary unit in `StartTransientUnit`.
 type AuxUnit = (String, Vec<(String, OwnedVariant)>);
@@ -47,10 +53,14 @@ fn main() -> ExitCode {
     // This binary also plays the runner's fake child and the askpass. They start it with
     // these arguments, as they would start `deskshell`.
     match args.as_slice() {
-        [run, flag, scenario] if run == "update-run" && flag == fake::CHILD_ARG => {
+        [run, flag, scenario, args @ ..] if run == "update-run" && flag == fake::CHILD_ARG => {
             let _ = runner::no_core_dumps();
+            let args: Vec<OsString> = args
+                .iter()
+                .map(OsString::from)
+                .collect();
             return match Scenario::parse(scenario) {
-                Some(scenario) => ExitCode::from(fake::child(scenario)),
+                Some(scenario) => ExitCode::from(fake::child(scenario, &args)),
                 None => ExitCode::from(2),
             };
         }
@@ -88,20 +98,10 @@ fn env_ms(key: &str, default: u64) -> Duration {
 
 fn runner_role() -> ExitCode {
     let _ = runner::no_core_dumps();
-    let mut args = std::env::args().skip(1);
-    let (mut id, mut total) = (String::new(), 0);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--id" => id = args.next().unwrap_or_default(),
-            "--total" => {
-                total = args
-                    .next()
-                    .and_then(|n| n.parse().ok())
-                    .unwrap_or(0)
-            }
-            _ => return ExitCode::from(2),
-        }
-    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some((id, launch)) = run_args(&args) else {
+        return ExitCode::from(2);
+    };
     let root = env_path("XDG_RUNTIME_DIR");
     // A test can hold the runner before it listens, to cancel a launch with no socket.
     if root.join("hold-start").exists() {
@@ -111,7 +111,7 @@ fn runner_role() -> ExitCode {
     }
     let config = runner::Config {
         run_id: id,
-        total,
+        launch,
         child: ChildScript::Fake(
             std::env::var("DESKSHELL_TEST_SCENARIO")
                 .ok()
@@ -119,12 +119,59 @@ fn runner_role() -> ExitCode {
                 .unwrap_or(Scenario::Ok),
         ),
         dir: root.join(install::RUNTIME_SUBDIR),
-        log: root.join(".cache/desktop/system-update.log"),
+        logs: root.join(".cache/desktop"),
+        bus: std::env::var(BUS).map_or(Bus::None, Bus::At),
+        places: places(&root),
         pin_timeout: env_ms("DESKSHELL_TEST_PIN_TIMEOUT_MS", 10_000),
         linger: env_ms("DESKSHELL_TEST_LINGER_MS", 300),
         modules: PathBuf::from("/usr/lib/modules"),
     };
     ExitCode::from(runtime().block_on(runner::run(config)))
+}
+
+/// The arguments that [`Launch::args`] makes.
+fn run_args(args: &[String]) -> Option<(String, Launch)> {
+    let [flag, id, rest @ ..] = args else {
+        return None;
+    };
+    let launch = match rest {
+        [total, count, tools @ ..]
+            if total == "--total"
+                && tools
+                    .first()
+                    .is_none_or(|flag| flag == "--tools") =>
+        {
+            Launch::Install {
+                total: count.parse().ok()?,
+                tools: tools.iter().skip(1).cloned().collect(),
+            }
+        }
+        [total, count, flag, id] if total == "--total" && flag == "--aur-install" => {
+            Launch::AurInstall { id: id.parse().ok()?, total: count.parse().ok()? }
+        }
+        [flag, bases @ ..] if flag == "--aur-build" => Launch::AurBuild {
+            bases: bases
+                .iter()
+                .map(|base| parse_base(base))
+                .collect::<Option<_>>()?,
+        },
+        _ => return None,
+    };
+    (flag == "--id").then(|| (id.clone(), launch))
+}
+
+fn places(root: &Path) -> Places {
+    Places {
+        state: root.join("aur"),
+        builds: root.join("aur-build"),
+        db: root.join("db"),
+        pacman: root.join("no-pacman"),
+        gpg: root.join("no-gpg"),
+    }
+}
+
+fn start(total: u32) -> install::Command {
+    install::Command::Start(Launch::Install { total, tools: Vec::new() })
 }
 
 fn askpass_role(prompt: &str) -> ExitCode {
@@ -671,6 +718,7 @@ fn config(root: &Path) -> Config {
     config.connect_retry = Duration::from_millis(20);
     config.unit_check = Duration::from_millis(50);
     config.reply_timeout = Duration::from_millis(500);
+    config.gone_check = Duration::from_millis(20);
     config
 }
 
@@ -819,14 +867,24 @@ impl Fake {
             .expect("the service runs")
     }
 
+    /// Up to the end of a run, without that end. The unit is gone by then.
     async fn end_effects(&mut self) -> Vec<Effect> {
         let mut got = Vec::new();
         loop {
-            let effect = self.effect().await;
-            let notify = matches!(effect, Effect::Notify(_));
-            got.push(effect);
-            if notify {
-                return got;
+            match self.effect().await {
+                Effect::Ended(ended) => {
+                    assert!(ended.unit_gone, "{ended:?}");
+                    return got;
+                }
+                effect => got.push(effect),
+            }
+        }
+    }
+
+    async fn end(&mut self) -> Ended {
+        loop {
+            if let Effect::Ended(ended) = self.effect().await {
+                return ended;
             }
         }
     }
@@ -954,8 +1012,7 @@ async fn a_run_from_start_to_finish() {
         .until("the first state", |_| true)
         .await;
     assert!(!idle.active());
-    fake.service
-        .send(install::Command::Start { total: 3 });
+    fake.service.send(start(3));
     assert_eq!(fake.effect().await, Effect::RefreshUpdates);
 
     let state = fake
@@ -1043,8 +1100,7 @@ async fn a_run_from_start_to_finish() {
 
 async fn a_wrong_pin_then_the_right_one() {
     let mut fake = fake(|_, _| {}).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     fake.until("the PIN prompt", at_pin)
         .await;
     fake.pin("111111");
@@ -1065,8 +1121,7 @@ async fn a_wrong_pin_then_the_right_one() {
 
 async fn a_pin_typed_early_waits_for_the_prompt() {
     let mut fake = fake(|_, root| hold(root, "start")).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     let launching = fake
         .until("the launch", |state| {
             state.launching && state.unit_active
@@ -1084,8 +1139,7 @@ async fn a_pin_typed_early_waits_for_the_prompt() {
 
 async fn cancel_at_the_first_prompt_starts_no_sudo() {
     let mut fake = fake(|_, _| {}).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     assert_eq!(fake.effect().await, Effect::RefreshUpdates);
     fake.until("the PIN prompt", at_pin)
         .await;
@@ -1094,6 +1148,15 @@ async fn cancel_at_the_first_prompt_starts_no_sudo() {
         .await;
     assert_eq!(fake.effect().await, Effect::RefreshUpdates);
     assert_eq!(fake.exit().await, 2);
+    assert_matches!(
+        fake.effect().await,
+        Effect::Ended(Ended {
+            kind: Kind::Install,
+            outcome: Outcome::Cancelled,
+            unit_gone: true,
+            ..
+        })
+    );
     assert!(fake.auth_log().is_empty(), "sudo never started");
     assert_eq!(
         fake.stops(),
@@ -1107,8 +1170,7 @@ async fn cancel_at_the_first_prompt_starts_no_sudo() {
 /// runner whose end a shell read does not keep the unit's name.
 async fn a_start_right_after_an_end_seen_by_a_shell_runs() {
     let mut fake = fake(|units, _| units.linger_ms = Some(10_000)).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     let first = fake
         .until("the PIN prompt", at_pin)
         .await;
@@ -1116,8 +1178,7 @@ async fn a_start_right_after_an_end_seen_by_a_shell_runs() {
     fake.until("the cancel", ended(Phase::Cancelled))
         .await;
     assert_eq!(fake.exit().await, 2);
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     let second = fake
         .until("the next prompt", |state| {
             at_pin(state) && state.run_id != first.run_id
@@ -1128,7 +1189,7 @@ async fn a_start_right_after_an_end_seen_by_a_shell_runs() {
         tokio::time::timeout(Duration::from_millis(200), fake.effects.recv()).await
     {
         assert!(
-            !matches!(&effect, Effect::Notify(notice) if *notice == Notice::start_failed()),
+            !matches!(&effect, Effect::Notify(notice) if *notice == Notice::start_failed(Kind::Install)),
             "the unit's name was still taken"
         );
     }
@@ -1139,8 +1200,7 @@ async fn a_start_right_after_an_end_seen_by_a_shell_runs() {
 
 async fn cancel_at_the_second_prompt_refuses_the_askpass() {
     let mut fake = fake(|_, _| {}).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     fake.until("the PIN prompt", at_pin)
         .await;
     fake.pin("111111");
@@ -1159,8 +1219,7 @@ async fn cancel_at_the_second_prompt_refuses_the_askpass() {
 
 async fn a_cancel_after_the_pin_went_out_is_refused() {
     let mut fake = fake(|_, root| hold(root, "auth")).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     let prompt = fake
         .until("the PIN prompt", at_pin)
         .await;
@@ -1193,8 +1252,7 @@ async fn a_cancel_after_the_pin_went_out_is_refused() {
 
 async fn a_new_service_adopts_a_run_at_touch_with_no_stop() {
     let mut fake = fake(|_, root| hold(root, "auth")).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     let first = fake
         .until("the PIN prompt", at_pin)
         .await;
@@ -1237,8 +1295,7 @@ async fn a_new_service_adopts_a_run_at_touch_with_no_stop() {
 
 async fn a_pin_for_another_run_or_prompt_is_refused() {
     let mut fake = fake(|_, _| {}).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     let prompt = fake
         .until("the PIN prompt", at_pin)
         .await;
@@ -1294,8 +1351,7 @@ async fn a_pin_for_another_run_or_prompt_is_refused() {
 
 async fn an_askpass_outside_the_child_tree_gets_nothing() {
     let mut fake = fake(|_, root| hold(root, "auth")).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     let prompt = fake
         .until("the PIN prompt", at_pin)
         .await;
@@ -1329,8 +1385,7 @@ async fn an_askpass_outside_the_child_tree_gets_nothing() {
 
 async fn a_late_askpass_fails_the_run() {
     let mut fake = fake(|units, _| units.scenario = "late-auth").await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     fake.until("the PIN prompt", at_pin)
         .await;
     fake.pin(RIGHT_PIN);
@@ -1348,8 +1403,7 @@ async fn a_late_askpass_fails_the_run() {
 
 async fn a_failing_install_fails_the_run() {
     let mut fake = fake(|units, _| units.scenario = "pkg-fail").await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     fake.until("the PIN prompt", at_pin)
         .await;
     fake.pin(RIGHT_PIN);
@@ -1357,6 +1411,7 @@ async fn a_failing_install_fails_the_run() {
     assert_eq!(
         effects.last(),
         Some(&Effect::Notify(Notice {
+            kind: Kind::Install,
             icon: "system-software-update",
             summary: String::from("Update needs your input"),
             body: String::from(
@@ -1364,6 +1419,10 @@ async fn a_failing_install_fails_the_run() {
             ),
             actions: vec![("terminal", "Open in terminal"), ("log", "View log")],
             done: false,
+            log: Some(
+                fake.path()
+                    .join(".cache/desktop/system-update.log")
+            ),
         }))
     );
     assert_eq!(fake.exit().await, 1);
@@ -1371,8 +1430,7 @@ async fn a_failing_install_fails_the_run() {
 
 async fn a_failed_flatpak_keeps_the_run_done() {
     let mut fake = fake(|units, _| units.scenario = "flatpak-fail").await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     fake.until("the PIN prompt", at_pin)
         .await;
     fake.pin(RIGHT_PIN);
@@ -1389,8 +1447,7 @@ async fn a_failed_flatpak_keeps_the_run_done() {
 
 async fn no_pin_in_time_cancels_before_sudo() {
     let mut fake = fake(|units, _| units.pin_timeout_ms = Some(300)).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     fake.until("the PIN prompt", at_pin)
         .await;
     fake.until("the timeout", ended(Phase::Cancelled))
@@ -1401,8 +1458,7 @@ async fn no_pin_in_time_cancels_before_sudo() {
 
 async fn a_runner_that_dies_mid_run_shows_a_failure() {
     let mut fake = fake(|_, root| hold(root, "run")).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     fake.until("the PIN prompt", at_pin)
         .await;
     fake.pin(RIGHT_PIN);
@@ -1428,8 +1484,7 @@ async fn a_runner_that_dies_mid_run_shows_a_failure() {
 
 async fn a_silent_runner_is_never_stopped() {
     let mut fake = fake(|_, _| {}).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     fake.until("the PIN prompt", at_pin)
         .await;
     let pid = fake.runner_pid().unwrap();
@@ -1447,8 +1502,10 @@ async fn a_silent_runner_is_never_stopped() {
         at_pin(&failed) && failed.can_stop(),
         "the sheet keeps the runner's prompt"
     );
-    fake.until_effect(Effect::Notify(Notice::cancel_failed()))
-        .await;
+    fake.until_effect(Effect::Notify(Notice::cancel_failed(
+        Kind::Install,
+    )))
+    .await;
     assert_eq!(fake.stops(), 0);
     signal(pid, "CONT");
     fake.until("the end", ended(Phase::Cancelled))
@@ -1464,8 +1521,7 @@ async fn a_silent_runner_is_never_stopped() {
 
 async fn a_cancel_during_the_launch_waits_for_the_runner() {
     let mut fake = fake(|_, root| hold(root, "start")).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     fake.until("the launch", |state| {
         state.launching && state.unit_active
     })
@@ -1487,8 +1543,7 @@ async fn a_cancel_during_the_launch_waits_for_the_runner() {
 
 async fn a_cancel_while_the_start_job_runs_waits_for_the_runner() {
     let mut fake = fake(|units, _| units.job_delay = Some(Duration::from_millis(1500))).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     let launching = tokio::time::timeout(
         Duration::from_millis(700),
         until_in(&mut fake.state, "the launch", |state| {
@@ -1508,8 +1563,7 @@ async fn a_cancel_while_the_start_job_runs_waits_for_the_runner() {
 
 async fn a_cancel_held_for_a_runner_that_never_comes_fails() {
     let mut fake = fake(|_, root| hold(root, "start")).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     fake.until("the launch", |state| {
         state.launching && state.unit_active
     })
@@ -1518,8 +1572,10 @@ async fn a_cancel_held_for_a_runner_that_never_comes_fails() {
         fake.cancel_current().await,
         CancelReply::Unreachable
     );
-    fake.until_effect(Effect::Notify(Notice::cancel_failed()))
-        .await;
+    fake.until_effect(Effect::Notify(Notice::cancel_failed(
+        Kind::Install,
+    )))
+    .await;
     assert!(fake.state.borrow().launching);
     assert_eq!(fake.stops(), 0);
     fake.touch("gate-start");
@@ -1536,8 +1592,7 @@ async fn a_cancel_held_for_a_runner_that_never_comes_fails() {
 async fn a_held_cancel_and_another_shells_pin_never_stop_the_unit() {
     for _ in 0..3 {
         let mut fake = fake(|_, root| hold(root, "start")).await;
-        fake.service
-            .send(install::Command::Start { total: 1 });
+        fake.service.send(start(1));
         let launching = fake
             .until("the launch", |state| {
                 state.launching && state.unit_active
@@ -1590,12 +1645,11 @@ async fn a_held_cancel_and_another_shells_pin_never_stop_the_unit() {
 
 async fn a_start_the_manager_refuses() {
     let mut fake = fake(|units, _| units.exists = true).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     assert_eq!(fake.effect().await, Effect::RefreshUpdates);
     assert_eq!(
         fake.effect().await,
-        Effect::Notify(Notice::start_failed())
+        Effect::Notify(Notice::start_failed(Kind::Install))
     );
     assert_eq!(
         fake.effect().await,
@@ -1609,12 +1663,11 @@ async fn a_start_the_manager_refuses() {
 
 async fn a_start_job_that_fails() {
     let mut fake = fake(|units, _| units.job_fails = true).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     assert_eq!(fake.effect().await, Effect::RefreshUpdates);
     assert_eq!(
         fake.effect().await,
-        Effect::Notify(Notice::start_failed())
+        Effect::Notify(Notice::start_failed(Kind::Install))
     );
     assert_eq!(
         fake.effect().await,
@@ -1628,8 +1681,7 @@ async fn a_start_job_that_fails() {
 
 async fn a_slow_start_job_is_followed_through_the_unit() {
     let mut fake = fake(|units, _| units.job_silent = true).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     assert_eq!(fake.effect().await, Effect::RefreshUpdates);
     fake.until("the PIN prompt", at_pin)
         .await;
@@ -1639,7 +1691,10 @@ async fn a_slow_start_job_is_followed_through_the_unit() {
     while let Ok(Some(effect)) =
         tokio::time::timeout(Duration::from_millis(200), fake.effects.recv()).await
     {
-        assert_ne!(effect, Effect::Notify(Notice::start_failed()));
+        assert_ne!(
+            effect,
+            Effect::Notify(Notice::start_failed(Kind::Install))
+        );
     }
 }
 
@@ -1685,11 +1740,19 @@ async fn last_json_at_startup_posts_the_end_once() {
         [
             Effect::RefreshUpdates,
             Effect::Notify(Notice {
+                kind: Kind::Install,
                 icon: "system-software-update",
                 summary: String::from("Update not authorized"),
                 body: String::from("The security key check failed. Nothing was installed."),
                 actions: vec![("log", "View log")],
                 done: false,
+                log: None,
+            }),
+            Effect::Ended(Ended {
+                run_id: String::from("42"),
+                kind: Kind::Install,
+                outcome: Outcome::Failed,
+                unit_gone: true,
             }),
         ]
     );
@@ -1760,23 +1823,24 @@ async fn a_runner_outside_its_unit_refuses_the_real_script() {
     let root = root();
     let config = runner::Config {
         run_id: String::from("7"),
-        total: 0,
+        launch: Launch::Install { total: 0, tools: Vec::new() },
         child: ChildScript::Real,
         dir: dir(&root.0),
-        log: root.0.join("log"),
+        logs: root.0.join("logs"),
+        bus: Bus::None,
+        places: places(&root.0),
         pin_timeout: Duration::from_secs(1),
         linger: Duration::ZERO,
         modules: PathBuf::from("/usr/lib/modules"),
     };
     assert_eq!(runner::run(config).await, runner::EXIT_FAILED);
     assert!(!dir(&root.0).exists(), "no dir, no socket");
-    assert!(!root.0.join("log").exists());
+    assert!(!root.0.join("logs").exists());
 }
 
 async fn the_fake_child_gets_a_cleared_environment() {
     let mut fake = fake(|_, _| {}).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     fake.until("the PIN prompt", at_pin)
         .await;
     fake.pin(RIGHT_PIN);
@@ -1910,8 +1974,7 @@ async fn an_askpass_refuses_a_server_that_is_not_its_ancestor() {
 }
 
 async fn played_runner(fake: &mut Fake) -> (UnixStream, LineReader, String) {
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     let launching = fake
         .until("the launch", |state| {
             state.launching && state.unit_active
@@ -2006,8 +2069,7 @@ async fn a_new_invocation_ends_the_old_run_and_adopts_the_new() {
 
 async fn shells_never_take_the_askpass_room() {
     let mut fake = fake(|_, _| {}).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     let prompt = fake
         .until("the PIN prompt", at_pin)
         .await;
@@ -2039,8 +2101,7 @@ async fn shells_never_take_the_askpass_room() {
 /// the slot, so a new shell still gets in.
 async fn a_client_that_stops_reading_is_closed_and_freed() {
     let mut fake = fake(|_, _| {}).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     let prompt = fake
         .until("the PIN prompt", at_pin)
         .await;
@@ -2111,8 +2172,7 @@ async fn a_service_started_before_the_socket_adopts_the_run() {
 /// Eight final lines of 8 KiB keep the state under the line limit.
 async fn a_state_after_eight_long_lines_reaches_the_shell() {
     let mut fake = fake(|units, _| units.scenario = "long-lines").await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     fake.until("the PIN prompt", at_pin)
         .await;
     fake.pin(RIGHT_PIN);
@@ -2145,8 +2205,7 @@ async fn played_run_b(fake: &Fake) -> UnixStream {
 /// shell drops A and its queued PIN, and shows B's prompt.
 async fn a_launch_whose_runner_never_reported_gives_way_to_the_next_run() {
     let mut fake = fake(|units, _| units.play = true).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     fake.until("the launch", |state| {
         state.launching && state.unit_active
     })
@@ -2175,8 +2234,7 @@ async fn a_launch_whose_runner_never_reported_gives_way_to_the_next_run() {
 
 async fn a_cancel_held_for_a_run_that_gave_way_is_not_sent() {
     let mut fake = fake(|units, _| units.play = true).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     fake.until("the launch", |state| {
         state.launching && state.unit_active
     })
@@ -2203,8 +2261,7 @@ async fn a_cancel_held_for_a_run_that_gave_way_is_not_sent() {
 
 async fn two_cancels_during_the_launch_share_one_answer() {
     let mut fake = fake(|_, root| hold(root, "start")).await;
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     fake.until("the launch", |state| {
         state.launching && state.unit_active
     })
@@ -2286,8 +2343,7 @@ async fn a_held_cancel_with_production_deadlines_waits_for_a_late_runner() {
 }
 
 async fn service_start_and_launch(fake: &Fake, state: &mut watch::Receiver<install::State>) {
-    fake.service
-        .send(install::Command::Start { total: 1 });
+    fake.service.send(start(1));
     until_in(state, "the launch", |state| {
         state.launching && state.unit_active
     })

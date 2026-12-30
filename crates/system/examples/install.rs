@@ -3,6 +3,7 @@
 use std::io::BufRead as _;
 use std::path::PathBuf;
 
+use deskshell_system::install::launch::{Launch, parse_base};
 use deskshell_system::install::{self, Command, Config, Service};
 use deskshell_system::systemd::Systemd;
 use tokio::sync::mpsc;
@@ -59,8 +60,9 @@ async fn main() {
                 let mut label = String::new();
                 state.step_label(true, &mut label);
                 println!(
-                    "state run={} active={} auth={} stage={:?} attempt={:?} queued={} pin_sent={} can_stop={} phase={:?} step={} {}/{} error={:?} label={label:?}",
+                    "state run={} kind={} active={} auth={} stage={:?} attempt={:?} queued={} pin_sent={} can_stop={} phase={:?} step={} {}/{} error={:?} label={label:?}",
                     state.run_id,
+                    state.job.kind.name(),
                     state.active(),
                     state.auth_visible(),
                     state.pam_stage,
@@ -83,14 +85,29 @@ async fn main() {
                 Some(line) => {
                     let (verb, rest) = line.split_once(' ').unwrap_or((line.as_str(), ""));
                     match verb {
-                        "start" => service.send(Command::Start { total: rest.parse().unwrap_or(0) }),
+                        "start" => {
+                            let mut words = rest.split_whitespace();
+                            let total = words.next().and_then(|word| word.parse().ok()).unwrap_or(0);
+                            let tools = words.map(str::to_owned).collect();
+                            service.send(Command::Start(Launch::Install { total, tools }));
+                        }
+                        "build" => {
+                            let bases = rest.split_whitespace().filter_map(parse_base).collect();
+                            service.send(Command::Start(Launch::AurBuild { bases }));
+                        }
+                        "aur" => match rest.parse() {
+                            Ok(id) => {
+                                service.send(Command::Start(Launch::AurInstall { id, total: 1 }));
+                            }
+                            Err(_) => eprintln!("aur needs the id of ready.json"),
+                        },
                         "pin" => {
                             let command = Command::submit(install::Pin::new(rest.to_owned()), &state.borrow());
                             service.send(command);
                         }
                         "cancel" => service.send(Command::cancel(&state.borrow())),
                         "quit" => break,
-                        _ => eprintln!("commands: start N, pin TEXT, cancel, quit"),
+                        _ => eprintln!("commands: start N [TOOL...], build BASE=DIGEST..., aur ID, pin TEXT, cancel, quit"),
                     }
                 }
                 None => break,
