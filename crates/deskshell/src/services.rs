@@ -115,7 +115,12 @@ pub fn parse_ups(text: &str) -> Result<UpsFile, String> {
 fn ups_backend(path: &Path) -> Option<Result<UpsBackend, String>> {
     let file = match std::fs::read_to_string(path) {
         Ok(text) => parse_ups(&text),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        // A link whose target is gone is a mistake, not a missing file.
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound && path.symlink_metadata().is_err() =>
+        {
+            return None;
+        }
         Err(err) => Err(err.to_string()),
     };
     let file = match file {
@@ -913,6 +918,12 @@ mod tests {
         assert!(
             ups_backend(&path).unwrap().is_err(),
             "a file that cannot be read"
+        );
+        std::fs::remove_dir(&path).unwrap();
+        std::os::unix::fs::symlink(dir.join("gone.toml"), &path).unwrap();
+        assert!(
+            ups_backend(&path).unwrap().is_err(),
+            "a link whose target is gone"
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -20,7 +20,7 @@ use iced_exwlshell::reexport::{
 };
 use jiff::ZonedDateTime;
 use rustix::process::Signal;
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 
 use super::{Message, Shell};
@@ -304,6 +304,28 @@ fn after(delay: std::time::Duration, event: Event) -> Task<Message> {
     Task::future(async move {
         tokio::time::sleep(delay).await;
         Message::Bars(event)
+    })
+}
+
+/// Waits on a thread of its own, because a lock can outlast the few blocking threads of the shell.
+pub(super) fn at_unlock(
+    wait: impl FnOnce() -> Result<(), String> + Send + 'static,
+    effect: SystemEffect,
+) -> Task<Message> {
+    let (sender, unlocked) = oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name(String::from("unlock-wait"))
+        .spawn(move || {
+            let _ = sender.send(wait());
+        });
+    if let Err(err) = spawned {
+        warn!("cannot wait for the unlock: {err}");
+    }
+    Task::future(async move {
+        if let Ok(Err(err)) = unlocked.await {
+            warn!("cannot tell when the session unlocks: {err}");
+        }
+        Message::Bars(Event::SystemEffects(vec![effect]))
     })
 }
 
@@ -728,6 +750,13 @@ impl Shell {
                             if sound {
                                 task = Task::batch([task, self.play(Sound::Alert)]);
                             }
+                        }
+                        SystemEffect::AlarmAtUnlock { summary, body } => {
+                            let alarm = SystemEffect::Alarm { summary, body, sound: false };
+                            task = Task::batch([
+                                task,
+                                at_unlock(deskshell_wl::lock::wait_unlocked, alarm),
+                            ]);
                         }
                         SystemEffect::Popup { icon, text } => {
                             if self.bar.bars.covered() {

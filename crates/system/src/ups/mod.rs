@@ -122,12 +122,11 @@ pub(crate) fn reject(
     if let Some(first) = reason.get_mut(..1) {
         first.make_ascii_uppercase();
     }
-    let _ = effects.send(Effect::Notify {
+    let _ = effects.send(Effect::AlarmAtUnlock {
         summary: String::from("Cannot use ups.toml"),
         body: format!(
             "{reason}. Nothing watches the UPS until the file is fixed and the shell restarts."
         ),
-        critical: true,
     });
 }
 

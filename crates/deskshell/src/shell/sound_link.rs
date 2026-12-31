@@ -50,9 +50,10 @@ impl Shell {
 mod tests {
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     use deskshell_auth::touch::TouchState;
-    use deskshell_notify::{Command as NotifyCommand, State as NotifyState, Urgency};
+    use deskshell_notify::{Command as NotifyCommand, Extra, State as NotifyState, Urgency};
     use deskshell_system::Effect as SystemEffect;
     use iced::futures::StreamExt;
     use iced_test::runtime::Action;
@@ -63,7 +64,7 @@ mod tests {
     use crate::auth;
     use crate::services::Links;
     use crate::shell::Boot;
-    use crate::shell::bars::{BarState, Event};
+    use crate::shell::bars::{self, BarState, Event};
 
     const WAITING: TouchState =
         TouchState { gpg: None, u2f: Some(true), gpg_overdue: false, u2f_overdue: false };
@@ -95,7 +96,7 @@ mod tests {
                         assert!(messages.is_empty(), "{messages:?}");
                         return plays + usize::from(self.listener.accept().is_ok());
                     }
-                    () = tokio::time::sleep(std::time::Duration::from_millis(5)) => {
+                    () = tokio::time::sleep(Duration::from_millis(5)) => {
                         plays += usize::from(self.listener.accept().is_ok());
                     }
                 }
@@ -185,6 +186,48 @@ mod tests {
         assert!(matches!(
             posts.try_recv(),
             Ok(NotifyCommand::Post(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_alarm_for_the_unlock_waits_for_it() {
+        let speaker = Speaker::new("unlock");
+        let (mut shell, mut posts) = shell(&speaker, true);
+        let (unlock, unlocked) = std::sync::mpsc::channel::<()>();
+        let wait = move || {
+            unlocked
+                .recv()
+                .map_err(|err| err.to_string())
+        };
+        let task = bars::at_unlock(wait, alarm(false));
+        let mut waiting = Box::pin(messages(task));
+        let early = tokio::time::timeout(Duration::from_millis(50), &mut waiting).await;
+        assert!(early.is_err(), "the session is still locked");
+        unlock.send(()).unwrap();
+        for message in waiting.await {
+            assert_eq!(
+                speaker
+                    .plays(shell.update(message))
+                    .await,
+                0
+            );
+        }
+        assert!(matches!(
+            posts.try_recv(),
+            Ok(NotifyCommand::PostWith(
+                _,
+                Extra { through_dnd: true, .. }
+            ))
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_alarm_shows_at_once_when_nothing_can_tell_the_lock() {
+        let task = bars::at_unlock(|| Err(String::from("no notifier")), alarm(false));
+        let sent = messages(task).await;
+        assert!(matches!(
+            sent.as_slice(),
+            [Message::Bars(Event::SystemEffects(effects))] if *effects == [alarm(false)]
         ));
     }
 

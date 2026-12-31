@@ -504,8 +504,8 @@ async fn a_config_that_cannot_be_used_shows_and_tells_why() {
     assert_eq!(state.borrow().ups, Some(Ups::BadConfig));
     let told = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            if let Some(Effect::Notify { summary, body, critical }) = effects.recv().await {
-                return (summary, body, critical);
+            if let Some(Effect::AlarmAtUnlock { summary, body }) = effects.recv().await {
+                return (summary, body);
             }
         }
     })
@@ -518,7 +518,6 @@ async fn a_config_that_cannot_be_used_shows_and_tells_why() {
         "{}",
         told.1
     );
-    assert!(told.2);
     service.shutdown().await;
 }
 

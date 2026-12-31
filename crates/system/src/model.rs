@@ -263,6 +263,12 @@ pub enum Effect {
         body: String,
         sound: bool,
     },
+    /// An alarm with no sound that waits for the unlock, because a toast behind the lock is gone
+    /// before anyone sees it.
+    AlarmAtUnlock {
+        summary: String,
+        body: String,
+    },
     /// One line over a fullscreen window. Stock Hyprland draws no toast there.
     Popup {
         icon: &'static str,
