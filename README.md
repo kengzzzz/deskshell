@@ -24,7 +24,7 @@ Every color and size lives in one theme file that reloads on save. Thai text and
 - The lock screen is its own process, so a shell crash never unlocks the screen.
 - Each unlock attempt runs PAM in its own small process, so a pending key touch can always be cancelled.
 - The shell talks to the system over protocols (D-Bus, Wayland, PulseAudio, Hyprland IPC) instead of C libraries. The release binaries link only glibc, the unwinder and, for `deskshell-pam`, libpam.
-- No telemetry. The only network calls fetch the calendar's holidays, DuckDuckGo's bang list, the package databases and, when game presence is on, Discord's game list.
+- No telemetry. The only network calls fetch the calendar's holidays, DuckDuckGo's bang list, the package databases, the files of AUR packages and their sources, and cover art when a player gives a web address for it. When game presence is on, they also fetch Discord's game list.
 
 <details>
 <summary>What each binary does</summary>
@@ -34,11 +34,20 @@ Every color and size lives in one theme file that reloads on save. Thai text and
 | `deskshell` | The bar, the panels, toasts, the polkit agent and the keyring prompt. It also starts the session (`deskshell session`). |
 | `deskshell-lock` | The session lock. It runs on its own, so a shell crash never unlocks or blocks it. |
 | `deskshell-pam` | A small PAM worker, one per unlock attempt, so a pending touch can always be cancelled. |
+| `deskshell-idle` | Locks the session, turns the screen off and suspends after a time without input. |
+| `deskshell-wallpaper` | Draws the desktop picture. |
 | `deskshell-greeter` | A greetd greeter. |
 | `deskshell-gpg` | A proxy on gpg-agent's socket that tells the shell when GPG waits for a key touch. |
-| `deskshell-bridge` | One-way bridges to a second user who runs apps (such as games) in the same Wayland session: a filtered Wayland socket, app launches, desktop shortcuts, notifications and tray. |
+| `deskshell-bridge` | Connects a second user who runs apps, such as games, in the same Wayland session. It carries their windows, app launches, desktop shortcuts, notifications, a tray item, and the game that Discord shows. |
 
 </details>
+
+## Setup that the package leaves to you
+
+- Hyprland needs `misc:allow_session_lock_restore`, or a lock that crashed cannot come back. See [Lock screen](design/lock.md#every-way-out).
+- Your user must be in the group `deskshell-power` to change the CPU mode. See [Power profiles and CPU](design/power.md#why-no-root-is-needed).
+- A UPS is watched only with an `ups.toml`. See [UPS](design/ups.md#the-poll).
+- The battery of a Keychron mouse or keyboard needs a udev rule for its device node. See [System stats](design/stats.md#from-keychron-devices).
 
 ## How each part works
 
