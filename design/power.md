@@ -2,7 +2,7 @@
 
 The Hub sets one of three CPU modes. While a Steam game runs, the shell switches to Performance, and on some CPUs it keeps other programs away from the best cores.
 
-Describes v0.8.0. The code is in `crates/system/src/cpufreq.rs`, `crates/system/src/boost.rs`, `crates/system/src/isolation.rs`, `packaging/udev`. [All pages](README.md)
+Describes v0.9.1. The code is in `crates/system/src/cpufreq.rs`, `crates/system/src/boost.rs`, `crates/system/src/isolation.rs`, `packaging/udev`. [All pages](README.md)
 
 ## What runs where
 
@@ -82,26 +82,26 @@ A limit that somebody else set on a slice stays as it is. [`foreign`] One change
 | The user's systemd may not limit CPUs | Nothing is limited. It needs `Delegate=cpuset` on the user manager. [`delegated`] | A gray switch, and a toast after a press |
 | Docker runs in another slice, or a polkit rule for its slice is missing | The apps are limited, Docker is not. | The toast after a press says so |
 
-[`DRIVER`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/cpufreq.rs#L10 "pub const DRIVER"
-[`policies`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/cpufreq.rs#L188 "fn policies(&self)"
-[`Sysfs::apply`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/cpufreq.rs#L233 "All governors go first"
-[`STATE_FILE`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/cpufreq.rs#L11 "pub const STATE_FILE"
-[`change`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/cpufreq.rs#L315 "fn change(freq"
-[`70-deskshell-cpu-power.rules`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/packaging/udev/70-deskshell-cpu-power.rules#L12 "RUN+=\"/usr/bin/chgrp deskshell-power $sys$devpath/cpufreq/scaling_governor\""
-[`deskshell.conf`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/packaging/sysusers/deskshell.conf#L2 "g deskshell-power"
-[`INTERVAL`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/boost.rs#L15 "pub const INTERVAL"
-[`game`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/boost.rs#L151 "fn game(proc_root"
-[`steam_launch`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/boost.rs#L214 "fn steam_launch("
-[`opted_out`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/boost.rs#L225 "fn opted_out("
-[`Boost::scan`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/boost.rs#L271 "(Phase::Boosted { before }, false) => {"
-[`Power::run`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/service.rs#L703 "actions.busy() || scan_changes != changes"
-[`Split::read`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/isolation.rs#L152 "pub fn read(sys_root: &Path)"
-[`Limit::limit`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/isolation.rs#L343 "async fn limit(&self)"
-[`wanted`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/isolation.rs#L651 "fn wanted(&self"
-[`Switch::game`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/isolation.rs#L224 "pub fn game(&mut self, game: bool)"
-[`Games.other_user`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/boost.rs#L81 "games.other_user |="
-[`stop`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/isolation.rs#L782 "async fn stop(mut self)"
-[`Job::Probe`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/isolation.rs#L584 "part.clear(Job::Probe)"
-[`settled`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/isolation.rs#L454 "async fn settled("
-[`foreign`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/isolation.rs#L406 "fn foreign(&self"
-[`delegated`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/isolation.rs#L303 "async fn delegated(&self)"
+[`DRIVER`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/cpufreq.rs#L10 "pub const DRIVER"
+[`policies`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/cpufreq.rs#L188 "fn policies(&self)"
+[`Sysfs::apply`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/cpufreq.rs#L233 "All governors go first"
+[`STATE_FILE`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/cpufreq.rs#L11 "pub const STATE_FILE"
+[`change`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/cpufreq.rs#L315 "fn change(freq"
+[`70-deskshell-cpu-power.rules`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/packaging/udev/70-deskshell-cpu-power.rules#L12 "RUN+=\"/usr/bin/chgrp deskshell-power $sys$devpath/cpufreq/scaling_governor\""
+[`deskshell.conf`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/packaging/sysusers/deskshell.conf#L2 "g deskshell-power"
+[`INTERVAL`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/boost.rs#L15 "pub const INTERVAL"
+[`game`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/boost.rs#L151 "fn game(proc_root"
+[`steam_launch`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/boost.rs#L214 "fn steam_launch("
+[`opted_out`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/boost.rs#L225 "fn opted_out("
+[`Boost::scan`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/boost.rs#L271 "(Phase::Boosted { before }, false) => {"
+[`Power::run`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/service.rs#L711 "actions.busy() || scan_changes != changes"
+[`Split::read`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/isolation.rs#L152 "pub fn read(sys_root: &Path)"
+[`Limit::limit`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/isolation.rs#L343 "async fn limit(&self)"
+[`wanted`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/isolation.rs#L651 "fn wanted(&self"
+[`Switch::game`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/isolation.rs#L224 "pub fn game(&mut self, game: bool)"
+[`Games.other_user`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/boost.rs#L81 "games.other_user |="
+[`stop`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/isolation.rs#L782 "async fn stop(mut self)"
+[`Job::Probe`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/isolation.rs#L584 "part.clear(Job::Probe)"
+[`settled`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/isolation.rs#L454 "async fn settled("
+[`foreign`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/isolation.rs#L406 "fn foreign(&self"
+[`delegated`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/isolation.rs#L303 "async fn delegated(&self)"

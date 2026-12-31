@@ -2,7 +2,7 @@
 
 The Hub changes the brightness, the night light, VRR and HDR. The shell does not draw or color the screen itself. It asks the monitor, hyprsunset and Hyprland to do it.
 
-Describes v0.8.0. The code is in `crates/system/src/brightness.rs`, `crates/system/src/ddc`, `crates/system/src/display.rs`, `crates/hypr/src/sunset.rs`. [All pages](README.md)
+Describes v0.9.1. The code is in `crates/system/src/brightness.rs`, `crates/system/src/ddc`, `crates/system/src/display.rs`, `crates/hypr/src/sunset.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -81,23 +81,23 @@ VRR is set in Hyprland first and saved after that. HDR works the other way round
 | The state file cannot be written | VRR changes, but only until the config is read again. HDR does not change. | A toast that says so |
 | The Hyprland config does not read the HDR file | After 2 s the file gets its old value. | A toast that says “HDR did not switch” |
 
-[`VCP_LUMINANCE`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/ddc/mod.rs#L15 "pub const VCP_LUMINANCE"
-[`Sunset::toggle`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/hypr/src/sunset.rs#L268 "pub async fn toggle("
-[`toggle_vrr`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/display.rs#L248 "pub(crate) async fn toggle_vrr("
-[`toggle_hdr`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/display.rs#L309 "pub(crate) async fn toggle_hdr("
-[`DisplayPart::run`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/service.rs#L961 "actions.push(action, |action| control.action(action))"
-[`flip`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/service.rs#L929 "fn flip(&self, action: DisplayAction)"
-[`ddc_delay`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/service.rs#L65 "ddc_delay: Duration::from_secs(5)"
-[`on_bus`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/ddc/detect.rs#L134 "fn on_bus("
-[`detect`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/ddc/detect.rs#L174 "pub fn detect("
-[`is_display_bus`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/ddc/detect.rs#L77 "fn is_display_bus("
-[`next_job`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/brightness.rs#L89 "fn next_job(&mut self)"
-[`Timing`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/ddc/mod.rs#L50 "impl Default for Timing"
-[`reading`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/hypr/src/sunset.rs#L234 "async fn reading("
-[`Reading::toggle`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/hypr/src/sunset.rs#L103 "fn toggle(&self) -> &'static [Toggle]"
-[`turn_on`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/hypr/src/sunset.rs#L107 "fn turn_on(&self)"
-[`turn_off`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/hypr/src/sunset.rs#L117 "fn turn_off(&self)"
-[`write_state`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/display.rs#L162 "pub fn write_state("
-[`hdr_switched`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/display.rs#L227 "async fn hdr_switched("
-[`restore_hdr_state`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/display.rs#L299 "async fn restore_hdr_state("
-[`TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/hypr/src/sunset.rs#L14 "pub const TIMEOUT"
+[`VCP_LUMINANCE`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ddc/mod.rs#L15 "pub const VCP_LUMINANCE"
+[`Sunset::toggle`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/hypr/src/sunset.rs#L268 "pub async fn toggle("
+[`toggle_vrr`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/display.rs#L248 "pub(crate) async fn toggle_vrr("
+[`toggle_hdr`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/display.rs#L309 "pub(crate) async fn toggle_hdr("
+[`DisplayPart::run`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/service.rs#L969 "actions.push(action, |action| control.action(action))"
+[`flip`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/service.rs#L937 "fn flip(&self, action: DisplayAction)"
+[`ddc_delay`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/service.rs#L65 "ddc_delay: Duration::from_secs(5)"
+[`on_bus`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ddc/detect.rs#L134 "fn on_bus("
+[`detect`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ddc/detect.rs#L174 "pub fn detect("
+[`is_display_bus`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ddc/detect.rs#L77 "fn is_display_bus("
+[`next_job`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/brightness.rs#L89 "fn next_job(&mut self)"
+[`Timing`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ddc/mod.rs#L50 "impl Default for Timing"
+[`reading`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/hypr/src/sunset.rs#L234 "async fn reading("
+[`Reading::toggle`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/hypr/src/sunset.rs#L103 "fn toggle(&self) -> &'static [Toggle]"
+[`turn_on`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/hypr/src/sunset.rs#L107 "fn turn_on(&self)"
+[`turn_off`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/hypr/src/sunset.rs#L117 "fn turn_off(&self)"
+[`write_state`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/display.rs#L162 "pub fn write_state("
+[`hdr_switched`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/display.rs#L227 "async fn hdr_switched("
+[`restore_hdr_state`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/display.rs#L299 "async fn restore_hdr_state("
+[`TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/hypr/src/sunset.rs#L14 "pub const TIMEOUT"

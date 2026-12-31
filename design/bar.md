@@ -2,7 +2,7 @@
 
 Every monitor has one bar at the top. It shows the workspaces, the windows of the workspace on that monitor, the tray, the state of the system and the clock. All bars share one state, and each bar draws only when something on it changes.
 
-Describes v0.9.0. The code is in `crates/deskshell/src/bar`, `crates/deskshell/src/shell/bars.rs`, `crates/core/src/bar.rs`. [All pages](README.md)
+Describes v0.9.1. The code is in `crates/deskshell/src/bar`, `crates/deskshell/src/shell/bars.rs`, `crates/core/src/bar.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -83,24 +83,24 @@ Each new level gets a new number. The timer that hides the display carries the n
 | A window closes under the pointer | No leave event comes, so the shell itself ends the hover and closes the tooltip. | Nothing |
 | A monitor is unplugged | Its bar, tooltip and tray menu close. | The bars of the other monitors stay |
 
-[`bar_settings`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/bars.rs#L1989 "pub fn bar_settings("
-[`Bars::update`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/mod.rs#L382 "pub fn update(&self, monitor: Option<&str>"
-[`bar_request`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/bars.rs#L1421 "fn bar_request("
-[`bar_in_use`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/bars.rs#L907 "fn bar_in_use("
-[`Tabs::build`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/core/src/bar.rs#L65 "pub fn build("
-[`cycle_stack`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/core/src/bar.rs#L155 "pub fn cycle_stack("
-[`title_max_width`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/core/src/bar.rs#L186 "pub fn title_max_width("
-[`is_on_screen`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/core/src/bar.rs#L40 "pub fn is_on_screen("
-[`focus_window`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/core/src/bar.rs#L248 "pub fn focus_window("
-[`monitor_changed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/hypr.rs#L167 "pub fn monitor_changed("
-[`Hypr::sync`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/hypr.rs#L109 "pub fn sync(&mut self"
-[`sync_audio`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/status.rs#L68 "pub fn sync_audio("
-[`sync_spectrum`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/media.rs#L88 "pub fn sync_spectrum("
-[`set_time`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/mod.rs#L320 "pub fn set_time("
-[`seconds`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/recording.rs#L79 "pub fn seconds("
-[`redraws`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/mod.rs#L126 "pub fn redraws("
-[`bar_exit_timer`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/bars.rs#L419 "fn bar_exit_timer("
-[`next_exit`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/anim.rs#L709 "pub fn next_exit("
-[`Osd::hide`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/osd.rs#L59 "pub fn hide("
-[`place`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/osd.rs#L76 "pub fn place("
-[`bar_tip_due`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/bars.rs#L1590 "fn bar_tip_due("
+[`bar_settings`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/bars.rs#L2018 "pub fn bar_settings("
+[`Bars::update`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/bar/mod.rs#L382 "pub fn update(&self, monitor: Option<&str>"
+[`bar_request`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/bars.rs#L1450 "fn bar_request("
+[`bar_in_use`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/bars.rs#L936 "fn bar_in_use("
+[`Tabs::build`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/core/src/bar.rs#L65 "pub fn build("
+[`cycle_stack`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/core/src/bar.rs#L155 "pub fn cycle_stack("
+[`title_max_width`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/core/src/bar.rs#L186 "pub fn title_max_width("
+[`is_on_screen`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/core/src/bar.rs#L40 "pub fn is_on_screen("
+[`focus_window`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/core/src/bar.rs#L248 "pub fn focus_window("
+[`monitor_changed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/bar/hypr.rs#L167 "pub fn monitor_changed("
+[`Hypr::sync`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/bar/hypr.rs#L109 "pub fn sync(&mut self"
+[`sync_audio`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/bar/status.rs#L68 "pub fn sync_audio("
+[`sync_spectrum`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/bar/media.rs#L88 "pub fn sync_spectrum("
+[`set_time`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/bar/mod.rs#L320 "pub fn set_time("
+[`seconds`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/bar/recording.rs#L79 "pub fn seconds("
+[`redraws`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/bar/mod.rs#L126 "pub fn redraws("
+[`bar_exit_timer`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/bars.rs#L441 "fn bar_exit_timer("
+[`next_exit`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/bar/anim.rs#L709 "pub fn next_exit("
+[`Osd::hide`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/bar/osd.rs#L59 "pub fn hide("
+[`place`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/bar/osd.rs#L76 "pub fn place("
+[`bar_tip_due`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/bars.rs#L1619 "fn bar_tip_due("

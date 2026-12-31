@@ -2,7 +2,7 @@
 
 The Hub shows the load of the CPU, the memory and the GPU, and the batteries of wireless devices. While a game runs, a helper keeps the NVIDIA GPU busy with very small jobs.
 
-Describes v0.8.0. The code is in `crates/system/src/stats.rs`, `crates/system/src/peripherals`, `crates/system/src/keepalive`. [All pages](README.md)
+Describes v0.9.1. The code is in `crates/system/src/stats.rs`, `crates/system/src/peripherals`, `crates/system/src/keepalive`. [All pages](README.md)
 
 ## What runs where
 
@@ -80,26 +80,26 @@ The helper is the same program, started as `deskshell keepalive` by the same use
 | The helper fails or hangs | It starts again after 1, 2 and 4 s, and then not before the next game. A run of 1 minute gives it the three tries back. [`RESPAWNS`] | Nothing |
 | The helper does not stop | It is killed after 2 s. A second helper never runs beside it. [`Helper::stop`] | Nothing |
 
-[`cpu_percent`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/stats.rs#L41 "pub fn cpu_percent"
-[`memory_percent`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/stats.rs#L51 "pub fn memory_percent"
-[`find_cpu_input`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/hwmon.rs#L74 "pub fn find_cpu_input"
-[`Nvml::start`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/nvml.rs#L94 "fn start(api"
-[`poll_interval`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/service.rs#L61 "poll_interval: Duration::from_secs(5)"
-[`FIRST_WINDOW`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/stats.rs#L12 "pub const FIRST_WINDOW"
-[`Sampler::sample`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/stats.rs#L142 "if !polling {"
-[`peripheral_interval`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/service.rs#L69 "peripheral_interval: Duration::from_mins(5)"
-[`supply`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/peripherals/supply.rs#L30 "read(\"type\")?"
-[`Protocol::of`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/peripherals/keychron.rs#L55 "pub fn of(id: HidId"
-[`open_and_read`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/peripherals/keychron.rs#L322 "return Err(io::Error::other(\"the node changed\"))"
-[`read`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/peripherals/keychron.rs#L129 "pub fn read(fd: BorrowedFd"
-[`combine`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/peripherals/mod.rs#L69 "fn combine("
-[`Readings::merge`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/peripherals/mod.rs#L112 "pub(crate) fn merge"
-[`LowBattery::check`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/peripherals/mod.rs#L153 "pub(crate) fn check"
-[`INTERVAL`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/keepalive/gpu.rs#L12 "pub const INTERVAL: Duration = Duration::from_millis(5)"
-[`Focused::paused`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/keepalive/mod.rs#L384 "pub fn paused(self, uid"
-[`apply`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/keepalive/helper.rs#L208 "pub fn apply(control"
-[`Helper::spawn`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/keepalive/mod.rs#L234 "set_parent_process_death_signal"
-[`Watchdog::stalled`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/keepalive/helper.rs#L195 "pub fn stalled"
-[`EXIT_NO_GPU`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/keepalive/helper.rs#L25 "pub const EXIT_NO_GPU"
-[`RESPAWNS`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/keepalive/mod.rs#L39 "const RESPAWNS"
-[`Helper::stop`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/keepalive/mod.rs#L301 "async fn stop(mut self, grace"
+[`cpu_percent`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/stats.rs#L41 "pub fn cpu_percent"
+[`memory_percent`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/stats.rs#L51 "pub fn memory_percent"
+[`find_cpu_input`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/hwmon.rs#L74 "pub fn find_cpu_input"
+[`Nvml::start`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/nvml.rs#L94 "fn start(api"
+[`poll_interval`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/service.rs#L61 "poll_interval: Duration::from_secs(5)"
+[`FIRST_WINDOW`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/stats.rs#L12 "pub const FIRST_WINDOW"
+[`Sampler::sample`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/stats.rs#L142 "if !polling {"
+[`peripheral_interval`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/service.rs#L69 "peripheral_interval: Duration::from_mins(5)"
+[`supply`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/peripherals/supply.rs#L30 "read(\"type\")?"
+[`Protocol::of`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/peripherals/keychron.rs#L55 "pub fn of(id: HidId"
+[`open_and_read`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/peripherals/keychron.rs#L322 "return Err(io::Error::other(\"the node changed\"))"
+[`read`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/peripherals/keychron.rs#L129 "pub fn read(fd: BorrowedFd"
+[`combine`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/peripherals/mod.rs#L69 "fn combine("
+[`Readings::merge`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/peripherals/mod.rs#L112 "pub(crate) fn merge"
+[`LowBattery::check`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/peripherals/mod.rs#L153 "pub(crate) fn check"
+[`INTERVAL`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/keepalive/gpu.rs#L12 "pub const INTERVAL: Duration = Duration::from_millis(5)"
+[`Focused::paused`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/keepalive/mod.rs#L384 "pub fn paused(self, uid"
+[`apply`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/keepalive/helper.rs#L208 "pub fn apply(control"
+[`Helper::spawn`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/keepalive/mod.rs#L234 "set_parent_process_death_signal"
+[`Watchdog::stalled`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/keepalive/helper.rs#L195 "pub fn stalled"
+[`EXIT_NO_GPU`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/keepalive/helper.rs#L25 "pub const EXIT_NO_GPU"
+[`RESPAWNS`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/keepalive/mod.rs#L39 "const RESPAWNS"
+[`Helper::stop`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/keepalive/mod.rs#L301 "async fn stop(mut self, grace"

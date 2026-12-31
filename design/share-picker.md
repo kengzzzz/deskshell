@@ -2,7 +2,7 @@
 
 When an app wants to share the screen, the desktop portal asks the user what the app may see. deskshell shows that question as a panel with live previews of all screens and windows. A choice gives the portal one line, and every other way out is a cancel.
 
-Describes v0.8.0. The code is in `crates/deskshell/src/share_picker.rs`, `crates/deskshell/src/shell/share_link.rs`, `crates/deskshell/src/panel/share`, `crates/core/src/share.rs`. [All pages](README.md)
+Describes v0.9.1. The code is in `crates/deskshell/src/share_picker.rs`, `crates/deskshell/src/shell/share_link.rs`, `crates/deskshell/src/panel/share`, `crates/core/src/share.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -62,17 +62,17 @@ The line is `[SELECTION]`, then the flags, a slash and the target. The only flag
 | Another panel opens, or a screenshot starts during the region | The answer is a cancel. | The other panel or selector |
 | The app asks two times | Each request gets its own panel. An earlier choice is not used again. | The panel shows again after the first choice |
 
-[`ShareReply`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/pickers.rs#L66 "pub struct ShareReply"
-[`main`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/share_picker.rs#L35 "pub fn main(args"
-[`decide`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/share_picker.rs#L67 "fn decide("
-[`pick`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/share_picker.rs#L124 "pub(crate) fn pick(socket"
-[`share_pick`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/share_link.rs#L14 "pub(super) fn share_pick("
-[`share_choice`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/shell/share_link.rs#L59 "pub(super) fn share_choice("
-[`Outcome::Answer`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/share_picker.rs#L52 "let _ = writeln!(out, \"[SELECTION]{line}\");"
-[`parse_windows`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/share.rs#L25 "pub fn parse_windows("
-[`initial_selection`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/share.rs#L158 "pub fn initial_selection("
-[`ask_captures`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/share/mod.rs#L502 "fn ask_captures("
-[`follow`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/share/mod.rs#L559 "fn follow(&mut self"
-[`reply`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/core/src/share.rs#L250 "pub fn reply("
-[`resolve`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/share_picker.rs#L96 "fn resolve("
-[`region_target`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/pickers.rs#L163 "pub fn region_target("
+[`ShareReply`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/pickers.rs#L66 "pub struct ShareReply"
+[`main`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/share_picker.rs#L35 "pub fn main(args"
+[`decide`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/share_picker.rs#L66 "fn decide("
+[`pick`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/share_picker.rs#L103 "pub(crate) fn pick(socket"
+[`share_pick`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/share_link.rs#L14 "pub(super) fn share_pick("
+[`share_choice`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/share_link.rs#L59 "pub(super) fn share_choice("
+[`Outcome::Answer`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/share_picker.rs#L51 "let _ = writeln!(out, \"[SELECTION]{line}\");"
+[`parse_windows`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/core/src/share.rs#L25 "pub fn parse_windows("
+[`initial_selection`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/core/src/share.rs#L158 "pub fn initial_selection("
+[`ask_captures`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/share/mod.rs#L502 "fn ask_captures("
+[`follow`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/share/mod.rs#L559 "fn follow(&mut self"
+[`reply`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/core/src/share.rs#L250 "pub fn reply("
+[`resolve`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/share_picker.rs#L95 "fn resolve("
+[`region_target`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/pickers.rs#L163 "pub fn region_target("

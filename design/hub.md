@@ -2,7 +2,7 @@
 
 The Hub is one popover with the notifications, the quick controls, the connections and the load of the machine. It does no work by itself. It shows what the services report and sends them commands.
 
-Describes v0.9.0. The code is in `crates/deskshell/src/panel/hub` and `crates/deskshell/src/shell/hub.rs`. [All pages](README.md)
+Describes v0.9.1. The code is in `crates/deskshell/src/panel/hub` and `crates/deskshell/src/shell/hub.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -107,27 +107,27 @@ The Hub keeps copies, because the drawing holds on to its data longer than a ser
 | A picture of a notification cannot be read | The entry shows without it. | A bell in place of an app icon |
 | The service keeps an entry that the user removed with its group | The Hub shows it again at the next opening. [`release`] | The entry is back |
 
-[`Hub::view`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/hub/mod.rs#L381 "pub fn view<'a>(&'a self, env"
-[`tile`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/hub/controls.rs#L331 "Some(Message::NightLightSchedule),"
-[`controls::update`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/hub/controls.rs#L77 "pub fn update("
-[`Effect`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/hub/mod.rs#L94 "pub enum Effect {"
-[`hub_effects`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/hub.rs#L187 "pub(super) fn hub_effects(&mut self)"
-[`hub_changed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/hub.rs#L151 "pub(super) fn hub_changed("
-[`redraw`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/hub.rs#L85 "fn redraw(id: window::Id)"
-[`set_volume`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/media/src/audio/service.rs#L333 "async fn set_volume("
-[`next_job`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/brightness.rs#L89 "fn next_job(&mut self)"
-[`flip`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/service.rs#L929 "fn flip(&self, action: DisplayAction)"
-[`hdr`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/hub.rs#L39 "fn hdr(state: Option"
-[`FILL_DURATION`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/hub/slider.rs#L13 "const FILL_DURATION"
-[`CpuMode`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/hub/controls.rs#L178 "if power.mode != Some(mode) || power.boosted"
-[`group_by_app`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/notify/src/view.rs#L38 "pub fn group_by_app("
-[`COLLAPSED_LINES`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/hub/notifications.rs#L38 "const COLLAPSED_LINES"
-[`load_missing`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/hub/notifications.rs#L645 "fn load_missing<"
-[`dismiss_group`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/hub/notifications.rs#L783 "fn dismiss_group("
-[`hide_dismissed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/hub/notifications.rs#L519 "fn hide_dismissed("
-[`Hub::open`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/hub/mod.rs#L198 "// What went while the Hub was closed"
-[`Hub::close`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/hub/mod.rs#L204 "pub fn close(&mut self)"
-[`HubState`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/hub.rs#L29 "pub struct HubState {"
-[`changes`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/hub.rs#L75 "fn changes<T: Send"
-[`RefreshIfUnknown`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/brightness.rs#L73 "Msg::RefreshIfUnknown => {"
-[`release`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/hub/notifications.rs#L697 "pub fn release(&mut self)"
+[`Hub::view`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/hub/mod.rs#L381 "pub fn view<'a>(&'a self, env"
+[`tile`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/hub/controls.rs#L331 "Some(Message::NightLightSchedule),"
+[`controls::update`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/hub/controls.rs#L77 "pub fn update("
+[`Effect`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/hub/mod.rs#L94 "pub enum Effect {"
+[`hub_effects`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/hub.rs#L187 "pub(super) fn hub_effects(&mut self)"
+[`hub_changed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/hub.rs#L151 "pub(super) fn hub_changed("
+[`redraw`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/hub.rs#L85 "fn redraw(id: window::Id)"
+[`set_volume`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/audio/service.rs#L333 "async fn set_volume("
+[`next_job`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/brightness.rs#L89 "fn next_job(&mut self)"
+[`flip`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/service.rs#L937 "fn flip(&self, action: DisplayAction)"
+[`hdr`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/hub.rs#L39 "fn hdr(state: Option"
+[`FILL_DURATION`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/hub/slider.rs#L13 "const FILL_DURATION"
+[`CpuMode`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/hub/controls.rs#L178 "if power.mode != Some(mode) || power.boosted"
+[`group_by_app`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/notify/src/view.rs#L38 "pub fn group_by_app("
+[`COLLAPSED_LINES`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/hub/notifications.rs#L38 "const COLLAPSED_LINES"
+[`load_missing`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/hub/notifications.rs#L645 "fn load_missing<"
+[`dismiss_group`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/hub/notifications.rs#L783 "fn dismiss_group("
+[`hide_dismissed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/hub/notifications.rs#L519 "fn hide_dismissed("
+[`Hub::open`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/hub/mod.rs#L198 "// What went while the Hub was closed"
+[`Hub::close`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/hub/mod.rs#L204 "pub fn close(&mut self)"
+[`HubState`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/hub.rs#L29 "pub struct HubState {"
+[`changes`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/hub.rs#L75 "fn changes<T: Send"
+[`RefreshIfUnknown`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/brightness.rs#L73 "Msg::RefreshIfUnknown => {"
+[`release`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/hub/notifications.rs#L697 "pub fn release(&mut self)"

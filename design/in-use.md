@@ -2,7 +2,7 @@
 
 The bar shows a dot while an app uses the microphone or the camera, and the tooltip names the app. The shell only watches. It never opens either device for this.
 
-Describes v0.9.0. The code is in `crates/media/src/mic`, `crates/system/src/camera`, `crates/deskshell/src/in_use.rs`, `crates/deskshell/src/bar/in_use.rs`. [All pages](README.md)
+Describes v0.9.1. The code is in `crates/media/src/mic`, `crates/system/src/camera`, `crates/deskshell/src/in_use.rs`, `crates/deskshell/src/bar/in_use.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -74,25 +74,25 @@ The process of a microphone user is known only when the app speaks PipeWire itse
 | The camera watcher cannot start | The log has one warning. The rest of the shell works. | No camera dot until the shell starts again |
 | An app records from the sound card without the sound server | The service does not see it. | No microphone dot |
 
-[`counts`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/media/src/mic/rules.rs#L307 "fn counts(&self"
-[`Output.meter`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/media/src/mic/rules.rs#L95 "meter: prop("
-[`Output.claimed_pid`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/media/src/mic/rules.rs#L96 "claimed_pid: number("
-[`Source::hardware`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/media/src/mic/rules.rs#L49 "fn hardware(&self"
-[`Source.running`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/media/src/mic/rules.rs#L63 "running: full.state"
-[`Graph::recording`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/media/src/mic/rules.rs#L380 "fn recording(&mut self"
-[`hidden`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/media/src/mic/hold.rs#L25 "fn hidden(&self"
-[`NODE_EVENTS`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/camera/mod.rs#L163 "const NODE_EVENTS"
-[`scan_process`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/camera/scan.rs#L230 "fn scan_process("
-[`MAX_ROUNDS`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/camera/mod.rs#L170 "const MAX_ROUNDS"
-[`group`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/camera/scan.rs#L104 "pub fn group("
-[`is_hardware`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/camera/scan.rs#L48 "fn is_hardware("
-[`uses`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/camera/decide.rs#L71 "pub(crate) fn uses("
-[`Hold::update`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/media/src/mic/hold.rs#L62 "pub fn update("
-[`settle`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/camera/decide.rs#L164 "pub(crate) fn settle("
-[`Namer::name`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/in_use.rs#L26 "pub fn name(&mut self"
-[`unit_id`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/in_use.rs#L99 "fn unit_id("
-[`Client.sec_pid`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/media/src/mic/rules.rs#L119 "sec_pid: number("
-[`bar_in_use`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/bars.rs#L907 "fn bar_in_use(&mut self"
-[`retry_later`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/media/src/mic/service.rs#L354 "fn retry_later("
-[`keep_previous`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/camera/mod.rs#L402 "fn keep_previous("
-[`recover`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/camera/mod.rs#L522 "fn recover("
+[`counts`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mic/rules.rs#L307 "fn counts(&self"
+[`Output.meter`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mic/rules.rs#L95 "meter: prop("
+[`Output.claimed_pid`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mic/rules.rs#L96 "claimed_pid: number("
+[`Source::hardware`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mic/rules.rs#L49 "fn hardware(&self"
+[`Source.running`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mic/rules.rs#L63 "running: full.state"
+[`Graph::recording`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mic/rules.rs#L380 "fn recording(&mut self"
+[`hidden`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mic/hold.rs#L25 "fn hidden(&self"
+[`NODE_EVENTS`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/camera/mod.rs#L163 "const NODE_EVENTS"
+[`scan_process`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/camera/scan.rs#L230 "fn scan_process("
+[`MAX_ROUNDS`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/camera/mod.rs#L170 "const MAX_ROUNDS"
+[`group`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/camera/scan.rs#L104 "pub fn group("
+[`is_hardware`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/camera/scan.rs#L48 "fn is_hardware("
+[`uses`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/camera/decide.rs#L71 "pub(crate) fn uses("
+[`Hold::update`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mic/hold.rs#L62 "pub fn update("
+[`settle`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/camera/decide.rs#L164 "pub(crate) fn settle("
+[`Namer::name`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/in_use.rs#L26 "pub fn name(&mut self"
+[`unit_id`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/in_use.rs#L99 "fn unit_id("
+[`Client.sec_pid`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mic/rules.rs#L119 "sec_pid: number("
+[`bar_in_use`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/bars.rs#L936 "fn bar_in_use(&mut self"
+[`retry_later`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mic/service.rs#L354 "fn retry_later("
+[`keep_previous`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/camera/mod.rs#L402 "fn keep_previous("
+[`recover`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/camera/mod.rs#L522 "fn recover("

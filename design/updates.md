@@ -2,7 +2,7 @@
 
 deskshell looks for new versions of the installed Arch packages and shows them in the Hub. The Install button runs `pacman` without a terminal and shows its progress in the bar. AUR updates are not part of it. You read each change first, in the [AUR review](aur-review.md). The check needs no root rights and changes nothing in pacman. The install runs in its own systemd unit, so it goes on when the shell restarts.
 
-Describes v0.9.0. The code is in `crates/pacman`, `crates/system/src/install`, `crates/deskshell/src/updates`, `crates/deskshell/src/update_cmd.rs`. [All pages](README.md)
+Describes v0.9.1. The code is in `crates/pacman`, `crates/system/src/install`, `crates/deskshell/src/updates`, `crates/deskshell/src/update_cmd.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -91,28 +91,28 @@ An install without questions cannot decide everything. When pacman needs an answ
 | The shell restarts | The run goes on. The new shell finds the socket and gets the state at once. | The progress again |
 | The user session ends | systemd stops the unit. The runner tells the script to end and writes the run down as cancelled. | Nothing |
 
-[`UpdateCheck`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/service.rs#L753 "struct UpdateCheck {"
-[`Limits`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/lib.rs#L52 "pub struct Limits {"
-[`allowed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/fetch.rs#L200 "fn allowed(origin"
-[`read_local`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/db.rs#L84 "pub fn read_local("
-[`fetch`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/fetch.rs#L338 "pub fn fetch("
-[`sync_repo`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/lib.rs#L307 "fn sync_repo("
-[`check`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/lib.rs#L146 "pub fn check(config"
-[`update_packages`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/services.rs#L531 "pub fn update_packages("
-[`launch`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/service.rs#L901 "async fn launch("
-[`run`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/runner.rs#L359 "pub async fn run(config"
-[`connect`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/service.rs#L379 "async fn connect(&self, path"
-[`start_child`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/runner.rs#L1207 "fn start_child("
-[`accept`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/runner.rs#L786 "fn accept(&mut self, stream"
-[`ask`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/askpass.rs#L43 "pub async fn ask("
-[`CHILD_SCRIPT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/runner.rs#L51 "pub const CHILD_SCRIPT"
-[`finish`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/runner.rs#L1365 "async fn finish("
-[`pin`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/gate.rs#L99 "pub fn pin(&mut self, run_id"
-[`cancel`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/gate.rs#L130 "pub fn cancel(&mut self, run_id"
-[`can_stop`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/gate.rs#L83 "pub fn can_stop(&self)"
-[`settle_held`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/service.rs#L603 "async fn settle_held("
-[`handle`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/parse.rs#L309 "pub fn handle(&mut self, text"
-[`publish`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/runner.rs#L1329 "fn publish(&mut self, force"
-[`Kind`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/launch.rs#L6 "pub enum Kind"
-[`update_terminal`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/update_terminal.rs#L17 "pub fn main(args"
-[`PACMAN`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/update_terminal.rs#L15 "const PACMAN"
+[`UpdateCheck`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/service.rs#L761 "struct UpdateCheck {"
+[`Limits`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/pacman/src/lib.rs#L52 "pub struct Limits {"
+[`allowed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/pacman/src/fetch.rs#L200 "fn allowed(origin"
+[`read_local`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/pacman/src/db.rs#L84 "pub fn read_local("
+[`fetch`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/pacman/src/fetch.rs#L338 "pub fn fetch("
+[`sync_repo`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/pacman/src/lib.rs#L307 "fn sync_repo("
+[`check`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/pacman/src/lib.rs#L146 "pub fn check(config"
+[`update_packages`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/services.rs#L533 "pub fn update_packages("
+[`launch`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/install/service.rs#L901 "async fn launch("
+[`run`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/install/runner.rs#L359 "pub async fn run(config"
+[`connect`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/install/service.rs#L379 "async fn connect(&self, path"
+[`start_child`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/install/runner.rs#L1207 "fn start_child("
+[`accept`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/install/runner.rs#L786 "fn accept(&mut self, stream"
+[`ask`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/install/askpass.rs#L43 "pub async fn ask("
+[`CHILD_SCRIPT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/install/runner.rs#L51 "pub const CHILD_SCRIPT"
+[`finish`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/install/runner.rs#L1365 "async fn finish("
+[`pin`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/install/gate.rs#L99 "pub fn pin(&mut self, run_id"
+[`cancel`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/install/gate.rs#L130 "pub fn cancel(&mut self, run_id"
+[`can_stop`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/install/gate.rs#L83 "pub fn can_stop(&self)"
+[`settle_held`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/install/service.rs#L603 "async fn settle_held("
+[`handle`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/install/parse.rs#L309 "pub fn handle(&mut self, text"
+[`publish`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/install/runner.rs#L1329 "fn publish(&mut self, force"
+[`Kind`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/install/launch.rs#L6 "pub enum Kind"
+[`update_terminal`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/update_terminal.rs#L17 "pub fn main(args"
+[`PACMAN`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/update_terminal.rs#L15 "const PACMAN"

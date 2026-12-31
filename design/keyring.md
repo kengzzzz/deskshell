@@ -2,7 +2,7 @@
 
 Programs store passwords in the keyring, and the keyring itself has a password. When it has to be unlocked, the shell asks for that password. With a YubiKey it can also get the password from a file that only the key can decrypt. The same prompt asks for the passphrases and card PINs of GnuPG.
 
-Describes v0.8.0. The code is in `crates/keyring` and `crates/deskshell/src/auth/keyring`. [All pages](README.md)
+Describes v0.9.1. The code is in `crates/keyring` and `crates/deskshell/src/auth/keyring`. [All pages](README.md)
 
 ## What runs where
 
@@ -82,25 +82,25 @@ The prompt shares the keyboard rules with the sheet for [admin prompts](polkit.m
 | The shell does not run | The bus starts the prompt program of GNOME's library, if it is installed | A window of that program |
 | The bus connection breaks | All requests end. The shell connects again after 1 s, then waits twice as long each time, up to 30 s. [`LAST_RETRY`] | The prompt closes |
 
-[`spawn`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/keyring/service.rs#L170 "pub fn spawn(config: Config)"
-[`same_user`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/prompter.rs#L70 "async fn same_user(&self, sender"
-[`turn_ends`]: crates/keyring/src/service.rs "fn turn_ends(&self)"
-[`Exchange::send`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/exchange.rs#L109 "pub fn send(&self, secret: Option"
-[`command`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/service.rs#L668 "fn command(&mut self, command: Command) {"
-[`MAX_PROMPT_TEXT`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/service.rs#L35 "pub const MAX_PROMPT_TEXT: usize"
-[`read_settings`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/keyring/service.rs#L265 "pub fn read_settings(dir: &Path)"
-[`perform`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/service.rs#L514 "let yubikey = kind == Kind::Password"
-[`use_yubikey`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/service.rs#L743 "fn use_yubikey(&mut self) {"
-[`card_fingerprint`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/yubikey.rs#L96 "fn card_fingerprint(status: &[u8])"
-[`DECRYPT_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/lib.rs#L23 "pub const DECRYPT_TIMEOUT: Duration"
-[`verified`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/yubikey.rs#L111 "fn verified(status: &[u8]"
-[`next_ready`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/service.rs#L611 "fn next_ready(&mut self) {"
-[`footer`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/keyring/view.rs#L397 "\"Touch your YubiKey now\""
-[`can_submit`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/keyring/view.rs#L138 "pub fn can_submit(&self, state: &State)"
-[`NO_CARD_WARNING`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/lib.rs#L26 "pub const NO_CARD_WARNING"
-[`FAILED_WARNING`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/lib.rs#L24 "pub const FAILED_WARNING"
-[`asks_again`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/keyring/view.rs#L464 "fn asks_again(prompt: &Prompt, submitted"
-[`CALL_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/lib.rs#L20 "pub const CALL_TIMEOUT: Duration"
-[`TURN_TIMEOUT`]: crates/keyring/src/lib.rs "pub const TURN_TIMEOUT: Duration"
-[`vanished`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/service.rs#L594 "fn vanished(&mut self, name: &str) {"
-[`LAST_RETRY`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/service.rs#L33 "const LAST_RETRY: Duration"
+[`spawn`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/auth/keyring/service.rs#L170 "pub fn spawn(config: Config)"
+[`same_user`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/keyring/src/prompter.rs#L70 "async fn same_user(&self, sender"
+[`turn_ends`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/keyring/src/service.rs#L610 "fn turn_ends(&self)"
+[`Exchange::send`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/keyring/src/exchange.rs#L109 "pub fn send(&self, secret: Option"
+[`command`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/keyring/src/service.rs#L705 "fn command(&mut self, command: Command) {"
+[`MAX_PROMPT_TEXT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/keyring/src/service.rs#L36 "pub const MAX_PROMPT_TEXT: usize"
+[`read_settings`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/auth/keyring/service.rs#L266 "pub fn read_settings(dir: &Path)"
+[`perform`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/keyring/src/service.rs#L528 "let yubikey = kind == Kind::Password"
+[`use_yubikey`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/keyring/src/service.rs#L780 "fn use_yubikey(&mut self) {"
+[`card_fingerprint`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/keyring/src/yubikey.rs#L96 "fn card_fingerprint(status: &[u8])"
+[`DECRYPT_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/keyring/src/lib.rs#L24 "pub const DECRYPT_TIMEOUT: Duration"
+[`verified`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/keyring/src/yubikey.rs#L111 "fn verified(status: &[u8]"
+[`next_ready`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/keyring/src/service.rs#L647 "fn next_ready(&mut self) {"
+[`footer`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/auth/keyring/view.rs#L397 "\"Touch your YubiKey now\""
+[`can_submit`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/auth/keyring/view.rs#L138 "pub fn can_submit(&self, state: &State)"
+[`NO_CARD_WARNING`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/keyring/src/lib.rs#L27 "pub const NO_CARD_WARNING"
+[`FAILED_WARNING`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/keyring/src/lib.rs#L25 "pub const FAILED_WARNING"
+[`asks_again`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/auth/keyring/view.rs#L464 "fn asks_again(prompt: &Prompt, submitted"
+[`CALL_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/keyring/src/lib.rs#L20 "pub const CALL_TIMEOUT: Duration"
+[`TURN_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/keyring/src/lib.rs#L21 "pub const TURN_TIMEOUT: Duration"
+[`vanished`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/keyring/src/service.rs#L630 "fn vanished(&mut self, name: &str) {"
+[`LAST_RETRY`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/keyring/src/service.rs#L34 "const LAST_RETRY: Duration"

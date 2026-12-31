@@ -2,7 +2,7 @@
 
 Apps put an icon in the bar over D-Bus, with the StatusNotifierItem protocol. deskshell keeps the list of these icons, reads what each one shows, and draws an app's menu itself. An app that does not answer never holds up the others.
 
-Describes v0.9.0. The code is in `crates/tray`, `crates/deskshell/src/bar/tray.rs`, `crates/deskshell/src/bar/menu.rs`. [All pages](README.md)
+Describes v0.9.1. The code is in `crates/tray`, `crates/deskshell/src/bar/tray.rs`, `crates/deskshell/src/bar/menu.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -76,20 +76,20 @@ The menu follows its icon when icons beside it come or go.
 | The tray does not start in 5 s | The bar runs without it until the next shell start. | No tray icons |
 | An icon name is not found, or its file is broken | The space stays empty. | An empty place that can be clicked |
 
-[`qualify`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/watcher.rs#L91 "pub(crate) fn qualify("
-[`has_owner`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/watcher.rs#L258 "async fn has_owner("
-[`add_address`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/host.rs#L732 "async fn add_address("
-[`loaded`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/host.rs#L807 "fn loaded(&mut self"
-[`insert_sorted`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/view.rs#L47 "pub(crate) fn insert_sorted("
-[`Calls`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/bus.rs#L126 "pub(crate) struct Calls<T>"
-[`owner_changed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/host.rs#L660 "async fn owner_changed("
-[`resolve`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/tray.rs#L228 "pub fn resolve("
-[`closest`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/pixmap.rs#L41 "pub fn closest("
-[`convert_one`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/pixmap.rs#L19 "pub(crate) fn convert_one("
-[`Typed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/wire.rs#L13 "pub(crate) struct Typed<T>"
-[`click_action`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/view.rs#L38 "pub fn click_action("
-[`open_menu`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/host.rs#L1093 "async fn open_menu("
-[`bar_open_menu`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/bars.rs#L1096 "fn bar_open_menu("
-[`MenuView::update`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/menu.rs#L127 "pub fn update(&mut self, message: Message)"
-[`click_entry`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/host.rs#L1415 "async fn click_entry("
-[`merge`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/tray/src/menu.rs#L214 "pub(crate) fn merge("
+[`qualify`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/tray/src/watcher.rs#L91 "pub(crate) fn qualify("
+[`has_owner`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/tray/src/watcher.rs#L258 "async fn has_owner("
+[`add_address`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/tray/src/host.rs#L732 "async fn add_address("
+[`loaded`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/tray/src/host.rs#L807 "fn loaded(&mut self"
+[`insert_sorted`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/tray/src/view.rs#L47 "pub(crate) fn insert_sorted("
+[`Calls`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/tray/src/bus.rs#L126 "pub(crate) struct Calls<T>"
+[`owner_changed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/tray/src/host.rs#L660 "async fn owner_changed("
+[`resolve`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/bar/tray.rs#L228 "pub fn resolve("
+[`closest`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/tray/src/pixmap.rs#L41 "pub fn closest("
+[`convert_one`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/tray/src/pixmap.rs#L19 "pub(crate) fn convert_one("
+[`Typed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/tray/src/wire.rs#L13 "pub(crate) struct Typed<T>"
+[`click_action`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/tray/src/view.rs#L38 "pub fn click_action("
+[`open_menu`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/tray/src/host.rs#L1093 "async fn open_menu("
+[`bar_open_menu`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/bars.rs#L1125 "fn bar_open_menu("
+[`MenuView::update`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/bar/menu.rs#L127 "pub fn update(&mut self, message: Message)"
+[`click_entry`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/tray/src/host.rs#L1415 "async fn click_entry("
+[`merge`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/tray/src/menu.rs#L214 "pub(crate) fn merge("
