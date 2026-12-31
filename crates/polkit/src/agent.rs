@@ -101,6 +101,7 @@ impl Agent {
             config,
             owner: None,
             asked: None,
+            asking: false,
             registered: false,
             refused: None,
             active: None,
@@ -179,6 +180,8 @@ struct Task {
     owner: Option<String>,
     /// The polkitd that got the last registration call, whatever it answered.
     asked: Option<String>,
+    /// Whether that call was not taken back since.
+    asking: bool,
     registered: bool,
     /// When the next registration is due.
     retry: Option<Instant>,
@@ -300,11 +303,13 @@ impl Task {
         // An earlier call that timed out may still have arrived, and polkitd refuses a second
         // agent for the session.
         if self.asked.as_ref() == Some(&owner) {
+            self.asking = false;
             let _ = registration
                 .unregister(&self.conn, &owner)
                 .await;
         }
         self.asked = Some(owner.clone());
+        self.asking = true;
         registration
             .register(&self.conn, &owner)
             .await?;
@@ -327,8 +332,9 @@ impl Task {
                     return;
                 }
                 // polkitd asks only an agent it has, so a registration that timed out did arrive.
-                // Another try would unregister first and end this request.
-                if !self.registered {
+                // Another try would unregister first and end this request. After an unregister
+                // the request can be older than it, and proves nothing.
+                if !self.registered && self.asking {
                     self.now_registered();
                 }
                 self.begin(begin, reply).await;

@@ -166,6 +166,36 @@ async fn a_request_proves_a_registration_that_got_no_answer() {
 }
 
 #[tokio::test]
+async fn a_request_older_than_an_unregister_proves_nothing() {
+    let h = Harness::with_faults(
+        Faults { mute: 1, mute_leave: 1, ..Faults::default() },
+        |config, _| {
+            config.register_timeout = Duration::from_millis(50);
+            config.register_retry = Duration::from_millis(400);
+        },
+    )
+    .await;
+    wait_until("the unregister", || {
+        h.authority.unregistered().len() == 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let old = h.begin("cookie-1");
+    let mut helper = h.helper.accept().await;
+    helper.hello().await;
+    h.authority
+        .cancel(&h.agent_name, "cookie-1")
+        .await
+        .unwrap();
+    assert!(reply(old).await.is_err());
+    wait_until("the second registration", || {
+        h.authority.registered().len() == 2
+    })
+    .await;
+    serves(&h, "cookie-2").await;
+}
+
+#[tokio::test]
 async fn a_hanging_registration_does_not_hold_up_shutdown() {
     let mut h = Harness::with_faults(
         Faults { mute: 1, ..Faults::default() },

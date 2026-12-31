@@ -211,6 +211,8 @@ pub struct Faults {
     pub lose: usize,
     /// Registers the agent and gives no answer.
     pub mute: usize,
+    /// Unregisters the agent and gives no answer.
+    pub mute_leave: usize,
     pub handover: Option<mpsc::UnboundedSender<Handover>>,
 }
 
@@ -225,10 +227,6 @@ fn take(left: &mut usize) -> bool {
     any
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "zbus deserializes interface arguments into owned values"
-)]
 #[interface(name = "org.freedesktop.PolicyKit1.Authority")]
 impl Authority {
     async fn register_authentication_agent_with_options(
@@ -274,16 +272,22 @@ impl Authority {
         Ok(())
     }
 
-    fn unregister_authentication_agent(
+    async fn unregister_authentication_agent(
         &self,
         subject: Subject,
         object_path: String,
     ) -> Result<(), PolkitError> {
-        let mut calls = self.calls.lock().unwrap();
-        calls.held = false;
-        calls
-            .unregistered
-            .push(registration(&subject, None, object_path, 0));
+        let hang = {
+            let mut calls = self.calls.lock().unwrap();
+            calls.held = false;
+            calls
+                .unregistered
+                .push(registration(&subject, None, object_path, 0));
+            take(&mut self.faults.lock().unwrap().mute_leave)
+        };
+        if hang {
+            std::future::pending::<()>().await;
+        }
         Ok(())
     }
 }
