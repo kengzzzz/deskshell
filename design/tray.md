@@ -2,7 +2,7 @@
 
 Apps put an icon in the bar over D-Bus, with the StatusNotifierItem protocol. deskshell keeps the list of these icons, reads what each one shows, and draws an app's menu itself. An app that does not answer never holds up the others.
 
-Describes v0.9.0. Code: `crates/tray`, `crates/deskshell/src/bar/tray.rs`, `crates/deskshell/src/bar/menu.rs`. [All pages](README.md)
+Describes v0.9.0. The code is in `crates/tray`, `crates/deskshell/src/bar/tray.rs`, `crates/deskshell/src/bar/menu.rs`. [All pages](README.md)
 
 ## What runs where
 

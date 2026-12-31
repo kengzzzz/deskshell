@@ -2,7 +2,7 @@
 
 The overview and the screen share picker show live pictures of windows and screens. A thread of the shell asks Hyprland for the pictures and keeps the newest one of each target. The panel draws it straight from the memory that Hyprland wrote, or from one copy of it.
 
-Describes v0.9.0. Code: `crates/wl`, `crates/deskshell/src/capture.rs`. [All pages](README.md)
+Describes v0.9.0. The code is in `crates/wl`, `crates/deskshell/src/capture.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -36,14 +36,14 @@ The thread takes dmabuf when all of these are true, and shared memory when one o
 
 - The GPU device was opened with the Vulkan extensions for it. deskshell adds them with [`install_device_hook`] before the first panel opens.
 - Hyprland captures on the same GPU.
-- One format and memory layout is in every list: what Hyprland offers for this target, what Hyprland can import, and what the driver can export. [`intersect`] makes this list.
+- One format and memory layout is in all three lists. They hold what Hyprland offers for this target, what Hyprland can import, and what the driver can export. [`intersect`] finds the common entries.
 - No dmabuf failed for this target since the panel opened.
 
 A window takes a format with transparency first, and a screen takes one without. [`choose`] decides this.
 
 ### Why the main thread submits the GPU work
 
-The capture thread needs the GPU for two things: a first small copy from each new dmabuf, which puts its memory into a known state, and the compare. It only records the commands and puts them into a list. The main thread sends them to the GPU, in one batch. The reason is a Vulkan rule. When a panel closes, the main thread waits for the whole device, and no other thread may send work during that wait. The type [`Uploads`] gives the capture thread the queue without the function to send.
+The capture thread needs the GPU for two things. The first is a small copy from each new dmabuf, which puts its memory into a known state. The second is the compare. It only records the commands and puts them into a list. The main thread sends them to the GPU, in one batch. The reason is a Vulkan rule. When a panel closes, the main thread waits for the whole device, and no other thread may send work during that wait. The type [`Uploads`] gives the capture thread the queue without the function to send.
 
 ## Buffers and time
 

@@ -1,8 +1,8 @@
 # Displays
 
-The Hub changes the brightness, the night light, VRR and HDR. The shell does not draw or color the screen itself: it asks the monitor, hyprsunset and Hyprland to do it.
+The Hub changes the brightness, the night light, VRR and HDR. The shell does not draw or color the screen itself. It asks the monitor, hyprsunset and Hyprland to do it.
 
-Describes v0.8.0. Code: `crates/system/src/brightness.rs`, `crates/system/src/ddc`, `crates/system/src/display.rs`, `crates/hypr/src/sunset.rs`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/system/src/brightness.rs`, `crates/system/src/ddc`, `crates/system/src/display.rs`, `crates/hypr/src/sunset.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -18,7 +18,7 @@ The Hub has four display controls. Each works on the running session, and two ar
 | --- | --- | --- | --- |
 | Brightness | The backlight of one monitor | Not by the shell | [`VCP_LUMINANCE`] |
 | Night light | The color temperature, through hyprsunset | Not by the shell, hyprsunset has its own schedule | [`Sunset::toggle`] |
-| VRR | Hyprland's `misc:vrr`: off, or on for fullscreen windows | `vrr-mode` | [`toggle_vrr`] |
+| VRR | Hyprland's `misc:vrr`, which is off, or on for fullscreen windows | `vrr-mode` | [`toggle_vrr`] |
 | HDR | The color mode of the focused monitor | `<monitor>.hdr` | [`toggle_hdr`] |
 
 ### One action at a time
@@ -79,7 +79,7 @@ VRR is set in Hyprland first and saved after that. HDR works the other way round
 | hyprsunset does not run or takes over 1 s | The tile is off and goes back to its old state. [`TIMEOUT`] | No night light |
 | Hyprland refuses the VRR change | Nothing is saved. | A toast with the reason |
 | The state file cannot be written | VRR changes, but only until the config is read again. HDR does not change. | A toast that says so |
-| The Hyprland config does not read the HDR file | After 2 s the file gets its old value. | A toast: “HDR did not switch” |
+| The Hyprland config does not read the HDR file | After 2 s the file gets its old value. | A toast that says “HDR did not switch” |
 
 [`VCP_LUMINANCE`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/system/src/ddc/mod.rs#L15 "pub const VCP_LUMINANCE"
 [`Sunset::toggle`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/hypr/src/sunset.rs#L268 "pub async fn toggle("

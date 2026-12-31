@@ -2,7 +2,7 @@
 
 The color picker shows a still picture of every monitor with a loupe beside the pointer. A click takes the color of one real pixel, copies it as `#RRGGBB` and gives it back to the command that asked.
 
-Describes v0.8.0. Code: `crates/deskshell/src/screenshot/pick.rs`, `crates/deskshell/src/shell/pick_link.rs`, `crates/core/src/screenshot`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/deskshell/src/screenshot/pick.rs`, `crates/deskshell/src/shell/pick_link.rs`, `crates/core/src/screenshot`. [All pages](README.md)
 
 ## What runs where
 

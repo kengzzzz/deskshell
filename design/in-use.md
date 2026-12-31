@@ -1,8 +1,8 @@
 # Mic and camera dots
 
-The bar shows a dot while an app uses the microphone or the camera, and the tooltip names the app. The shell only watches: it never opens either device for this.
+The bar shows a dot while an app uses the microphone or the camera, and the tooltip names the app. The shell only watches. It never opens either device for this.
 
-Describes v0.9.0. Code: `crates/media/src/mic`, `crates/system/src/camera`, `crates/deskshell/src/in_use.rs`, `crates/deskshell/src/bar/in_use.rs`. [All pages](README.md)
+Describes v0.9.0. The code is in `crates/media/src/mic`, `crates/system/src/camera`, `crates/deskshell/src/in_use.rs`, `crates/deskshell/src/bar/in_use.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -28,7 +28,7 @@ A noise filter records the real microphone and offers a virtual one. The apps th
 
 When nobody reads the virtual microphone, the filter itself is named. When only level meters read it, no dot shows. [`hidden`]
 
-The mute state does not matter: an app that records a muted microphone still gets a dot.
+The mute state does not matter. An app that records a muted microphone still gets a dot.
 
 ## When the camera counts as in use
 
@@ -37,9 +37,9 @@ The watcher never opens a camera, because that could turn it on or block another
 1. The kernel's inotify reports each open and close of `/dev/video*`, and nodes that come and go. [`NODE_EVENTS`] Without such an event the thread sleeps.
 2. After an event the watcher looks through the open files and the memory maps of all processes in `/proc` for one that holds the node. [`scan_process`] When more events come during the look, it looks again, up to 8 times. [`MAX_ROUNDS`]
 3. One second after the last event it looks once more.
-4. Processes that belong together count as one: a child is merged into the highest parent that also holds a camera. [`group`]
+4. Processes that belong together count as one. A child is merged into the highest parent that also holds a camera. [`group`]
 
-Only a node that belongs to a real device counts. [`is_hardware`] A virtual camera works like the virtual microphone: when the program that feeds it holds the real camera, the readers of the virtual camera are named. [`uses`]
+Only a node that belongs to a real device counts. [`is_hardware`] A virtual camera works like the virtual microphone. When the program that feeds it holds the real camera, the readers of the virtual camera are named. [`uses`]
 
 The shell cannot look into the processes of another user. When the last event of a node is an open and no process with that node is found, the user is “Unknown app”.
 
@@ -47,14 +47,14 @@ The shell cannot look into the processes of another user. When the last event of
 
 | In use for less than 1 s | In use for 1 s | No longer in use |
 | --- | --- | --- |
-| Nothing shows. Apps often open a device for a moment to see what it can do. | The dot shows: one color for the microphone, one for the camera. The tooltip names the apps. | The dot goes away at once. |
+| Nothing shows. Apps often open a device for a moment to see what it can do. | The dot shows, in one color for the microphone and another for the camera. The tooltip names the apps. | The dot goes away at once. |
 | The time counts for each recording and each camera. | The microphone is always first. | There is no last-used list. |
 
 Both waits are in the services, so the shell loop only gets users that count. [`Hold::update`] [`settle`]
 
 ### From a process to a name
 
-The first answer wins: [`Namer::name`]
+The first answer wins. [`Namer::name`]
 
 1. The process, or one of its parents, owns a window. The name is the app's name from its desktop entry, or the window's class.
 2. The process runs in a systemd unit made for an app. The name comes from the unit's name. [`unit_id`]

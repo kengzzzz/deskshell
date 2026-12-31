@@ -2,13 +2,13 @@
 
 The shell watches the clipboard and keeps a private history of what was copied, until logout. When deskshell itself copies something, a small separate process holds it, so a shell restart does not empty the clipboard.
 
-Describes v0.9.0. Code: `crates/wl/src/clipboard`, `crates/core/src/clipboard`, `crates/deskshell/src/panel/clipboard`. [All pages](README.md)
+Describes v0.9.0. The code is in `crates/wl/src/clipboard`, `crates/core/src/clipboard`, `crates/deskshell/src/panel/clipboard`. [All pages](README.md)
 
 ## What runs where
 
 ![Apps copy to Hyprland. The watcher thread in the shell reads each new copy and passes it to the shell loop, which stores it in files. The panel asks the shell loop to copy, remove or clear. For each copy the shell starts one clipboard serve process, which holds the selection in Hyprland so apps can paste it.](img/clipboard.svg)
 
-Top row: how a copy gets into the history. Bottom row: how deskshell copies something. The two meet in Hyprland, so the watcher also sees deskshell's own copies come back. That moves an entry to the top when it is copied again.
+The top row shows how a copy gets into the history. The bottom row shows how deskshell copies something. The two meet in Hyprland, so the watcher also sees deskshell's own copies come back. That moves an entry to the top when it is copied again.
 
 ## A copy comes in
 
@@ -31,7 +31,7 @@ Each new copy passes these checks in this order. A dropped copy only leaves a de
 
 ## The history
 
-An entry keeps up to three types: the file list, the best text and the best image. The main content is the image if there is one, then the file list, then the text. It decides how the row looks and what counts as the same copy.
+An entry keeps up to three types, which are the file list, the best text and the best image. The main content is the image if there is one, then the file list, then the text. It decides how the row looks and what counts as the same copy.
 
 The history holds at most 100 entries of 16 MiB each and 256 MiB in all. Past that, the oldest entries go. [`MAX_ENTRIES`]
 
@@ -48,7 +48,7 @@ This path serves the history panel, the launcher's calculator, the color picker 
 | Starting | Holding | Finishing |
 | --- | --- | --- |
 | Gets the types and bytes on stdin, sets the selection, then answers “ok”. | Answers every paste, up to 64 at once. A paste that takes no bytes for 5 s is cut. | Another app has the clipboard. Pastes that already run may finish. |
-| No “ok” in 2 s: it is killed and a toast says that the copy failed. | Ends when another app copies, or on Clear. | Exits when they are done, after 2 s at most. |
+| Without an “ok” in 2 s it is killed, and a toast says that the copy failed. | Ends when another app copies, or on Clear. | Exits when they are done, after 2 s at most. |
 
 The shell's side is [`copy_until`], the process runs [`serve`]. The unit has `KillMode=process`, so the process outlives a shell restart or crash.
 

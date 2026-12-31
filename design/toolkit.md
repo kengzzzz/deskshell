@@ -1,8 +1,8 @@
 # Theme and widgets
 
-The shell, the lock and the greeter are built from the same colors, fonts and widgets. One crate has all of them. It builds on iced, and changes iced where a desktop shell needs something else: no frame without a reason, motion that one setting controls, and text that works in Thai.
+The shell, the lock and the greeter are built from the same colors, fonts and widgets. One crate has all of them. It builds on iced, and changes iced where a desktop shell needs something else. It must draw no frame without a reason, follow one setting for motion, and show Thai text correctly.
 
-Describes v0.8.0. Code: `crates/ui`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/ui`. [All pages](README.md)
 
 ## What runs where
 

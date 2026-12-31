@@ -2,7 +2,7 @@
 
 The lock screen checks the PIN and the security key through PAM. Each try runs in a small process of its own, called `deskshell-pam`. So a try that waits for a touch can be ended at any time, and PAM modules never run inside the lock.
 
-Describes v0.8.0. Code: `crates/auth`, `crates/deskshell-pam`, `crates/deskshell-lock/src/attempt.rs`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/auth`, `crates/deskshell-pam`, `crates/deskshell-lock/src/attempt.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -15,7 +15,7 @@ The PIN flow has no clock and does no input or output. It takes one event and an
 | Idle | Key check | PAM | Unlocked |
 | --- | --- | --- | --- |
 | Characters go into the PIN, 63 at most. | Enter takes the PIN out of the field and looks for the key once more. | A `deskshell-pam` process runs. Its first prompt gets the PIN. | PAM reported success. |
-| Only while a key is plugged in and the account is not locked out. | No key: the PIN is dropped, and PAM does not start. | Any failure leads back to Idle, with a message. | The lock still confirms how the process ended, then unlocks. |
+| Only while a key is plugged in and the account is not locked out. | Without a key the PIN is dropped, and PAM does not start. | Any failure leads back to Idle, with a message. | The lock still confirms how the process ended, then unlocks. |
 
 The key check comes first for a reason. If PAM runs without a key, `pam_faillock` counts it as a failed try, and three of those lock the account. [`key_checked`]
 
@@ -62,14 +62,14 @@ Whether the key waits for a touch is read from the key itself, in the replies th
 
 `deskshell-pam` takes one argument, the PAM service. The lock uses `login`. The user is always the one who runs it. The process gets a nearly empty environment and no open files besides its input, output and error output. [`Worker::spawn`]
 
-Lock and process talk in frames: one letter, the length in 4 bytes, then the content, 4096 bytes at most. [`MAX_PAYLOAD`]
+Lock and process talk in frames. A frame is one letter, the length in 4 bytes, then the content, 4096 bytes at most. [`MAX_PAYLOAD`]
 
 | Letter | Direction | Meaning |
 | --- | --- | --- |
 | `P` | To the lock | PAM asks a question, for example for the PIN |
 | `I` | To the lock | PAM has a message, for example to touch the key |
 | `E` | To the lock | PAM has an error message |
-| `D` | To the lock | The result: success, or a code and a text |
+| `D` | To the lock | The result, which is a success, or a code and a text |
 | `A` | To the process | The answer to the last question |
 | `X` | To the process | Give up on the question. The lock does not use it, it ends the process instead. |
 

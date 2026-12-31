@@ -2,11 +2,11 @@
 
 The shell is the notification server of the session. It shows new notifications as toasts, keeps the last 100 in a history, and tells the sending app when the user clicks, replies or closes one.
 
-Describes v0.9.0. Code: `crates/notify`, `crates/deskshell/src/toasts`, `crates/deskshell/src/notification`, `crates/deskshell/src/notify_cmd.rs`. [All pages](README.md)
+Describes v0.9.0. The code is in `crates/notify`, `crates/deskshell/src/toasts`, `crates/deskshell/src/notification`, `crates/deskshell/src/notify_cmd.rs`. [All pages](README.md)
 
 ## What runs where
 
-The server has the bus name `org.freedesktop.Notifications` and follows version 1.3 of the freedesktop notification standard, with one addition: inline replies. It handles one call at a time, in the order they arrive. [`CAPABILITIES`]
+The server has the bus name `org.freedesktop.Notifications` and follows version 1.3 of the freedesktop notification standard. Its one addition is inline replies. It handles one call at a time, in the order they arrive. [`CAPABILITIES`]
 
 ![Apps and the deskshell notify command call the service over the session bus, and the service sends signals back. Inside the shell process the service gives the history and the popups to the shell loop, which draws the toasts and the Hub list and sends commands back. The service writes a state file. The shell loop asks Hyprland to focus a window when that window becomes urgent.](img/notifications.svg)
 

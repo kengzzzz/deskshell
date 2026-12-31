@@ -1,8 +1,8 @@
 # Second user bridge
 
-A second user of the PC can run apps, such as games, on the same desktop. `deskshell-bridge` connects the two users: windows, program starts, notifications, game shortcuts, a tray item and the game that is shown in Discord. Each of these is its own process, and most need only one direction.
+A second user of the PC can run apps, such as games, on the same desktop. `deskshell-bridge` connects the two users. It carries windows, program starts, notifications, game shortcuts, a tray item and the game that is shown in Discord. Each of these is its own process, and most need only one direction.
 
-Describes v0.8.0. Code: `crates/deskshell-bridge`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/deskshell-bridge`. [All pages](README.md)
 
 ## What runs where
 
@@ -21,7 +21,7 @@ The blue boxes are `deskshell-bridge` processes, named after the subcommand. The
 | `tray` | If a process with the name `steam` runs | Everything else, also Steam's own tray menu | [`steam_running`] |
 | `presence` | The Steam number of the running game and its start time | See [Game presence](presence.md) | [`running_games`] |
 
-The two sides of a socket talk in one simple format: the number of fields, then each field with its length. The reader has a limit for the number of fields and for the size, and checks it before it reads a field. [`read_fields`]
+The two sides of a socket talk in one simple format. The number of fields comes first, then each field with its length. The reader has a limit for the number of fields and for the size, and checks it before it reads a field. [`read_fields`]
 
 ## Start a program
 
@@ -66,7 +66,7 @@ When Steam of the second user makes a desktop shortcut for a game, `sync-shortcu
 
 ### Tray
 
-While Steam of the second user runs, the bar shows a tray item for it. The menu is fixed: open Steam, library, store, friends, settings and exit. A click sends the command through the launch socket. If two starts still wait for an answer, further clicks are dropped. [`MENU`] [`MAX_LAUNCHES`]
+While Steam of the second user runs, the bar shows a tray item for it. The menu always has the same entries, which are open Steam, library, store, friends, settings and exit. A click sends the command through the launch socket. If two starts still wait for an answer, further clicks are dropped. [`MENU`] [`MAX_LAUNCHES`]
 
 ## When something fails
 

@@ -2,7 +2,7 @@
 
 The shell follows media players, the sound devices and their volume, and the sound that plays. Three services do this. They do not depend on each other, so when one fails the other two go on.
 
-Describes v0.8.0. Code: `crates/media`, `crates/deskshell/src/panel/media`, `crates/deskshell/src/shell/media.rs`, `crates/deskshell/src/bar/media.rs`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/media`, `crates/deskshell/src/panel/media`, `crates/deskshell/src/shell/media.rs`, `crates/deskshell/src/bar/media.rs`. [All pages](README.md)
 
 ## What runs where
 

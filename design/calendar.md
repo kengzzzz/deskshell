@@ -2,7 +2,7 @@
 
 A click on the clock opens a month with the Thai public holidays. The left side shows days, months or years. The right side shows the selected day and the next holidays. The holidays come from a public Google calendar and are kept in a file, so they also show without a network.
 
-Describes v0.8.0. Code: `crates/deskshell/src/panel/calendar` and `crates/core/src/calendar.rs`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/deskshell/src/panel/calendar` and `crates/core/src/calendar.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -38,7 +38,7 @@ When the month changes, the new weeks slide in from the right for a later month 
 
 ## The selected day
 
-The right side shows the weekday, the date and the year in the Buddhist era, which is the year plus 543. For another day than today it adds the distance: Tomorrow, Yesterday, “22d” or “13d ago”. Below that are the holidays of the day and the list of the next ones. [`relative_text`]
+The right side shows the weekday, the date and the year in the Buddhist era, which is the year plus 543. For another day than today it adds the distance, such as Tomorrow, Yesterday, “22d” or “13d ago”. Below that are the holidays of the day and the list of the next ones. [`relative_text`]
 
 |  | Public holiday | Observance |
 | --- | --- | --- |

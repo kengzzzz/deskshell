@@ -1,6 +1,6 @@
 # deskshell design
 
-How each part of deskshell works, one page per part. The pages describe the design: what runs where, in which order things happen, what is checked, and what happens when something fails. Every claim that matters links to the code.
+How each part of deskshell works, one page per part. The pages describe the design. They show what runs where, in which order things happen, what is checked, and what happens when something fails. Every claim that matters links to the code.
 
 ## The processes
 
@@ -24,7 +24,7 @@ Each box named deskshell is its own process, so one can crash or restart without
 | Login | Session | Desktop |
 | --- | --- | --- |
 | greetd runs the greeter in its own Hyprland. The greeter passes the PIN and the messages between the person and greetd, which runs PAM. | greetd runs `deskshell session`. It sets the environment and starts Hyprland as a systemd unit, then the graphical session. | systemd starts the shell, the idle process and the wallpaper beside each other. |
-| Pages: [Greeter](greeter.md), [PIN and key check](unlock.md) | Page: [Session start](session.md) | Page: [Shell loop and panels](shell.md) |
+| See [Greeter](greeter.md) and [PIN and key check](unlock.md). | See [Session start](session.md). | See [Shell loop and panels](shell.md). |
 
 ## All pages
 

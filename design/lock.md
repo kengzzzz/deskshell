@@ -2,7 +2,7 @@
 
 The lock screen is a process of its own. It asks Hyprland for the session lock, draws on every monitor, and gives the lock back only after PAM accepts the PIN and the key touch. If it crashes, the session stays locked and systemd starts a new one.
 
-Describes v0.8.0. Code: `crates/deskshell-lock`, `crates/ui/src/lock`, `packaging/systemd/deskshell-lock.service`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/deskshell-lock`, `crates/ui/src/lock`, `packaging/systemd/deskshell-lock.service`. [All pages](README.md)
 
 ## What runs where
 
@@ -68,7 +68,7 @@ Pressing Enter starts one try. How the PIN and the key are checked is on [its ow
 
 Step 4 keeps systemd and the screen in agreement. Without it, a new lock request right after an unlock could find the unit still active and do nothing.
 
-Hyprland tells the shell when the lock begins and ends. The shell uses this for its own prompts: one that was opened before the lock waits, and takes keys again after the unlock. See [Admin prompts](polkit.md). [`LockChanged`]
+Hyprland tells the shell when the lock begins and ends. The shell uses this for its own prompts. One that was opened before the lock waits, and takes keys again after the unlock. See [Admin prompts](polkit.md). [`LockChanged`]
 
 ## Every way out
 

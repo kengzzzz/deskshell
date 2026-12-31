@@ -2,7 +2,7 @@
 
 The overview shows all numbered workspaces at once, one lane for each, with a live picture of every window. A window can be focused, moved to another workspace or put in another place, with the keyboard or the mouse. Hyprland does every change. The overview only asks for it and shows the result.
 
-Describes v0.8.0. Code: `crates/deskshell/src/panel/overview`, `crates/core/src/overview.rs`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/deskshell/src/panel/overview`, `crates/core/src/overview.rs`. [All pages](README.md)
 
 ## What runs where
 

@@ -1,8 +1,8 @@
 # Network and Bluetooth
 
-The shell shows and changes the state of NetworkManager and BlueZ. It keeps no network settings of its own: both services save theirs and go on without the shell.
+The shell shows and changes the state of NetworkManager and BlueZ. It keeps no network settings of its own. Both services save theirs and go on without the shell.
 
-Describes v0.8.0. Code: `crates/net`, `crates/deskshell/src/panel/hub/connections.rs`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/net`, `crates/deskshell/src/panel/hub/connections.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -46,8 +46,8 @@ A click on a network that is not connected does one of three things:
 ### What the task sends
 
 1. It looks up the network again in its own current state. A network that is gone or already connected ends here. [`connect`]
-2. A known network: activate its saved profile. With a new password, the password is put into the saved profile first, and the rest of the profile stays. [`Plan::Update`]
-3. A new network: NetworkManager makes a profile for the access point and saves it. [`Plan::Add`]
+2. For a known network, it activates the saved profile. With a new password, the password is put into the saved profile first, and the rest of the profile stays. [`Plan::Update`]
+3. For a new network, NetworkManager makes a profile for the access point and saves it. [`Plan::Add`]
 
 The answer to such a call only says that the connection starts. If it fails later, NetworkManager reports it with two signals, one for the connection and one with the reason, in any order. The task waits for both and shows one error. [`active_state`] A missing or wrong password opens the password field again. [`sync_error`]
 
@@ -63,7 +63,7 @@ The Hub uses the first adapter that BlueZ lists and shows its devices.
 
 ### On and off
 
-BlueZ turns every adapter on at boot. So off does two things, in this order: it tells BlueZ to power off, then it sets the adapter's soft block in the kernel. systemd restores that block at the next boot, so Bluetooth stays off.
+BlueZ turns every adapter on at boot. So off does two things in this order. It tells BlueZ to power off, then it sets the adapter's soft block in the kernel. systemd restores that block at the next boot, so Bluetooth stays off.
 
 On removes the block, and BlueZ then powers the adapter by itself. Without a block, the task tells BlueZ to power on. An adapter with a hardware block gives an error.
 

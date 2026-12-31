@@ -2,7 +2,7 @@
 
 The shell is one process with one message loop. Services watch the system on their own tasks and threads and send what changed to that loop. The loop holds all state, draws the bars and opens at most one panel at a time.
 
-Describes v0.9.0. Code: `crates/deskshell/src/shell.rs`, `services.rs`, `panels.rs` and `crates/deskshell/src/panel`. [All pages](README.md)
+Describes v0.9.0. The code is in `crates/deskshell/src/shell.rs`, `services.rs`, `panels.rs` and `crates/deskshell/src/panel`. [All pages](README.md)
 
 ## What runs where
 
@@ -14,7 +14,7 @@ Every arrow into the shell loop is one message. No other thread changes the stat
 
 A key press, a click, a new network, a finished download and an IPC call are all one kind of value, a `Message`. The loop takes one message, changes the state and starts follow-up work. [`Shell::handle`]
 
-A message also says which surfaces it may change: all, one, or none. Only those are drawn again. An idle shell therefore draws its bars once a minute, for the clock. [`redraw_scope`]
+A message also says whether it may change all surfaces, one, or none. Only those are drawn again. An idle shell therefore draws its bars once a minute, for the clock. [`redraw_scope`]
 
 Work that waits or blocks does not run in the loop. It runs in a tokio runtime with two worker threads and at most two threads for blocking calls. Some services have a thread of their own. [`WORKERS`] Most services hand over their newest state, so a slow moment skips old values and never builds a queue of them.
 
@@ -34,7 +34,7 @@ These services start one after the other, before the loop. A step that asks a bu
 
 ## Opening a panel
 
-There are ten panels. Six cover the whole monitor: launcher, overview, clipboard, keybindings, power menu and share picker. Four are popovers under the bar: Hub, calendar, media and updates. [`Panel::fullscreen`]
+There are eleven panels. The launcher, overview, clipboard, keybindings, power menu, share picker and AUR review cover the whole monitor. The Hub, calendar, media and updates are popovers under the bar. [`Panel::fullscreen`]
 
 A bar click, a key bind through `deskshell ipc` or another panel can ask for one. The request passes these checks in this order.
 
@@ -58,7 +58,7 @@ A panel takes the keyboard when it appears. A popover also asks Hyprland for a f
 
 ## Closing a panel
 
-These things close the open panel: Esc, a click outside its card, the same toggle again, another panel, an action that is done, and the loss of its monitor.
+The open panel closes on Esc, a click outside its card, the same toggle again, another panel, an action that is done, or the loss of its monitor.
 
 | Asked | Open | Closed |
 | --- | --- | --- |
@@ -86,7 +86,7 @@ A card that only asks for a touch on a security key takes no keyboard, so panels
 
 ## Two small panels
 
-**The power menu** has five actions: lock, log out, suspend, reboot and power off. It opens with Lock selected. A letter or an arrow only moves the selection, and Enter or a click runs it. No second question follows. The letters also work while the keyboard layout is not Latin. [`key_message`] The menu closes first, then the command starts. [`Action::command`]
+**The power menu** has five actions, which are lock, log out, suspend, reboot and power off. It opens with Lock selected. A letter or an arrow only moves the selection, and Enter or a click runs it. No second question follows. The letters also work while the keyboard layout is not Latin. [`key_message`] The menu closes first, then the command starts. [`Action::command`]
 
 **The keybindings panel** lists the binds that Hyprland knows. It reads them at each open and shows the last list until the answer is there. A bind without a description is left out. [`set_binds`] Binds that differ only in a direction or a number at the end become one row, such as “Focus workspace” with the keys 1 to 9. [`fold`] Five panels add their own keys, which Hyprland does not know.
 

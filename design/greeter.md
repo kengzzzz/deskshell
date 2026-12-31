@@ -1,8 +1,8 @@
 # Greeter
 
-The greeter is the login screen before any session runs. greetd starts it, and the two talk over a socket: the greeter shows the PIN field, greetd runs PAM and starts the session. It has a Hyprland of its own, which ends with it.
+The greeter is the login screen before any session runs. greetd starts it, and the two talk over a socket. The greeter shows the PIN field, and greetd runs PAM and starts the session. It has a Hyprland of its own, which ends with it.
 
-Describes v0.8.0. Code: `crates/deskshell-greeter`, `packaging/greetd`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/deskshell-greeter`, `packaging/greetd`. [All pages](README.md)
 
 ## What runs where
 
@@ -29,7 +29,7 @@ If the greeter ends without a login, the script does not end. It shows a short t
 | Idle | Key check | Login | Starting |
 | --- | --- | --- | --- |
 | The user picks a name and types the PIN. | Enter takes the PIN out of the field and looks for the key again. | greetd runs PAM and passes its questions on. | The view fades, then greetd is asked to start the session. |
-| The field works only with a key plugged in and no lockout. | No key: back to Idle, greetd hears nothing. | A failure is cancelled at greetd and leads back to Idle. | The greeter ends, and greetd starts the session. |
+| The field works only with a key plugged in and no lockout. | Without a key it goes back to Idle, and greetd hears nothing. | A failure is cancelled at greetd and leads back to Idle. | The greeter ends, and greetd starts the session. |
 
 Only the check that belongs to this Enter can start the login. The answer of an older check cannot. [`key_checked`] Every answer of greetd carries the number of its login, and one with an old number is dropped. [`greetd`]
 

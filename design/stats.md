@@ -2,7 +2,7 @@
 
 The Hub shows the load of the CPU, the memory and the GPU, and the batteries of wireless devices. While a game runs, a helper keeps the NVIDIA GPU busy with very small jobs.
 
-Describes v0.8.0. Code: `crates/system/src/stats.rs`, `crates/system/src/peripherals`, `crates/system/src/keepalive`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/system/src/stats.rs`, `crates/system/src/peripherals`, `crates/system/src/keepalive`. [All pages](README.md)
 
 ## What runs where
 
@@ -58,9 +58,9 @@ The NVIDIA driver can hold back the work of a game until another process sends w
 | Off | Running | Paused |
 | --- | --- | --- |
 | No game runs, and there is no helper. | The helper sends a job every 5 ms. | The helper waits and sends nothing. |
-| A game starts: running. | The user goes to another window: paused. The last game ends: off. | The game has the focus again: running. The last game ends: off. |
+| When a game starts, it goes to Running. | When the user goes to another window, it goes to Paused. When the last game ends, it goes to Off. | When the game has the focus again, it goes to Running. When the last game ends, it goes to Off. |
 
-The helper pauses only when the focused window surely is not a game: a window of the desktop user that belongs to no game process and to no X11 server. [`Focused::paused`] When the shell cannot tell, the helper runs.
+The helper pauses only when the focused window surely is not a game. Such a window belongs to the desktop user, but to no game process and to no X11 server. [`Focused::paused`] When the shell cannot tell, the helper runs.
 
 ### The helper process
 

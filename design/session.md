@@ -2,11 +2,11 @@
 
 The login runs `deskshell session`. It starts Hyprland as a systemd user unit, waits until Hyprland is ready, and then starts the shell and the other session programs. It stays until Hyprland ends, and puts the user's environment back.
 
-Describes v0.9.0. Code: `crates/deskshell/src/session.rs`, `crates/deskshell/src/launch.rs`, `crates/deskshell/src/watchdog.rs`, `packaging/systemd`. [All pages](README.md)
+Describes v0.9.0. The code is in `crates/deskshell/src/session.rs`, `crates/deskshell/src/launch.rs`, `crates/deskshell/src/watchdog.rs`, `packaging/systemd`. [All pages](README.md)
 
 ## What runs where
 
-![greetd runs deskshell session as the login process. It writes its files, sets the environment in the systemd user manager and asks it to start units: the login watcher, Hyprland, then the shell, idle and wallpaper. Hyprland puts its display names into the user manager. The watcher watches the login process. The shell starts an app with deskshell launch, which asks systemd for a scope and then becomes the app.](img/session.svg)
+![greetd runs deskshell session as the login process. It writes its files, sets the environment in the systemd user manager and asks it to start the units of the login watcher and Hyprland, then of the shell, idle and wallpaper. Hyprland puts its display names into the user manager. The watcher watches the login process. The shell starts an app with deskshell launch, which asks systemd for a scope and then becomes the app.](img/session.svg)
 
 The login process does not start Hyprland itself. It asks the user's systemd for each unit and waits for the answer. The numbers show the order.
 

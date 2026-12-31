@@ -2,7 +2,7 @@
 
 `deskshell-wallpaper` draws one picture on every monitor. It scales the picture once for each monitor size, gives the result to Hyprland and then sleeps until a monitor changes. It is its own small process and does not use the GPU.
 
-Describes v0.8.0. Code: `crates/deskshell-wallpaper`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/deskshell-wallpaper`. [All pages](README.md)
 
 ## What runs where
 

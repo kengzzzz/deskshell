@@ -2,7 +2,7 @@
 
 deskshell keeps a copy of Hyprland's monitors, workspaces and windows in memory. It reads the lists once, and then follows Hyprland's events. The same code sends commands to Hyprland, for example to focus a window.
 
-Describes v0.9.0. Code: `crates/hypr`. [All pages](README.md)
+Describes v0.9.0. The code is in `crates/hypr`. [All pages](README.md)
 
 ## What runs where
 

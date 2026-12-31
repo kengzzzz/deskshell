@@ -2,7 +2,7 @@
 
 A key bind or a script controls the running shell with `deskshell ipc TARGET FUNCTION`, for example `deskshell ipc launcher toggle`. The command connects to a socket of the shell, sends one call, prints the answer and exits.
 
-Describes v0.9.0. Code: `crates/ipc`, `crates/deskshell/src/cli.rs`, `crates/deskshell/src/lib.rs`, `crates/deskshell/src/panels.rs`. [All pages](README.md)
+Describes v0.9.0. The code is in `crates/ipc`, `crates/deskshell/src/cli.rs`, `crates/deskshell/src/lib.rs`, `crates/deskshell/src/panels.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -19,11 +19,11 @@ Each connection carries one call and one answer. A call is a version number, the
 | 1 | The command looks up the target, the function and the number of arguments in its table | Exit code 2, no connection is made | [`ipc_command`] |
 | 2 | It connects to `$XDG_RUNTIME_DIR/deskshell.sock`, for 2 s at most | The shell counts as not running | [`connect`] |
 | 3 | The shell checks that the caller is the same user | The connection is closed | [`serve`] |
-| 4 | It reads the call, within 1 s and up to 1 MiB | Late: closed. Too large: an error. | [`read_request`] |
+| 4 | It reads the call, within 1 s and up to 1 MiB | The connection is closed when the call is late. A call that is too large gets an error. | [`read_request`] |
 | 5 | It checks the call against its own table. After an update, the command can be newer than the running shell. | An error that names the problem | [`handle`] |
 | 6 | The call waits in a queue of 64 for the shell loop | An error when the time limit ends | [`QUEUE`] |
 | 7 | The shell loop runs it. A call whose caller already got a time-out is skipped, so a late “toggle” does not open a panel by surprise. |  | [`route`] |
-| 8 | The answer goes back: nothing, true or false, or a text | An error if the type is wrong | [`handle`][handle-2] |
+| 8 | The answer goes back. It is nothing, true or false, or a text. | An error if the type is wrong | [`handle`][handle-2] |
 
 Only one shell can own the socket. It holds a lock on `deskshell.sock.lock` as long as it runs. With this lock, a socket file that is already there must be from a shell that has ended, so it is replaced. [`Server::bind`]
 

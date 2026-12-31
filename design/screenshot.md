@@ -2,7 +2,7 @@
 
 The shell first takes a picture of every monitor and then shows the selector on top of these still pictures. So the selector is never in a screenshot, and what the user selects cannot move. The result is saved as a file and copied to the clipboard.
 
-Describes v0.8.0. Code: `crates/deskshell/src/screenshot`, `crates/deskshell/src/shell/screenshot_link.rs`, `crates/wl/src/shot.rs`, `crates/core/src/screenshot`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/deskshell/src/screenshot`, `crates/deskshell/src/shell/screenshot_link.rs`, `crates/wl/src/shot.rs`, `crates/core/src/screenshot`. [All pages](README.md)
 
 ## What runs where
 
@@ -12,19 +12,19 @@ The capture has its own connection to Hyprland and uses the `ext-image-copy-capt
 
 ## One screenshot
 
-`deskshell ipc screenshot area` shows the selector. `full` takes all monitors at once and shows nothing. The command gets its answer after step 3: `ok`, `locked` or `busy`.
+`deskshell ipc screenshot area` shows the selector. `full` takes all monitors at once and shows nothing. After step 3 the command gets its answer, which is `ok`, `locked` or `busy`.
 
 The lock is read again at every step that could show or keep a picture, because the session can lock at any moment. Only a lock service that systemd reports as `inactive` counts as unlocked. If the state cannot be read, the session counts as locked. [`unlocked`]
 
 |  | Step | What can end it here | Code |
 | --- | --- | --- | --- |
-| 1 | A new run gets a number. A run that still waits, captures or selects ends. | `area`: a password prompt has the keyboard. A toast says so. `full` goes on. | [`screenshot_trigger`]<br>[`Flow::reserve`] |
+| 1 | A new run gets a number. A run that still waits, captures or selects ends. | For `area`, a password prompt that has the keyboard. A toast says so. `full` goes on. | [`screenshot_trigger`]<br>[`Flow::reserve`] |
 | 2 | The lock is read. | The session is locked. | [`locked`] |
 | 3 | The run starts. | A newer run came in the meantime. | [`screenshot_start`] |
 | 4 | It waits until a panel that just closed is off the screen. That is Hyprland's fade time and one frame more. | Nothing | [`Clearance::wait`] |
 | 5 | The lock is read again. Then all monitors are captured together. | The lock or, for `area`, a prompt. One monitor fails, or 2 s pass. | [`screenshot_check`]<br>[`shot::capture`] |
 | 6 | The lock is read after the capture. | If it is locked, the pictures are dropped. | [`capture_then_check`] |
-| 7 | `area`: a selector opens on each monitor once its picture is ready. The lock is read before each one. | The lock, Esc, a prompt that opens | [`screenshot_convert`] |
+| 7 | For `area`, a selector opens on each monitor once its picture is ready. The lock is read before each one. | The lock, Esc, a prompt that opens | [`screenshot_convert`] |
 | 8 | The part is cut out and saved. | The lock before the save | [`save_then_check`] |
 | 9 | It is copied and a notification shows it. | The lock before the copy. The saved file is removed again. | [`screenshot_saved`] |
 

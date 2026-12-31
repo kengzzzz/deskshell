@@ -2,7 +2,7 @@
 
 The Hub sets one of three CPU modes. While a Steam game runs, the shell switches to Performance, and on some CPUs it keeps other programs away from the best cores.
 
-Describes v0.8.0. Code: `crates/system/src/cpufreq.rs`, `crates/system/src/boost.rs`, `crates/system/src/isolation.rs`, `packaging/udev`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/system/src/cpufreq.rs`, `crates/system/src/boost.rs`, `crates/system/src/isolation.rs`, `packaging/udev`. [All pages](README.md)
 
 ## What runs where
 
@@ -34,7 +34,7 @@ No helper runs as root for this. A udev rule gives the group `deskshell-power` t
 
 ## The game boost
 
-While a Steam game runs, the CPU mode is Performance. The shell looks through the process list every 2 s. [`INTERVAL`] A process is a game when these are true: [`game`]
+While a Steam game runs, the CPU mode is Performance. The shell looks through the process list every 2 s. [`INTERVAL`] A process is a game when both of these are true. [`game`]
 
 1. Its name is `reaper`, the program that Steam starts around each game.
 2. Its arguments have `SteamLaunch` followed by `AppId=`. [`steam_launch`]
@@ -44,7 +44,7 @@ A game with `GAME_CPU_BOOST=0` in its environment gets no boost. [`opted_out`] T
 | No game | Boosted | Ended |
 | --- | --- | --- |
 | The mode is the one that the user picked. | The mode is Performance. The shell keeps the earlier mode in memory. The saved mode in the file does not change. | The user's pick holds as long as a game runs. |
-| A game starts: boosted. | The last game ends: the earlier mode returns. The user picks a mode: ended. | The last game ends: no game, and the pick stays. |
+| When a game starts, it goes to Boosted. | When the last game ends, the earlier mode returns. When the user picks a mode, it goes to Ended. | When the last game ends, it goes to No game, and the pick stays. |
 
 The earlier mode returns only when it was Eco or Balanced and the live mode is still Performance. [`Boost::scan`] So a change that another program made is not undone.
 
@@ -54,7 +54,7 @@ User picks and boost changes go through one queue. A scan that ran while the mod
 
 Some CPUs have one group of cores with a much larger L3 cache, and games run best there. Isolation keeps everything else off these cores. The shell finds the largest L3 cache in `/sys`. When there is no single largest one, the Hub has no switch for isolation. [`Split::read`]
 
-The limit is systemd's `AllowedCPUs`, for two slices: `app.slice` of the user, which holds the apps, and `system-docker.slice`, for a machine that runs Docker there. [`Limit::limit`] Docker is limited only after the apps were.
+The limit is systemd's `AllowedCPUs`, and it is set on two slices. `app.slice` of the user holds the apps, and `system-docker.slice` is for a machine that runs Docker there. [`Limit::limit`] Docker is limited only after the apps were.
 
 | What happens | Isolation | Code |
 | --- | --- | --- |
@@ -77,7 +77,7 @@ A limit that somebody else set on a slice stays as it is. [`foreign`] One change
 | --- | --- | --- |
 | The user is not in the group, or the udev rule did not run | The mode does not change and is not saved. | A toast with the command that applies the rule |
 | The CPU has another frequency driver | The same. | A toast that names the driver |
-| The mode file cannot be written | The mode changes. | A toast: the mode will not survive a restart |
+| The mode file cannot be written | The mode changes. | A toast that the mode will not survive a restart |
 | The process list cannot be read | The game state holds until a scan works. | No change |
 | The user's systemd may not limit CPUs | Nothing is limited. It needs `Delegate=cpuset` on the user manager. [`delegated`] | A gray switch, and a toast after a press |
 | Docker runs in another slice, or a polkit rule for its slice is missing | The apps are limited, Docker is not. | The toast after a press says so |

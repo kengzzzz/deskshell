@@ -2,7 +2,7 @@
 
 `deskshell-idle` locks the session, turns the display off and suspends the PC when nobody uses it. It also makes a sleep wait until the session is locked. It is its own process, so a shell restart does not change its timers.
 
-Describes v0.8.0. Code: `crates/deskshell-idle`, `packaging/logind`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/deskshell-idle`, `packaging/logind`. [All pages](README.md)
 
 ## What runs where
 
@@ -35,7 +35,7 @@ A `loginctl lock-session` locks too, also while busy. `loginctl unlock-session` 
 
 For the last three, a step that is due while busy is skipped. When the last reason ends without input in between, all steps count their full time again from that moment. Without a skipped step, the end of a reason changes nothing. For media, the players are asked again every 30 s while a skipped step waits. [`skip`] [`rearm_check`]
 
-Example: music plays when the lock is due at minute 10, and stops at minute 12. The session locks at minute 22.
+For example, music plays when the lock is due at minute 10, and stops at minute 12. The session then locks at minute 22.
 
 These rules are the same while the session is locked. Music that plays keeps the display on then too.
 

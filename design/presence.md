@@ -2,13 +2,13 @@
 
 Discord of the desktop user cannot see the games that a second user plays on the same desktop. `deskshell-bridge presence` finds the running Steam game of the second user and tells Discord, so the profile shows it as usual.
 
-Describes v0.8.0. Code: `crates/deskshell-bridge/src/presence.rs`. The other bridges are on [Second user bridge](bridge.md). [All pages](README.md)
+Describes v0.8.0. The code is in `crates/deskshell-bridge/src/presence.rs`. The other bridges are on [Second user bridge](bridge.md). [All pages](README.md)
 
 ## What runs where
 
 ![The loop of the presence process looks at the second user's processes in /proc every 2 seconds. It reads the game list from a cache file and tells Discord the game and its start time over a socket. When the list is needed, a separate thread fetches it from discord.com and writes the cache file.](img/presence.svg)
 
-The process runs as the desktop user and only reads from the second user. It takes two numbers: the Steam id of the game and the time when it started. [`running_games`]
+The process runs as the desktop user and only reads from the second user. It takes two numbers, which are the Steam id of the game and the time when it started. [`running_games`]
 
 ## Which game is shown
 
@@ -30,7 +30,7 @@ Discord listens on a socket `discord-ipc-0` to `discord-ipc-9`. The bridge takes
 
 | No game | Connect | Shown | Refused |
 | --- | --- | --- | --- |
-| There is no connection. | Say which game, wait until Discord is ready, send the start time, and wait for the answer. | Every 2 s: does the game still run, and did Discord send something? Pings are answered. | The game is left alone. Another game can be shown. |
+| There is no connection. | Say which game, wait until Discord is ready, send the start time, and wait for the answer. | Every 2 s it checks whether the game still runs and whether Discord sent something. Pings are answered. | The game is left alone. Another game can be shown. |
 | Ends when a known game runs. | 5 s to connect, then 5 s for the rest. | Ends when the game ends or Discord closes. | 1 min |
 
 When the game ends, the bridge closes the connection. [`service`] [`Setup`]

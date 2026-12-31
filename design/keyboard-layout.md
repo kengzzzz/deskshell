@@ -2,7 +2,7 @@
 
 For people who type in more than one keyboard layout. deskshell remembers the layout of each window and of each panel with a text field, and sets it when that window or panel gets the keyboard. A PIN prompt always gets the first layout.
 
-Describes v0.9.0. Code: `crates/deskshell/src/keyboard_layout`, `crates/deskshell/src/shell/keyboard_link.rs`. [All pages](README.md)
+Describes v0.9.0. The code is in `crates/deskshell/src/keyboard_layout`, `crates/deskshell/src/shell/keyboard_link.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -19,7 +19,7 @@ The shell knows which of its own surfaces has the keyboard, because Wayland tell
 | A window | Its own, or the first one for a new window | Saved for this window until it closes |
 | Launcher, clipboard, key binds, Hub | Its own, or the first one | Saved for this panel |
 | A PIN prompt | Always the first one | Undone |
-| A password: keyring prompt, Wi-Fi password in the Hub | The first one | Works, but is not saved. The next prompt starts with the first layout again. |
+| A password field, in the keyring prompt or for Wi-Fi in the Hub | The first one | Works, but is not saved. The next prompt starts with the first layout again. |
 | Other panels and menus, such as the overview | Stays as it is | Works, but is not saved |
 | No window, or the lock | Stays as it is | Not touched |
 
@@ -29,8 +29,8 @@ One function holds these rules. It only decides, and the module then does what i
 
 The module does not follow the layout from event to event. Each event only makes it look, and it decides from what Hyprland says at that moment. [`look`]
 
-1. Something wakes it: a new focus, a layout switch, a config reload, a reconnect, another panel, a lock or an unlock. Events that already wait are taken together. [`note`]
-2. It asks Hyprland in one request: is the session locked, which window is active, and which layout does each keyboard have. [`COMMANDS`]
+1. It is woken by a new focus, a layout switch, a config reload, a reconnect, another panel, a lock or an unlock. Events that already wait are taken together. [`note`]
+2. It asks Hyprland in one request whether the session is locked, which window is active, and which layout each keyboard has. [`COMMANDS`]
 3. If the session is locked, it stops here until the unlock.
 4. If something new came in during the request, the answer can be old. It asks again.
 5. If the keyboard went to another window or panel, it looks up that layout and sets it. Nothing is saved.

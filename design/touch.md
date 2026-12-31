@@ -2,7 +2,7 @@
 
 A YubiKey blinks when it waits for a touch, but no program says so on the screen. The shell finds out by itself and shows a small card, “Touch your YubiKey”. It works for sudo and browsers, and for GnuPG and SSH keys on the card.
 
-Describes v0.8.0. Code: `crates/auth/src/touch`, `crates/deskshell-gpg`, `crates/deskshell/src/auth/touch.rs`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/auth/src/touch`, `crates/deskshell-gpg`, `crates/deskshell/src/auth/touch.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -16,7 +16,7 @@ The key has two parts that work in different ways, so there are two ways to noti
 
 This covers sudo and every other program that uses the FIDO part of the key. The reader goes through the raw input devices and opens those that describe themselves as FIDO. [`fido`] It opens them for reading only. A watch on `/dev` finds a key that is plugged in later. The reader has its own thread, because a device that hangs would also hang the thread that opens or closes it. [`spawn_fido`]
 
-While the key waits, it repeats a short message. Each reply is one of three kinds: [`classify`]
+While the key waits, it repeats a short message. Each reply is one of three kinds. [`classify`]
 
 | The key says | What it means | Effect |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ The [lock screen](unlock.md) runs the same reader in its own process, and the sh
 
 `gpg` and `ssh` talk to `gpg-agent` through two sockets, one for each. `deskshell-gpg` puts its own sockets in their place and passes everything on. It is a separate process, so GnuPG works the same without the shell. It serves only programs of the same user. [`relay`]
 
-The name of the socket must never be missing, not even for a moment. `gpg` would start a second agent, and the running one ends when its socket is deleted. So the exchange uses only links and renames: [`install`]
+The name of the socket must never be missing, not even for a moment. `gpg` would start a second agent, and the running one ends when its socket is deleted. So the exchange uses only links and renames. [`install`]
 
 |  | Step | Code |
 | --- | --- | --- |
@@ -64,7 +64,7 @@ A key that needs no touch answers fast and shows nothing. If the card needs more
 
 ## The card
 
-The card is 480 pixels wide, hangs under the bar and takes no keyboard. Its second line says whether GnuPG or a security key request waits. It stays away in these cases: [`TouchPrompt::set`]
+The card is 480 pixels wide, hangs under the bar and takes no keyboard. Its second line says whether GnuPG or a security key request waits. It stays away in these cases. [`TouchPrompt::set`]
 
 | Case | Why |
 | --- | --- |
