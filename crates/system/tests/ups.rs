@@ -514,7 +514,7 @@ async fn a_config_that_cannot_be_used_shows_and_tells_why() {
     assert_eq!(told.0, "Cannot use ups.toml");
     assert!(
         told.1
-            .ends_with("\nunknown field `poweroff`"),
+            .starts_with("Unknown field `poweroff`. Nothing"),
         "{}",
         told.1
     );

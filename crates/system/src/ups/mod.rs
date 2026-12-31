@@ -118,10 +118,14 @@ pub(crate) fn reject(
     effects: &mpsc::UnboundedSender<Effect>,
 ) {
     state.send_modify(|state| state.ups = Some(Ups::BadConfig));
+    let mut reason = reason.to_owned();
+    if let Some(first) = reason.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
     let _ = effects.send(Effect::Notify {
         summary: String::from("Cannot use ups.toml"),
         body: format!(
-            "Nothing watches the UPS until the file is fixed and the shell restarts.\n{reason}"
+            "{reason}. Nothing watches the UPS until the file is fixed and the shell restarts."
         ),
         critical: true,
     });
