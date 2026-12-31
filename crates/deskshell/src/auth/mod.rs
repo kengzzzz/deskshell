@@ -895,7 +895,7 @@ pub fn start(forced_env: &[EnvChange], runtime: &tokio::runtime::Runtime) -> (Bo
                 tokio::time::timeout(POLKIT_START, polkit::start(user))
                     .await
                     .unwrap_or_else(|_| {
-                        warn!("the polkit agent took too long to start, running without one");
+                        warn!("the system bus took too long, running without a polkit agent");
                         None
                     })
             })

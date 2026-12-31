@@ -23,6 +23,9 @@ const PAM_MAX_RESP_SIZE: usize = 512;
 pub const MAX_RESPONSE: usize = PAM_MAX_RESP_SIZE - 2;
 // Bounds how long a stuck helper can hold up cancels and shutdown.
 pub const RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
+pub const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
+/// The first wait after a failed registration. It doubles with every failure.
+pub const REGISTER_RETRY: Duration = Duration::from_secs(1);
 
 pub const OBJECT_PATH: &str = "/org/deskshell/PolkitAgent";
 pub const HELPER_SOCKET: &str = "/run/polkit/agent-helper.socket";
@@ -36,6 +39,8 @@ pub struct Config {
     pub helper_program: PathBuf,
     /// The user the agent picks among the identities (pam_u2f maps only this user).
     pub user: String,
+    pub register_timeout: Duration,
+    pub register_retry: Duration,
 }
 
 impl Config {
@@ -45,6 +50,8 @@ impl Config {
             helper_socket: PathBuf::from(HELPER_SOCKET),
             helper_program: PathBuf::from(HELPER_PROGRAM),
             user: user.into(),
+            register_timeout: REGISTER_TIMEOUT,
+            register_retry: REGISTER_RETRY,
         }
     }
 }
@@ -55,10 +62,6 @@ pub enum Error {
     ObjectPath(String),
     #[error("this connection already serves an object at {0}")]
     PathTaken(String),
-    #[error("no logind session for the agent: {0}")]
-    NoSession(String),
-    #[error("polkitd refused the registration: {0}")]
-    Register(zbus::Error),
     #[error("D-Bus: {0}")]
     DBus(#[from] zbus::Error),
 }

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use deskshell_polkit::{Agent, Config, Event, Flow};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -34,6 +34,18 @@ pub async fn within<F: Future>(future: F) -> F::Output {
     tokio::time::timeout(TIMEOUT, future)
         .await
         .expect("timed out")
+}
+
+pub async fn wait_until(what: &str, ready: impl Fn() -> bool) {
+    let polled = tokio::time::timeout(TIMEOUT, async {
+        while !ready() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    assert!(
+        polled.await.is_ok(),
+        "timed out waiting for {what}"
+    );
 }
 
 /// A short directory under /tmp, because socket paths must stay under 108 bytes.
@@ -152,6 +164,10 @@ pub struct Registration {
 pub struct Calls {
     pub registered: Vec<Registration>,
     pub unregistered: Vec<Registration>,
+    pub refused: Vec<Instant>,
+    /// Registrations that got no answer.
+    pub hung: usize,
+    held: bool,
 }
 
 #[derive(Debug, zbus::DBusError)]
@@ -187,10 +203,26 @@ fn registration(
 
 pub type Handover = tokio::sync::oneshot::Sender<()>;
 
+/// What the fake polkitd does to its first registrations.
+#[derive(Default)]
+pub struct Faults {
+    pub refuse: usize,
+    /// Gives no answer and forgets the call.
+    pub lose: usize,
+    /// Registers the agent and gives no answer.
+    pub mute: usize,
+    pub handover: Option<mpsc::UnboundedSender<Handover>>,
+}
+
 struct Authority {
     calls: Arc<Mutex<Calls>>,
-    refuse: bool,
-    handover: Option<mpsc::UnboundedSender<Handover>>,
+    faults: Mutex<Faults>,
+}
+
+fn take(left: &mut usize) -> bool {
+    let any = *left > 0;
+    *left = left.saturating_sub(1);
+    any
 }
 
 #[expect(
@@ -206,22 +238,34 @@ impl Authority {
         object_path: String,
         options: HashMap<String, OwnedVariant>,
     ) -> Result<(), PolkitError> {
-        if self.refuse {
-            return Err(PolkitError::Failed(
-                "An authentication agent already exists for the given subject".into(),
-            ));
+        let (hang, handover) = {
+            let mut calls = self.calls.lock().unwrap();
+            let mut faults = self.faults.lock().unwrap();
+            // The real one refuses a second agent for a session, the same caller's too.
+            if calls.held || take(&mut faults.refuse) {
+                calls.refused.push(Instant::now());
+                return Err(PolkitError::Failed(
+                    "An authentication agent already exists for the given subject".into(),
+                ));
+            }
+            let lost = take(&mut faults.lose);
+            let hang = lost || take(&mut faults.mute);
+            calls.hung += usize::from(hang);
+            if !lost {
+                calls.held = true;
+                calls.registered.push(registration(
+                    &subject,
+                    Some(locale),
+                    object_path,
+                    options.len(),
+                ));
+            }
+            (hang, faults.handover.clone())
+        };
+        if hang {
+            std::future::pending::<()>().await;
         }
-        self.calls
-            .lock()
-            .unwrap()
-            .registered
-            .push(registration(
-                &subject,
-                Some(locale),
-                object_path,
-                options.len(),
-            ));
-        if let Some(handover) = &self.handover {
+        if let Some(handover) = handover {
             let (done, taken) = tokio::sync::oneshot::channel();
             if handover.send(done).is_ok() {
                 let _ = taken.await;
@@ -235,9 +279,9 @@ impl Authority {
         subject: Subject,
         object_path: String,
     ) -> Result<(), PolkitError> {
-        self.calls
-            .lock()
-            .unwrap()
+        let mut calls = self.calls.lock().unwrap();
+        calls.held = false;
+        calls
             .unregistered
             .push(registration(&subject, None, object_path, 0));
         Ok(())
@@ -251,30 +295,23 @@ pub struct FakeAuthority {
 
 impl FakeAuthority {
     pub async fn start(bus: &PrivateBus) -> Self {
-        Self::with(bus, false, None).await
-    }
-
-    pub async fn refusing(bus: &PrivateBus) -> Self {
-        Self::with(bus, true, None).await
+        Self::with(bus, Faults::default()).await
     }
 
     /// Lets the test hand the name to another polkitd before it answers a registration.
     pub async fn handing_over(bus: &PrivateBus) -> (Self, mpsc::UnboundedReceiver<Handover>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (Self::with(bus, false, Some(tx)).await, rx)
+        let faults = Faults { handover: Some(tx), ..Faults::default() };
+        (Self::with(bus, faults).await, rx)
     }
 
-    async fn with(
-        bus: &PrivateBus,
-        refuse: bool,
-        handover: Option<mpsc::UnboundedSender<Handover>>,
-    ) -> Self {
+    pub async fn with(bus: &PrivateBus, faults: Faults) -> Self {
         let calls = Arc::new(Mutex::new(Calls::default()));
         let conn = bus.connect().await;
         conn.object_server()
             .at(
                 "/org/freedesktop/PolicyKit1/Authority",
-                Authority { calls: Arc::clone(&calls), refuse, handover },
+                Authority { calls: Arc::clone(&calls), faults: Mutex::new(faults) },
             )
             .await
             .unwrap();
@@ -282,6 +319,30 @@ impl FakeAuthority {
             .await
             .unwrap();
         Self { conn, calls }
+    }
+
+    pub async fn wait_registered(&self) {
+        wait_until("a registration", || {
+            !self
+                .calls
+                .lock()
+                .unwrap()
+                .registered
+                .is_empty()
+        })
+        .await;
+    }
+
+    pub async fn wait_unregistered(&self) {
+        wait_until("an unregistration", || {
+            !self
+                .calls
+                .lock()
+                .unwrap()
+                .unregistered
+                .is_empty()
+        })
+        .await;
     }
 
     pub fn registered(&self) -> Vec<Registration> {
@@ -476,7 +537,8 @@ pub fn idle_config(dir: &TestDir) -> Config {
         object_path: PATH.to_owned(),
         helper_socket: dir.join("no-such.sock"),
         helper_program: dir.join("no-such-helper"),
-        user: "root".to_owned(),
+        register_retry: Duration::from_millis(20),
+        ..Config::new("root")
     }
 }
 
@@ -490,21 +552,24 @@ impl Harness {
     }
 
     pub async fn with_config(configure: impl FnOnce(&mut Config, &TestDir)) -> Self {
+        Self::with_faults(Faults::default(), configure).await
+    }
+
+    pub async fn with_faults(
+        faults: Faults,
+        configure: impl FnOnce(&mut Config, &TestDir),
+    ) -> Self {
         let bus = PrivateBus::start();
         let dir = TestDir::new();
         let helper = FakeHelper::bind(&dir.join("helper.sock"));
-        let authority = FakeAuthority::start(&bus).await;
+        let authority = FakeAuthority::with(&bus, faults).await;
         let agent_conn = bus.connect().await;
-        let mut config = Config {
-            object_path: PATH.to_owned(),
-            helper_socket: dir.join("helper.sock"),
-            helper_program: dir.join("no-such-helper"),
-            user: "root".to_owned(),
-        };
+        let mut config = Config { helper_socket: dir.join("helper.sock"), ..idle_config(&dir) };
         configure(&mut config, &dir);
         let (agent, flow, events) = Agent::start_in_session(&agent_conn, config, SESSION)
             .await
             .expect("start the agent");
+        authority.wait_registered().await;
         let agent_name = agent_conn
             .unique_name()
             .unwrap()

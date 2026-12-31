@@ -118,7 +118,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    log("registered".to_owned());
+    log("started".to_owned());
 
     let deadline = tokio::time::Instant::now() + args.timeout;
     let mut last: Option<Flow> = None;

@@ -2,16 +2,18 @@
 
 use std::collections::VecDeque;
 use std::io;
+use std::ops::ControlFlow;
+use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tracing::{debug, info, warn};
 use zbus::export::futures_core::Stream;
 use zbus::fdo::{DBusProxy, NameOwnerChanged, NameOwnerChangedStream};
-use zbus::names::{BusName, WellKnownName};
 use zbus::{Connection, ObjectPath};
 
-use crate::authority::{self, BUS_NAME, Registration};
+use crate::authority::{self, BUS_NAME, Refused, Registration};
 use crate::escape::Line;
 use crate::helper::{Conversation, Output};
 use crate::identity::{self, Offered};
@@ -21,6 +23,7 @@ use crate::{Command, Config, Error, Event, Flow, Response, Stage, check_response
 // zbus runs each call in its own task, so a CancelAuthentication can overtake its
 // BeginAuthentication. Unknown cancelled cookies are remembered for that.
 const EARLY_CANCELS: usize = 16;
+const LAST_RETRY: Duration = Duration::from_secs(30);
 
 /// Dropping it stops the agent like [`Agent::shutdown`], in the background.
 pub struct Agent {
@@ -29,37 +32,32 @@ pub struct Agent {
     task: Option<JoinHandle<()>>,
 }
 
+type Started = (
+    Agent,
+    watch::Receiver<Option<Flow>>,
+    mpsc::UnboundedReceiver<Event>,
+);
+
 impl Agent {
     /// Registers for the logind session of this process, else the display session of its user.
-    pub async fn start(
-        conn: &Connection,
-        config: Config,
-    ) -> Result<
-        (
-            Self,
-            watch::Receiver<Option<Flow>>,
-            mpsc::UnboundedReceiver<Event>,
-        ),
-        Error,
-    > {
-        let session = crate::session::find(conn, std::process::id())
-            .await
-            .map_err(Error::NoSession)?;
-        Self::start_in_session(conn, config, &session).await
+    /// The registration runs in the background and is tried again until polkitd takes it.
+    pub async fn start(conn: &Connection, config: Config) -> Result<Started, Error> {
+        Self::start_for(conn, config, None).await
     }
 
     pub async fn start_in_session(
         conn: &Connection,
         config: Config,
         session_id: &str,
-    ) -> Result<
-        (
-            Self,
-            watch::Receiver<Option<Flow>>,
-            mpsc::UnboundedReceiver<Event>,
-        ),
-        Error,
-    > {
+    ) -> Result<Started, Error> {
+        Self::start_for(conn, config, Some(session_id.to_owned())).await
+    }
+
+    async fn start_for(
+        conn: &Connection,
+        config: Config,
+        session: Option<String>,
+    ) -> Result<Started, Error> {
         let path = ObjectPath::try_from(config.object_path.as_str())
             .map_err(|_| Error::ObjectPath(config.object_path.clone()))?
             .into_owned();
@@ -72,50 +70,23 @@ impl Agent {
         {
             return Err(Error::PathTaken(config.object_path));
         }
-
-        let registration = Registration {
-            session_id: session_id.to_owned(),
-            locale: authority::locale(|key| std::env::var(key).ok()),
-            object_path: config.object_path.clone(),
-        };
-        // Register with the unique name looked up first, so a takeover in between shows up as
-        // an owner change. A lookup after the call could name a polkitd that never saw us.
-        let setup = async {
-            let bus = DBusProxy::new(conn).await?;
-            // Subscribed before registering, so a polkitd restart in between is not missed.
-            let owners = bus
+        // Subscribed before registering, so a polkitd restart in between is not missed.
+        let subscribe = async {
+            DBusProxy::new(conn)
+                .await?
                 .receive_name_owner_changed_with_args(&[(0, BUS_NAME)])
-                .await?;
-            // polkitd starts on demand. A call to the well-known name would start it, but the
-            // lookup below needs it running first. If it can't start, the lookup fails.
-            if let Err(error) = bus
-                .start_service_by_name(WellKnownName::from_static_str(BUS_NAME)?, 0)
                 .await
-            {
-                debug!(%error, "polkitd could not be started");
-            }
-            let owner = bus
-                .get_name_owner(BusName::from_static_str(BUS_NAME)?)
-                .await
-                .map_err(|error| Error::Register(error.into()))?
-                .to_string();
-            registration
-                .register(conn, &owner)
-                .await
-                .map_err(Error::Register)?;
-            Ok::<_, Error>((owners, Some(owner)))
         };
-        let (owners, owner) = match setup.await {
-            Ok(setup) => setup,
+        let owners = match subscribe.await {
+            Ok(owners) => owners,
             Err(error) => {
                 let _ = conn
                     .object_server()
                     .remove::<Listener, _>(&path)
                     .await;
-                return Err(error);
+                return Err(error.into());
             }
         };
-        info!(session = session_id, path = %path, "registered as the polkit agent");
 
         let (flow_tx, flow) = watch::channel(None);
         let (events_tx, events) = mpsc::unbounded_channel();
@@ -124,10 +95,14 @@ impl Agent {
         let (stop_tx, stop) = oneshot::channel();
         let task = Task {
             conn: conn.clone(),
+            registration: session.map(|session| Registration::new(session, &config.object_path)),
+            retry: Some(Instant::now()),
+            wait: config.register_retry,
             config,
-            registration,
-            owner,
-            registered: true,
+            owner: None,
+            asked: None,
+            registered: false,
+            refused: None,
             active: None,
             queue: VecDeque::new(),
             early_cancels: VecDeque::new(),
@@ -197,11 +172,19 @@ struct Active {
 struct Task {
     conn: Connection,
     config: Config,
-    registration: Registration,
+    /// `None` until logind named the session.
+    registration: Option<Registration>,
     // Only polkitd's unique name may call the agent. Its bus policy already allows only root,
     // so this guards a misconfigured bus.
     owner: Option<String>,
+    /// The polkitd that got the last registration call, whatever it answered.
+    asked: Option<String>,
     registered: bool,
+    /// When the next registration is due.
+    retry: Option<Instant>,
+    wait: Duration,
+    /// The last failure, so one that repeats is logged once.
+    refused: Option<String>,
     active: Option<Active>,
     queue: VecDeque<Pending>,
     early_cancels: VecDeque<String>,
@@ -220,18 +203,35 @@ impl Task {
                 Some(incoming) = channels.incoming.recv() => self.incoming(incoming).await,
                 Some(command) = channels.commands.recv() => self.command(command).await,
                 Some((id, output)) = channels.outputs.recv() => self.output(id, output).await,
-                Some(change) = next(&mut channels.owners) => self.owner_changed(&change).await,
+                Some(change) = next(&mut channels.owners) => {
+                    if self.owner_changed(&change, &mut channels.stop).await.is_break() {
+                        break;
+                    }
+                }
+                () = tokio::time::sleep_until(self.retry.unwrap_or_else(Instant::now)),
+                    if self.retry.is_some() =>
+                {
+                    if self.register(None, &mut channels.stop).await.is_break() {
+                        break;
+                    }
+                }
             }
         }
         self.cancel_all("The authentication agent is shutting down.");
-        if self.registered
-            && let Some(owner) = &self.owner
-            && let Err(error) = self
-                .registration
-                .unregister(&self.conn, owner)
-                .await
-        {
-            warn!(%error, "unregistering the polkit agent failed");
+        if let (Some(registration), Some(owner)) = (&self.registration, &self.owner) {
+            let left = if self.registered {
+                registration
+                    .unregister(&self.conn, owner)
+                    .await
+            } else {
+                // That polkitd may hang, so nothing waits for its answer.
+                registration
+                    .forget(&self.conn, owner)
+                    .await
+            };
+            if let Err(error) = left {
+                warn!(%error, "unregistering the polkit agent failed");
+            }
         }
         let _ = self
             .conn
@@ -239,6 +239,76 @@ impl Task {
             .remove::<Listener, _>(self.config.object_path.as_str())
             .await;
         info!("the polkit agent stopped");
+    }
+
+    /// `owner` is a polkitd that just took the name. Breaks when the agent was stopped meanwhile.
+    async fn register(
+        &mut self,
+        owner: Option<String>,
+        stop: &mut oneshot::Receiver<()>,
+    ) -> ControlFlow<()> {
+        let limit = self.config.register_timeout;
+        let result = tokio::select! {
+            _ = stop => return ControlFlow::Break(()),
+            result = tokio::time::timeout(limit, self.ask_polkitd(owner)) => {
+                result.unwrap_or(Err(Refused::TimedOut(limit)))
+            }
+        };
+        match result {
+            Ok(()) => self.now_registered(),
+            Err(error) => {
+                self.retry = Some(Instant::now() + self.wait);
+                self.wait = (self.wait * 2).min(LAST_RETRY);
+                let error = error.to_string();
+                if self.refused.as_ref() != Some(&error) {
+                    warn!(error, "no polkit agent for now, trying again");
+                    self.refused = Some(error);
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn now_registered(&mut self) {
+        info!("registered as the polkit agent");
+        self.registered = true;
+        self.retry = None;
+        self.wait = self.config.register_retry;
+        self.refused = None;
+    }
+
+    async fn ask_polkitd(&mut self, owner: Option<String>) -> Result<(), Refused> {
+        let registration = match &mut self.registration {
+            Some(registration) => registration,
+            empty => {
+                let session = crate::session::find(&self.conn, std::process::id())
+                    .await
+                    .map_err(Refused::NoSession)?;
+                empty.insert(Registration::new(
+                    session,
+                    &self.config.object_path,
+                ))
+            }
+        };
+        // Register with the unique name looked up first, so a takeover in between shows up as
+        // an owner change. A lookup after the call could name a polkitd that never saw us.
+        let owner = match owner {
+            Some(owner) => owner,
+            None => authority::find(&self.conn).await?,
+        };
+        self.owner = Some(owner.clone());
+        // An earlier call that timed out may still have arrived, and polkitd refuses a second
+        // agent for the session.
+        if self.asked.as_ref() == Some(&owner) {
+            let _ = registration
+                .unregister(&self.conn, &owner)
+                .await;
+        }
+        self.asked = Some(owner.clone());
+        registration
+            .register(&self.conn, &owner)
+            .await?;
+        Ok(())
     }
 
     fn is_polkitd(&self, sender: Option<&str>) -> bool {
@@ -255,6 +325,11 @@ impl Task {
                     );
                     let _ = reply.send(Err(not_polkitd()));
                     return;
+                }
+                // polkitd asks only an agent it has, so a registration that timed out did arrive.
+                // Another try would unregister first and end this request.
+                if !self.registered {
+                    self.now_registered();
                 }
                 self.begin(begin, reply).await;
             }
@@ -600,44 +675,32 @@ impl Task {
 
     // Requests of a polkitd that left can't complete. A polkitd that takes the name straight
     // from the old one knows no agent either, a case libpolkit-agent-1 misses.
-    async fn owner_changed(&mut self, change: &NameOwnerChanged) {
+    async fn owner_changed(
+        &mut self,
+        change: &NameOwnerChanged,
+        stop: &mut oneshot::Receiver<()>,
+    ) -> ControlFlow<()> {
         let Ok(args) = change.args() else {
-            return;
+            return ControlFlow::Continue(());
         };
-        match args.new_owner().as_ref() {
-            None => {
-                info!("polkitd left the bus");
-                self.owner = None;
-                self.registered = false;
-                self.cancel_all("polkitd left the bus.");
-            }
-            Some(owner) => {
-                let owner = owner.to_string();
-                if self
-                    .owner
-                    .as_ref()
-                    .is_some_and(|old| *old != owner)
-                {
-                    info!("a new polkitd replaced the old one");
-                    self.registered = false;
-                    self.cancel_all("polkitd was replaced.");
-                }
-                if !self.registered {
-                    match self
-                        .registration
-                        .register(&self.conn, &owner)
-                        .await
-                    {
-                        Ok(()) => {
-                            info!("polkitd is back, registered again");
-                            self.registered = true;
-                        }
-                        Err(error) => warn!(%error, "registering again with polkitd failed"),
-                    }
-                }
-                self.owner = Some(owner);
-            }
+        let Some(owner) = args.new_owner().as_ref() else {
+            info!("polkitd left the bus");
+            self.owner = None;
+            self.registered = false;
+            self.cancel_all("polkitd left the bus.");
+            return ControlFlow::Continue(());
+        };
+        // Already registered there, or the retry for it is due.
+        if self.owner.as_deref() == Some(owner.as_str()) {
+            return ControlFlow::Continue(());
         }
+        if self.owner.is_some() {
+            info!("a new polkitd replaced the old one");
+            self.registered = false;
+            self.cancel_all("polkitd was replaced.");
+        }
+        self.register(Some(owner.to_string()), stop)
+            .await
     }
 
     fn publish(&self) {

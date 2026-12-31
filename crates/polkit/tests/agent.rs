@@ -5,10 +5,19 @@ mod common;
 use std::assert_matches;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use common::*;
 use deskshell_polkit::{Agent, Command, Error, Identity, Stage};
 use zbus::{OwnedObjectPath, interface};
+
+async fn serves(h: &Harness, cookie: &str) {
+    let call = h.begin(cookie);
+    let mut helper = h.helper.accept().await;
+    assert_eq!(helper.hello().await.1, cookie);
+    helper.send("SUCCESS").await;
+    assert!(reply(call).await.is_ok());
+}
 
 #[tokio::test]
 async fn registers_for_the_session_and_unregisters_on_shutdown() {
@@ -30,6 +39,7 @@ async fn registers_for_the_session_and_unregisters_on_shutdown() {
     assert!(h.authority.unregistered().is_empty());
 
     h.shutdown().await;
+    h.authority.wait_unregistered().await;
     let unregistered = h.authority.unregistered();
     assert_eq!(unregistered.len(), 1);
     assert_eq!(unregistered[0].kind, "unix-session");
@@ -53,41 +63,119 @@ async fn shutdown_removes_the_object() {
 }
 
 #[tokio::test]
-async fn a_refused_registration_fails_start_and_frees_the_path() {
-    let bus = PrivateBus::start();
-    let dir = TestDir::new();
-    let _authority = FakeAuthority::refusing(&bus).await;
-    let conn = bus.connect().await;
-    let error = Agent::start_in_session(&conn, idle_config(&dir), SESSION)
-        .await
-        .err()
-        .expect("start fails");
-    assert_matches!(error, Error::Register(_), "{error:?}");
-    let agent = conn.unique_name().unwrap().to_string();
-    let result = reply(call_begin(
-        bus.connect().await,
-        agent,
-        "cookie-1".into(),
-        vec![],
-    ))
+async fn a_refused_registration_is_tried_again_with_a_growing_wait() {
+    let first = Duration::from_millis(40);
+    let h = Harness::with_faults(
+        Faults { refuse: 3, ..Faults::default() },
+        |config, _| config.register_retry = first,
+    )
     .await;
-    assert_eq!(
-        error_name(&result).as_deref(),
-        Some("org.freedesktop.DBus.Error.UnknownObject"),
-        "{result:?}"
-    );
+    let registered = Instant::now();
+    let mut tries = h
+        .authority
+        .calls
+        .lock()
+        .unwrap()
+        .refused
+        .clone();
+    assert_eq!(tries.len(), 3);
+    tries.push(registered);
+    for (n, pair) in tries.windows(2).enumerate() {
+        let waited = pair[1] - pair[0];
+        assert!(
+            waited >= first * (1 << n),
+            "wait {n} took {waited:?}"
+        );
+    }
+    serves(&h, "cookie-1").await;
 }
 
 #[tokio::test]
-async fn without_polkitd_start_fails() {
+async fn without_polkitd_the_agent_waits_for_it() {
     let bus = PrivateBus::start();
     let dir = TestDir::new();
     let conn = bus.connect().await;
-    let error = Agent::start_in_session(&conn, idle_config(&dir), SESSION)
+    let (agent, _flow, _events) = Agent::start_in_session(&conn, idle_config(&dir), SESSION)
         .await
-        .err()
-        .expect("start fails");
-    assert_matches!(error, Error::Register(_), "{error:?}");
+        .expect("start without polkitd");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let authority = FakeAuthority::start(&bus).await;
+    authority.wait_registered().await;
+    within(agent.shutdown()).await;
+}
+
+#[tokio::test]
+async fn a_lost_registration_is_sent_again() {
+    let h = Harness::with_faults(
+        Faults { lose: 1, ..Faults::default() },
+        |config, _| {
+            config.register_timeout = Duration::from_millis(500);
+        },
+    )
+    .await;
+    assert_eq!(h.authority.calls.lock().unwrap().hung, 1);
+    serves(&h, "cookie-1").await;
+}
+
+#[tokio::test]
+async fn a_registration_that_got_no_answer_is_taken_back_first() {
+    let h = Harness::with_faults(
+        Faults { mute: 1, ..Faults::default() },
+        |config, _| {
+            config.register_timeout = Duration::from_millis(500);
+        },
+    )
+    .await;
+    wait_until("the second registration", || {
+        h.authority.registered().len() == 2
+    })
+    .await;
+    assert_eq!(h.authority.unregistered().len(), 1);
+    assert!(
+        h.authority
+            .calls
+            .lock()
+            .unwrap()
+            .refused
+            .is_empty(),
+        "polkitd never has two agents"
+    );
+    serves(&h, "cookie-1").await;
+}
+
+#[tokio::test]
+async fn a_request_proves_a_registration_that_got_no_answer() {
+    let h = Harness::with_faults(
+        Faults { mute: 1, ..Faults::default() },
+        |config, _| {
+            config.register_timeout = Duration::from_millis(50);
+            config.register_retry = Duration::from_secs(1);
+        },
+    )
+    .await;
+    let call = h.begin("cookie-1");
+    let mut helper = h.helper.accept().await;
+    helper.hello().await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(
+        h.authority.unregistered().is_empty(),
+        "the retry would end the request"
+    );
+    helper.send("SUCCESS").await;
+    assert!(reply(call).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_hanging_registration_does_not_hold_up_shutdown() {
+    let mut h = Harness::with_faults(
+        Faults { mute: 1, ..Faults::default() },
+        |config, _| {
+            config.register_timeout = Duration::from_mins(1);
+        },
+    )
+    .await;
+    h.shutdown().await;
+    h.authority.wait_unregistered().await;
 }
 
 #[tokio::test]
@@ -366,12 +454,7 @@ async fn a_handover_during_registration_registers_with_the_new_polkitd() {
         1,
         "the old polkitd answered"
     );
-    within(async {
-        while new.registered().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await;
+    new.wait_registered().await;
     assert_eq!(
         new.registered()[0]
             .session_id
@@ -379,11 +462,7 @@ async fn a_handover_during_registration_registers_with_the_new_polkitd() {
         Some(SESSION)
     );
     within(agent.shutdown()).await;
-    assert_eq!(
-        new.unregistered().len(),
-        1,
-        "it unregisters from the polkitd that has it"
-    );
+    new.wait_unregistered().await;
 }
 
 #[tokio::test]
@@ -593,12 +672,7 @@ async fn registers_again_when_polkitd_comes_back() {
     );
 
     let back = FakeAuthority::start(&h.bus).await;
-    within(async {
-        while back.registered().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await;
+    back.wait_registered().await;
     assert_eq!(
         back.registered()[0]
             .session_id
@@ -612,6 +686,28 @@ async fn registers_again_when_polkitd_comes_back() {
     assert_eq!(helper.hello().await.1, "cookie-2");
     helper.send("SUCCESS").await;
     assert!(reply(call).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_polkitd_that_comes_back_and_refuses_is_tried_again() {
+    let mut h = Harness::start().await;
+    h.authority
+        .conn
+        .release_name("org.freedesktop.PolicyKit1")
+        .await
+        .unwrap();
+    h.authority = FakeAuthority::with(&h.bus, Faults { refuse: 2, ..Faults::default() }).await;
+    h.authority.wait_registered().await;
+    assert_eq!(
+        h.authority
+            .calls
+            .lock()
+            .unwrap()
+            .refused
+            .len(),
+        2
+    );
+    serves(&h, "cookie-1").await;
 }
 
 #[tokio::test]
@@ -632,12 +728,7 @@ async fn registers_again_when_a_new_polkitd_takes_the_name() {
         Some(CANCELLED)
     );
     assert_eq!(helper.line().await, None);
-    within(async {
-        while replacement.registered().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await;
+    replacement.wait_registered().await;
     h.authority = replacement;
 
     let call = h.begin("cookie-2");
@@ -748,6 +839,7 @@ async fn start_uses_the_session_of_the_process() {
     let (agent, _flow, _events) = Agent::start(&conn, idle_config(&dir))
         .await
         .unwrap();
+    authority.wait_registered().await;
     assert_eq!(
         authority.registered()[0]
             .session_id
@@ -768,6 +860,7 @@ async fn outside_a_session_start_uses_the_display_session() {
     let (agent, _flow, _events) = Agent::start(&conn, idle_config(&dir))
         .await
         .unwrap();
+    authority.wait_registered().await;
     assert_eq!(
         authority.registered()[0]
             .session_id
@@ -782,16 +875,34 @@ async fn outside_a_session_start_uses_the_display_session() {
 }
 
 #[tokio::test]
-async fn without_a_display_session_start_fails() {
+async fn a_display_session_that_comes_late_is_found() {
     let bus = PrivateBus::start();
     let dir = TestDir::new();
     let authority = FakeAuthority::start(&bus).await;
-    let (_logind, _pids) = fake_logind(&bus, false, "").await;
+    let (logind, pids) = fake_logind(&bus, false, "").await;
     let conn = bus.connect().await;
-    let error = Agent::start(&conn, idle_config(&dir))
+    let (agent, _flow, _events) = Agent::start(&conn, idle_config(&dir))
         .await
-        .err()
-        .expect("start fails");
-    assert_matches!(error, Error::NoSession(_), "{error:?}");
+        .unwrap();
+    wait_until("a second lookup", || {
+        pids.lock().unwrap().len() > 2
+    })
+    .await;
     assert!(authority.registered().is_empty());
+    logind
+        .object_server()
+        .interface::<_, LoginUser>("/org/freedesktop/login1/user/_1000")
+        .await
+        .unwrap()
+        .get_mut()
+        .await
+        .display = "1";
+    authority.wait_registered().await;
+    assert_eq!(
+        authority.registered()[0]
+            .session_id
+            .as_deref(),
+        Some("1")
+    );
+    agent.shutdown().await;
 }
