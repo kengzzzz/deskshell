@@ -398,8 +398,8 @@ fn a_lock_start_that_never_answers_counts_as_failed() {
         h.logind.lock().await;
         h.starts(1).await;
         h.starts(2).await;
+        // No third start is certain, because the sleep joins the second one if that still runs.
         h.logind.prepare_for_sleep(true).await;
-        h.starts(3).await;
         h.answer_sync().await;
         h.closed(0).await;
     });

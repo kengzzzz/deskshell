@@ -2,7 +2,7 @@
 
 The overview and the screen share picker show live pictures of windows and screens. A thread of the shell asks Hyprland for the pictures and keeps the newest one of each target. The panel draws it straight from the memory that Hyprland wrote, or from one copy of it.
 
-Describes v0.9.0. The code is in `crates/wl`, `crates/deskshell/src/capture.rs`. [All pages](README.md)
+Describes v0.9.2. The code is in `crates/wl`, `crates/deskshell/src/capture.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -76,22 +76,22 @@ Each target has up to three buffers, made when they are needed. One is shown, on
 | The Wayland connection of the thread ends | The thread connects again after 100 ms. The wait doubles up to 5 s, and goes back to 100 ms after a connection that lasted 10 s. All targets start again. | The last pictures stay and move again later. |
 | Hyprland offers no format that works | The target stays without a picture. The log has a warning. | The app icon. |
 
-[`thumbnail`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/widget.rs#L25 "pub fn thumbnail<'a, Message: 'a>("
-[`Machine`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/machine.rs#L69 "pub(crate) struct Machine {"
-[`start_capture`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell.rs#L2449 "fn start_capture(&mut self) {"
-[`begin`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/worker.rs#L729 "fn begin(&mut self, index: usize, now: Instant) -> bool {"
-[`allocate`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/worker.rs#L1329 "fn allocate(&mut self, live: &mut Live, slot: usize) {"
-[`export_sync_file`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/worker.rs#L1571 "memory::export_sync_file(fd.as_fd())"
-[`Comparer`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/compare.rs#L28 "pub(crate) struct Comparer {"
-[`Publish`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/worker.rs#L1296 "Action::Publish(slot) => {"
-[`install_device_hook`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/lib.rs#L131 "pub fn install_device_hook() -> bool {"
-[`intersect`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/modifiers.rs#L7 "pub(crate) fn intersect("
-[`choose`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/machine.rs#L297 "pub(crate) fn choose("
-[`Uploads`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/submit.rs#L182 "pub(crate) struct Uploads(wgpu::Queue);"
-[`Slot`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/ring.rs#L6 "pub(crate) enum Slot {"
-[`MAX_FPS`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/capture.rs#L8 "pub const MAX_FPS: u32"
-[`MAX_SIDE`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/shot/plan.rs#L8 "pub(crate) const MAX_SIDE: u32"
-[`FENCE_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/worker.rs#L99 "const FENCE_TIMEOUT: Duration"
-[`DEADLINE`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/compare.rs#L24 "pub(crate) const DEADLINE: Duration"
-[`INIT_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/worker.rs#L106 "const INIT_TIMEOUT: Duration"
-[`STALE`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/submit.rs#L92 "pub(crate) const STALE: Duration"
+[`thumbnail`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/wl/src/widget.rs#L25 "pub fn thumbnail<'a, Message: 'a>("
+[`Machine`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/wl/src/machine.rs#L69 "pub(crate) struct Machine {"
+[`start_capture`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/deskshell/src/shell.rs#L2449 "fn start_capture(&mut self) {"
+[`begin`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/wl/src/worker.rs#L729 "fn begin(&mut self, index: usize, now: Instant) -> bool {"
+[`allocate`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/wl/src/worker.rs#L1329 "fn allocate(&mut self, live: &mut Live, slot: usize) {"
+[`export_sync_file`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/wl/src/worker.rs#L1571 "memory::export_sync_file(fd.as_fd())"
+[`Comparer`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/wl/src/compare.rs#L28 "pub(crate) struct Comparer {"
+[`Publish`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/wl/src/worker.rs#L1296 "Action::Publish(slot) => {"
+[`install_device_hook`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/wl/src/lib.rs#L131 "pub fn install_device_hook() -> bool {"
+[`intersect`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/wl/src/modifiers.rs#L7 "pub(crate) fn intersect("
+[`choose`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/wl/src/machine.rs#L297 "pub(crate) fn choose("
+[`Uploads`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/wl/src/submit.rs#L182 "pub(crate) struct Uploads(wgpu::Queue);"
+[`Slot`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/wl/src/ring.rs#L6 "pub(crate) enum Slot {"
+[`MAX_FPS`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/deskshell/src/capture.rs#L8 "pub const MAX_FPS: u32"
+[`MAX_SIDE`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/wl/src/shot/plan.rs#L8 "pub(crate) const MAX_SIDE: u32"
+[`FENCE_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/wl/src/worker.rs#L99 "const FENCE_TIMEOUT: Duration"
+[`DEADLINE`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/wl/src/compare.rs#L24 "pub(crate) const DEADLINE: Duration"
+[`INIT_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/wl/src/worker.rs#L106 "const INIT_TIMEOUT: Duration"
+[`STALE`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/wl/src/submit.rs#L92 "pub(crate) const STALE: Duration"

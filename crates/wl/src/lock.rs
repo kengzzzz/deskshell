@@ -83,6 +83,14 @@ mod tests {
 
     const DISPLAY: u32 = 1;
 
+    fn message(object: u32, opcode: u32, args: &[u8]) -> Vec<u8> {
+        let size = u32::try_from(8 + args.len()).unwrap();
+        let mut message = object.to_ne_bytes().to_vec();
+        message.extend((size << 16 | opcode).to_ne_bytes());
+        message.extend(args);
+        message
+    }
+
     /// The server end of a Wayland connection, one message at a time.
     struct Compositor(UnixStream);
 
@@ -102,11 +110,9 @@ mod tests {
         }
 
         fn event(&mut self, object: u32, opcode: u32, args: &[u8]) {
-            let size = u32::try_from(8 + args.len()).unwrap();
-            let mut message = object.to_ne_bytes().to_vec();
-            message.extend((size << 16 | opcode).to_ne_bytes());
-            message.extend(args);
-            self.0.write_all(&message).unwrap();
+            self.0
+                .write_all(&message(object, opcode, args))
+                .unwrap();
         }
 
         /// Serves the client up to the answer that tells it the first state. Returns the id of its
@@ -118,8 +124,10 @@ mod tests {
                 let id = *args.last().unwrap();
                 match (object, opcode) {
                     (DISPLAY, 0) => {
-                        self.event(id, 0, &[0; 4]);
-                        self.event(DISPLAY, 1, &id.to_ne_bytes());
+                        // One write, because the client may hang up after the first message.
+                        let mut done = message(id, 0, &[0; 4]);
+                        done.extend(message(DISPLAY, 1, &id.to_ne_bytes()));
+                        self.0.write_all(&done).unwrap();
                         if let Some(notification) = notification {
                             return notification;
                         }

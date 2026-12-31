@@ -206,11 +206,14 @@ fn another_uid_is_refused() {
     let dir = TestDir::new();
     let socket = launcher(&dir, my_uid().wrapping_add(1));
     let cmd = dir.join("app");
-    // The launcher closes without a reply. Unread bytes can turn that into a reset.
+    // The launcher closes without a reply, maybe before the request is sent. Unread bytes can turn
+    // that into a reset.
     let err = launch::request(&socket, false, &argv(&[cmd.to_str().unwrap()])).unwrap_err();
     let msg = err.to_string();
     assert!(
-        msg.contains("failed to fill whole buffer") || msg.contains("Connection reset"),
+        ["failed to fill whole buffer", "Connection reset", "Broken pipe"]
+            .iter()
+            .any(|end| msg.contains(end)),
         "{msg}"
     );
     let mut args = cmd.into_os_string();
