@@ -2,7 +2,7 @@
 
 The launcher is one text field with a list under it. It finds apps, calculates, runs commands and searches the web. The search itself runs in the shell, on lists that are already in memory, so each key gives new rows at once.
 
-Describes v0.8.0. The code is in `crates/deskshell/src/panel/launcher`, `crates/core/src/launcher`, `crates/apps`, `crates/deskshell/src/launch.rs`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/deskshell/src/panel/launcher`, `crates/core/src/launcher`, `crates/apps`, `crates/deskshell/src/launch.rs`, `crates/core/src/binds.rs`, `crates/core/src/terminal.rs`. [All pages](README.md)
 
 ## What runs where
 

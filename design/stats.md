@@ -2,7 +2,7 @@
 
 The Hub shows the load of the CPU, the memory and the GPU, and the batteries of wireless devices. While a game runs, a helper keeps the NVIDIA GPU busy with very small jobs.
 
-Describes v0.9.1. The code is in `crates/system/src/stats.rs`, `crates/system/src/peripherals`, `crates/system/src/keepalive`. [All pages](README.md)
+Describes v0.9.1. The code is in `crates/system/src/stats.rs`, `crates/system/src/gpu.rs`, `crates/system/src/peripherals`, `crates/system/src/keepalive`, `crates/deskshell/src/keepalive_cmd.rs`. [All pages](README.md)
 
 ## What runs where
 

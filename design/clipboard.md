@@ -2,7 +2,7 @@
 
 The shell watches the clipboard and keeps a private history of what was copied, until logout. When deskshell itself copies something, a small separate process holds it, so a shell restart does not empty the clipboard.
 
-Describes v0.9.0. The code is in `crates/wl/src/clipboard`, `crates/core/src/clipboard`, `crates/deskshell/src/panel/clipboard`. [All pages](README.md)
+Describes v0.9.0. The code is in `crates/wl/src/clipboard`, `crates/core/src/clipboard`, `crates/deskshell/src/panel/clipboard`, `crates/deskshell/src/clipboard_cmd.rs`. [All pages](README.md)
 
 ## What runs where
 

@@ -2,7 +2,7 @@
 
 The shell follows media players, the sound devices and their volume, and the sound that plays. Three services do this. They do not depend on each other, so when one fails the other two go on.
 
-Describes v0.8.0. The code is in `crates/media`, `crates/deskshell/src/panel/media`, `crates/deskshell/src/shell/media.rs`, `crates/deskshell/src/bar/media.rs`. [All pages](README.md)
+Describes v0.9.1. The code is in `crates/media`, `crates/deskshell/src/panel/media`, `crates/deskshell/src/shell/media.rs`, `crates/deskshell/src/bar/media.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -83,28 +83,28 @@ Any app can be a player and can name any path. So only regular files are read, a
 | The recording for the spectrum fails | It starts again after 2 s, as long as a player is there. | Flat bars |
 | A picture does not load | It is not tried again for the same URL as long as that URL is in use. | A note symbol in its place |
 
-[`reconcile`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mpris/service.rs#L646 "fn reconcile(players"
-[`derive`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mpris/service.rs#L661 "fn derive(players: &mut Players"
-[`Task::select`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mpris/service.rs#L553 "fn select(&mut self"
-[`Task::remove`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mpris/service.rs#L229 "fn remove(&mut self, bus_name"
-[`can_open`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/media/mod.rs#L45 "pub fn can_open"
-[`wants_spectrum`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/bar/media.rs#L104 "pub fn wants_spectrum"
-[`publish_if_ready`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mpris/service.rs#L473 "fn publish_if_ready"
-[`CALL_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mpris/service.rs#L24 "const CALL_TIMEOUT"
-[`on_fetched`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mpris/service.rs#L431 "fn on_fetched"
-[`can_toggle_playing`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mpris/model.rs#L96 "pub fn can_toggle_playing"
-[`position_at`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mpris/model.rs#L100 "pub fn position_at"
-[`set_position`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/mpris/service.rs#L566 "fn set_position(&mut self"
-[`set_volume`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/audio/service.rs#L333 "async fn set_volume("
-[`scale_volume`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/audio/service.rs#L695 "pub(crate) fn scale_volume"
-[`hold_back`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/audio/service.rs#L471 "fn hold_back("
-[`end_write`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/audio/service.rs#L457 "fn end_write("
-[`publish_default`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/audio/service.rs#L553 "fn publish_default("
-[`record_stream`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/spectrum/service.rs#L262 "fn record_stream("
-[`WrongSource`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/spectrum/service.rs#L80 "WrongSource(String)"
-[`Analyser::compute`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/media/src/spectrum/analyser.rs#L193 "fn compute(&mut self"
-[`sync_spectrum`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/bar/media.rs#L88 "pub fn sync_spectrum"
-[`read_regular`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/ui/src/image.rs#L98 "pub fn read_regular"
-[`load_art`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/bar/media.rs#L138 "pub fn load_art"
-[`art::load`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/media/art.rs#L92 "pub fn load(url: &str)"
-[`CAPACITY`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/panel/media/art.rs#L22 "pub const CAPACITY"
+[`reconcile`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mpris/service.rs#L646 "fn reconcile(players"
+[`derive`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mpris/service.rs#L661 "fn derive(players: &mut Players"
+[`Task::select`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mpris/service.rs#L553 "fn select(&mut self"
+[`Task::remove`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mpris/service.rs#L229 "fn remove(&mut self, bus_name"
+[`can_open`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/media/mod.rs#L45 "pub fn can_open"
+[`wants_spectrum`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/bar/media.rs#L104 "pub fn wants_spectrum"
+[`publish_if_ready`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mpris/service.rs#L473 "fn publish_if_ready"
+[`CALL_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mpris/service.rs#L24 "const CALL_TIMEOUT"
+[`on_fetched`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mpris/service.rs#L431 "fn on_fetched"
+[`can_toggle_playing`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mpris/model.rs#L96 "pub fn can_toggle_playing"
+[`position_at`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mpris/model.rs#L100 "pub fn position_at"
+[`set_position`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/mpris/service.rs#L566 "fn set_position(&mut self"
+[`set_volume`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/audio/service.rs#L333 "async fn set_volume("
+[`scale_volume`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/audio/service.rs#L695 "pub(crate) fn scale_volume"
+[`hold_back`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/audio/service.rs#L471 "fn hold_back("
+[`end_write`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/audio/service.rs#L457 "fn end_write("
+[`publish_default`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/audio/service.rs#L553 "fn publish_default("
+[`record_stream`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/spectrum/service.rs#L262 "fn record_stream("
+[`WrongSource`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/spectrum/service.rs#L80 "WrongSource(String)"
+[`Analyser::compute`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/spectrum/analyser.rs#L193 "fn compute(&mut self"
+[`sync_spectrum`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/bar/media.rs#L88 "pub fn sync_spectrum"
+[`read_regular`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/ui/src/image.rs#L98 "pub fn read_regular"
+[`load_art`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/bar/media.rs#L138 "pub fn load_art"
+[`art::load`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/media/art.rs#L92 "pub fn load(url: &str)"
+[`CAPACITY`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/media/art.rs#L22 "pub const CAPACITY"

@@ -85,7 +85,7 @@ If the owner process is killed, the kernel sends SIGTERM to the recorder, so no 
 [`STRIPS`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/wl/src/edge.rs#L37 "const STRIPS"
 [`follow`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/state.rs#L54 "pub fn follow("
 [`seconds`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/bar/recording.rs#L79 "pub fn seconds("
-[`StopRecording`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/bars.rs#L1426 "Request::StopRecording => {"
+[`StopRecording`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/bars.rs#L1455 "Request::StopRecording => {"
 [`press`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/owner.rs#L56 "pub fn press("
 [`send`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/owner.rs#L90 "pub fn send(proc"
 [`gate`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/mod.rs#L663 "fn gate(fd"

@@ -2,7 +2,7 @@
 
 The shell is one process with one message loop. Services watch the system on their own tasks and threads and send what changed to that loop. The loop holds all state, draws the bars and opens at most one panel at a time.
 
-Describes v0.9.1. The code is in `crates/deskshell/src/shell.rs`, `services.rs`, `panels.rs` and `crates/deskshell/src/panel`. [All pages](README.md)
+Describes v0.9.1. The code is in `crates/deskshell/src/shell.rs`, `crates/deskshell/src/shell/popover.rs`, `crates/deskshell/src/shell/clearance_link.rs`, `crates/deskshell/src/services.rs`, `crates/deskshell/src/panels.rs`, `crates/deskshell/src/panel`, `crates/deskshell/src/feed.rs`, `crates/deskshell/src/view.rs`, `crates/deskshell/src/probe.rs`. [All pages](README.md)
 
 ## What runs where
 

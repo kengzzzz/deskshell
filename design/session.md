@@ -2,7 +2,7 @@
 
 The login runs `deskshell session`. It starts Hyprland as a systemd user unit, waits until Hyprland is ready, and then starts the shell and the other session programs. It stays until Hyprland ends, and puts the user's environment back.
 
-Describes v0.9.0. The code is in `crates/deskshell/src/session.rs`, `crates/deskshell/src/launch.rs`, `crates/deskshell/src/watchdog.rs`, `packaging/systemd`. [All pages](README.md)
+Describes v0.9.0. The code is in `crates/deskshell/src/session.rs`, `crates/deskshell/src/launch.rs`, `crates/deskshell/src/watchdog.rs`, `crates/deskshell/src/sd_notify.rs`, `packaging/systemd`. [All pages](README.md)
 
 ## What runs where
 

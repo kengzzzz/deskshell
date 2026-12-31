@@ -2,7 +2,7 @@
 
 Every monitor has one bar at the top. It shows the workspaces, the windows of the workspace on that monitor, the tray, the state of the system and the clock. All bars share one state, and each bar draws only when something on it changes.
 
-Describes v0.9.1. The code is in `crates/deskshell/src/bar`, `crates/deskshell/src/shell/bars.rs`, `crates/core/src/bar.rs`. [All pages](README.md)
+Describes v0.9.1. The code is in `crates/deskshell/src/bar`, `crates/deskshell/src/shell/bars.rs`, `crates/deskshell/src/clock.rs`, `crates/core/src/bar.rs`. [All pages](README.md)
 
 ## What runs where
 

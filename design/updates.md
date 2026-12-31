@@ -2,7 +2,7 @@
 
 deskshell looks for new versions of the installed Arch packages and shows them in the Hub. The Install button runs `pacman` without a terminal and shows its progress in the bar. AUR updates are not part of it. You read each change first, in the [AUR review](aur-review.md). The check needs no root rights and changes nothing in pacman. The install runs in its own systemd unit, so it goes on when the shell restarts.
 
-Describes v0.9.1. The code is in `crates/pacman`, `crates/system/src/install`, `crates/deskshell/src/updates`, `crates/deskshell/src/update_cmd.rs`. [All pages](README.md)
+Describes v0.9.1. The code is in `crates/pacman`, `crates/system/src/install`, `crates/system/src/updates.rs`, `crates/deskshell/src/updates`, `crates/deskshell/src/update_cmd.rs`. [All pages](README.md)
 
 ## What runs where
 

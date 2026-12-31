@@ -2,7 +2,7 @@
 
 An AUR package is a build script that anyone can upload. So deskshell first shows what changed in it, and builds only the files that you approved. The build runs in a closed systemd unit without sudo and without your files. Your PIN comes at the end, when the built packages are checked. No AUR helper takes part. deskshell fetches the files, `makepkg` builds and `pacman` installs.
 
-Describes v0.9.0. The code is in `crates/pacman/src/review`, `crates/system/src/install`, `crates/deskshell/src/aur`, `crates/deskshell/src/panel/aur_review`. [All pages](README.md)
+Describes v0.9.0. The code is in `crates/pacman/src/review`, `crates/system/src/install`, `crates/deskshell/src/aur`, `crates/deskshell/src/panel/aur_review`, `crates/deskshell/src/shell/aur_link.rs`. [All pages](README.md)
 
 ## The flow
 
