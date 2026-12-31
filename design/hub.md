@@ -2,7 +2,7 @@
 
 The Hub is one popover with the notifications, the quick controls, the connections and the load of the machine. It does no work by itself. It shows what the services report and sends them commands.
 
-Describes v0.9.0. Code: `crates/deskshell/src/panel/hub` and `crates/deskshell/src/shell/hub.rs`. [All pages](README.md)
+Describes v0.9.0. The code is in `crates/deskshell/src/panel/hub` and `crates/deskshell/src/shell/hub.rs`. [All pages](README.md)
 
 ## What runs where
 

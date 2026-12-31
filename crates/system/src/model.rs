@@ -27,6 +27,8 @@ pub enum Isolation {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ups {
+    /// The config cannot be used, so nothing polls.
+    BadConfig,
     /// Before the first poll ends.
     Starting,
     Ready(UpsStatus),

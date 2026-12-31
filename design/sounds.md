@@ -1,8 +1,8 @@
 # Sounds
 
-The shell plays a sound for two events: the UPS needs the user, or a security key still waits for a touch. All other events are silent.
+The shell plays a sound for two events. The first is that the UPS needs the user, the second that a security key still waits for a touch. All other events are silent.
 
-Describes v0.9.0. Code: `crates/media/src/sound`, `crates/deskshell/src/sounds.rs`, `crates/deskshell/src/shell/sound_link.rs`. [All pages](README.md)
+Describes v0.9.0. The code is in `crates/media/src/sound`, `crates/deskshell/src/sounds.rs`, `crates/deskshell/src/shell/sound_link.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -16,7 +16,7 @@ Both sounds are short WAV files inside the program, less than a second long.
 
 |  | Alert | Attention |
 | --- | --- | --- |
-| Plays when | A UPS alarm needs the user: power is out, the battery is low, or the shell could not power off | A security key waits for a touch for 3 s |
+| Plays when | A UPS alarm needs the user. That is when power is out, the battery is low, the UPS stops answering during an outage, or the shell could not power off | A security key waits for a touch for 3 s |
 | Do not disturb | Plays anyway, and the toast shows too | Silent |
 | Session is locked | Plays | Silent |
 | How often | Once for each reading of the UPS that brings alarms | Once for each wait |
@@ -40,7 +40,7 @@ Most touches are done in a second or two, so a sound for each one would only dis
 
 ### One sound per wait
 
-GPG and FIDO waits are counted apart. When both are late, each one gets its own sound, unless they wait for the same lock check: then one sound covers both. A wait that was silenced in step 2 stays silent, also when do not disturb goes off while the key still waits. [`TouchSound::follow`]
+GPG and FIDO waits are counted apart. When both are late, each one gets its own sound, unless they wait for the same lock check. Then one sound covers both. A wait that was silenced in step 2 stays silent, also when do not disturb goes off while the key still waits. [`TouchSound::follow`]
 
 ## How a sound plays
 

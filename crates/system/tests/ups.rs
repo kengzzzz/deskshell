@@ -166,10 +166,10 @@ fn start_with(
         display: None,
         cpu_freq: None,
         peripherals: None,
-        ups: Some(UpsBackend {
+        ups: Some(Ok(UpsBackend {
             opener: Arc::new(Opener(Arc::clone(script))),
             power_off: power_off.map(|power_off| power_off as Arc<dyn PowerOff>),
-        }),
+        })),
     };
     let (service, state, effects) = Service::start(config, backends);
     (root, service, state, effects)
@@ -472,6 +472,53 @@ async fn keeps_the_last_status_through_two_failed_polls() {
         matches!(state.ups, Some(Ups::Ready(_)))
     })
     .await;
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_ups_that_goes_silent_in_an_outage_is_an_alarm() {
+    let script = Script::new(&[Some(MAINS), Some(BATTERY), None]);
+    let (_root, service, _state, mut effects) = start(&script, None);
+    assert_eq!(
+        notices(&mut effects).await,
+        [
+            (String::from("UPS on battery"), Some(true)),
+            (String::from("UPS stopped answering"), Some(true)),
+        ]
+    );
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_config_that_cannot_be_used_shows_and_tells_why() {
+    let root = TempDir::new("bad-ups");
+    let mut config = Config::new();
+    config.proc_root = root.path().join("proc");
+    config.sys_root = root.path().join("sys");
+    let backends = Backends {
+        gpu: Box::new(NoGpu),
+        ups: Some(Err(String::from("unknown field `poweroff`"))),
+        ..Backends::new(Arc::new(EmptyUpdates))
+    };
+    let (service, state, mut effects) = Service::start(config, backends);
+    assert_eq!(state.borrow().ups, Some(Ups::BadConfig));
+    let told = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(Effect::Notify { summary, body, critical }) = effects.recv().await {
+                return (summary, body, critical);
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(told.0, "Cannot use ups.toml");
+    assert!(
+        told.1
+            .ends_with("\nunknown field `poweroff`"),
+        "{}",
+        told.1
+    );
+    assert!(told.2);
     service.shutdown().await;
 }
 

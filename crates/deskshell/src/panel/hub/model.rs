@@ -470,6 +470,7 @@ pub fn ups_icon(ups: Ups) -> &'static str {
 pub fn ups_detail(ups: Ups, out: &mut String) {
     out.clear();
     let status = match ups {
+        Ups::BadConfig => return out.push_str("Mistake in ups.toml"),
         Ups::Starting => return out.push_str("Starting"),
         Ups::NoPort => return out.push_str("No port"),
         Ups::NoAccess => return out.push_str("No access to the port"),
@@ -636,6 +637,8 @@ mod tests {
         assert!(detail.starts_with("Bypass"));
         ups_detail(Ups::NoAccess, &mut detail);
         assert_eq!(detail, "No access to the port");
+        ups_detail(Ups::BadConfig, &mut detail);
+        assert_eq!(detail, "Mistake in ups.toml");
         assert!(!ups_charge(Ups::NoReply, &mut charge));
         assert_eq!(charge, "");
     }

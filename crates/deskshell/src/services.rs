@@ -103,7 +103,7 @@ pub struct UpsFile {
 }
 
 pub fn parse_ups(text: &str) -> Result<UpsFile, String> {
-    let file: UpsFile = toml::from_str(text).map_err(|err| err.to_string())?;
+    let file: UpsFile = toml::from_str(text).map_err(|err| err.message().to_owned())?;
     if !file.port.is_absolute() {
         return Err(String::from("port must be an absolute path"));
     }
@@ -112,24 +112,17 @@ pub fn parse_ups(text: &str) -> Result<UpsFile, String> {
 
 /// Without the file nothing opens a serial port. Bytes sent to an unknown device are unsafe,
 /// so no port is ever guessed.
-fn ups_backend() -> Option<UpsBackend> {
-    let path = ups_config(
-        env::var_os("XDG_CONFIG_HOME").as_deref(),
-        env::var_os("HOME").as_deref(),
-    )?;
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
+fn ups_backend(path: &Path) -> Option<Result<UpsBackend, String>> {
+    let file = match std::fs::read_to_string(path) {
+        Ok(text) => parse_ups(&text),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(err) => {
-            warn!(path = %path.display(), %err, "cannot read the UPS config, the UPS stays off");
-            return None;
-        }
+        Err(err) => Err(err.to_string()),
     };
-    let file = match parse_ups(&text) {
+    let file = match file {
         Ok(file) => file,
-        Err(err) => {
-            warn!(path = %path.display(), "UPS config rejected, the UPS stays off: {err}");
-            return None;
+        Err(reason) => {
+            warn!(path = %path.display(), reason, "cannot use the UPS config, the UPS stays off");
+            return Some(Err(reason));
         }
     };
     info!(
@@ -137,12 +130,12 @@ fn ups_backend() -> Option<UpsBackend> {
         power_off = file.power_off,
         "UPS configured"
     );
-    Some(UpsBackend {
+    Some(Ok(UpsBackend {
         opener: Arc::new(SerialUps::new(file.port)),
         power_off: file
             .power_off
             .then(|| Arc::new(Logind) as Arc<dyn PowerOff>),
-    })
+    }))
 }
 
 fn display_control() -> Option<DisplayControl> {
@@ -392,7 +385,11 @@ pub fn start(
                 config.sys_root.clone(),
                 PathBuf::from("/dev"),
             ))),
-            ups: ups_backend(),
+            ups: ups_config(
+                env::var_os("XDG_CONFIG_HOME").as_deref(),
+                env::var_os("HOME").as_deref(),
+            )
+            .and_then(|path| ups_backend(&path)),
             ..Backends::new(Arc::new(PacmanUpdates::new(pacman, waiting)))
         };
         let (service, state, effects) = deskshell_system::Service::start(config, backends);
@@ -882,5 +879,41 @@ mod tests {
             parse_ups("port = \"/dev/ttyUSB9\"\npoweroff = true\n").is_err(),
             "a misspelt key is not ignored"
         );
+    }
+
+    #[test]
+    fn only_a_missing_ups_file_is_silent() {
+        let dir = PathBuf::from(format!("/tmp/dsh-ups-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ups.toml");
+        assert!(ups_backend(&path).is_none());
+        std::fs::write(
+            &path,
+            "port = \"/dev/ttyUSB9\"\npoweroff = true\n",
+        )
+        .unwrap();
+        let reason = ups_backend(&path)
+            .unwrap()
+            .err()
+            .unwrap();
+        assert!(reason.contains("`poweroff`"), "{reason}");
+        assert!(!reason.contains('\n'), "{reason}");
+        std::fs::write(
+            &path,
+            "port = \"/dev/ttyUSB9\"\npower_off = true\n",
+        )
+        .unwrap();
+        assert!(
+            ups_backend(&path)
+                .unwrap()
+                .is_ok_and(|backend| backend.power_off.is_some())
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(
+            ups_backend(&path).unwrap().is_err(),
+            "a file that cannot be read"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1,5 +1,6 @@
 //! What each poll leads to: the toasts once per outage, and power off after a run of low reads.
 
+use super::KEEP_FAILED;
 use crate::model::{Effect, UpsStatus};
 
 /// Reads in a row with b7 and b6 both set before power off.
@@ -9,6 +10,7 @@ pub(crate) const LOW_READS: u8 = 3;
 pub(crate) enum Toast {
     OnBattery(Option<u8>),
     LowBattery { power_off: bool },
+    Silent { power_off: bool },
     MainsBack,
     PowerOffFailed(String),
 }
@@ -43,6 +45,14 @@ impl Toast {
                 "UPS battery is low",
                 String::from("Save your work and shut down now."),
             ),
+            Self::Silent { power_off } => (
+                "UPS stopped answering",
+                String::from(if power_off {
+                    "Mains power was out. The computer cannot power off by itself now. Save your work and shut down."
+                } else {
+                    "Mains power was out. Save your work and shut down."
+                }),
+            ),
             Self::PowerOffFailed(error) => (
                 "Cannot power off",
                 format!("The UPS battery is low, but the power off failed: {error}"),
@@ -63,6 +73,8 @@ pub(crate) struct Policy {
     power_off: bool,
     outage: bool,
     low_told: bool,
+    missed: u8,
+    silent_told: bool,
     streak: u8,
     requested: bool,
     failure_told: bool,
@@ -73,12 +85,21 @@ impl Policy {
         Self { power_off, ..Self::default() }
     }
 
-    /// `None` is a failed or garbled poll, which starts the count again.
+    /// `None` is a failed or garbled poll, which starts the count of low reads again. In an
+    /// outage, the one that ends the last known status is an alarm.
     pub(crate) fn observe(&mut self, status: Option<&UpsStatus>, actions: &mut Vec<Action>) {
         let Some(status) = status else {
             self.streak = 0;
+            self.missed = self.missed.saturating_add(1);
+            if self.outage && self.missed >= KEEP_FAILED && !self.silent_told {
+                self.silent_told = true;
+                actions.push(Action::Toast(Toast::Silent {
+                    power_off: self.power_off,
+                }));
+            }
             return;
         };
+        self.missed = 0;
         if status.on_battery {
             if !self.outage {
                 self.outage = true;
@@ -166,6 +187,51 @@ mod tests {
             run(&mut policy, &[battery]),
             vec![Action::Toast(Toast::OnBattery(Some(40)))],
             "a new outage toasts again"
+        );
+    }
+
+    #[test]
+    fn a_silent_ups_in_an_outage_is_one_alarm() {
+        let mut policy = Policy::new(true);
+        let battery = Some(status(true, false));
+        assert_eq!(
+            run(
+                &mut policy,
+                &[battery, None, None, battery, None, None]
+            ),
+            vec![Action::Toast(Toast::OnBattery(Some(40)))],
+            "two failed polls in a row are no alarm"
+        );
+        let silent = Toast::Silent { power_off: true };
+        assert!(silent.alarm());
+        assert_eq!(
+            run(&mut policy, &[None, None, None]),
+            vec![Action::Toast(silent.clone())]
+        );
+        assert!(
+            run(&mut policy, &[battery, None, None, None]).is_empty(),
+            "once per outage"
+        );
+        assert_eq!(
+            run(&mut policy, &[MAINS]),
+            vec![Action::Toast(Toast::MainsBack)]
+        );
+        assert_eq!(
+            run(&mut policy, &[battery, None, None, None]),
+            vec![Action::Toast(Toast::OnBattery(Some(40))), Action::Toast(silent)],
+            "a new outage tells it again"
+        );
+    }
+
+    #[test]
+    fn a_silent_ups_on_mains_posts_nothing() {
+        let mut policy = Policy::new(true);
+        assert!(
+            run(
+                &mut policy,
+                &[None, None, None, MAINS, None, None, None, None]
+            )
+            .is_empty()
         );
     }
 

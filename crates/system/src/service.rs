@@ -91,8 +91,8 @@ pub struct Backends {
     pub cpu_freq: Option<Arc<dyn CpuFreq>>,
     /// Without a source nothing writes to a hidraw node.
     pub peripherals: Option<Arc<dyn PeripheralSource>>,
-    /// Without one nothing opens a serial port.
-    pub ups: Option<UpsBackend>,
+    /// Without one nothing opens a serial port. An error is why the config cannot be used.
+    pub ups: Option<Result<UpsBackend, String>>,
 }
 
 impl Backends {
@@ -214,7 +214,15 @@ impl Service {
             tx
         });
 
-        let ups_tx = backends.ups.map(|backend| {
+        let ups = match backends.ups {
+            Some(Err(reason)) => {
+                ups::reject(&reason, &state, &effects);
+                None
+            }
+            Some(Ok(backend)) => Some(backend),
+            None => None,
+        };
+        let ups_tx = ups.map(|backend| {
             let (tx, rx) = mpsc::unbounded_channel();
             let timing = ups::Timing {
                 mains: config.ups_interval,

@@ -111,6 +111,22 @@ pub async fn power_off_on(conn: &zbus::Connection) -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
+/// For a config that cannot be used, so the user knows that nothing guards the computer.
+pub(crate) fn reject(
+    reason: &str,
+    state: &watch::Sender<State>,
+    effects: &mpsc::UnboundedSender<Effect>,
+) {
+    state.send_modify(|state| state.ups = Some(Ups::BadConfig));
+    let _ = effects.send(Effect::Notify {
+        summary: String::from("Cannot use ups.toml"),
+        body: format!(
+            "Nothing watches the UPS until the file is fixed and the shell restarts.\n{reason}"
+        ),
+        critical: true,
+    });
+}
+
 pub struct UpsBackend {
     pub opener: Arc<dyn UpsOpener>,
     /// `None` keeps the power on whatever the battery does.
@@ -269,7 +285,8 @@ fn spawn_worker(
     Ok((tx, ended))
 }
 
-/// The failed poll that shows the fault. The ones before it keep the last status.
+/// The failed poll that shows the fault, and in an outage tells the user. The ones before it
+/// keep the last status.
 const KEEP_FAILED: u8 = 3;
 
 #[derive(Debug, Clone, Copy)]
