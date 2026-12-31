@@ -241,6 +241,7 @@ pub fn present(
     surface: &mut wgpu::Surface<'static>,
     viewport: &Viewport,
     background_color: Color,
+    reconfigure: impl FnOnce(&mut wgpu::Surface<'static>),
     on_pre_present: impl FnOnce(),
 ) -> Result<(), compositor::SurfaceError> {
     // deskshell: `on_pre_present` asks for a frame callback, which never comes without a commit.
@@ -248,7 +249,16 @@ pub fn present(
         return Ok(());
     }
 
-    match surface.get_current_texture() {
+    let mut acquired = surface.get_current_texture();
+
+    // deskshell: on NVIDIA every frame stays suboptimal until the surface is configured again.
+    if acquired.as_ref().is_ok_and(|frame| frame.suboptimal) {
+        drop(acquired);
+        reconfigure(surface);
+        acquired = surface.get_current_texture();
+    }
+
+    match acquired {
         Ok(frame) => {
             let view = &frame
                 .texture
@@ -381,11 +391,14 @@ impl graphics::Compositor for Compositor {
         background_color: Color,
         on_pre_present: impl FnOnce(),
     ) -> Result<(), compositor::SurfaceError> {
+        let size = viewport.physical_size();
+
         present(
             renderer,
             surface,
             viewport,
             background_color,
+            |surface| self.configure_surface(surface, size.width, size.height),
             on_pre_present,
         )
     }

@@ -2,7 +2,7 @@
 
 ## iced_wgpu 0.14.0
 
-A copy of the crates.io release with three changes, kept in `iced_wgpu.patch`. The root `Cargo.toml` swaps it in through `[patch.crates-io]`, so iced and `iced_exwlshell` build against it.
+A copy of the crates.io release with four changes, kept in `iced_wgpu.patch`. The root `Cargo.toml` swaps it in through `[patch.crates-io]`, so iced and `iced_exwlshell` build against it.
 
 ### Device hook
 
@@ -27,6 +27,14 @@ Why: a surface that closes itself was redrawn once more before it was removed, w
 The change: `Renderer::hold` marks the frame being drawn, and `window::compositor::present` returns before it takes a surface texture when the mark is set. Nothing is committed, so the surface keeps its last buffer. The pre-present callback is not called either, because it asks for a frame callback that would never come without a commit. The next draw clears the mark. `deskshell_ui::hold` is the widget that calls it, and the shell shows it for every surface that is closed but not gone yet. Offscreen rendering ignores the mark, and so does the tiny-skia renderer.
 
 Drop this change when iced lets an application skip a present.
+
+### Suboptimal frames
+
+Why: Hyprland sends every surface its dmabuf feedback again when an output comes or goes, also a headless one. NVIDIA's driver (seen on 620.85.02) then reports every later frame of that swapchain as suboptimal, even when the feedback did not change. It stops only when the surface is configured again. iced ignores the flag and wgpu 27 logs a warning for each such frame, so a bar with a moving spectrum wrote 60 lines a second and pushed everything else out of the journal.
+
+The change: when the frame that `window::compositor::present` takes is suboptimal, it gives the frame back, configures the surface at the same size and draws into the new swapchain in the same call. No frame is skipped. It does this once per present, so a driver that always says suboptimal still shows its frames.
+
+Drop this change when iced configures the surface again after a suboptimal frame. A newer wgpu is not enough. wgpu 30 only logs it at debug level.
 
 Drop the copy when none of the changes is needed.
 
