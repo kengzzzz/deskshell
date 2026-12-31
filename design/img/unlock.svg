@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="440" viewBox="0 0 1060 440">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="16" y="28" width="560" height="384" rx="12"/>
+<rect class="box" x="36" y="66" width="130" height="60" rx="8"/>
+<rect class="box" x="36" y="215" width="130" height="60" rx="8"/>
+<rect class="box" x="36" y="330" width="130" height="60" rx="8"/>
+<rect class="main" x="236" y="190" width="150" height="100" rx="8"/>
+<rect class="box" x="446" y="210" width="110" height="60" rx="8"/>
+<rect class="box" x="706" y="210" width="140" height="60" rx="8"/>
+<rect class="box" x="706" y="66" width="140" height="60" rx="8"/>
+<rect class="box" x="916" y="195" width="128" height="90" rx="8"/>
+<rect class="box" x="916" y="346" width="128" height="60" rx="8"/>
+<path class="flow" d="M166 245H233"/><path class="flow" d="M166 112H311V187"/><path class="flow" d="M166 352H311V293"/>
+<path class="flow" d="M386 226H443"/><path class="flow" d="M446 254H389"/><path class="flow" d="M556 226H703"/><path class="flow" d="M706 254H559"/>
+<path class="flow" d="M846 240H913"/><path class="flow" d="M980 285V343"/><path class="flow" d="M980 195V96H849"/><path class="flow" d="M706 82H169"/><path class="flow" d="M916 376H169"/>
+<text class="name start" x="34" y="50">deskshell-lock</text>
+<text class="name" x="101" y="92">Polls</text><text class="note" x="101" y="112">key, failed tries</text>
+<text class="name" x="101" y="241">PIN field</text><text class="note" x="101" y="261">one per monitor</text>
+<text class="name" x="101" y="356">Touch reader</text><text class="note" x="101" y="376">own thread</text>
+<text class="name" x="311" y="236">PIN flow</text><text class="note" x="311" y="256">holds the state</text>
+<text class="name" x="501" y="236">Attempt</text><text class="note" x="501" y="256">one per try</text>
+<text class="name" x="776" y="236">deskshell-pam</text><text class="note" x="776" y="256">one per try</text>
+<text class="name" x="776" y="92">/run/faillock</text><text class="note" x="776" y="112">one file per user</text>
+<text class="name" x="980" y="236">PAM</text><text class="note" x="980" y="256">service “login”</text>
+<text class="name" x="980" y="372">Security key</text><text class="note" x="980" y="392">USB</text>
+<text class="note" x="200" y="237">keys</text><text class="note" x="240" y="104">key in, lockout</text><text class="note" x="240" y="344">a touch waits</text>
+<text class="note" x="414" y="218">PIN</text><text class="note" x="418" y="247">result</text>
+<text class="note" x="640" y="218">answer</text><text class="note" x="642" y="247">prompt, info, result</text>
+<text class="note" x="915" y="88">failures</text><text class="note" x="640" y="74">read every 2 s</text>
+<text class="note start" x="990" y="319">touch</text><text class="note" x="740" y="368">reads the key's replies</text>
+</svg>

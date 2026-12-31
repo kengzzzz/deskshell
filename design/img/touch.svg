@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="424" viewBox="0 0 1060 424">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="656" y="28" width="388" height="380" rx="12"/>
+<rect class="box" x="16" y="66" width="140" height="60" rx="8"/>
+<rect class="box" x="16" y="310" width="140" height="70" rx="8"/>
+<rect class="box" x="306" y="66" width="140" height="60" rx="8"/>
+<rect class="box" x="306" y="186" width="140" height="60" rx="8"/>
+<rect class="main" x="306" y="310" width="140" height="70" rx="8"/>
+<rect class="box" x="676" y="66" width="134" height="60" rx="8"/>
+<rect class="box" x="676" y="183" width="134" height="66" rx="8"/>
+<rect class="box" x="676" y="315" width="134" height="60" rx="8"/>
+<rect class="box" x="900" y="183" width="124" height="66" rx="8"/>
+<path class="flow" d="M156 96H303"/><path class="flow" d="M446 96H673"/><path class="flow" d="M376 186V129"/>
+<path class="flow" d="M356 310V249"/><path class="flow" d="M396 246V307"/>
+<path class="flow" d="M156 332H303"/><path class="flow" d="M306 358H159"/><path class="flow" d="M446 345H673"/>
+<path class="flow" d="M810 96H962V180"/><path class="flow" d="M810 345H962V252"/><path class="flow" d="M900 216H813"/>
+<text class="name start" x="674" y="50">deskshell</text>
+<text class="name" x="86" y="92">sudo, browser</text><text class="note" x="86" y="112">FIDO</text>
+<text class="name" x="86" y="341">gpg, ssh</text><text class="note" x="86" y="361">keys on the card</text>
+<text class="name" x="376" y="92">YubiKey</text><text class="note" x="376" y="112">USB</text>
+<text class="name" x="376" y="212">gpg-agent</text><text class="note" x="376" y="232">talks to the card</text>
+<text class="name" x="376" y="341">deskshell-gpg</text><text class="note" x="376" y="361">own process</text>
+<text class="name" x="743" y="92">FIDO reader</text><text class="note" x="743" y="112">own thread</text>
+<text class="name" x="743" y="212">Touch card</text><text class="note" x="743" y="232">under the bar</text>
+<text class="name" x="743" y="341">GPG reader</text><text class="note" x="743" y="361">task</text>
+<text class="name" x="962" y="212">Shell loop</text><text class="note" x="962" y="232">decides</text>
+<text class="note" x="230" y="88">asks for a touch</text><text class="note" x="550" y="88">copy of the replies</text>
+<text class="note start" x="388" y="162">card commands</text><text class="note start" x="408" y="284">all data</text>
+<text class="note" x="230" y="324">sign, decrypt</text><text class="note" x="230" y="376">answer</text>
+<text class="note" x="550" y="337">a touch waits</text><text class="note" x="855" y="208">shows</text>
+</svg>

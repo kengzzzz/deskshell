@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="410" viewBox="0 0 1060 410">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="240" y="28" width="500" height="366" rx="12"/>
+<rect class="box" x="16" y="80" width="150" height="60" rx="8"/>
+<rect class="box" x="16" y="196" width="150" height="60" rx="8"/>
+<rect class="box" x="16" y="312" width="150" height="60" rx="8"/>
+<rect class="box" x="270" y="80" width="150" height="60" rx="8"/>
+<rect class="box" x="270" y="196" width="150" height="60" rx="8"/>
+<rect class="main" x="560" y="80" width="150" height="292" rx="8"/>
+<rect class="box" x="876" y="80" width="170" height="60" rx="8"/>
+<rect class="box" x="876" y="196" width="170" height="60" rx="8"/>
+<rect class="box" x="876" y="312" width="170" height="60" rx="8"/>
+<path class="flow" d="M166 110H267"/><path class="flow" d="M420 110H557"/>
+<path class="flow" d="M166 226H267"/><path class="flow" d="M420 226H557"/>
+<path class="flow" d="M560 342H169"/>
+<path class="flow" d="M710 98H873"/><path class="flow" d="M876 124H713"/>
+<path class="flow" d="M710 226H873"/><path class="flow" d="M710 342H873"/><path class="flow" d="M961 312V259"/>
+<text class="name" x="91" y="106">Files</text><text class="note" x="91" y="126">desktop entries, icons</text>
+<text class="name" x="91" y="222">duckduckgo.com</text><text class="note" x="91" y="242">web server</text>
+<text class="name" x="91" y="338">Counts</text><text class="note" x="91" y="358">one JSON file</text>
+<text class="name" x="345" y="106">App index</text><text class="note" x="345" y="126">own thread</text>
+<text class="name" x="345" y="222">Bang list</text><text class="note" x="345" y="242">own task</text>
+<text class="name" x="635" y="222">Launcher</text><text class="note" x="635" y="242">UI thread</text>
+<text class="name" x="961" y="106">qalc</text><text class="note" x="961" y="126">one process per answer</text>
+<text class="name" x="961" y="222">deskshell launch</text><text class="note" x="961" y="242">becomes the app</text>
+<text class="name" x="961" y="338">Hyprland</text><text class="note" x="961" y="358">for a floating window</text>
+<text class="name start" x="258" y="54">deskshell, the shell process</text>
+<text class="note" x="203" y="102">changes</text><text class="note" x="489" y="102">apps, icons</text>
+<text class="note" x="203" y="218">list</text><text class="note" x="489" y="218">bangs</text>
+<text class="note" x="400" y="334">how often each app was started</text>
+<text class="note" x="808" y="88">expression</text><text class="note" x="808" y="143">answer</text>
+<text class="note" x="808" y="218">program</text><text class="note" x="808" y="334">program</text>
+<text class="note start" x="970" y="288">starts</text>
+</svg>

@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="452" viewBox="0 0 1060 452">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="16" y="20" width="664" height="330" rx="12"/>
+<text class="name start" x="34" y="46">deskshell, the shell process</text>
+<rect class="main" x="36" y="66" width="130" height="264" rx="8"/>
+<text class="name" x="101" y="194">Shell loop</text>
+<text class="note" x="101" y="214">UI thread</text>
+<rect class="box" x="270" y="66" width="150" height="264" rx="8"/>
+<text class="name" x="345" y="185">UPS task</text>
+<text class="note" x="345" y="205">async task,</text>
+<text class="note" x="345" y="222">decides</text>
+<rect class="box" x="530" y="66" width="130" height="100" rx="8"/>
+<text class="name" x="595" y="112">Port thread</text>
+<text class="note" x="595" y="132">owns the port</text>
+<rect class="box" x="860" y="66" width="184" height="100" rx="8"/>
+<text class="name" x="952" y="112">UPS</text>
+<text class="note" x="952" y="132">serial port, 2400 baud</text>
+<rect class="box" x="860" y="214" width="184" height="68" rx="8"/>
+<text class="name" x="952" y="244">logind</text>
+<text class="note" x="952" y="264">system bus</text>
+<rect class="box" x="36" y="384" width="130" height="52" rx="8"/>
+<text class="name" x="101" y="406">ups.toml</text>
+<text class="note" x="101" y="426">config file</text>
+<path class="flow" d="M166 130H267"/><path class="flow" d="M270 220H169"/><path class="flow" d="M420 96H527"/><path class="flow" d="M530 136H423"/><path class="flow" d="M660 96H857"/><path class="flow" d="M860 136H663"/><path class="flow" d="M420 248H857"/><path class="flow" d="M101 330V381"/>
+<text class="note" x="218" y="122">Hub open</text>
+<text class="note" x="218" y="238">state, toasts</text>
+<text class="note" x="475" y="88">poll</text>
+<text class="note" x="475" y="154">reply</text>
+<text class="note" x="770" y="88">Q1, F</text>
+<text class="note" x="770" y="154">status, rating</text>
+<text class="note" x="770" y="240">power off</text>
+<text class="note start" x="112" y="371">read at the start</text>
+</svg>

@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="344" viewBox="0 0 1060 344">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="box" x="235" y="16" width="140" height="56" rx="8"/>
+<rect class="box" x="440" y="16" width="120" height="56" rx="8"/>
+<rect class="box" x="685" y="16" width="140" height="56" rx="8"/>
+<rect class="box" x="10" y="140" width="140" height="64" rx="8"/>
+<rect class="main" x="235" y="140" width="140" height="64" rx="8"/>
+<rect class="box" x="460" y="140" width="140" height="64" rx="8"/>
+<rect class="box" x="685" y="140" width="140" height="64" rx="8"/>
+<rect class="box" x="910" y="140" width="140" height="64" rx="8"/>
+<rect class="box" x="10" y="272" width="140" height="56" rx="8"/>
+<rect class="box" x="460" y="272" width="140" height="56" rx="8"/>
+<path class="flow" d="M150 172H232"/><path class="flow" d="M375 172H457"/>
+<path class="flow" d="M600 160H682"/><path class="flow" d="M685 190H603"/>
+<path class="flow" d="M825 160H907"/><path class="flow" d="M910 190H828"/>
+<path class="flow" d="M80 272V207"/><path class="flow" d="M265 204V300H153"/>
+<path class="flow" d="M340 204V300H457"/><path class="flow" d="M600 300H980V207"/>
+<path class="flow" d="M305 140V75"/><path class="flow" d="M375 44H437"/>
+<path class="flow" d="M500 72V137"/><path class="flow" d="M580 140V106H755V75"/>
+<text class="name" x="305" y="40">state</text><text class="note" x="305" y="59">file</text>
+<text class="name" x="500" y="40">Bar pill</text><text class="note" x="500" y="59">in the shell</text>
+<text class="name" x="755" y="40">~/Videos</text><text class="note" x="755" y="59">Recording_….mp4</text>
+<text class="name" x="80" y="168">deskshell record</text><text class="note" x="80" y="187">second press</text>
+<text class="name" x="305" y="168">deskshell record</text><text class="note" x="305" y="187">owner, red edge</text>
+<text class="name" x="530" y="168">Recorder</text><text class="note" x="530" y="187">gpu-screen-recorder</text>
+<text class="name" x="755" y="168">Portal</text><text class="note" x="755" y="187">for Hyprland</text>
+<text class="name" x="980" y="168">share-picker</text><text class="note" x="980" y="187">a deskshell command</text>
+<text class="name" x="80" y="297">lock</text><text class="note" x="80" y="316">file</text>
+<text class="name" x="530" y="297">target</text><text class="note" x="530" y="316">file</text>
+<text class="note" x="191" y="164">SIGUSR1</text><text class="note" x="416" y="164">starts</text>
+<text class="note" x="641" y="152">asks</text><text class="note" x="641" y="182">picture</text>
+<text class="note" x="866" y="152">runs</text><text class="note" x="866" y="182">target</text>
+<text class="note start" x="88" y="242">who runs</text><text class="note start" x="273" y="242">its pid</text>
+<text class="note start" x="348" y="242">what to record</text><text class="note" x="790" y="292">taken once</text>
+<text class="note start" x="313" y="110">when data comes</text><text class="note" x="406" y="36">follows</text>
+<text class="note end" x="492" y="110">SIGINT</text><text class="note" x="668" y="98">video and sound</text>
+</svg>

@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="430" viewBox="0 0 1060 430">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="292" y="42" width="420" height="376" rx="12"/>
+<rect class="box" x="16" y="66" width="116" height="332" rx="8"/>
+<rect class="box" x="312" y="66" width="136" height="64" rx="8"/>
+<rect class="box" x="312" y="200" width="136" height="60" rx="8"/>
+<rect class="main" x="556" y="66" width="136" height="332" rx="8"/>
+<rect class="box" x="876" y="66" width="168" height="64" rx="8"/>
+<rect class="box" x="876" y="160" width="168" height="60" rx="8"/>
+<rect class="box" x="876" y="250" width="168" height="60" rx="8"/>
+<rect class="box" x="876" y="338" width="168" height="60" rx="8"/>
+<path class="flow" d="M132 84H309"/><path class="flow" d="M312 112H135"/>
+<path class="flow" d="M448 84H553"/><path class="flow" d="M556 112H451"/>
+<path class="flow" d="M448 230H553"/><path class="flow" d="M556 340H135"/>
+<path class="flow" d="M876 84H695"/><path class="flow" d="M692 112H873"/>
+<path class="flow" d="M692 190H873"/><path class="flow" d="M876 280H695"/><path class="flow" d="M692 368H873"/>
+<text class="name start" x="294" y="34">deskshell-idle</text>
+<text class="name" x="74" y="237">Hyprland</text>
+<text class="name" x="380" y="94">Wayland</text><text class="note" x="380" y="114">own thread</text>
+<text class="name" x="380" y="226">Config</text><text class="note" x="380" y="246">idle.toml, at start</text>
+<text class="name" x="624" y="227">Event loop</text><text class="note" x="624" y="247">every decision</text>
+<text class="name" x="960" y="94">logind</text><text class="note" x="960" y="114">system bus</text>
+<text class="name" x="960" y="186">systemd</text><text class="note" x="960" y="206">lock unit</text>
+<text class="name" x="960" y="276">Apps</text><text class="note" x="960" y="296">for example a browser</text>
+<text class="name" x="960" y="364">Media players</text><text class="note" x="960" y="384">session bus</text>
+<text class="note" x="212" y="76">idle, input, lock state</text><text class="note" x="212" y="130">timers</text>
+<text class="note" x="502" y="76">events</text><text class="note" x="502" y="130">commands</text>
+<text class="note" x="502" y="222">times</text><text class="note" x="212" y="332">display on or off</text>
+<text class="note" x="792" y="76">sleep, Lock, idle block</text><text class="note" x="792" y="130">sleep delay, suspend</text>
+<text class="note" x="792" y="182">start the lock</text><text class="note" x="792" y="272">inhibit, release</text><text class="note" x="792" y="360">playing?</text>
+</svg>

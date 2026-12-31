@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="452" viewBox="0 0 1060 452">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="240" y="28" width="806" height="408" rx="12"/>
+<rect class="box" x="16" y="56" width="120" height="280" rx="8"/>
+<rect class="box" x="270" y="80" width="170" height="60" rx="8"/>
+<rect class="box" x="270" y="256" width="170" height="60" rx="8"/>
+<rect class="main" x="600" y="256" width="170" height="60" rx="8"/>
+<rect class="box" x="876" y="80" width="150" height="60" rx="8"/>
+<rect class="box" x="876" y="256" width="150" height="60" rx="8"/>
+<rect class="box" x="600" y="360" width="170" height="60" rx="8"/>
+<path class="flow" d="M136 110H267"/><path class="flow" d="M355 140V253"/>
+<path class="flow" d="M270 274H139"/><path class="flow" d="M136 300H267"/>
+<path class="flow" d="M440 274H597"/><path class="flow" d="M600 300H443"/>
+<path class="flow" d="M770 274H873"/><path class="flow" d="M876 300H773"/>
+<path class="flow" d="M655 256V98H873"/><path class="flow" d="M876 124H715V253"/>
+<path class="flow" d="M660 316V357"/><path class="flow" d="M710 360V319"/>
+<text class="name" x="76" y="201">Any app</text>
+<text class="name" x="355" y="106">Watcher</text><text class="note" x="355" y="126">own task</text>
+<text class="name" x="355" y="282">Host</text><text class="note" x="355" y="302">own task</text>
+<text class="name" x="685" y="282">Shell loop</text><text class="note" x="685" y="302">UI thread</text>
+<text class="name" x="951" y="106">Icons</text><text class="note" x="951" y="126">in every bar</text>
+<text class="name" x="951" y="282">Menu</text><text class="note" x="951" y="302">own surface</text>
+<text class="name" x="685" y="386">Icon loader</text><text class="note" x="685" y="406">blocking thread</text>
+<text class="name start" x="258" y="54">deskshell, the shell process</text>
+<text class="note" x="188" y="102">register</text><text class="note start" x="363" y="202">new item</text>
+<text class="note" x="188" y="266">calls</text><text class="note" x="188" y="320">signals</text>
+<text class="note" x="519" y="266">icons, open menu</text><text class="note" x="519" y="320">commands</text>
+<text class="note" x="821" y="266">draw</text><text class="note" x="821" y="320">click</text>
+<text class="note" x="764" y="88">draw</text><text class="note" x="795" y="143">click, wheel</text>
+<text class="note end" x="652" y="342">names</text><text class="note start" x="718" y="342">pictures</text>
+</svg>

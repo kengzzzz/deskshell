@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="446" viewBox="0 0 1060 446">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="216" y="28" width="620" height="400" rx="12"/>
+<rect class="box" x="16" y="66" width="130" height="60" rx="8"/>
+<rect class="box" x="16" y="190" width="130" height="90" rx="8"/>
+<rect class="box" x="16" y="368" width="150" height="60" rx="8"/>
+<rect class="box" x="236" y="66" width="180" height="60" rx="8"/>
+<rect class="box" x="586" y="66" width="180" height="60" rx="8"/>
+<rect class="main" x="466" y="190" width="180" height="90" rx="8"/>
+<rect class="box" x="900" y="190" width="144" height="90" rx="8"/>
+<rect class="box" x="900" y="340" width="144" height="60" rx="8"/>
+<path class="flow" d="M81 190V129"/><path class="flow" d="M146 210H190V96H233"/><path class="flow" d="M81 280V365"/>
+<path class="flow" d="M466 230H149"/><path class="flow" d="M146 260H463"/>
+<path class="flow" d="M416 96H583"/><path class="flow" d="M616 126V187"/><path class="flow" d="M900 235H649"/><path class="flow" d="M900 370H556V283"/>
+<text class="name start" x="234" y="50">As the user “greeter”</text>
+<text class="name" x="81" y="92">PAM</text><text class="note" x="81" y="112">PIN and touch</text>
+<text class="name" x="81" y="232">greetd</text><text class="note" x="81" y="252">login service</text>
+<text class="name" x="91" y="394">deskshell session</text><text class="note" x="91" y="414">as the user</text>
+<text class="name" x="326" y="92">deskshell-greeter.sh</text><text class="note" x="326" y="112">starts and watches</text>
+<text class="name" x="676" y="92">Hyprland</text><text class="note" x="676" y="112">only for the greeter</text>
+<text class="name" x="556" y="232">deskshell-greeter</text><text class="note" x="556" y="252">login flow and view</text>
+<text class="name" x="972" y="222">Files</text><text class="note" x="972" y="242">users, key owners,</text><text class="note" x="972" y="259">failed tries, pictures</text>
+<text class="name" x="972" y="366">Security key</text><text class="note" x="972" y="386">USB</text>
+<text class="note end" x="182" y="172">1. starts</text><text class="note" x="500" y="88">2. starts</text><text class="note start" x="626" y="162">3. starts</text>
+<text class="note" x="342" y="222">4. user, PIN, start the session</text><text class="note" x="342" y="252">prompts, results</text>
+<text class="note start" x="91" y="328">5. starts</text>
+<text class="note" x="764" y="227">read</text><text class="note" x="720" y="362">plugged in?</text>
+</svg>

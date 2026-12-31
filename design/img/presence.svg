@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="336" viewBox="0 0 1060 336">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="370" y="42" width="240" height="282" rx="12"/>
+<rect class="box" x="16" y="66" width="170" height="60" rx="8"/>
+<rect class="box" x="16" y="148" width="170" height="60" rx="8"/>
+<rect class="main" x="390" y="66" width="200" height="142" rx="8"/>
+<rect class="box" x="390" y="246" width="200" height="60" rx="8"/>
+<rect class="box" x="830" y="66" width="170" height="142" rx="8"/>
+<rect class="box" x="830" y="246" width="170" height="60" rx="8"/>
+<path class="flow" d="M186 96H387"/><path class="flow" d="M186 178H387"/>
+<path class="flow" d="M590 96H827"/><path class="flow" d="M830 178H593"/>
+<path class="flow" d="M490 208V243"/>
+<path class="flow" d="M830 276H593"/><path class="flow" d="M390 276H101V211"/>
+<text class="name start" x="372" y="34">deskshell-bridge presence</text>
+<text class="name" x="101" y="94">/proc</text><text class="note" x="101" y="114">second user's processes</text>
+<text class="name" x="101" y="176">Cache file</text><text class="note" x="101" y="196">game list</text>
+<text class="name" x="490" y="132">Loop</text><text class="note" x="490" y="152">every 2 s</text>
+<text class="name" x="490" y="274">Fetch</text><text class="note" x="490" y="294">own thread</text>
+<text class="name" x="915" y="132">Discord</text><text class="note" x="915" y="152">desktop user</text>
+<text class="name" x="915" y="274">discord.com</text><text class="note" x="915" y="294">public list</text>
+<text class="note" x="276" y="88">id and start time</text><text class="note" x="276" y="170">game ids</text>
+<text class="note" x="710" y="88">game and start time</text><text class="note" x="710" y="170">pings, close</text>
+<text class="note" x="710" y="268">list of games</text><text class="note" x="254" y="268">writes</text>
+<text class="note start" x="500" y="230">if needed</text>
+</svg>

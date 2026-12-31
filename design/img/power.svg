@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="440" viewBox="0 0 1060 440">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="16" y="20" width="504" height="398" rx="12"/>
+<text class="name start" x="34" y="46">deskshell, the shell process</text>
+<rect class="main" x="36" y="66" width="130" height="330" rx="8"/>
+<text class="name" x="101" y="227">Shell loop</text>
+<text class="note" x="101" y="247">UI thread</text>
+<rect class="box" x="330" y="66" width="160" height="84" rx="8"/>
+<text class="name" x="410" y="104">Power task</text>
+<text class="note" x="410" y="124">async task</text>
+<rect class="box" x="330" y="186" width="160" height="74" rx="8"/>
+<text class="name" x="410" y="219">Game scan</text>
+<text class="note" x="410" y="239">thread, every 2 s</text>
+<rect class="box" x="330" y="296" width="160" height="100" rx="8"/>
+<text class="name" x="410" y="342">Isolation task</text>
+<text class="note" x="410" y="362">async task</text>
+<rect class="box" x="860" y="74" width="184" height="68" rx="8"/>
+<text class="name" x="952" y="104">CPU mode files</text>
+<text class="note" x="952" y="124">/sys, cpufreq</text>
+<rect class="box" x="860" y="189" width="184" height="68" rx="8"/>
+<text class="name" x="952" y="219">Processes</text>
+<text class="note" x="952" y="239">/proc</text>
+<rect class="box" x="860" y="288" width="184" height="52" rx="8"/>
+<text class="name" x="952" y="310">User's systemd</text>
+<text class="note" x="952" y="330">app.slice</text>
+<rect class="box" x="860" y="356" width="184" height="52" rx="8"/>
+<text class="name" x="952" y="378">System's systemd</text>
+<text class="note" x="952" y="398">system-docker.slice</text>
+<path class="flow" d="M166 94H327"/><path class="flow" d="M330 124H169"/><path class="flow" d="M166 330H327"/><path class="flow" d="M330 362H169"/><path class="flow" d="M410 186V153"/><path class="flow" d="M410 260V293"/><path class="flow" d="M490 108H857"/><path class="flow" d="M860 222H493"/><path class="flow" d="M490 314H857"/><path class="flow" d="M490 378H857"/>
+<text class="note" x="248" y="86">mode</text>
+<text class="note" x="248" y="142">state, toasts</text>
+<text class="note" x="248" y="322">on, off</text>
+<text class="note" x="248" y="380">state, popups</text>
+<text class="note start" x="422" y="174">game?</text>
+<text class="note start" x="422" y="282">game?</text>
+<text class="note" x="690" y="100">governor, EPP</text>
+<text class="note" x="690" y="214">Steam games</text>
+<text class="note" x="690" y="306">allowed CPUs</text>
+<text class="note" x="690" y="370">allowed CPUs</text>
+</svg>

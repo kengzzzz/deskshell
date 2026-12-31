@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="420" viewBox="0 0 1060 420">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="330" y="20" width="714" height="384" rx="12"/>
+<text class="name start" x="348" y="46">deskshell, the shell process</text>
+<rect class="box" x="16" y="66" width="150" height="84" rx="8"/>
+<text class="name" x="91" y="104">Media players</text>
+<text class="note" x="91" y="124">on the session bus</text>
+<rect class="box" x="16" y="186" width="150" height="194" rx="8"/>
+<text class="name" x="91" y="279">Sound server</text>
+<text class="note" x="91" y="299">PulseAudio socket</text>
+<rect class="box" x="350" y="66" width="160" height="84" rx="8"/>
+<text class="name" x="430" y="104">MPRIS service</text>
+<text class="note" x="430" y="124">async task</text>
+<rect class="box" x="350" y="186" width="160" height="84" rx="8"/>
+<text class="name" x="430" y="224">Audio service</text>
+<text class="note" x="430" y="244">async task</text>
+<rect class="box" x="350" y="306" width="160" height="74" rx="8"/>
+<text class="name" x="430" y="339">Spectrum service</text>
+<text class="note" x="430" y="359">async task</text>
+<rect class="main" x="660" y="66" width="140" height="314" rx="8"/>
+<text class="name" x="730" y="219">Shell loop</text>
+<text class="note" x="730" y="239">UI thread</text>
+<rect class="box" x="900" y="66" width="124" height="64" rx="8"/>
+<text class="name" x="962" y="94">Media pill</text>
+<text class="note" x="962" y="114">in the bar</text>
+<rect class="box" x="900" y="160" width="124" height="64" rx="8"/>
+<text class="name" x="962" y="197">Media panel</text>
+<rect class="box" x="900" y="254" width="124" height="126" rx="8"/>
+<text class="name" x="962" y="304">Volume</text>
+<text class="note" x="962" y="324">Hub sliders,</text>
+<text class="note" x="962" y="341">bar, popup</text>
+<path class="flow" d="M166 94H347"/><path class="flow" d="M350 126H169"/><path class="flow" d="M166 214H347"/><path class="flow" d="M350 246H169"/><path class="flow" d="M166 343H347"/><path class="flow" d="M510 94H657"/><path class="flow" d="M660 126H513"/><path class="flow" d="M510 214H657"/><path class="flow" d="M660 246H513"/><path class="flow" d="M510 330H657"/><path class="flow" d="M660 360H513"/><path class="flow" d="M800 98H897"/><path class="flow" d="M800 192H897"/><path class="flow" d="M800 317H897"/>
+<text class="note" x="258" y="86">track, status</text>
+<text class="note" x="258" y="144">play, pause, seek</text>
+<text class="note" x="258" y="206">devices, volume</text>
+<text class="note" x="258" y="264">set volume, mute</text>
+<text class="note" x="258" y="335">what is playing</text>
+<text class="note" x="585" y="86">players</text>
+<text class="note" x="585" y="144">commands</text>
+<text class="note" x="585" y="206">volume, devices</text>
+<text class="note" x="585" y="264">commands</text>
+<text class="note" x="585" y="322">16 bars</text>
+<text class="note" x="585" y="378">on, off</text>
+</svg>

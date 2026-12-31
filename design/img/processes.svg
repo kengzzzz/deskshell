@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="870" height="548" viewBox="0 0 870 548">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="box" x="20" y="40" width="130" height="488" rx="8"/>
+<rect class="box" x="300" y="40" width="200" height="56" rx="8"/>
+<rect class="box" x="300" y="130" width="200" height="56" rx="8"/>
+<rect class="box" x="300" y="220" width="200" height="56" rx="8"/>
+<rect class="main" x="300" y="320" width="200" height="208" rx="8"/>
+<rect class="box" x="650" y="220" width="200" height="56" rx="8"/>
+<rect class="box" x="650" y="320" width="200" height="56" rx="8"/>
+<rect class="box" x="650" y="396" width="200" height="56" rx="8"/>
+<rect class="box" x="650" y="472" width="200" height="56" rx="8"/>
+<path class="flow" d="M300 68H153"/><path class="flow" d="M300 158H153"/><path class="flow" d="M300 248H153"/><path class="flow" d="M300 366H153"/><path class="flow" d="M150 482H297"/>
+<path class="flow" d="M400 186V217"/><path class="flow" d="M400 320V279"/>
+<path class="flow" d="M500 248H647"/><path class="flow" d="M500 348H647"/><path class="flow" d="M650 424H503"/><path class="flow" d="M650 500H503"/>
+<text class="name" x="85" y="280">Hyprland</text><text class="note" x="85" y="300">the compositor</text>
+<text class="name" x="400" y="64">deskshell-wallpaper</text><text class="note" x="400" y="84">the desktop picture</text>
+<text class="name" x="400" y="154">deskshell-idle</text><text class="note" x="400" y="174">lock, screen off, sleep</text>
+<text class="name" x="400" y="244">deskshell-lock</text><text class="note" x="400" y="264">the session lock</text>
+<text class="name" x="400" y="412">deskshell</text><text class="note" x="400" y="432">bar, panels, toasts,</text><text class="note" x="400" y="450">prompts, clipboard</text>
+<text class="name" x="750" y="244">deskshell-pam</text><text class="note" x="750" y="264">one per unlock attempt</text>
+<text class="name" x="750" y="344">System services</text><text class="note" x="750" y="364">network, audio, polkit, ...</text>
+<text class="name" x="750" y="420">deskshell-gpg</text><text class="note" x="750" y="440">in front of gpg-agent</text>
+<text class="name" x="750" y="496">deskshell-bridge</text><text class="note" x="750" y="516">from a second user</text>
+<text class="note" x="227" y="58">draws</text><text class="note" x="227" y="148">screen off</text><text class="note" x="227" y="238">locks</text><text class="note" x="227" y="356">draws, controls</text><text class="note" x="222" y="472">key binds, events</text>
+<text class="note start" x="410" y="207">starts</text><text class="note start" x="410" y="303">starts</text>
+<text class="note" x="572" y="238">PIN</text><text class="note" x="572" y="338">D-Bus, sockets</text><text class="note" x="576" y="414">touch waits</text><text class="note" x="576" y="490">toasts, tray</text>
+</svg>

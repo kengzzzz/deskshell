@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="930" height="410" viewBox="0 0 930 410">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="250" y="28" width="664" height="366" rx="12"/>
+<rect class="box" x="16" y="56" width="130" height="316" rx="8"/>
+<rect class="box" x="280" y="80" width="170" height="60" rx="8"/>
+<rect class="box" x="280" y="304" width="170" height="60" rx="8"/>
+<rect class="main" x="720" y="80" width="170" height="284" rx="8"/>
+<path class="flow" d="M146 98H277"/><path class="flow" d="M280 124H149"/>
+<path class="flow" d="M450 110H717"/>
+<path class="flow" d="M720 222H149"/>
+<path class="flow" d="M146 334H277"/>
+<path class="flow" d="M450 322H717"/><path class="flow" d="M720 348H453"/>
+<text class="name" x="81" y="206">Hyprland</text>
+<text class="name" x="365" y="106">Hyprland store</text><text class="note" x="365" y="126">own task</text>
+<text class="name" x="365" y="330">Capture</text><text class="note" x="365" y="350">own thread</text>
+<text class="name" x="805" y="218">Overview</text><text class="note" x="805" y="238">UI thread</text>
+<text class="name start" x="268" y="54">deskshell, the shell process</text>
+<text class="note" x="198" y="88">events</text><text class="note" x="198" y="143">refresh</text>
+<text class="note" x="584" y="102">windows and workspaces</text>
+<text class="note" x="480" y="214">focus, move, swap</text>
+<text class="note" x="198" y="326">pictures</text>
+<text class="note" x="584" y="314">new frame</text><text class="note" x="584" y="367">which windows to show</text>
+</svg>

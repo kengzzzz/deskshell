@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="380" viewBox="0 0 1060 380">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="10" y="10" width="784" height="250" rx="10"/>
+<text class="name start" x="26" y="34">shell process</text>
+<rect class="box" x="34" y="60" width="170" height="64" rx="8"/>
+<rect class="box" x="300" y="60" width="170" height="64" rx="8"/>
+<rect class="main" x="610" y="60" width="170" height="64" rx="8"/>
+<rect class="box" x="890" y="60" width="160" height="64" rx="8"/>
+<rect class="box" x="34" y="180" width="170" height="56" rx="8"/>
+<rect class="box" x="300" y="180" width="170" height="56" rx="8"/>
+<rect class="box" x="610" y="310" width="170" height="56" rx="8"/>
+<path class="flow" d="M204 92H297"/>
+<path class="flow" d="M470 76H607"/><path class="flow" d="M610 110H473"/>
+<path class="flow" d="M780 76H887"/><path class="flow" d="M890 110H783"/>
+<path class="flow" d="M385 124V177"/>
+<path class="flow" d="M680 124V208H473"/>
+<path class="flow" d="M730 124V307"/>
+<path class="flow" d="M970 124V338H783"/>
+<path class="flow" d="M610 338H119V239"/>
+<text class="name" x="119" y="88">Open panel</text><text class="note" x="119" y="107">overview or picker</text>
+<text class="name" x="385" y="88">Target list</text><text class="note" x="385" y="107">main thread</text>
+<text class="name" x="695" y="88">Capture thread</text><text class="note" x="695" y="107">own connection</text>
+<text class="name" x="970" y="88">Hyprland</text><text class="note" x="970" y="107">compositor</text>
+<text class="name" x="119" y="205">Thumbnail widget</text><text class="note" x="119" y="224">in the panel</text>
+<text class="name" x="385" y="205">Submit list</text><text class="note" x="385" y="224">GPU commands</text>
+<text class="name" x="695" y="335">Buffers</text><text class="note" x="695" y="354">3 per target</text>
+<text class="note" x="250" y="84">wanted</text>
+<text class="note" x="540" y="68">start, stop</text><text class="note" x="540" y="102">frame, gone</text>
+<text class="note" x="842" y="68">ask a frame</text><text class="note" x="842" y="102">ready</text>
+<text class="note start" x="393" y="156">submits</text>
+<text class="note" x="576" y="200">records work</text>
+<text class="note start" x="738" y="292">creates</text>
+<text class="note" x="876" y="330">writes the picture</text>
+<text class="note" x="360" y="330">draws the shown one</text>
+</svg>

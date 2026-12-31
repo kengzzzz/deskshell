@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="322" viewBox="0 0 1060 322">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="686" y="58" width="360" height="248" rx="12"/>
+<rect class="box" x="16" y="78" width="106" height="64" rx="8"/>
+<rect class="main" x="206" y="78" width="160" height="64" rx="8"/>
+<rect class="box" x="206" y="222" width="160" height="64" rx="8"/>
+<rect class="box" x="476" y="78" width="130" height="208" rx="8"/>
+<rect class="box" x="706" y="78" width="110" height="64" rx="8"/>
+<rect class="box" x="916" y="78" width="110" height="64" rx="8"/>
+<rect class="box" x="916" y="222" width="110" height="64" rx="8"/>
+<path class="flow" d="M122 110H203"/>
+<path class="flow" d="M366 98H473"/><path class="flow" d="M476 122H369"/>
+<path class="flow" d="M366 242H473"/><path class="flow" d="M476 266H369"/>
+<path class="flow" d="M606 98H703"/><path class="flow" d="M706 122H609"/>
+<path class="flow" d="M816 98H913"/><path class="flow" d="M916 122H819"/>
+<path class="flow" d="M971 142V219"/>
+<text class="name start" x="688" y="50">deskshell, the shell process</text>
+<text class="name" x="69" y="106">Hyprland</text><text class="note" x="69" y="126">key bind</text>
+<text class="name" x="286" y="106">deskshell ipc</text><text class="note" x="286" y="126">one process per call</text>
+<text class="name" x="286" y="250">Lock screen,</text><text class="name" x="286" y="269">share picker</text>
+<text class="name" x="541" y="178">deskshell.sock</text><text class="note" x="541" y="198">Unix socket</text>
+<text class="name" x="761" y="106">Server</text><text class="note" x="761" y="126">async tasks</text>
+<text class="name" x="971" y="106">Shell loop</text><text class="note" x="971" y="126">UI thread</text>
+<text class="name" x="971" y="250">Panels,</text><text class="name" x="971" y="269">services</text>
+<text class="note" x="162" y="102">runs</text>
+<text class="note" x="420" y="90">call</text><text class="note" x="420" y="140">answer</text>
+<text class="note" x="420" y="234">call</text><text class="note" x="420" y="284">answer</text>
+<text class="note" x="646" y="90">call</text><text class="note" x="646" y="140">answer</text>
+<text class="note" x="866" y="90">queue</text><text class="note" x="866" y="140">answer</text>
+<text class="note end" x="961" y="186">route</text>
+</svg>

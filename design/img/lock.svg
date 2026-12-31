@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="532" viewBox="0 0 1060 532">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="316" y="28" width="444" height="392" rx="12"/>
+<rect class="box" x="16" y="60" width="160" height="60" rx="8"/>
+<rect class="box" x="16" y="200" width="160" height="64" rx="8"/>
+<rect class="box" x="16" y="334" width="160" height="60" rx="8"/>
+<rect class="main" x="336" y="192" width="150" height="108" rx="8"/>
+<rect class="box" x="566" y="74" width="170" height="60" rx="8"/>
+<rect class="box" x="566" y="330" width="170" height="60" rx="8"/>
+<rect class="box" x="336" y="340" width="110" height="56" rx="8"/>
+<rect class="box" x="336" y="462" width="150" height="56" rx="8"/>
+<rect class="box" x="566" y="462" width="170" height="56" rx="8"/>
+<rect class="box" x="900" y="60" width="144" height="334" rx="8"/>
+<path class="flow" d="M96 120V197"/><path class="flow" d="M176 216H333"/><path class="flow" d="M336 246H179"/><path class="flow" d="M176 364H276V284H333"/>
+<path class="flow" d="M566 104H411V189"/><path class="flow" d="M900 104H739"/><path class="flow" d="M486 224H897"/><path class="flow" d="M900 258H489"/>
+<path class="flow" d="M466 300V360H563"/><path class="flow" d="M736 360H897"/><path class="flow" d="M376 300V337"/><path class="flow" d="M416 340V303"/>
+<path class="flow" d="M376 396V459"/><path class="flow" d="M416 462V399"/><path class="flow" d="M486 490H563"/>
+<text class="name" x="96" y="86">deskshell lock</text><text class="note" x="96" y="106">key bind, shell, idle</text>
+<text class="name" x="96" y="228">systemd</text><text class="note" x="96" y="248">deskshell-lock.service</text>
+<text class="name" x="96" y="360">deskshell</text><text class="note" x="96" y="380">the shell</text>
+<text class="name start" x="334" y="52">deskshell-lock, its own process</text>
+<text class="name" x="411" y="242">UI loop</text><text class="note" x="411" y="262">main thread</text>
+<text class="name" x="651" y="100">Display watch</text><text class="note" x="651" y="120">own thread</text>
+<text class="name" x="651" y="356">Curtain</text><text class="note" x="651" y="376">one thread per PIN</text>
+<text class="name" x="391" y="365">Attempt</text><text class="note" x="391" y="384">one per PIN</text>
+<text class="name" x="411" y="488">deskshell-pam</text><text class="note" x="411" y="507">one per PIN</text>
+<text class="name" x="651" y="488">PAM</text><text class="note" x="651" y="507">PIN and key touch</text>
+<text class="name" x="972" y="222">Hyprland</text><text class="note" x="972" y="242">holds the lock</text>
+<text class="note start" x="106" y="164">start</text><text class="note" x="246" y="208">starts, restarts</text><text class="note" x="246" y="238">ready, stopping</text><text class="note start" x="184" y="356">unread count</text>
+<text class="note" x="490" y="96">on or off</text><text class="note" x="820" y="96">monitor power</text>
+<text class="note" x="620" y="216">one lock surface per monitor</text><text class="note" x="620" y="250">keys, “locked”</text>
+<text class="note" x="515" y="352">picture</text><text class="note" x="830" y="352">the fade</text>
+<text class="note start" x="384" y="323">PIN</text><text class="note start" x="424" y="323">result</text>
+<text class="note end" x="368" y="446">PIN</text><text class="note start" x="424" y="446">prompts, result</text>
+</svg>

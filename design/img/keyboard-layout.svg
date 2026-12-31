@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="400" viewBox="0 0 1060 400">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="310" y="42" width="484" height="344" rx="12"/>
+<rect class="box" x="16" y="66" width="130" height="200" rx="8"/>
+<rect class="box" x="16" y="306" width="130" height="60" rx="8"/>
+<rect class="main" x="330" y="66" width="150" height="300" rx="8"/>
+<rect class="box" x="640" y="66" width="134" height="60" rx="8"/>
+<rect class="box" x="892" y="176" width="152" height="60" rx="8"/>
+<rect class="box" x="892" y="306" width="152" height="60" rx="8"/>
+<path class="flow" d="M146 96H327"/><path class="flow" d="M330 166H149"/><path class="flow" d="M330 236H149"/>
+<path class="flow" d="M146 336H327"/>
+<path class="flow" d="M640 96H483"/><path class="flow" d="M480 206H889"/><path class="flow" d="M892 336H483"/>
+<text class="name start" x="312" y="34">deskshell</text>
+<text class="name" x="81" y="164">Hyprland</text>
+<text class="name" x="81" y="332">/dev/input</text><text class="note" x="81" y="352">from the kernel</text>
+<text class="name" x="405" y="212">Layout module</text><text class="note" x="405" y="232">background task</text>
+<text class="name" x="707" y="92">Shell loop</text><text class="note" x="707" y="112">panels, prompts</text>
+<text class="name" x="968" y="202">layouts.json</text><text class="note" x="968" y="222">runtime folder</text>
+<text class="name" x="968" y="332">Marker file</text><text class="note" x="968" y="352">of the lock</text>
+<text class="note" x="228" y="88">focus, layout</text><text class="note" x="228" y="158">what is set now?</text><text class="note" x="228" y="228">switch keyboards</text>
+<text class="note" x="228" y="328">new keyboards</text>
+<text class="note" x="561" y="88">who has the keyboard</text>
+<text class="note" x="640" y="198">saved layouts</text><text class="note" x="640" y="328">the lock switches layouts</text>
+</svg>

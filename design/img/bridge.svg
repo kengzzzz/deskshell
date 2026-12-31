@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="584" viewBox="0 0 1060 584">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="16" y="42" width="478" height="530" rx="12"/>
+<rect class="group" x="636" y="42" width="408" height="530" rx="12"/>
+<rect class="box" x="34" y="62" width="150" height="60" rx="8"/><rect class="main" x="324" y="62" width="150" height="60" rx="8"/>
+<rect class="box" x="34" y="146" width="150" height="60" rx="8"/><rect class="main" x="324" y="146" width="150" height="60" rx="8"/><rect class="main" x="656" y="146" width="150" height="60" rx="8"/>
+<rect class="box" x="34" y="230" width="150" height="60" rx="8"/><rect class="main" x="324" y="230" width="150" height="60" rx="8"/><rect class="main" x="656" y="230" width="150" height="60" rx="8"/>
+<rect class="box" x="34" y="314" width="150" height="60" rx="8"/><rect class="main" x="324" y="314" width="150" height="60" rx="8"/><rect class="box" x="656" y="314" width="150" height="60" rx="8"/>
+<rect class="box" x="34" y="398" width="150" height="60" rx="8"/><rect class="main" x="324" y="398" width="150" height="60" rx="8"/><rect class="box" x="656" y="398" width="150" height="60" rx="8"/>
+<rect class="box" x="34" y="482" width="150" height="60" rx="8"/><rect class="main" x="324" y="482" width="150" height="60" rx="8"/><rect class="box" x="656" y="482" width="150" height="60" rx="8"/>
+<rect class="box" x="906" y="62" width="120" height="228" rx="8"/>
+<path class="flow" d="M324 92H187"/><path class="flow" d="M906 92H477"/>
+<path class="flow" d="M184 176H321"/><path class="flow" d="M474 176H653"/><path class="flow" d="M806 176H903"/>
+<path class="flow" d="M324 260H187"/><path class="flow" d="M656 260H477"/><path class="flow" d="M906 260H809"/>
+<path class="flow" d="M324 344H187"/><path class="flow" d="M656 344H477"/>
+<path class="flow" d="M324 428H187"/><path class="flow" d="M656 428H477"/>
+<path class="flow" d="M324 512H187"/><path class="flow" d="M656 512H477"/>
+<text class="name start" x="18" y="34">Desktop user</text><text class="name start" x="638" y="34">Second user</text>
+<text class="name" x="109" y="90">Hyprland</text><text class="note" x="109" y="110">draws them</text>
+<text class="name" x="399" y="90">wayland</text><text class="note" x="399" y="110">makes the socket</text>
+<text class="name" x="109" y="174">Launcher</text><text class="note" x="109" y="194">or a terminal</text>
+<text class="name" x="399" y="174">run</text><text class="note" x="399" y="194">one for each start</text>
+<text class="name" x="731" y="174">launchd</text><text class="note" x="731" y="194">starts programs</text>
+<text class="name" x="109" y="258">Toasts</text><text class="note" x="109" y="278">of deskshell</text>
+<text class="name" x="399" y="258">notify-recv</text><text class="note" x="399" y="278">checks and cleans</text>
+<text class="name" x="731" y="258">notify-forward</text><text class="note" x="731" y="278">session bus</text>
+<text class="name" x="109" y="342">Launcher entries</text><text class="note" x="109" y="362">desktop files</text>
+<text class="name" x="399" y="342">sync-shortcuts</text><text class="note" x="399" y="362">runs once</text>
+<text class="name" x="731" y="342">Steam shortcuts</text><text class="note" x="731" y="362">desktop files</text>
+<text class="name" x="109" y="426">Bar</text><text class="note" x="109" y="446">tray item</text>
+<text class="name" x="399" y="426">tray</text><text class="note" x="399" y="446">looks every 2 s</text>
+<text class="name" x="731" y="426">Steam</text><text class="note" x="731" y="446">process list</text>
+<text class="name" x="109" y="510">Discord</text><text class="note" x="109" y="530">activity</text>
+<text class="name" x="399" y="510">presence</text><text class="note" x="399" y="530">looks every 2 s</text>
+<text class="name" x="731" y="510">Game</text><text class="note" x="731" y="530">process list</text>
+<text class="name" x="966" y="172">Programs</text>
+<text class="note" x="254" y="84">windows</text><text class="note" x="565" y="84">windows</text>
+<text class="note" x="254" y="168">command</text><text class="note" x="565" y="168">command</text><text class="note" x="856" y="168">starts</text>
+<text class="note" x="254" y="252">shows</text><text class="note" x="565" y="252">text</text><text class="note" x="856" y="252">text</text>
+<text class="note" x="254" y="336">writes</text><text class="note" x="565" y="336">id and name</text>
+<text class="note" x="254" y="420">item and menu</text><text class="note" x="565" y="420">runs or not</text>
+<text class="note" x="254" y="504">game</text><text class="note" x="565" y="504">id and start time</text>
+</svg>

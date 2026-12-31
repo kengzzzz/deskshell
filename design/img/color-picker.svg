@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="366" viewBox="0 0 1060 366">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="346" y="28" width="474" height="196" rx="12"/>
+<rect class="box" x="16" y="68" width="160" height="136" rx="8"/>
+<rect class="main" x="366" y="68" width="150" height="136" rx="8"/>
+<rect class="box" x="640" y="68" width="160" height="56" rx="8"/>
+<rect class="box" x="640" y="148" width="160" height="56" rx="8"/>
+<rect class="box" x="926" y="68" width="120" height="136" rx="8"/>
+<rect class="box" x="356" y="290" width="170" height="56" rx="8"/>
+<rect class="box" x="640" y="290" width="160" height="56" rx="8"/>
+<path class="flow" d="M176 108H363"/><path class="flow" d="M366 164H179"/>
+<path class="flow" d="M516 96H637"/><path class="flow" d="M640 176H519"/>
+<path class="flow" d="M926 96H803"/><path class="flow" d="M800 176H923"/>
+<path class="flow" d="M441 204V287"/><path class="flow" d="M640 318H578V190H519"/>
+<text class="name start" x="364" y="54">deskshell, the shell process</text>
+<text class="name" x="96" y="132">deskshell ipc</text><text class="note" x="96" y="152">from a key or a script</text>
+<text class="name" x="441" y="132">Shell loop</text><text class="note" x="441" y="152">UI thread</text>
+<text class="name" x="720" y="93">Capture</text><text class="note" x="720" y="112">own thread</text>
+<text class="name" x="720" y="173">Selector, loupe</text><text class="note" x="720" y="192">one per monitor</text>
+<text class="name" x="986" y="140">Hyprland</text>
+<text class="name" x="441" y="315">clipboard serve</text><text class="note" x="441" y="334">holds the color</text>
+<text class="name" x="720" y="315">systemd</text><text class="note" x="720" y="334">state of the lock</text>
+<text class="note" x="262" y="100">screenshot pick</text><text class="note" x="262" y="156">#RRGGBB</text>
+<text class="note" x="578" y="88">start</text><text class="note" x="578" y="168">pixel</text>
+<text class="note" x="874" y="88">pictures</text><text class="note" x="874" y="168">covers all</text>
+<text class="note end" x="431" y="262">copy</text><text class="note start" x="588" y="262">locked or not</text>
+</svg>

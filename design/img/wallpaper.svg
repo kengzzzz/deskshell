@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="322" viewBox="0 0 1060 322">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="266" y="46" width="450" height="258" rx="12"/>
+<rect class="box" x="16" y="76" width="150" height="64" rx="8"/>
+<rect class="box" x="286" y="76" width="140" height="64" rx="8"/>
+<rect class="main" x="556" y="76" width="140" height="64" rx="8"/>
+<rect class="box" x="556" y="220" width="140" height="64" rx="8"/>
+<rect class="box" x="886" y="76" width="150" height="208" rx="8"/>
+<path class="flow" d="M166 108H283"/><path class="flow" d="M426 108H553"/><path class="flow" d="M696 108H883"/>
+<path class="flow" d="M886 252H699"/><path class="flow" d="M626 220V143"/>
+<text class="name start" x="268" y="38">deskshell-wallpaper, one thread</text>
+<text class="name" x="91" y="104">wallpaper.png</text><text class="note" x="91" y="124">PNG or JPEG</text>
+<text class="name" x="356" y="104">Picture</text><text class="note" x="356" y="124">freed after use</text>
+<text class="name" x="626" y="104">Buffers</text><text class="note" x="626" y="124">one for each size</text>
+<text class="name" x="626" y="248">Outputs</text><text class="note" x="626" y="268">one layer for each</text>
+<text class="name" x="961" y="176">Hyprland</text><text class="note" x="961" y="196">background layer</text>
+<text class="note" x="215" y="100">read</text><text class="note" x="490" y="100">crop, scale</text><text class="note" x="800" y="100">shared memory</text>
+<text class="note" x="800" y="244">size and scale</text><text class="note start" x="636" y="186">size in pixels</text>
+</svg>

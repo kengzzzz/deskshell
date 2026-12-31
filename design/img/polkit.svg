@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="440" viewBox="0 0 1060 440">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="316" y="28" width="430" height="282" rx="12"/>
+<rect class="box" x="16" y="66" width="140" height="60" rx="8"/>
+<rect class="box" x="16" y="210" width="140" height="80" rx="8"/>
+<rect class="box" x="336" y="66" width="150" height="60" rx="8"/>
+<rect class="main" x="336" y="210" width="150" height="80" rx="8"/>
+<rect class="box" x="606" y="66" width="120" height="60" rx="8"/>
+<rect class="box" x="904" y="210" width="140" height="80" rx="8"/>
+<rect class="box" x="904" y="360" width="140" height="60" rx="8"/>
+<path class="flow" d="M86 126V207"/><path class="flow" d="M156 232H333"/><path class="flow" d="M336 270H159"/>
+<path class="flow" d="M390 210V129"/><path class="flow" d="M432 126V207"/><path class="flow" d="M606 96H489"/>
+<path class="flow" d="M486 232H901"/><path class="flow" d="M904 270H489"/><path class="flow" d="M994 290V357"/><path class="flow" d="M940 290V334H86V293"/>
+<text class="name start" x="334" y="50">deskshell</text>
+<text class="name" x="86" y="92">Program</text><text class="note" x="86" y="112">needs admin rights</text>
+<text class="name" x="86" y="246">polkitd</text><text class="note" x="86" y="266">system bus</text>
+<text class="name" x="411" y="92">Sheet</text><text class="note" x="411" y="112">under the bar</text>
+<text class="name" x="411" y="246">Agent</text><text class="note" x="411" y="266">one open request</text>
+<text class="name" x="666" y="92">Touch reader</text><text class="note" x="666" y="112">own thread</text>
+<text class="name" x="974" y="246">polkit helper</text><text class="note" x="974" y="266">runs as root</text>
+<text class="name" x="974" y="386">PAM</text><text class="note" x="974" y="406">PIN and key</text>
+<text class="note start" x="98" y="172">an action</text>
+<text class="note" x="236" y="224">begin, cancel</text><text class="note" x="236" y="262">reply</text>
+<text class="note end" x="380" y="172">state</text><text class="note start" x="444" y="172">PIN, cancel</text>
+<text class="note" x="546" y="88">a touch waits</text>
+<text class="note" x="825" y="224">user, cookie, PIN</text><text class="note" x="825" y="262">prompt, result</text>
+<text class="note" x="520" y="352">a success</text>
+</svg>

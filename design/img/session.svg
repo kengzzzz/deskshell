@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="462" viewBox="0 0 1060 462">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="836" y="58" width="214" height="372" rx="12"/>
+<rect class="box" x="16" y="76" width="110" height="60" rx="8"/>
+<rect class="main" x="216" y="76" width="180" height="60" rx="8"/>
+<rect class="box" x="216" y="226" width="180" height="60" rx="8"/>
+<rect class="box" x="556" y="76" width="130" height="336" rx="8"/>
+<rect class="box" x="856" y="76" width="174" height="50" rx="8"/>
+<rect class="box" x="856" y="150" width="174" height="60" rx="8"/>
+<rect class="box" x="856" y="236" width="174" height="60" rx="8"/>
+<rect class="box" x="856" y="352" width="174" height="60" rx="8"/>
+<path class="flow" d="M126 106H213"/><path class="flow" d="M396 106H553"/><path class="flow" d="M306 136V223"/><path class="flow" d="M396 256H553"/>
+<path class="flow" d="M686 101H853"/><path class="flow" d="M686 166H853"/><path class="flow" d="M856 194H689"/><path class="flow" d="M686 266H853"/>
+<path class="flow" d="M943 296V349"/><path class="flow" d="M856 382H689"/><path class="flow" d="M943 76V32H306V73"/>
+<text class="name" x="71" y="111">greetd</text><text class="name" x="306" y="102">deskshell session</text><text class="note" x="306" y="122">the login process</text>
+<text class="name" x="306" y="252">Files</text><text class="note" x="306" y="272">in $XDG_RUNTIME_DIR</text>
+<text class="name" x="621" y="236">systemd</text><text class="note" x="621" y="256">user manager</text>
+<text class="name" x="943" y="106">Login watcher</text>
+<text class="name" x="943" y="185">Hyprland</text>
+<text class="name" x="943" y="262">Shell, idle,</text><text class="name" x="943" y="281">wallpaper</text>
+<text class="name" x="943" y="378">deskshell launch</text><text class="note" x="943" y="398">becomes the app</text>
+<text class="note" x="170" y="98">login</text>
+<text class="note" x="475" y="80">environment,</text><text class="note" x="475" y="97">start units</text>
+<text class="note start" x="318" y="178">old values, seat, lock</text><text class="note" x="475" y="248">seat for Hyprland</text>
+<text class="note" x="761" y="93">1. start</text><text class="note" x="761" y="158">2. start</text><text class="note" x="761" y="213">its display names</text><text class="note" x="761" y="258">3. start</text>
+<text class="note end" x="933" y="328">starts an app</text><text class="note" x="761" y="374">asks for a scope</text>
+<text class="note" x="624" y="24">watches the login process</text>
+<text class="name start" x="838" y="450">Units of the user</text>
+</svg>

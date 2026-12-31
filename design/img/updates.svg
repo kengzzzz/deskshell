@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="492" viewBox="0 0 1060 492">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="210" y="20" width="220" height="372" rx="12"/>
+<rect class="group" x="664" y="156" width="386" height="236" rx="12"/>
+<rect class="box" x="10" y="56" width="140" height="48" rx="8"/>
+<rect class="box" x="10" y="116" width="140" height="48" rx="8"/>
+<rect class="box" x="250" y="64" width="160" height="92" rx="8"/>
+<rect class="main" x="250" y="200" width="160" height="56" rx="8"/>
+<rect class="box" x="250" y="300" width="160" height="72" rx="8"/>
+<rect class="box" x="500" y="200" width="120" height="56" rx="8"/>
+<rect class="box" x="684" y="200" width="136" height="172" rx="8"/>
+<rect class="box" x="896" y="200" width="134" height="56" rx="8"/>
+<rect class="box" x="896" y="308" width="134" height="64" rx="8"/>
+<rect class="box" x="684" y="424" width="136" height="56" rx="8"/>
+<path class="flow" d="M150 80H247"/><path class="flow" d="M150 140H247"/>
+<path class="flow" d="M330 156V197"/>
+<path class="flow" d="M290 256V297"/><path class="flow" d="M370 300V259"/>
+<path class="flow" d="M410 312H560V259"/><path class="flow" d="M620 228H681"/>
+<path class="flow" d="M410 336H681"/><path class="flow" d="M684 362H413"/>
+<path class="flow" d="M820 214H893"/><path class="flow" d="M896 242H823"/>
+<path class="flow" d="M963 256V305"/>
+<path class="flow" d="M896 326H823"/><path class="flow" d="M820 356H893"/>
+<path class="flow" d="M752 372V421"/><path class="flow" d="M684 452H330V375"/>
+<text class="name start" x="226" y="46">deskshell, the shell process</text>
+<text class="name start" x="682" y="184">system-update.service</text>
+<text class="name" x="80" y="78">Mirrors, AUR</text><text class="note" x="80" y="95">over the network</text>
+<text class="name" x="80" y="138">pacman folder</text><text class="note" x="80" y="155">what is installed</text>
+<text class="name" x="330" y="106">Update check</text><text class="note" x="330" y="125">own thread, up to 120 s</text>
+<text class="name" x="330" y="225">Shell loop</text><text class="note" x="330" y="244">Hub, bar, PIN sheet</text>
+<text class="name" x="330" y="333">Install job</text><text class="note" x="330" y="352">task, follows the run</text>
+<text class="name" x="560" y="225">systemd</text><text class="note" x="560" y="244">user manager</text>
+<text class="name" x="752" y="282">Runner</text><text class="note" x="752" y="301">deskshell update-run</text>
+<text class="name" x="963" y="225">sudo, pacman</text><text class="note" x="963" y="244">script on a pty</text>
+<text class="name" x="963" y="337">update-askpass</text><text class="note" x="963" y="356">started by sudo</text>
+<text class="name" x="752" y="449">Files</text><text class="note" x="752" y="468">log, last state</text>
+<text class="note" x="180" y="72">versions</text><text class="note" x="180" y="132">list</text>
+<text class="note start" x="338" y="180">packages</text>
+<text class="note end" x="282" y="281">orders</text><text class="note start" x="378" y="281">state</text>
+<text class="note" x="484" y="304">starts unit</text><text class="note" x="640" y="220">runs</text>
+<text class="note" x="546" y="328">PIN, cancel, over a socket</text><text class="note" x="546" y="354">state of the run</text>
+<text class="note" x="858" y="206">starts</text><text class="note" x="858" y="234">output</text>
+<text class="note start" x="971" y="284">asks</text><text class="note" x="858" y="318">question</text><text class="note" x="858" y="348">PIN</text>
+<text class="note start" x="760" y="410">writes</text><text class="note" x="506" y="444">read after a restart of the shell</text>
+</svg>

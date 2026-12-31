@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="446" viewBox="0 0 1060 446">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="326" y="28" width="720" height="236" rx="12"/>
+<rect class="box" x="16" y="72" width="130" height="150" rx="8"/>
+<rect class="main" x="346" y="72" width="180" height="150" rx="8"/>
+<rect class="box" x="666" y="72" width="150" height="150" rx="8"/>
+<rect class="box" x="906" y="72" width="120" height="56" rx="8"/>
+<rect class="box" x="906" y="166" width="120" height="56" rx="8"/>
+<rect class="box" x="16" y="362" width="170" height="60" rx="8"/>
+<rect class="box" x="346" y="362" width="180" height="60" rx="8"/>
+<rect class="box" x="666" y="362" width="150" height="60" rx="8"/>
+<path class="flow" d="M146 108H343"/><path class="flow" d="M346 160H149"/>
+<path class="flow" d="M526 108H663"/><path class="flow" d="M666 160H529"/>
+<path class="flow" d="M816 100H903"/><path class="flow" d="M816 194H903"/>
+<path class="flow" d="M186 392H262V200H343"/>
+<path class="flow" d="M436 222V359"/>
+<path class="flow" d="M706 222V359"/><path class="flow" d="M776 362V225"/>
+<text class="name start" x="344" y="54">deskshell, the shell process</text>
+<text class="name" x="81" y="152">Any app</text>
+<text class="name" x="436" y="140">Service</text><text class="note" x="436" y="160">async task, owns the</text><text class="note" x="436" y="177">D-Bus name</text>
+<text class="name" x="741" y="140">Shell loop</text><text class="note" x="741" y="160">UI thread</text>
+<text class="name" x="966" y="98">Toasts</text><text class="note" x="966" y="117">3 at most</text>
+<text class="name" x="966" y="192">Hub list</text><text class="note" x="966" y="211">the history</text>
+<text class="name" x="101" y="388">deskshell notify</text><text class="note" x="101" y="408">waits for an answer</text>
+<text class="name" x="436" y="388">State file</text><text class="note" x="436" y="408">history, do not disturb</text>
+<text class="name" x="741" y="397">Hyprland</text>
+<text class="note" x="236" y="100">Notify</text><text class="note" x="236" y="152">closed, action, reply</text>
+<text class="note" x="596" y="100">new state</text><text class="note" x="596" y="152">commands</text>
+<text class="note start" x="272" y="310">the same calls</text>
+<text class="note start" x="446" y="334">500 ms after the last change</text>
+<text class="note end" x="696" y="310">focus</text><text class="note start" x="786" y="310">window is urgent</text>
+</svg>

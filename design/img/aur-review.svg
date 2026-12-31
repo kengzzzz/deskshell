@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="416" viewBox="0 0 1060 416">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="200" y="16" width="640" height="122" rx="12"/>
+<rect class="group" x="200" y="186" width="850" height="214" rx="12"/>
+<rect class="box" x="10" y="56" width="130" height="62" rx="8"/>
+<rect class="box" x="220" y="56" width="170" height="62" rx="8"/>
+<rect class="main" x="435" y="56" width="170" height="62" rx="8"/>
+<rect class="box" x="650" y="56" width="170" height="62" rx="8"/>
+<rect class="main" x="10" y="226" width="130" height="62" rx="8"/>
+<rect class="box" x="220" y="226" width="170" height="62" rx="8"/>
+<rect class="box" x="435" y="226" width="170" height="62" rx="8"/>
+<rect class="box" x="650" y="226" width="170" height="62" rx="8"/>
+<rect class="box" x="435" y="322" width="170" height="62" rx="8"/>
+<rect class="main" x="650" y="322" width="170" height="62" rx="8"/>
+<rect class="box" x="865" y="322" width="170" height="62" rx="8"/>
+<path class="flow" d="M140 87H217"/><path class="flow" d="M390 87H432"/><path class="flow" d="M605 87H647"/>
+<path class="flow" d="M735 118V162H75V223"/>
+<path class="flow" d="M140 257H217"/><path class="flow" d="M390 257H432"/><path class="flow" d="M605 257H647"/>
+<path class="flow" d="M735 288V319"/><path class="flow" d="M820 353H862"/>
+<path class="flow" d="M500 288V319"/><path class="flow" d="M540 322V291"/>
+<text class="name start" x="216" y="42">deskshell, the shell process. No PIN at any time.</text>
+<text class="name start" x="216" y="212">system-update.service, one run after the other</text>
+<text class="name" x="75" y="83">AUR</text><text class="note" x="75" y="102">one archive</text>
+<text class="name" x="305" y="83">Fetch and compare</text><text class="note" x="305" y="102">runs no package code</text>
+<text class="name" x="520" y="83">Review panel</text><text class="note" x="520" y="102">you approve</text>
+<text class="name" x="735" y="83">Approval</text><text class="note" x="735" y="102">files and digest on disk</text>
+<text class="name" x="75" y="253">First PIN</text><text class="note" x="75" y="272">after Install</text>
+<text class="name" x="305" y="253">Official packages</text><text class="note" x="305" y="272">build tools, Flatpak</text>
+<text class="name" x="520" y="253">Build run</text><text class="note" x="520" y="272">starts by itself</text>
+<text class="name" x="735" y="253">Check</text><text class="note" x="735" y="272">name, version, script</text>
+<text class="name" x="520" y="349">Closed unit</text><text class="note" x="520" y="368">makepkg</text>
+<text class="name" x="735" y="349">Second PIN</text><text class="note" x="735" y="368">for these packages</text>
+<text class="name" x="950" y="349">pacman -U</text><text class="note" x="950" y="368">installs them</text>
+</svg>

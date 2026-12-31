@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="440" viewBox="0 0 1060 440">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="300" y="42" width="744" height="296" rx="12"/>
+<rect class="box" x="16" y="66" width="130" height="358" rx="8"/>
+<rect class="main" x="320" y="66" width="140" height="150" rx="8"/>
+<rect class="box" x="320" y="258" width="140" height="60" rx="8"/>
+<rect class="box" x="590" y="66" width="140" height="60" rx="8"/>
+<rect class="box" x="590" y="156" width="140" height="60" rx="8"/>
+<rect class="box" x="860" y="66" width="164" height="252" rx="8"/>
+<rect class="box" x="320" y="364" width="140" height="60" rx="8"/>
+<path class="flow" d="M146 96H317"/><path class="flow" d="M320 176H149"/>
+<path class="flow" d="M460 96H587"/><path class="flow" d="M460 186H587"/>
+<path class="flow" d="M730 96H857"/><path class="flow" d="M730 186H857"/>
+<path class="flow" d="M860 288H463"/><path class="flow" d="M320 288H149"/>
+<path class="flow" d="M320 394H149"/>
+<text class="name start" x="302" y="34">deskshell</text>
+<text class="name" x="81" y="240">Hyprland</text><text class="note" x="81" y="260">two sockets</text>
+<text class="name" x="390" y="136">Store</text><text class="note" x="390" y="156">background task</text>
+<text class="name" x="390" y="284">Client</text><text class="note" x="390" y="304">no state</text>
+<text class="name" x="660" y="92">State</text><text class="note" x="660" y="112">newest value</text>
+<text class="name" x="660" y="182">Notices</text><text class="note" x="660" y="202">one by one</text>
+<text class="name" x="942" y="172">Bar, panels,</text><text class="name" x="942" y="192">toasts, layouts</text><text class="note" x="942" y="212">the rest of the shell</text>
+<text class="name" x="390" y="390">Client</text><text class="note" x="390" y="410">idle, lock, greeter</text>
+<text class="note" x="223" y="88">events</text><text class="note" x="223" y="168">asks for lists</text>
+<text class="note" x="524" y="88">writes</text><text class="note" x="524" y="178">sends</text>
+<text class="note" x="794" y="88">changes</text><text class="note" x="794" y="178">news</text>
+<text class="note" x="660" y="280">commands</text><text class="note" x="223" y="280">commands</text>
+<text class="note" x="223" y="386">commands</text>
+</svg>

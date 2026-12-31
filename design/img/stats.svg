@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="476" viewBox="0 0 1060 476">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="16" y="20" width="504" height="436" rx="12"/>
+<text class="name start" x="34" y="46">deskshell, the shell process</text>
+<rect class="main" x="36" y="66" width="130" height="250" rx="8"/>
+<text class="name" x="101" y="187">Shell loop</text>
+<text class="note" x="101" y="207">UI thread</text>
+<rect class="box" x="330" y="66" width="160" height="110" rx="8"/>
+<text class="name" x="410" y="108">Stats task</text>
+<text class="note" x="410" y="128">async task, reads on</text>
+<text class="note" x="410" y="145">a blocking thread</text>
+<rect class="box" x="330" y="206" width="160" height="110" rx="8"/>
+<text class="name" x="410" y="257">Battery scan</text>
+<text class="note" x="410" y="277">a thread per scan</text>
+<rect class="box" x="36" y="346" width="130" height="84" rx="8"/>
+<text class="name" x="101" y="384">Game scan</text>
+<text class="note" x="101" y="404">thread, every 2 s</text>
+<rect class="box" x="330" y="346" width="160" height="84" rx="8"/>
+<text class="name" x="410" y="384">Keepalive task</text>
+<text class="note" x="410" y="404">async task</text>
+<rect class="box" x="860" y="60" width="184" height="52" rx="8"/>
+<text class="name" x="952" y="82">CPU and memory</text>
+<text class="note" x="952" y="102">/proc, /sys hwmon</text>
+<rect class="box" x="860" y="130" width="184" height="52" rx="8"/>
+<text class="name" x="952" y="152">NVIDIA library</text>
+<text class="note" x="952" y="172">NVML</text>
+<rect class="box" x="860" y="200" width="184" height="52" rx="8"/>
+<text class="name" x="952" y="222">Kernel batteries</text>
+<text class="note" x="952" y="242">/sys power_supply</text>
+<rect class="box" x="860" y="270" width="184" height="52" rx="8"/>
+<text class="name" x="952" y="292">Keychron devices</text>
+<text class="note" x="952" y="312">/dev/hidraw</text>
+<rect class="box" x="860" y="346" width="184" height="84" rx="8"/>
+<text class="name" x="952" y="375">Keepalive helper</text>
+<text class="note" x="952" y="395">child process,</text>
+<text class="note" x="952" y="412">own Vulkan device</text>
+<path class="flow" d="M166 100H327"/><path class="flow" d="M330 142H169"/><path class="flow" d="M166 240H327"/><path class="flow" d="M330 282H169"/><path class="flow" d="M166 388H327"/><path class="flow" d="M490 86H857"/><path class="flow" d="M490 156H857"/><path class="flow" d="M490 226H857"/><path class="flow" d="M490 296H857"/><path class="flow" d="M490 374H857"/><path class="flow" d="M860 402H493"/>
+<text class="note" x="248" y="92">Hub open, closed</text>
+<text class="note" x="248" y="160">load, temperature</text>
+<text class="note" x="248" y="232">Hub open</text>
+<text class="note" x="248" y="300">rows, toasts</text>
+<text class="note" x="248" y="380">game or not</text>
+<text class="note" x="690" y="78">every 5 s</text>
+<text class="note" x="690" y="148">every 5 s</text>
+<text class="note" x="690" y="218">read</text>
+<text class="note" x="690" y="288">ask, answer</text>
+<text class="note" x="690" y="366">start, pause, resume, stop</text>
+<text class="note" x="690" y="420">exit code</text>
+</svg>

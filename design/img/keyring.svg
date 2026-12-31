@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="432" viewBox="0 0 1060 432">
+<style>
+svg { --bg: #fff; --ink: #1f2328; --accent: #0969da; background: var(--bg); color: var(--ink); }
+@media (prefers-color-scheme: dark) { svg { --bg: #0d1117; --ink: #e6edf3; --accent: #58a6ff; } }
+text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: currentColor; }
+.box, .main, .group, .flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.main { stroke: var(--accent); stroke-width: 2.5; }
+.group { stroke-dasharray: 6 5; opacity: .55; }
+.flow { marker-end: url(#arrow); }
+.name { font-size: 15px; font-weight: 650; text-anchor: middle; }
+.note { font-size: 13px; text-anchor: middle; opacity: .8; }
+.start { text-anchor: start; }
+.end { text-anchor: end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="group" x="326" y="28" width="420" height="282" rx="12"/>
+<rect class="box" x="16" y="96" width="140" height="70" rx="8"/>
+<rect class="box" x="16" y="214" width="140" height="70" rx="8"/>
+<rect class="main" x="346" y="96" width="150" height="188" rx="8"/>
+<rect class="box" x="596" y="200" width="130" height="70" rx="8"/>
+<rect class="box" x="904" y="96" width="140" height="70" rx="8"/>
+<rect class="box" x="904" y="224" width="140" height="60" rx="8"/>
+<rect class="box" x="904" y="356" width="140" height="60" rx="8"/>
+<path class="flow" d="M156 118H343"/><path class="flow" d="M346 146H159"/>
+<path class="flow" d="M156 236H343"/><path class="flow" d="M346 264H159"/>
+<path class="flow" d="M496 220H593"/><path class="flow" d="M596 250H499"/>
+<path class="flow" d="M496 118H901"/><path class="flow" d="M904 146H499"/>
+<path class="flow" d="M974 166V221"/><path class="flow" d="M1000 284V353"/><path class="flow" d="M940 284V334H86V287"/>
+<text class="name start" x="344" y="50">deskshell</text>
+<text class="name" x="86" y="127">gnome-keyring</text><text class="note" x="86" y="147">keeps the passwords</text>
+<text class="name" x="86" y="245">pinentry</text><text class="note" x="86" y="265">asks for GnuPG</text>
+<text class="name" x="421" y="186">Prompter</text><text class="note" x="421" y="206">own bus connection</text>
+<text class="name" x="661" y="231">Prompt</text><text class="note" x="661" y="251">under the bar</text>
+<text class="name" x="974" y="127">gpg</text><text class="note" x="974" y="147">opens the file</text>
+<text class="name" x="974" y="250">gpg-agent</text><text class="note" x="974" y="270">talks to the card</text>
+<text class="name" x="974" y="382">YubiKey</text><text class="note" x="974" y="402">OpenPGP card</text>
+<text class="note" x="241" y="110">asks</text><text class="note" x="241" y="164">encrypted answer</text>
+<text class="note" x="241" y="228">asks</text><text class="note" x="241" y="282">encrypted answer</text>
+<text class="note" x="546" y="212">texts</text><text class="note" x="546" y="268">answer</text>
+<text class="note" x="825" y="110">starts</text><text class="note" x="825" y="164">keyring password</text>
+<text class="note" x="520" y="352">starts it when the card needs its PIN</text>
+</svg>

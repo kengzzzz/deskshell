@@ -42,13 +42,13 @@ Every color and size lives in one theme file that reloads on save. Thai text and
 
 ## How each part works
 
-`design/` has one page per part: what runs where, what is checked in which order, and what happens when something fails. Clone the repo and open `design/index.html` in a browser.
+[`design/`](design/README.md) has one page per part. Each page shows what runs where, what is checked in which order, and what happens when something fails.
 
 To check a page against the code:
 
 1. Follow its code links. Each one opens the function behind the claim, at the release the page describes.
 2. Run `design/links.py`. It lists the pages whose code changed since that release. Read those again.
-3. When a page is right again, run `design/links.py TAG design/PAGE.html` to point its links at the new release. It stops if a linked function is gone.
+3. When a page is right again, run `design/links.py TAG design/PAGE.md` to point its links at the new release. It stops if a linked function is gone.
 
 ## License
 
