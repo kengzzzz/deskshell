@@ -593,6 +593,9 @@ fn the_edge_goes_to_the_targets_output() {
     assert_eq!(window_monitor("address:16", &windows), Some(2));
     assert_eq!(window_monitor("address:17", &windows), None);
     assert_eq!(window_monitor("screen:DP-1", &windows), None);
+    assert!(!window_closed("address:16", &windows));
+    assert!(window_closed("address:17", &windows));
+    assert!(!window_closed("screen:DP-1", &windows));
     assert_eq!(named_output("screen:DP-1"), Some("DP-1"));
     assert_eq!(
         named_output("region:DP-1@4,8,640,480"),
@@ -641,13 +644,7 @@ async fn an_empty_recording_fails_and_is_removed() {
         &mut presses,
     )
     .await;
-    assert_eq!(
-        ended,
-        Ended::Failed(format!(
-            "Recording failed. See {}",
-            dir.join(LOG).display()
-        ))
-    );
+    assert_eq!(ended, Ended::Empty);
     assert!(!output.exists());
     assert!(!dir.join(PID).exists());
     assert!(!dir.join(handoff::TARGET).exists());

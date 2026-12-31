@@ -269,8 +269,8 @@ async fn own(
     };
     let ended = record(&recording, &target, me, &mut presses).await;
     drop(owner);
-    match ended {
-        Ended::Cancelled => ExitCode::SUCCESS,
+    let body = match ended {
+        Ended::Cancelled => return ExitCode::SUCCESS,
         Ended::Saved(name) => {
             let request = notify_cmd::Request::new(SUMMARY_SAVED, &name, vec![("open", "Open")]);
             let mut open = false;
@@ -291,17 +291,30 @@ async fn own(
                     );
                 }
             }
-            ExitCode::SUCCESS
+            return ExitCode::SUCCESS;
         }
-        Ended::Failed(body) => {
-            let mut request = notify_cmd::Request::new(SUMMARY_FAILED, &body, Vec::new());
-            request.urgency = 2;
-            if let Err(err) = notify_cmd::post_once(&request).await {
-                let _ = writeln!(io::stderr(), "deskshell record: {err}");
+        Ended::Empty => {
+            let windows = match &client {
+                Some(client) => hypr::windows(client).await,
+                None => None,
+            };
+            if windows.is_some_and(|windows| window_closed(&target, &windows)) {
+                String::from("The window closed before the recording started.")
+            } else {
+                format!(
+                    "Recording failed. See {}",
+                    dir.join(LOG).display()
+                )
             }
-            ExitCode::from(EXIT_FAILED)
         }
+        Ended::Failed(body) => body,
+    };
+    let mut request = notify_cmd::Request::new(SUMMARY_FAILED, &body, Vec::new());
+    request.urgency = 2;
+    if let Err(err) = notify_cmd::post_once(&request).await {
+        let _ = writeln!(io::stderr(), "deskshell record: {err}");
     }
+    ExitCode::from(EXIT_FAILED)
 }
 
 // A press shuts the connection down, so the shell sees the hangup and closes its picker.
@@ -451,6 +464,10 @@ fn window_monitor(target: &str, windows: &[hypr::Window]) -> Option<i64> {
         .map(|window| window.monitor)
 }
 
+fn window_closed(target: &str, windows: &[hypr::Window]) -> bool {
+    target.starts_with("address:") && window_monitor(target, windows).is_none()
+}
+
 fn named_output(target: &str) -> Option<&str> {
     match target.split_once(':')? {
         ("screen", name) => Some(name),
@@ -488,6 +505,8 @@ struct Recording<'a, F> {
 #[derive(Debug, PartialEq, Eq)]
 enum Ended {
     Saved(String),
+    /// The recorder ended without any data.
+    Empty,
     Failed(String),
     Cancelled,
 }
@@ -588,10 +607,7 @@ async fn record<F: Fn(Proc) -> M, M>(
             io::stderr(),
             "deskshell record: the recorder wrote nothing ({status:?})"
         );
-        return Ended::Failed(format!(
-            "Recording failed. See {}",
-            log_path.display()
-        ));
+        return Ended::Empty;
     }
     Ended::Saved(
         output

@@ -2,7 +2,7 @@
 
 When an app wants to share the screen, the desktop portal asks the user what the app may see. deskshell shows that question as a panel with live previews of all screens and windows. A choice gives the portal one line, and every other way out is a cancel.
 
-Describes v0.8.0. Code: `crates/deskshell/src/share_picker.rs`, `crates/deskshell/src/shell/share_link.rs`, `crates/deskshell/src/panel/share`, `crates/core/src/share.rs`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/deskshell/src/share_picker.rs`, `crates/deskshell/src/shell/share_link.rs`, `crates/deskshell/src/panel/share`, `crates/core/src/share.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -46,7 +46,7 @@ The line is `[SELECTION]`, then the flags, a slash and the target. The only flag
 | Choice | Target | Where it comes from |
 | --- | --- | --- |
 | Screen | `screen:NAME` | The name of the monitor in the compositor |
-| Window | `window:ID` | The number from the list of the portal. A recording knows only the address of the window, so `share-picker` looks up the number in the list. [`resolve`] |
+| Window | `window:ID` | The number from the list of the portal. A recording knows only the address of the window, so `share-picker` looks up the number in the list. If the window is gone, the answer is a cancel. [`resolve`] |
 | Region | `region:NAME@X,Y,W,H` | The box from the [screenshot selector](screenshot.md#one-screenshot). The selector counts real pixels and the portal wants points, so each edge is divided by the scale of the monitor and rounded. Width and height are at least 1. [`region_target`] |
 
 ## When something fails

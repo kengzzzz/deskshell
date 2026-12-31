@@ -2,7 +2,7 @@
 
 `deskshell record` starts a recording of the focused window, and the same command stops it. gpu-screen-recorder makes the video. deskshell chooses the target and the sound, shows that a recording runs, and tells the user where the file is.
 
-Describes v0.9.0. Code: `crates/deskshell/src/record_cmd`, `crates/deskshell/src/bar/recording.rs`, `crates/wl/src/edge.rs`. [All pages](README.md)
+Describes v0.9.1. The code is in `crates/deskshell/src/record_cmd`, `crates/deskshell/src/bar/recording.rs`, `crates/wl/src/edge.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -60,34 +60,35 @@ If the owner process is killed, the kernel sends SIGTERM to the recorder, so no 
 | What fails | What happens | What the user sees |
 | --- | --- | --- |
 | gpu-screen-recorder is not installed | Nothing starts. | A critical toast that says so |
-| The recorder writes nothing | The empty video file is removed. The output of the recorder stays in the `log` file. | A critical toast with the path of the log |
+| The recorder writes nothing for another reason | The empty video file is removed. The output of the recorder stays in the `log` file. | A critical toast with the path of the log |
 | A press comes after the recorder starts, but before the first data | The recorder can end without a video. Then this counts as a recording that wrote nothing. | The critical toast from the row above |
 | The recorder crashes after some data | The edge and the pill go away. The file stays as it is. | The normal toast for a saved file |
 | The target file cannot be written | The gate process is killed before it becomes the recorder. | A critical toast with the reason |
-| The window closes before the portal asks | The focused screen is recorded instead. | The pill still shows, as for a window |
+| The window closes before the portal asks | `share-picker` answers with a cancel, so nothing is recorded. It never takes a screen instead, because that would show more than the user asked for. [`resolve`] | A critical toast that says that the window closed |
 | The sound server does not answer | The class and the process name of the window are used. | Nothing |
 | The red edge cannot be drawn | The recording goes on. The edge tries again every second. | No edge, one line on the error output |
 | The shell does not run | A recording without the picker still works. `record pick` ends with an error. | The edge, but no pill and no toast from deskshell. For `pick`, one line on the error output |
 | Hyprland does not answer | There is no target, so nothing starts. | One line on the error output |
 
-[`take`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/record_cmd/owner.rs#L24 "pub fn take(dir"
-[`own`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/record_cmd/mod.rs#L129 "async fn own("
-[`start_gated`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/record_cmd/mod.rs#L610 "fn start_gated("
-[`write`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/record_cmd/handoff.rs#L77 "pub fn write(dir"
-[take-2]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/record_cmd/handoff.rs#L99 "pub fn take(dir"
-[`record`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/record_cmd/mod.rs#L497 "async fn record<F"
-[`Ended::Saved`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/record_cmd/mod.rs#L274 "Ended::Saved(name) => {"
-[`bare_target`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/record_cmd/mod.rs#L400 "fn bare_target("
-[`recorder_args`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/record_cmd/mod.rs#L422 "fn recorder_args("
-[`for_window`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/record_cmd/audio.rs#L35 "fn for_window("
-[`descends`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/record_cmd/audio.rs#L77 "fn descends("
-[`Edge::show`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/edge.rs#L55 "pub fn show("
-[`STRIPS`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/wl/src/edge.rs#L37 "const STRIPS"
-[`follow`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/record_cmd/state.rs#L54 "pub fn follow("
-[`seconds`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/bar/recording.rs#L79 "pub fn seconds("
-[`StopRecording`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/bars.rs#L1426 "Request::StopRecording => {"
-[`press`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/record_cmd/owner.rs#L56 "pub fn press("
-[`send`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/record_cmd/owner.rs#L90 "pub fn send(proc"
-[`gate`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/record_cmd/mod.rs#L647 "fn gate(fd"
-[`toggle`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/record_cmd/mod.rs#L361 "fn toggle(dir"
-[`pick_or_press`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/record_cmd/mod.rs#L308 "async fn pick_or_press("
+[`take`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/owner.rs#L24 "pub fn take(dir"
+[`own`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/mod.rs#L129 "async fn own("
+[`start_gated`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/mod.rs#L626 "fn start_gated("
+[`write`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/handoff.rs#L77 "pub fn write(dir"
+[take-2]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/handoff.rs#L99 "pub fn take(dir"
+[`record`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/mod.rs#L516 "async fn record<F"
+[`Ended::Saved`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/mod.rs#L274 "Ended::Saved(name) => {"
+[`bare_target`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/mod.rs#L413 "fn bare_target("
+[`recorder_args`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/mod.rs#L435 "fn recorder_args("
+[`for_window`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/audio.rs#L35 "fn for_window("
+[`descends`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/audio.rs#L77 "fn descends("
+[`Edge::show`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/wl/src/edge.rs#L55 "pub fn show("
+[`STRIPS`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/wl/src/edge.rs#L37 "const STRIPS"
+[`follow`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/state.rs#L54 "pub fn follow("
+[`seconds`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/bar/recording.rs#L79 "pub fn seconds("
+[`StopRecording`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/bars.rs#L1426 "Request::StopRecording => {"
+[`press`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/owner.rs#L56 "pub fn press("
+[`send`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/owner.rs#L90 "pub fn send(proc"
+[`gate`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/mod.rs#L663 "fn gate(fd"
+[`toggle`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/mod.rs#L374 "fn toggle(dir"
+[`pick_or_press`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/record_cmd/mod.rs#L321 "async fn pick_or_press("
+[`resolve`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/share_picker.rs#L95 "fn resolve("

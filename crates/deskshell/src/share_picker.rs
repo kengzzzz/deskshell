@@ -44,7 +44,6 @@ pub fn main(args: &[OsString]) -> ExitCode {
         SystemTime::now(),
         uid,
         Path::new("/proc"),
-        focused_monitor,
     );
     match outcome {
         Outcome::Answer(line) => {
@@ -70,12 +69,11 @@ fn decide(
     now: SystemTime,
     uid: u32,
     proc_root: &Path,
-    focused: impl FnOnce() -> Option<String>,
 ) -> Outcome {
     if let Some(selection) =
         runtime_dir.and_then(|dir| handoff::take(&handoff::dir(dir), now, uid, proc_root))
     {
-        return match resolve(&selection, list, focused) {
+        return match resolve(&selection, list) {
             Some(target) => Outcome::Answer(format!("/{target}")),
             None => Outcome::Cancel,
         };
@@ -92,33 +90,14 @@ fn decide(
 }
 
 // `address:N` names a window by its Hyprland address, which only the window list maps to the
-// portal's id.
-fn resolve(
-    selection: &str,
-    list: &str,
-    focused: impl FnOnce() -> Option<String>,
-) -> Option<String> {
+// portal's id. A window that is gone gets no answer, as a screen would show more than the user
+// asked for.
+fn resolve(selection: &str, list: &str) -> Option<String> {
     let Some(address) = selection.strip_prefix("address:") else {
         return Some(selection.to_owned());
     };
-    let id = address
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .and_then(|address| hypr::portal_id(list, address));
-    match id {
-        Some(id) => Some(format!("window:{id}")),
-        None => focused().map(|name| format!("screen:{name}")),
-    }
-}
-
-fn focused_monitor() -> Option<String> {
-    let client = hypr::client()?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .ok()?;
-    runtime.block_on(hypr::focused_monitor(&client))
+    let address = address.trim().parse::<u64>().ok()?;
+    hypr::portal_id(list, address).map(|id| format!("window:{id}"))
 }
 
 pub(crate) fn pick(socket: Option<&Path>, list: &str, purpose: &str) -> Picked {
@@ -214,10 +193,6 @@ mod tests {
         rustix::process::geteuid().as_raw()
     }
 
-    fn no_hyprland() -> Option<String> {
-        panic!("Hyprland is not asked")
-    }
-
     fn run(dir: &Path, list: &str) -> Outcome {
         decide(
             Some(dir),
@@ -225,7 +200,6 @@ mod tests {
             SystemTime::now(),
             uid(),
             &proc_tree(dir),
-            no_hyprland,
         )
     }
 
@@ -297,7 +271,6 @@ mod tests {
                 SystemTime::now(),
                 uid(),
                 Path::new("/nonexistent"),
-                no_hyprland
             ),
             Outcome::Fallback,
             "no runtime dir"
@@ -333,29 +306,9 @@ mod tests {
 
         handoff::write(&dir, &fake_handoff("address:5")).unwrap();
         assert_eq!(
-            decide(
-                Some(&temp.0),
-                list,
-                SystemTime::now(),
-                uid(),
-                &proc_tree(&temp.0),
-                || Some(String::from("DP-2"))
-            ),
-            Outcome::Answer(String::from("/screen:DP-2")),
-            "a window that is gone gives the focused screen"
-        );
-        handoff::write(&dir, &fake_handoff("address:5")).unwrap();
-        assert_eq!(
-            decide(
-                Some(&temp.0),
-                list,
-                SystemTime::now(),
-                uid(),
-                &proc_tree(&temp.0),
-                || None
-            ),
+            run(&temp.0, list),
             Outcome::Cancel,
-            "and without Hyprland nothing"
+            "a window that is gone never becomes a screen"
         );
     }
 
@@ -375,7 +328,6 @@ mod tests {
                 later,
                 uid(),
                 &proc_tree(&temp.0),
-                no_hyprland
             ),
             Outcome::Answer(String::from("/screen:DP-1"))
         );
@@ -394,7 +346,6 @@ mod tests {
                 SystemTime::now(),
                 uid() + 1,
                 &proc_tree(&temp.0),
-                no_hyprland
             ),
             Outcome::Fallback,
             "another owner's file is ignored, so the shell is asked, and none runs"
@@ -406,19 +357,14 @@ mod tests {
     fn the_address_mapping() {
         let list = "11[HC>]a[HT>]x[HE>]300[HA>]12[HC>]b[HT>]y[HE>]400[HA>]";
         assert_eq!(
-            resolve("address:400", list, no_hyprland).as_deref(),
+            resolve("address:400", list).as_deref(),
             Some("window:12")
         );
         assert_eq!(
-            resolve("region:DP-1@0,0,5,5", list, no_hyprland).as_deref(),
+            resolve("region:DP-1@0,0,5,5", list).as_deref(),
             Some("region:DP-1@0,0,5,5")
         );
-        assert_eq!(
-            resolve("address:junk", list, || Some(String::from(
-                "DP-9"
-            )))
-            .as_deref(),
-            Some("screen:DP-9")
-        );
+        assert_eq!(resolve("address:junk", list), None);
+        assert_eq!(resolve("address:500", list), None);
     }
 }
