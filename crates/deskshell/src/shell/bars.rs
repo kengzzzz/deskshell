@@ -1,5 +1,6 @@
 //! The shell's side of the bars, the tab tooltip, the OSD popup, the tray menu and keep awake.
 
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -105,7 +106,6 @@ struct Feeds {
     players: Feed<watch::Receiver<Players>>,
     audio: Feed<watch::Receiver<Audio>>,
     osd: Feed<mpsc::Receiver<OsdEvent>>,
-    spectrum: Feed<watch::Receiver<Frame>>,
     net: Feed<watch::Receiver<deskshell_net::State>>,
     notify: Feed<watch::Receiver<NotifyState>>,
     urgent: Feed<broadcast::Receiver<Notice>>,
@@ -165,12 +165,6 @@ impl BarState {
                     .map(|(_, state)| state.clone()),
             ),
             osd: Feed::new(links.osd.take()),
-            spectrum: Feed::new(
-                links
-                    .spectrum
-                    .as_ref()
-                    .map(|(_, frames)| frames.clone()),
-            ),
             net: Feed::new(links.net.clone()),
             notify: Feed::new(notify.cloned()),
             urgent: Feed::new(store.map(deskshell_hypr::Store::subscribe)),
@@ -228,6 +222,21 @@ pub fn units<T: Send + Sync + 'static>(
             receiver.mark_unchanged();
             Some(((), receiver))
         })
+    })
+}
+
+/// Not a [`Feed`], because the spectrum ends under a fullscreen window and starts again after it.
+struct Spectrum(watch::Receiver<Frame>);
+
+impl Hash for Spectrum {
+    fn hash<H: Hasher>(&self, _state: &mut H) {}
+}
+
+fn spectrum_frames(spectrum: &Spectrum) -> impl Stream<Item = ()> + use<> {
+    stream::unfold(spectrum.0.clone(), |mut receiver| async move {
+        receiver.changed().await.ok()?;
+        receiver.mark_unchanged();
+        Some(((), receiver))
     })
 }
 
@@ -366,8 +375,6 @@ impl Shell {
                 .map(|()| Message::Bars(Event::Audio)),
             Subscription::run_with(feeds.osd.clone(), osd_events)
                 .map(|event| Message::Bars(Event::Osd(event))),
-            Subscription::run_with(feeds.spectrum.clone(), units::<Frame>)
-                .map(|()| Message::Bars(Event::Spectrum)),
             Subscription::run_with(feeds.net.clone(), units::<deskshell_net::State>)
                 .map(|()| Message::Bars(Event::Net)),
             Subscription::run_with(feeds.notify.clone(), units::<NotifyState>)
@@ -389,18 +396,23 @@ impl Shell {
                 .map(|effects| Message::Bars(Event::SystemEffects(effects))),
         ];
         subscriptions.extend(framed(&self.bars, &self.bar.osd_popups).map(frames));
-        if let Some(began) = self.bar.bars.recording.began()
-            && self.bars.iter().any(|surface| {
-                surface
-                    .monitor
-                    .as_deref()
-                    .and_then(|monitor| self.bar.bars.hypr.monitor(monitor))
-                    .is_none_or(|monitor| !monitor.tabs.fullscreen_covered)
-            })
-        {
+        let shown = self.bars.iter().any(|surface| {
+            surface
+                .monitor
+                .as_deref()
+                .and_then(|monitor| self.bar.bars.hypr.monitor(monitor))
+                .is_none_or(|monitor| !monitor.tabs.fullscreen_covered)
+        });
+        if shown && let Some(began) = self.bar.bars.recording.began() {
             subscriptions.push(
                 Subscription::run_with(began, bar::recording::seconds)
                     .map(|()| Message::Bars(Event::RecordingTick)),
+            );
+        }
+        if shown && let Some((_, frames)) = &self.bar.links.spectrum {
+            subscriptions.push(
+                Subscription::run_with(Spectrum(frames.clone()), spectrum_frames)
+                    .map(|()| Message::Bars(Event::Spectrum)),
             );
         }
         subscriptions
@@ -648,12 +660,23 @@ impl Shell {
                 }
             }
             Event::Spectrum => {
+                let hypr = &self.bar.bars.hypr;
+                let scale = self
+                    .bars
+                    .iter()
+                    .filter_map(|surface| {
+                        hypr.monitor(surface.monitor.as_deref()?)?
+                            .screen
+                    })
+                    .fold(1.0, |scale: f32, screen| {
+                        scale.max(screen.scale as f32)
+                    });
                 let changed = match &self.bar.links.spectrum {
                     Some((_, frames)) => self
                         .bar
                         .bars
                         .media
-                        .sync_spectrum(&frames.borrow()),
+                        .sync_spectrum(&frames.borrow(), scale),
                     None => false,
                 };
                 if changed { self.redraw_bars() } else { Task::none() }
@@ -2521,6 +2544,60 @@ mod tests {
             })
             .collect();
         assert_eq!(taken, [(ids[0], at), (ids[1], at)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_spectrum_rests_while_every_bar_is_covered() {
+        let (service, _) = deskshell_media::SpectrumService::start(
+            deskshell_media::SpectrumConfig::new(Path::new("/nonexistent")),
+        );
+        let (frames, receiver) = watch::channel([0.0; 16]);
+        let mut shell = Shell::new(Boot::inert());
+        shell.bar.links.spectrum = Some((service, receiver));
+        for (output, monitor) in [(1, "DP-1"), (2, "HDMI-A-1")] {
+            shell.bars.push(Surface::new(
+                window::Id::unique(),
+                output,
+                Some(monitor.to_owned()),
+                48,
+            ));
+        }
+        let index = deskshell_apps::Index::default();
+        let cover = |shell: &mut Shell, workspaces: &[i64]| {
+            let mut state = hypr(2, 0xa1);
+            let covered = |id: Option<i64>| id.is_some_and(|id| workspaces.contains(&id));
+            for workspace in &mut state.workspaces {
+                workspace.has_fullscreen = covered(workspace.id);
+            }
+            for window in &mut state.windows {
+                window.fullscreen = if covered(window.workspace.id) { 2 } else { 0 };
+            }
+            shell.bar.bars.hypr.sync(&state, &index);
+        };
+        let mut level = 0.0;
+        let mut heard = async |shell: &Shell| {
+            level += 0.1;
+            frames.send_replace([level; 16]);
+            let streams =
+                subscription::into_recipes(Subscription::batch(shell.bar_subscriptions()))
+                    .into_iter()
+                    .map(|recipe| recipe.stream(stream::pending().boxed()));
+            stream::select_all(streams)
+                .filter(|message| {
+                    std::future::ready(matches!(message, Message::Bars(Event::Spectrum)))
+                })
+                .take_until(tokio::time::sleep(Duration::from_secs(1)))
+                .count()
+                .await
+        };
+        cover(&mut shell, &[]);
+        assert_eq!(heard(&shell).await, 1);
+        cover(&mut shell, &[2]);
+        assert_eq!(heard(&shell).await, 1, "one bar still shows");
+        cover(&mut shell, &[2, 5]);
+        assert_eq!(heard(&shell).await, 0, "no bar shows");
+        cover(&mut shell, &[2]);
+        assert_eq!(heard(&shell).await, 1, "it starts again");
     }
 
     #[test]

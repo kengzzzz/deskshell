@@ -2,7 +2,7 @@
 
 The shell plays a sound for two events. The first is that the UPS needs the user, the second that a security key still waits for a touch. All other events are silent.
 
-Describes v0.9.1. The code is in `crates/media/src/sound`, `crates/deskshell/src/sounds.rs`, `crates/deskshell/src/shell/sound_link.rs`. [All pages](README.md)
+Describes v0.9.2. The code is in `crates/media/src/sound`, `crates/deskshell/src/sounds.rs`, `crates/deskshell/src/shell/sound_link.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -61,18 +61,18 @@ The stream has the media role `event` and sets no volume. [`playback_stream`] So
 | The lock state cannot be read | It counts as locked. | The touch card, without a sound |
 | `XDG_RUNTIME_DIR` is not set | The shell does not know the sound server's socket, so it plays nothing. | No sounds, and no volume in the bar |
 
-[`SystemEffect::Alarm`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/bars.rs#L745 "SystemEffect::Alarm { summary, body, sound } => {"
-[`OVERDUE`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/auth/src/touch/mod.rs#L84 "pub const OVERDUE"
-[`SOUNDS_ENV`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/services.rs#L79 "pub const SOUNDS_ENV"
-[`read_gpg`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/auth/src/touch/reader.rs#L137 "state.gpg_overdue = true"
-[`Wait::frame`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/auth/src/touch/fido.rs#L133 "self.overdue |= now"
-[`touch_sound`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/sound_link.rs#L21 "let silent = self.bar.dnd()"
-[`locked`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/screenshot_link.rs#L157 "pub async fn locked("
-[`unlocked`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/screenshot_link.rs#L152 "pub fn unlocked("
-[`TouchSound::answer`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/sounds.rs#L38 "pub fn answer("
-[`touch_sound_read`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/sound_link.rs#L36 "pub(super) fn touch_sound_read("
-[`TouchSound::follow`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/sounds.rs#L16 "pub fn follow("
-[`stream`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/sound/mod.rs#L54 "async fn stream("
-[`LIMIT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/sound/mod.rs#L15 "const LIMIT"
-[`playback_stream`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/sound/mod.rs#L89 "fn playback_stream("
-[`play`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/media/src/sound/mod.rs#L50 "cannot play a sound"
+[`SystemEffect::Alarm`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/deskshell/src/shell/bars.rs#L768 "SystemEffect::Alarm { summary, body, sound } => {"
+[`OVERDUE`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/auth/src/touch/mod.rs#L84 "pub const OVERDUE"
+[`SOUNDS_ENV`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/deskshell/src/services.rs#L79 "pub const SOUNDS_ENV"
+[`read_gpg`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/auth/src/touch/reader.rs#L137 "state.gpg_overdue = true"
+[`Wait::frame`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/auth/src/touch/fido.rs#L133 "self.overdue |= now"
+[`touch_sound`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/deskshell/src/shell/sound_link.rs#L21 "let silent = self.bar.dnd()"
+[`locked`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/deskshell/src/shell/screenshot_link.rs#L157 "pub async fn locked("
+[`unlocked`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/deskshell/src/shell/screenshot_link.rs#L152 "pub fn unlocked("
+[`TouchSound::answer`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/deskshell/src/sounds.rs#L38 "pub fn answer("
+[`touch_sound_read`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/deskshell/src/shell/sound_link.rs#L36 "pub(super) fn touch_sound_read("
+[`TouchSound::follow`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/deskshell/src/sounds.rs#L16 "pub fn follow("
+[`stream`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/media/src/sound/mod.rs#L54 "async fn stream("
+[`LIMIT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/media/src/sound/mod.rs#L15 "const LIMIT"
+[`playback_stream`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/media/src/sound/mod.rs#L89 "fn playback_stream("
+[`play`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/media/src/sound/mod.rs#L50 "cannot play a sound"

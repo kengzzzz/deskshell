@@ -12,6 +12,8 @@ pub const ART_PX: u32 = 56;
 const ART_TIMEOUT: Duration = Duration::from_secs(10);
 const ART_MAX: u64 = 8 << 20;
 pub const BARS: usize = 8;
+/// How far a level bar grows, in logical pixels.
+pub const GROWTH: f32 = 15.0;
 
 #[derive(Debug, Default)]
 pub struct Media {
@@ -85,14 +87,16 @@ impl Media {
         changed
     }
 
-    pub fn sync_spectrum(&mut self, frame: &Frame) -> bool {
+    /// Rounds each level to a whole pixel at `scale`, so an equal level is an equal picture.
+    pub fn sync_spectrum(&mut self, frame: &Frame, scale: f32) -> bool {
+        let pixels = GROWTH * scale;
         let mut changed = false;
         for (level, pair) in self
             .levels
             .iter_mut()
             .zip(frame.as_chunks::<2>().0)
         {
-            let next = pair[0].max(pair[1]).clamp(0.0, 1.0);
+            let next = ((pair[0].max(pair[1]) * pixels).round() / pixels).clamp(0.0, 1.0);
             if *level != next {
                 *level = next;
                 changed = true;
@@ -279,15 +283,38 @@ mod tests {
         frame[1] = 0.6;
         frame[15] = 1.5;
         assert!(
-            !media.sync_spectrum(&frame),
+            !media.sync_spectrum(&frame, 1.0),
             "no player, no redraw"
         );
         assert_eq!(media.levels[0], 0.6);
         assert_eq!(media.levels[7], 1.0);
         media.active = true;
-        assert!(!media.sync_spectrum(&frame), "nothing new");
+        assert!(!media.sync_spectrum(&frame, 1.0), "nothing new");
         frame[3] = 0.1;
-        assert!(media.sync_spectrum(&frame));
+        assert!(media.sync_spectrum(&frame, 1.0));
+    }
+
+    #[test]
+    fn a_level_draws_only_when_its_pixels_change() {
+        let mut media = Media { active: true, ..Media::default() };
+        let mut sync = |pixels: f32, scale: f32| {
+            let mut frame = [0.0; 16];
+            frame[0] = pixels / GROWTH;
+            (
+                media.sync_spectrum(&frame, scale),
+                media.levels[0] * GROWTH,
+            )
+        };
+        assert_eq!(sync(4.0, 1.0), (true, 4.0));
+        assert_eq!(sync(4.3, 1.0), (false, 4.0));
+        assert_eq!(sync(4.6, 1.0), (true, 5.0), "small steps add up");
+        assert_eq!(
+            sync(4.6, 2.0),
+            (true, 4.5),
+            "a sharper monitor shows half a pixel"
+        );
+        assert_eq!(sync(0.2, 1.0), (true, 0.0));
+        assert_eq!(sync(0.0, 1.0), (false, 0.0));
     }
 
     #[test]

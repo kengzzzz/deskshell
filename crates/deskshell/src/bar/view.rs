@@ -591,7 +591,7 @@ fn media_pill<'a>(
         let color = if level > 0.02 { tint } else { muted };
         container(Space::new())
             .width(3)
-            .height(3.0 + level * 15.0)
+            .height(3.0 + level * media::GROWTH)
             .style(move |_| container::Style {
                 background: Some(Background::Color(color)),
                 border: Border { radius: 1.5.into(), ..Border::default() },

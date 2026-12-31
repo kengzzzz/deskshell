@@ -2,7 +2,7 @@
 
 The shell can watch a UPS on a serial port. It tells the user about a power outage, and it can power the computer off when the battery is low.
 
-Describes v0.9.1. The code is in `crates/system/src/ups`. [All pages](README.md)
+Describes v0.9.2. The code is in `crates/system/src/ups`. [All pages](README.md)
 
 ## What runs where
 
@@ -68,22 +68,22 @@ A read that says mains is back drops a request that did not go out yet. When bot
 | logind refuses the power off | The next low read asks again. | One toast per outage, with the reason |
 | The shell does not run | Nothing watches the UPS. | Nothing |
 
-[`at_unlock`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/bars.rs#L311 "fn at_unlock("
-[`parse_ups`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/services.rs#L105 "pub fn parse_ups"
-[`Query`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ups/megatec.rs#L6 "pub enum Query"
-[`ups_battery_interval`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/service.rs#L71 "ups_battery_interval: Duration::from_secs(2)"
-[`exchange`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ups/serial.rs#L95 "Stray::Refuse => drain(fd, deadline)?"
-[`REPLY_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ups/serial.rs#L18 "pub(crate) const REPLY_TIMEOUT"
-[`parse_status`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ups/megatec.rs#L64 "pub fn parse_status"
-[`Poller::poll`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ups/mod.rs#L174 "fn poll(&mut self) -> Reply"
-[`charge`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ups/megatec.rs#L143 "pub fn charge(battery_volts"
-[`Policy::observe`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ups/policy.rs#L90 "pub(crate) fn observe"
-[`LOW_READS`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ups/policy.rs#L7 "pub(crate) const LOW_READS"
-[`power_off_on`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ups/mod.rs#L109 ".power_off(false)"
-[`ups_power_off_timeout`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/service.rs#L72 "ups_power_off_timeout: Duration::from_secs(10)"
-[`power_off_failed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ups/policy.rs#L131 "pub(crate) fn power_off_failed"
-[`run`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ups/mod.rs#L337 "biased;"
-[`ups_backend`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/services.rs#L115 "fn ups_backend(path"
-[`reject`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ups/mod.rs#L115 "pub(crate) fn reject("
-[`Toast::Silent`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ups/policy.rs#L96 "actions.push(Action::Toast(Toast::Silent {"
-[`KEEP_FAILED`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/system/src/ups/mod.rs#L293 "const KEEP_FAILED: u8"
+[`at_unlock`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/deskshell/src/shell/bars.rs#L320 "fn at_unlock("
+[`parse_ups`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/deskshell/src/services.rs#L105 "pub fn parse_ups"
+[`Query`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/system/src/ups/megatec.rs#L6 "pub enum Query"
+[`ups_battery_interval`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/system/src/service.rs#L71 "ups_battery_interval: Duration::from_secs(2)"
+[`exchange`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/system/src/ups/serial.rs#L95 "Stray::Refuse => drain(fd, deadline)?"
+[`REPLY_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/system/src/ups/serial.rs#L18 "pub(crate) const REPLY_TIMEOUT"
+[`parse_status`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/system/src/ups/megatec.rs#L64 "pub fn parse_status"
+[`Poller::poll`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/system/src/ups/mod.rs#L174 "fn poll(&mut self) -> Reply"
+[`charge`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/system/src/ups/megatec.rs#L143 "pub fn charge(battery_volts"
+[`Policy::observe`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/system/src/ups/policy.rs#L90 "pub(crate) fn observe"
+[`LOW_READS`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/system/src/ups/policy.rs#L7 "pub(crate) const LOW_READS"
+[`power_off_on`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/system/src/ups/mod.rs#L109 ".power_off(false)"
+[`ups_power_off_timeout`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/system/src/service.rs#L72 "ups_power_off_timeout: Duration::from_secs(10)"
+[`power_off_failed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/system/src/ups/policy.rs#L131 "pub(crate) fn power_off_failed"
+[`run`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/system/src/ups/mod.rs#L337 "biased;"
+[`ups_backend`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/deskshell/src/services.rs#L115 "fn ups_backend(path"
+[`reject`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/system/src/ups/mod.rs#L115 "pub(crate) fn reject("
+[`Toast::Silent`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/system/src/ups/policy.rs#L96 "actions.push(Action::Toast(Toast::Silent {"
+[`KEEP_FAILED`]: https://github.com/kengzzzz/deskshell/blob/v0.9.2/crates/system/src/ups/mod.rs#L293 "const KEEP_FAILED: u8"
