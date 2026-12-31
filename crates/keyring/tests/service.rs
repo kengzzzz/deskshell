@@ -3,7 +3,7 @@
 mod common;
 
 use std::assert_matches;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::*;
 use deskshell_keyring::{Answer, BUS_NAME, Command, Event, Kind, Secret, Service};
@@ -656,5 +656,150 @@ async fn closes_of_earlier_lives_on_a_callback_all_finish_before_the_next_begins
         Callback::Done => panic!("a third PromptDone"),
     }
     client.nothing().await;
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_silent_caller_gives_way_when_another_waits() {
+    let bus = PrivateBus::start();
+    let limit = Duration::from_millis(400);
+    let (service, mut events) = serve_with_turns(&bus, None, limit).await;
+    let mut silent = Client::new(&bus).await;
+    let mut other = Client::new(&bus).await;
+    let began = Instant::now();
+    silent.begin().await.unwrap();
+    silent.ready().await;
+    other.begin().await.unwrap();
+    assert_eq!(other.ready().await, (String::new(), None));
+    assert!(began.elapsed() >= limit, "not before the limit");
+    silent.done().await;
+
+    let late = silent
+        .perform("password", &unlock_props())
+        .await
+        .unwrap_err();
+    assert_eq!(error_name(&late), FAILED);
+    assert_eq!(
+        error_text(&late),
+        "Not begun prompting for this prompt callback"
+    );
+    other
+        .perform("confirm", &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        prompt(&mut events)
+            .await
+            .token
+            .sender
+            .as_ref(),
+        other.sender()
+    );
+    silent.begin().await.unwrap();
+    other.stop().await.unwrap();
+    assert_eq!(silent.ready().await, (String::new(), None));
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_answered_caller_that_goes_quiet_gives_way() {
+    let bus = PrivateBus::start();
+    let limit = Duration::from_millis(400);
+    let (service, mut events) = serve_with_turns(&bus, None, limit).await;
+    let mut quiet = Client::new(&bus).await;
+    let mut other = Client::new(&bus).await;
+    quiet.begin().await.unwrap();
+    quiet.ready().await;
+    quiet
+        .perform("password", &unlock_props())
+        .await
+        .unwrap();
+    let shown = prompt(&mut events).await;
+    other.begin().await.unwrap();
+    let answered = Instant::now();
+    service
+        .commands()
+        .send(password(&shown.token, "typed", false))
+        .unwrap();
+    assert_eq!(
+        quiet.ready().await,
+        (String::from("yes"), Some(b"typed".to_vec()))
+    );
+    assert_eq!(
+        next_event(&mut events).await,
+        Event::Closed { token: shown.token }
+    );
+    assert!(
+        answered.elapsed() >= limit,
+        "not before the limit"
+    );
+    quiet.done().await;
+    assert_eq!(other.ready().await, (String::new(), None));
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_silent_caller_keeps_the_turn_while_nobody_waits() {
+    let bus = PrivateBus::start();
+    let limit = Duration::from_millis(100);
+    let (service, mut events) = serve_with_turns(&bus, None, limit).await;
+    let mut silent = Client::new(&bus).await;
+    silent.begin().await.unwrap();
+    silent.ready().await;
+    silent.nothing().await;
+    silent
+        .perform("password", &unlock_props())
+        .await
+        .unwrap();
+    prompt(&mut events).await;
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_caller_idle_past_the_limit_gives_way_at_once() {
+    let bus = PrivateBus::start();
+    let limit = Duration::from_secs(1);
+    let (service, _events) = serve_with_turns(&bus, None, limit).await;
+    let mut silent = Client::new(&bus).await;
+    let mut other = Client::new(&bus).await;
+    silent.begin().await.unwrap();
+    silent.ready().await;
+    tokio::time::sleep(limit).await;
+    let began = Instant::now();
+    other.begin().await.unwrap();
+    other.ready().await;
+    assert!(
+        began.elapsed() < limit,
+        "the time counts from the start of the turn, not from the second caller"
+    );
+    silent.done().await;
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_open_round_has_no_limit() {
+    let bus = PrivateBus::start();
+    let limit = Duration::from_millis(100);
+    let (service, mut events) = serve_with_turns(&bus, None, limit).await;
+    let mut asking = Client::new(&bus).await;
+    let mut other = Client::new(&bus).await;
+    asking.begin().await.unwrap();
+    asking.ready().await;
+    asking
+        .perform("password", &unlock_props())
+        .await
+        .unwrap();
+    let shown = prompt(&mut events).await;
+    other.begin().await.unwrap();
+    other.nothing().await;
+    no_event(&mut events).await;
+    service
+        .commands()
+        .send(password(&shown.token, "typed", false))
+        .unwrap();
+    assert_eq!(
+        asking.ready().await,
+        (String::from("yes"), Some(b"typed".to_vec()))
+    );
     service.shutdown().await;
 }

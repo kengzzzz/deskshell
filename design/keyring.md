@@ -2,7 +2,7 @@
 
 Programs store passwords in the keyring, and the keyring itself has a password. When it has to be unlocked, the shell asks for that password. With a YubiKey it can also get the password from a file that only the key can decrypt. The same prompt asks for the passphrases and card PINs of GnuPG.
 
-Describes v0.8.0. Code: `crates/keyring`, `crates/deskshell/src/auth/keyring`. [All pages](README.md)
+Describes v0.8.0. The code is in `crates/keyring` and `crates/deskshell/src/auth/keyring`. [All pages](README.md)
 
 ## What runs where
 
@@ -19,9 +19,11 @@ The prompter owns the name `org.gnome.keyring.SystemPrompter`, which gnome-keyri
 | The caller began, and another request is open. | The prompter tells the caller to go on. | The caller asks for a password or a yes. | The caller is done. |
 | Requests wait in the order they came. | Nothing is on screen yet. A caller that only looks whether a prompter exists stops here. | The prompt shows. After a wrong password the caller starts a new round with a warning. | The prompt closes, and the next request gets its turn. |
 
+A caller can have its turn with no prompt open. Maybe it never asked, or it took an answer and went quiet. After 60 s in that state it loses the turn, but only when another request needs it. The prompter tells the caller that its prompt is over, and the caller can begin again. An open prompt has no time limit, because the user may still be typing. [`turn_ends`]
+
 The password goes over the bus encrypted. For each request both sides agree on a new key first, in the format of GNOME's prompt library. [`Exchange::send`]
 
-Each prompt has a token: the caller, its request, the round, and a number that grows with every prompt. An answer carries the token of the prompt it was typed for. If another prompt is on screen by then, the answer is dropped. [`command`] The same is true for the text in the fields.
+Each prompt has a token. It holds the caller, its request, the round, and a number that grows with every prompt. An answer carries the token of the prompt it was typed for. If another prompt is on screen by then, the answer is dropped. [`command`] The same is true for the text in the fields.
 
 The prompt shows the texts that the caller sends, each cut to 4096 bytes. [`MAX_PROMPT_TEXT`]
 
@@ -29,7 +31,7 @@ The prompt shows the texts that the caller sends, each cut to 4096 bytes. [`MAX_
 
 The folder `keyring-yubikey` in the user's data folder holds the keyring password, encrypted with GnuPG, in one file per card. A small config file next to them names the cards and the keyring. The shell only reads these files. [`read_settings`]
 
-The prompt offers the card when all of these are true: [`perform`]
+The prompt offers the card only when every check in this table passes. [`perform`]
 
 |  | Check | Why |
 | --- | --- | --- |
@@ -38,7 +40,7 @@ The prompt offers the card when all of these are true: [`perform`]
 | 3 | The caller is the program that owns `org.freedesktop.secrets` | The file holds the password of the keyring. It is no answer for pinentry. |
 | 4 | The text of the request names the keyring from the config file | There can be more than one keyring |
 
-The first round tries the card at once. After a warning the prompt shows the password field and a “Use YubiKey” button instead. So a file with an old password is not tried again and again. The try has these steps: [`use_yubikey`]
+The first round tries the card at once. After a warning the prompt shows the password field and a “Use YubiKey” button instead. So a file with an old password is not tried again and again. The table shows the steps of a try. [`use_yubikey`]
 
 |  | Step | Limit | Code |
 | --- | --- | --- | --- |
@@ -74,6 +76,7 @@ The prompt shares the keyboard rules with the sheet for [admin prompts](polkit.m
 | `gpg` fails, is missing or takes too long | The same [`FAILED_WARNING`] | The password field, and “YubiKey unlock failed or was cancelled” |
 | The password is wrong | The caller starts a new round with a warning [`asks_again`] | The field shakes and shows the warning |
 | The caller does not take an answer within 5 s | Its request ends, the next one gets its turn [`CALL_TIMEOUT`] | The prompt closes |
+| The caller has its turn, but opens no prompt or goes quiet after an answer | After 60 s it loses the turn if another request needs it [`TURN_TIMEOUT`] | Nothing, or “Checking…” after an answer. Then the next prompt shows. |
 | The caller ends | Its request ends, and `gpg` is stopped [`vanished`] | The prompt closes |
 | Another program owns the bus name | The shell waits until that program leaves | The prompt of the other program |
 | The shell does not run | The bus starts the prompt program of GNOME's library, if it is installed | A window of that program |
@@ -81,6 +84,7 @@ The prompt shares the keyboard rules with the sheet for [admin prompts](polkit.m
 
 [`spawn`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/keyring/service.rs#L170 "pub fn spawn(config: Config)"
 [`same_user`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/prompter.rs#L70 "async fn same_user(&self, sender"
+[`turn_ends`]: crates/keyring/src/service.rs "fn turn_ends(&self)"
 [`Exchange::send`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/exchange.rs#L109 "pub fn send(&self, secret: Option"
 [`command`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/service.rs#L668 "fn command(&mut self, command: Command) {"
 [`MAX_PROMPT_TEXT`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/service.rs#L35 "pub const MAX_PROMPT_TEXT: usize"
@@ -97,5 +101,6 @@ The prompt shares the keyboard rules with the sheet for [admin prompts](polkit.m
 [`FAILED_WARNING`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/lib.rs#L24 "pub const FAILED_WARNING"
 [`asks_again`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/deskshell/src/auth/keyring/view.rs#L464 "fn asks_again(prompt: &Prompt, submitted"
 [`CALL_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/lib.rs#L20 "pub const CALL_TIMEOUT: Duration"
+[`TURN_TIMEOUT`]: crates/keyring/src/lib.rs "pub const TURN_TIMEOUT: Duration"
 [`vanished`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/service.rs#L594 "fn vanished(&mut self, name: &str) {"
 [`LAST_RETRY`]: https://github.com/kengzzzz/deskshell/blob/v0.8.0/crates/keyring/src/service.rs#L33 "const LAST_RETRY: Duration"

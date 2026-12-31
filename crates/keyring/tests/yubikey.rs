@@ -32,11 +32,27 @@ impl Setup {
     ) -> (Self, PrivateBus) {
         let bus = PrivateBus::start();
         let card = Card::new(fingerprint, mode);
-        let (service, events) = serve(&bus, Some(card.yubikey(decrypt_timeout))).await;
-        let mut keyring = Client::secrets(&bus).await;
+        let started = serve(&bus, Some(card.yubikey(decrypt_timeout))).await;
+        (Self::begun(started, card, &bus).await, bus)
+    }
+
+    async fn with_turns(turn_timeout: Duration) -> (Self, PrivateBus) {
+        let bus = PrivateBus::start();
+        let card = Card::new(Some(NANO), "ok");
+        let yubikey = card.yubikey(Duration::from_secs(10));
+        let started = serve_with_turns(&bus, Some(yubikey), turn_timeout).await;
+        (Self::begun(started, card, &bus).await, bus)
+    }
+
+    async fn begun(
+        (service, events): (Service, mpsc::UnboundedReceiver<Event>),
+        card: Card,
+        bus: &PrivateBus,
+    ) -> Self {
+        let mut keyring = Client::secrets(bus).await;
         keyring.begin().await.unwrap();
         keyring.ready().await;
-        (Self { service, events, keyring, card }, bus)
+        Self { service, events, keyring, card }
     }
 
     async fn unlock(&self, extra: &[(&'static str, Variant<'static>)]) {
@@ -572,5 +588,63 @@ async fn a_cancelled_request_never_comes_back() {
     );
     no_event(&mut s.events).await;
     s.keyring.nothing().await;
+    s.service.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_ready_card_result_goes_past_a_silent_caller() {
+    let (mut s, bus) = Setup::with_turns(Duration::from_millis(100)).await;
+    s.card.hold();
+    s.unlock(&[]).await;
+    let wait = s.prompt().await;
+    s.card.decrypt_pid().await;
+    let mut probe = pinentry(&bus).await;
+    probe.begin().await.unwrap();
+    probe.ready().await;
+    probe.nothing().await;
+    s.keyring.nothing().await;
+    s.card.release();
+    let (reply, secret) = s.keyring.ready().await;
+    assert_eq!(reply, "yes");
+    assert_eq!(secret.as_deref(), Some(SECRET.as_bytes()));
+    probe.done().await;
+    s.keyring.stop().await.unwrap();
+    s.keyring.done().await;
+    assert_eq!(
+        next_event(&mut s.events).await,
+        Event::Closed { token: wait.token }
+    );
+    s.service.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_open_pin_prompt_outlasts_the_limit() {
+    let (mut s, bus) = Setup::with_turns(Duration::from_millis(100)).await;
+    s.card.hold();
+    s.unlock(&[]).await;
+    s.prompt().await;
+    let pid = s.card.decrypt_pid().await;
+    let mut pin = pinentry(&bus).await;
+    pin.begin().await.unwrap();
+    pin.ready().await;
+    pin.perform("password", &[])
+        .await
+        .unwrap();
+    let nested = s.prompt().await;
+    s.card.release();
+    Card::gone(pid).await;
+    pin.nothing().await;
+    s.keyring.nothing().await;
+    s.send(typed(&nested, "123456"));
+    assert_eq!(
+        pin.ready().await,
+        (String::from("yes"), Some(b"123456".to_vec()))
+    );
+    pin.done().await;
+    assert_eq!(
+        next_event(&mut s.events).await,
+        Event::Closed { token: nested.token }
+    );
+    assert_eq!(s.keyring.ready().await.0, "yes");
     s.service.shutdown().await;
 }

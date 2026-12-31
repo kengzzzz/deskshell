@@ -18,6 +18,7 @@ pub use service::{MAX_PROMPT_TEXT, Service};
 pub const BUS_NAME: &str = "org.gnome.keyring.SystemPrompter";
 pub const OBJECT_PATH: &str = "/org/gnome/keyring/Prompter";
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+pub const TURN_TIMEOUT: Duration = Duration::from_secs(60);
 pub const CARD_TIMEOUT: Duration = Duration::from_secs(20);
 /// Covers the card PIN prompt too.
 pub const DECRYPT_TIMEOUT: Duration = Duration::from_secs(180);
@@ -30,6 +31,8 @@ pub struct Config {
     pub address: Option<String>,
     pub bus_name: String,
     pub call_timeout: Duration,
+    /// How long a caller with no open prompt keeps its turn once another request needs it.
+    pub turn_timeout: Duration,
     pub yubikey: Option<YubiKey>,
 }
 

@@ -240,6 +240,7 @@ pub fn config(forced_env: &[EnvChange]) -> Config {
         address: None,
         bus_name: deskshell_keyring::BUS_NAME.to_owned(),
         call_timeout: deskshell_keyring::CALL_TIMEOUT,
+        turn_timeout: deskshell_keyring::TURN_TIMEOUT,
         yubikey,
     }
 }

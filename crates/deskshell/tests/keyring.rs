@@ -148,6 +148,7 @@ async fn the_prompt_over_the_prompter_with_tokens() {
         address: Some(bus.address().to_owned()),
         bus_name: BUS_NAME.to_owned(),
         call_timeout: Duration::from_secs(1),
+        turn_timeout: deskshell_keyring::TURN_TIMEOUT,
         yubikey: None,
     });
     serving(&bus).await;
@@ -235,6 +236,7 @@ async fn stopping_with_a_prompt_open_hides_it() {
         address: Some(bus.address().to_owned()),
         bus_name: BUS_NAME.to_owned(),
         call_timeout: Duration::from_secs(1),
+        turn_timeout: deskshell_keyring::TURN_TIMEOUT,
         yubikey: None,
     });
     serving(&bus).await;

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tracing::{debug, info, warn};
 use zbus::export::futures_core::Stream;
 use zbus::fdo::{self, DBusProxy, NameAcquiredStream, NameLostStream, NameOwnerChangedStream};
@@ -90,7 +91,7 @@ async fn run(
     // Kept across connections, so no two tokens ever share a serial.
     let mut serial = 0;
     loop {
-        let started = tokio::time::Instant::now();
+        let started = Instant::now();
         match connect(&config).await {
             Ok(conn) => {
                 let ended = serve(
@@ -238,6 +239,7 @@ async fn serve(
         next_id: 0,
     };
     let ended = loop {
+        let turn_ends = task.turn_ends();
         tokio::select! {
             _ = &mut *stop => break Ended::Stopped,
             () = conn.closed() => break Ended::Lost,
@@ -250,6 +252,9 @@ async fn serve(
             Some(_) = next(&mut signals.acquired) => task.acquired(),
             Some(_) = next(&mut signals.lost) => task.lost(),
             Some(change) = next(&mut signals.owners) => task.owner_changed(&change),
+            () = tokio::time::sleep_until(turn_ends.unwrap_or_else(Instant::now)), if turn_ends.is_some() => {
+                task.end_turn();
+            }
         }
     };
     task.end_all();
@@ -330,10 +335,19 @@ struct Active {
     received: bool,
     rounds: u64,
     open: Option<Kind>,
+    /// When it got the turn or last answered a round. It counts only while no round is open.
+    idle_since: Instant,
     props: Props,
     yubikey: bool,
     auto_tried: bool,
     call: Option<u64>,
+}
+
+impl Active {
+    fn close_round(&mut self) {
+        self.open = None;
+        self.idle_since = Instant::now();
+    }
 }
 
 enum Done {
@@ -591,6 +605,28 @@ impl Task<'_> {
         self.tails.insert(key.clone(), closer);
     }
 
+    /// When the turn of a caller with no open round ends. It has no end while nobody else needs
+    /// the turn, or while a round is open, because a person may be typing.
+    fn turn_ends(&self) -> Option<Instant> {
+        let active = self
+            .active
+            .as_ref()
+            .filter(|active| active.open.is_none())?;
+        let needed =
+            !self.waiting.is_empty() || (self.suspended.is_some() && self.result.is_some());
+        needed.then(|| active.idle_since + self.config.turn_timeout)
+    }
+
+    fn end_turn(&mut self) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        let key = active.key.clone();
+        info!(sender = %key.sender, "a keyring client kept its turn without a prompt, it is stopped");
+        self.stop(&key, true);
+        self.next_ready();
+    }
+
     fn vanished(&mut self, name: &str) {
         let gone: Vec<Key> = self
             .clients
@@ -617,7 +653,7 @@ impl Task<'_> {
             match self.result.take() {
                 Some(Tried::Password(password)) => {
                     if let Some(active) = &mut self.active {
-                        active.open = None;
+                        active.close_round();
                     }
                     self.send_ready("yes", Some(&password));
                 }
@@ -647,6 +683,7 @@ impl Task<'_> {
                 received: false,
                 rounds: 0,
                 open: None,
+                idle_since: Instant::now(),
                 props: Props::default(),
                 yubikey: false,
                 auto_tried: false,
@@ -696,12 +733,12 @@ impl Task<'_> {
                 match (kind, answer) {
                     (Kind::Password, Answer::Password { password, choice }) => {
                         active.props.choice_chosen = choice;
-                        active.open = None;
+                        active.close_round();
                         self.send_ready("yes", Some(password.as_bytes()));
                     }
                     (Kind::Confirm, Answer::Confirm { choice }) => {
                         active.props.choice_chosen = choice;
-                        active.open = None;
+                        active.close_round();
                         self.send_ready("yes", None);
                     }
                     _ => debug!("an answer of the wrong kind for the keyring prompt, dropped"),
@@ -709,7 +746,7 @@ impl Task<'_> {
             }
             Command::Cancel { .. } if is_active => {
                 if let Some(active) = &mut self.active {
-                    active.open = None;
+                    active.close_round();
                 }
                 self.send_ready("no", None);
             }
@@ -787,7 +824,7 @@ impl Task<'_> {
         self.cancel_decrypt();
         self.result = None;
         if let Some(mut suspended) = self.suspended.take() {
-            suspended.open = None;
+            suspended.close_round();
             if !self.ready_to(&mut suspended, "no", None) {
                 let key = suspended.key.clone();
                 self.stop(&key, false);
@@ -813,7 +850,7 @@ impl Task<'_> {
             self.show_active(Kind::Password);
         } else {
             if let Some(active) = &mut self.active {
-                active.open = None;
+                active.close_round();
             }
             self.send_ready("no", None);
         }
@@ -823,7 +860,7 @@ impl Task<'_> {
         self.cancel_decrypt();
         self.result = Some(Tried::Form(""));
         if let Some(active) = &mut self.active {
-            active.open = None;
+            active.close_round();
         }
         self.send_ready("no", None);
     }

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use deskshell_keyring::exchange::Exchange;
-use deskshell_keyring::{BUS_NAME, Config, Event, Service, Settings, YubiKey};
+use deskshell_keyring::{BUS_NAME, Config, Event, Service, Settings, TURN_TIMEOUT, YubiKey};
 use tokio::sync::mpsc;
 use zbus::message::Header;
 use zbus::names::BusName;
@@ -170,6 +170,7 @@ pub fn config(bus: &PrivateBus, yubikey: Option<YubiKey>) -> Config {
         address: Some(bus.address().to_owned()),
         bus_name: BUS_NAME.to_owned(),
         call_timeout: Duration::from_millis(500),
+        turn_timeout: TURN_TIMEOUT,
         yubikey,
     }
 }
@@ -178,9 +179,29 @@ pub async fn serve(
     bus: &PrivateBus,
     yubikey: Option<YubiKey>,
 ) -> (Service, mpsc::UnboundedReceiver<Event>) {
-    let started = Service::start(config(bus, yubikey));
+    serve_with(bus, config(bus, yubikey)).await
+}
+
+pub async fn serve_with(
+    bus: &PrivateBus,
+    config: Config,
+) -> (Service, mpsc::UnboundedReceiver<Event>) {
+    let started = Service::start(config);
     wait_for_owner(bus).await;
     started
+}
+
+/// Ends the turn of a silent caller after `turn_timeout`.
+pub async fn serve_with_turns(
+    bus: &PrivateBus,
+    yubikey: Option<YubiKey>,
+    turn_timeout: Duration,
+) -> (Service, mpsc::UnboundedReceiver<Event>) {
+    serve_with(
+        bus,
+        Config { turn_timeout, ..config(bus, yubikey) },
+    )
+    .await
 }
 
 pub async fn wait_for_owner(bus: &PrivateBus) -> String {
