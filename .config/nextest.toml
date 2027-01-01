@@ -1,8 +1,10 @@
 [profile.default]
 fail-fast = false
+# More than CPU threads, because many tests only wait.
+test-threads = 48
 slow-timeout = { period = "60s", terminate-after = 2 }
 
 # Long real waits. Started last, they would run alone at the end.
 [[profile.default.overrides]]
-filter = 'binary(session) + binary(aur_build) + binary(tray) + binary(launch) + binary(hub_motion)'
+filter = 'binary(session) + binary(aur_build) + binary(tray) + binary(launch) + binary(hub_motion) + binary(isolation) + binary(install)'
 priority = 50

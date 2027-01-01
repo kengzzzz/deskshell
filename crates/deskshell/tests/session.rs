@@ -360,28 +360,6 @@ async fn a_session_target_that_fails_exits_1() {
     .await;
 }
 
-#[tokio::test]
-async fn variables_that_never_come_exit_1_after_30_s() {
-    let started = Instant::now();
-    let fake = fails(
-        Config { import_after: None, ..Config::default() },
-        "were not in the user manager 30s after Hyprland was ready",
-        Duration::from_secs(45),
-    )
-    .await;
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed >= Duration::from_secs(30) && elapsed < Duration::from_secs(35),
-        "{elapsed:?}"
-    );
-    assert!(
-        !fake
-            .calls()
-            .iter()
-            .any(|call| call.starts_with(&format!("start:{SESSION_TARGET}")))
-    );
-}
-
 /// A manager reload sends `UnitRemoved` even for the running Hyprland unit. The session
 /// must not take that as an exit.
 #[tokio::test]

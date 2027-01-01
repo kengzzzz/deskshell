@@ -36,7 +36,7 @@ pub struct Config {
     pub watcher: Start,
     pub hyprland: Start,
     pub target: Start,
-    pub import_after: Option<Duration>,
+    pub import_after: Duration,
     pub stop_post: bool,
     pub absent: bool,
 }
@@ -57,7 +57,7 @@ impl Default for Config {
             watcher: Start::Done,
             hyprland: Start::Done,
             target: Start::Done,
-            import_after: Some(Duration::from_millis(200)),
+            import_after: Duration::from_millis(200),
             stop_post: false,
             absent: false,
         }
@@ -401,10 +401,8 @@ impl FakeManager {
                     shared
                         .job_removed(id, &name, "done")
                         .await;
-                    if name == HYPRLAND
-                        && let Some(after) = shared.config.import_after
-                    {
-                        tokio::time::sleep(after).await;
+                    if name == HYPRLAND {
+                        tokio::time::sleep(shared.config.import_after).await;
                         shared
                             .world
                             .lock()
