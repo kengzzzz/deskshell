@@ -1,7 +1,7 @@
 //! What comes next: the main button of the review, and what follows the end of a run.
 
 use deskshell_notify::Post;
-use deskshell_pacman::review::Stand;
+use deskshell_pacman::review::{Digest, Stand};
 use deskshell_system::install::{Ended, Kind, Launch, Outcome};
 
 use super::desk::{Desk, Entry};
@@ -21,15 +21,26 @@ pub fn next(inputs: Inputs<'_>) -> Option<Step> {
     if desk.ready.is_some() {
         return Some(Step::Install);
     }
+    if inputs
+        .official
+        .is_some_and(|count| count > 0)
+    {
+        return Some(Step::Update);
+    }
     desk.builds().next()?;
-    Some(if inputs.official > 0 || !desk.tools().is_empty() { Step::Update } else { Step::Build })
+    // A build against old libraries can be broken after the next update.
+    let updated = inputs.official == Some(0) && desk.tools().is_empty();
+    Some(if updated { Step::Build } else { Step::Update })
 }
 
 pub fn label(step: Step, inputs: Inputs<'_>) -> String {
     let desk = inputs.desk;
     let builds = desk.builds().count();
     match step {
-        Step::Update if inputs.official > 0 => format!("Update system, then build {builds}"),
+        Step::Update if inputs.official != Some(0) && builds == 0 => String::from("Update system"),
+        Step::Update if inputs.official != Some(0) => {
+            format!("Update system, then build {builds}")
+        }
         Step::Update => {
             let names: Vec<&str> = desk
                 .tools()
@@ -43,6 +54,105 @@ pub fn label(step: Step, inputs: Inputs<'_>) -> String {
         }
         Step::Build => format!("Build and install {builds}"),
         Step::Install => format!("Install {}", desk.ready_packages().count()),
+    }
+}
+
+/// What one press leads through, from its first run to its last. Empty for a run that was started by
+/// a shell before this one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Way {
+    pub steps: Vec<(Kind, String)>,
+    /// The official updates that its Install run was started for.
+    pub system: u32,
+    /// The packages of the build and the files that it builds, in the order of the build.
+    pub builds: Vec<(String, Digest)>,
+}
+
+impl Way {
+    pub const NONE: &Self = &Self { steps: Vec::new(), system: 0, builds: Vec::new() };
+
+    /// A run starts. `follows` when it is the next step of the same press.
+    pub fn starts(&mut self, launch: &Launch, desk: &Desk, follows: bool) {
+        let kind = launch.kind();
+        let before = self
+            .steps
+            .iter()
+            .take_while(|(step, _)| follows && *step != kind)
+            .count();
+        self.steps.truncate(before);
+        if before == 0 {
+            self.system = 0;
+        }
+        let builds: Vec<(&Entry, Digest)> = match launch {
+            Launch::Install { .. } => desk.builds().collect(),
+            Launch::AurBuild { bases } => desk
+                .entries
+                .iter()
+                .filter_map(|entry| {
+                    let (_, digest) = bases
+                        .iter()
+                        .find(|(base, _)| *base == entry.waiting.base)?;
+                    Some((entry, *digest))
+                })
+                .collect(),
+            Launch::AurInstall { .. } => Vec::new(),
+        };
+        if let Launch::Install { total, tools } = launch {
+            self.system = *total;
+            let only_tools = *total == 0 && !tools.is_empty();
+            let label = if only_tools { "Install build tools" } else { "Update system" };
+            self.steps
+                .push((Kind::Install, label.to_owned()));
+        }
+        let installs = match launch {
+            Launch::AurInstall { total, .. } => *total as usize,
+            Launch::Install { .. } | Launch::AurBuild { .. } => packages(&builds),
+        };
+        self.goes_on(builds, installs);
+    }
+
+    /// The Install run goes on, and its end builds what is approved by then.
+    pub fn decided(&mut self, desk: &Desk) {
+        if matches!(self.steps.first(), Some((Kind::Install, _))) {
+            self.steps.truncate(1);
+            let builds: Vec<_> = desk.builds().collect();
+            let installs = packages(&builds);
+            self.goes_on(builds, installs);
+        }
+    }
+
+    fn goes_on(&mut self, builds: Vec<(&Entry, Digest)>, installs: usize) {
+        if !builds.is_empty() {
+            self.steps
+                .push((Kind::AurBuild, format!("Build {}", builds.len())));
+        }
+        if installs > 0 {
+            self.steps
+                .push((Kind::AurInstall, format!("Install {installs}")));
+        }
+        self.builds = builds
+            .into_iter()
+            .map(|(entry, digest)| (entry.waiting.base.clone(), digest))
+            .collect();
+    }
+}
+
+fn packages(builds: &[(&Entry, Digest)]) -> usize {
+    builds
+        .iter()
+        .map(|(entry, _)| entry.waiting.packages.len())
+        .sum()
+}
+
+/// The run that goes on, also in the gap before the next one.
+pub fn now(run: &View) -> Option<Kind> {
+    if run.active {
+        return Some(run.kind);
+    }
+    match run.gap? {
+        // Nothing follows a PIN that was cancelled or an install that failed.
+        Gap::Over { kind: Kind::Install | Kind::AurInstall, done: false } => None,
+        Gap::Starts(kind) | Gap::Over { kind, .. } => Some(kind),
     }
 }
 
@@ -105,7 +215,7 @@ pub fn launch(step: Step, inputs: Inputs<'_>) -> Option<Launch> {
     let desk = inputs.desk;
     match step {
         Step::Update => Some(Launch::Install {
-            total: inputs.official,
+            total: inputs.official.unwrap_or(0),
             tools: desk
                 .tools()
                 .into_iter()
@@ -133,9 +243,19 @@ pub struct Next {
     pub post: Option<Post>,
 }
 
-/// The second PIN sheet opens by itself only when the review has the keyboard. A run starts only
-/// when the unit of the one before is gone, and otherwise the toast offers it.
-pub fn after(ended: &Ended, desk: &Desk, review_has_keyboard: bool) -> Next {
+/// What the maintainer looks at when a run ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Watch {
+    /// The review is closed, without the keyboard or under the lock.
+    Away,
+    /// A package is on the screen. A PIN field in its place would cover what is read.
+    Package,
+    Run,
+}
+
+/// The second PIN is asked for by itself only in place of the run. A run starts only when the unit
+/// of the one before is gone, and otherwise the toast offers it.
+pub fn after(ended: &Ended, desk: &Desk, watch: Watch) -> Next {
     match (ended.kind, ended.outcome) {
         (_, Outcome::Cancelled) | (Kind::Install, Outcome::Failed) => Next::default(),
         (Kind::Install, Outcome::Done) => {
@@ -149,10 +269,10 @@ pub fn after(ended: &Ended, desk: &Desk, review_has_keyboard: bool) -> Next {
             }
         }
         (Kind::AurBuild, Outcome::Done | Outcome::Failed) => {
-            let opens = desk.ready.is_some() && review_has_keyboard && ended.unit_gone;
+            let offered = desk.ready.is_some() && watch != Watch::Away && ended.unit_gone;
             Next {
-                step: opens.then_some(Step::Install),
-                post: toast::built(desk, &ended.job, opens),
+                step: (offered && watch == Watch::Run).then_some(Step::Install),
+                post: toast::built(desk, &ended.job, offered),
             }
         }
         (Kind::AurInstall, Outcome::Done) => {

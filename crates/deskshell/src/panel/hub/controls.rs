@@ -67,9 +67,7 @@ pub enum Message {
     Slider(Slider, Event),
     CpuMode(PowerMode),
     Isolation,
-    Terminal,
-    Review,
-    Install,
+    Update,
     RefreshUpdates,
     Details,
 }
@@ -180,19 +178,13 @@ pub fn update(
             }
         }
         Message::Isolation => effects.push(Effect::System(SystemCommand::ToggleIsolation)),
-        Message::Terminal => panel
-            .push(PanelEffect::Spawn { argv: crate::updates::install_updates_argv(), cwd: None }),
-        Message::Review => panel.push(PanelEffect::Show(Panel::AurReview)),
-        Message::Install => {
-            panel.push(PanelEffect::Updates(Request::Start));
-            panel.push(PanelEffect::Close);
-        }
+        Message::Update => panel.push(PanelEffect::Updates(Request::Update)),
         Message::RefreshUpdates => {
             if system.updates.ready || system.updates.error.is_some() {
                 effects.push(Effect::System(SystemCommand::RefreshUpdates));
             }
         }
-        Message::Details => panel.push(PanelEffect::Show(Panel::Updates)),
+        Message::Details => panel.push(PanelEffect::Show(Panel::AurReview)),
     }
 }
 
@@ -590,7 +582,6 @@ fn updates<'a>(
     let old = install.count_is_old(updates);
     let waits = install.waits_for_check(updates);
     let pending = updates.total > 0 && !old;
-    let review = !inputs.aur.is_empty() || (pending && updates.aur > 0);
     let checking = waits || updates.checking || (!updates.ready && updates.error.is_none());
     let listed = pending || (updates.ready && !old && !checking && !inputs.aur.is_empty());
     let (symbol, ink, badge) = if active || listed {
@@ -669,37 +660,17 @@ fn updates<'a>(
         .width(Length::Fill)
         .clip(true),
     );
-    // The install leaves AUR packages out, so with nothing else pending there is only the review.
-    let install = pending && updates.official > 0;
-    if review && !active {
-        let mut button = pill_button(theme, "", "Review")
-            .ink(colors.text_primary)
-            .height(40.0)
-            .width(86.0)
-            .on_press(Message::Review);
-        if !install {
-            button = button
+    if !active && (pending || !inputs.aur.is_empty()) {
+        content = content.push(
+            pill_button(theme, "", "Update")
                 .base(colors.accent)
-                .ink(colors.accent_text);
-        }
-        content = content.push(button);
+                .ink(colors.accent_text)
+                .height(40.0)
+                .width(86.0)
+                .on_press(Message::Update),
+        );
     }
-    if install && !active {
-        content = content
-            .push(round_button(
-                "terminal",
-                Round::new(theme, 40.0),
-                Some(Message::Terminal),
-            ))
-            .push(
-                pill_button(theme, "", "Install")
-                    .base(colors.accent)
-                    .ink(colors.accent_text)
-                    .height(40.0)
-                    .width(86.0)
-                    .on_press(Message::Install),
-            );
-    } else if active || !pending {
+    if active || !pending {
         let details = active.then(|| {
             pill_button(theme, "chevron_right", "Details")
                 .height(40.0)

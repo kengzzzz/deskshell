@@ -17,7 +17,7 @@ optdepends=('greetd: the greeter, installed by hand from /usr/share/deskshell/gr
             'gnome-keyring: the keyring prompt'
             'gnupg: unlock the keyring with a YubiKey'
             'base-devel: AUR updates from the Hub'
-            "kitty: the terminal the shell opens: the Hub's Terminal and nmtui buttons, the update log, terminal apps and commands from the launcher"
+            "kitty: the terminal the shell opens: the Hub's nmtui button, the update log, an update that needs an answer, terminal apps and commands from the launcher"
             "networkmanager: Wi-Fi in the Hub and its nmtui button"
             'bluez: Bluetooth in the Hub'
             "blueman: the Hub's Bluetooth manager button"

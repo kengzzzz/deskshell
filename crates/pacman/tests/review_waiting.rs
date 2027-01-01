@@ -5,7 +5,7 @@ mod common;
 use common::{Pc, Route, files};
 use deskshell_pacman::review::{
     Approval, Digest, Failure, Files, Member, Ready, ReadyBase, Stand, Waiting, approved, stamp,
-    stands,
+    stands, take_back,
 };
 use deskshell_pacman::{Report, check};
 
@@ -148,6 +148,74 @@ fn from_the_review_to_the_install() {
 
     pc.aur(TOOL, TOOL, "3-1", 3000);
     assert_eq!(stand(&pc), Some(Stand::ToReview));
+}
+
+/// The AUR still has the files that were installed, so no date and no digest tells it.
+#[test]
+fn an_older_package_by_hand_brings_the_update_back() {
+    let mut pc = Pc::new("went-back");
+    pc.aur(TOOL, TOOL, "2-1", 2000);
+    let two = files(&[("PKGBUILD", "2")]);
+    let digest = approve(&pc, TOOL, "2-1", 2000, &two);
+    let install = |pc: &Pc| {
+        pc.installed(TOOL, "2-1", "");
+        pc.store
+            .set_installed(TOOL, &digest)
+            .unwrap();
+    };
+    install(&pc);
+    assert_eq!(stand(&pc), None);
+    assert!(
+        take_back(&pc.config, TOOL).is_err(),
+        "it is the installed one"
+    );
+
+    pc.installed(TOOL, "2-1.1", "");
+    assert_eq!(stand(&pc), None, "a newer one by hand");
+    pc.installed(TOOL, "1-1", "");
+    assert_eq!(
+        stand(&pc),
+        Some(Stand::Approved),
+        "the files are approved already"
+    );
+    assert_eq!(aur_updates(&report(&pc)), [(TOOL, "1-1", "2-1")]);
+    install(&pc);
+    assert_eq!(stand(&pc), None, "it is installed again");
+
+    pc.installed(TOOL, "1-1", "");
+    take_back(&pc.config, TOOL).unwrap();
+    assert_eq!(stand(&pc), Some(Stand::ToReview));
+    assert_eq!(pc.store.approval(TOOL), None);
+
+    approve(&pc, TOOL, "2-1", 2000, &two);
+    install(&pc);
+    pc.installed(TOOL, "1-1", "");
+    pc.aur(TOOL, TOOL, "3-1", 3000);
+    assert_eq!(
+        stand(&pc),
+        Some(Stand::ToReview),
+        "a new change comes before the old approval"
+    );
+}
+
+/// The version on the AUR can be higher than the one that the build gives.
+#[test]
+fn a_git_package_below_the_version_of_the_aur_is_installed() {
+    let mut pc = Pc::new("git-below");
+    pc.installed(GIT, "r70.aaa-1", "");
+    pc.aur(GIT, GIT, "r75.bbb-1", 400);
+    let digest = approve(
+        &pc,
+        GIT,
+        "r75.bbb-1",
+        400,
+        &files(&[("PKGBUILD", "1")]),
+    );
+    assert_eq!(stand(&pc), Some(Stand::Approved));
+    pc.store
+        .set_installed(GIT, &digest)
+        .unwrap();
+    assert_eq!(stand(&pc), None);
 }
 
 #[test]
@@ -356,6 +424,7 @@ fn an_approved_package_stays_without_the_aur() {
         "the old entries are kept"
     );
     let digest = pc.store.approval(TOOL).unwrap().digest;
+    pc.installed(TOOL, "2-1", "");
     pc.store
         .set_installed(TOOL, &digest)
         .unwrap();

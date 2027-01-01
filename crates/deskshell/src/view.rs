@@ -18,9 +18,8 @@ pub fn panel_icon(panel: Panel) -> &'static str {
         Panel::Calendar => "calendar_month",
         Panel::Media => "music_note",
         Panel::Hub => "dashboard",
-        Panel::Updates => "system_update",
         Panel::SharePicker => "screen_share",
-        Panel::AurReview => "rate_review",
+        Panel::AurReview => "system_update",
     }
 }
 

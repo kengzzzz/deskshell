@@ -292,12 +292,17 @@ fn an_approval_that_cannot_be_right_is_refused() {
                 .set_installed(base, &first.digest())
                 .is_err()
         );
-        assert!(store.take_back(base).is_err());
+        assert!(store.take_back(base, kept).is_err());
         assert_eq!(store.approval(base), None);
     }
     assert!(valid_name("lib32-example_tool+2.0@x-git"));
     assert!(!dir.path.join("aur").exists());
     assert!(!dir.path.join("x").exists());
+}
+
+/// The installed packages are still the ones of the record.
+fn kept(_: &Approval) -> std::io::Result<bool> {
+    Ok(false)
 }
 
 #[test]
@@ -309,11 +314,17 @@ fn an_approval_is_taken_back_until_it_is_installed() {
     store
         .approve(&approved, &first)
         .unwrap();
-    store.take_back("example-tool").unwrap();
+    store
+        .take_back("example-tool", kept)
+        .unwrap();
     assert_eq!(store.approval("example-tool"), None);
     assert!(folders(&dir.path.join("example-tool")).is_empty());
-    store.take_back("example-tool").unwrap();
-    store.take_back("never-there").unwrap();
+    store
+        .take_back("example-tool", kept)
+        .unwrap();
+    store
+        .take_back("never-there", kept)
+        .unwrap();
 
     store
         .approve(&approved, &first)
@@ -321,7 +332,11 @@ fn an_approval_is_taken_back_until_it_is_installed() {
     store
         .set_installed("example-tool", &approved.digest)
         .unwrap();
-    assert!(store.take_back("example-tool").is_err());
+    assert!(
+        store
+            .take_back("example-tool", kept)
+            .is_err()
+    );
     assert_eq!(store.approval("example-tool"), Some(approved));
 }
 
@@ -354,7 +369,9 @@ fn the_installed_approval_comes_back() {
         );
     }
 
-    store.take_back("example-tool").unwrap();
+    store
+        .take_back("example-tool", kept)
+        .unwrap();
     assert_eq!(
         store.approval("example-tool"),
         Some(first.clone())
@@ -367,7 +384,9 @@ fn the_installed_approval_comes_back() {
     );
     assert_eq!(folders(&base), [first.digest.to_string()]);
     assert!(
-        store.take_back("example-tool").is_err(),
+        store
+            .take_back("example-tool", kept)
+            .is_err(),
         "it is installed"
     );
 
@@ -384,6 +403,67 @@ fn the_installed_approval_comes_back() {
         folders(&base),
         [second.digest.to_string()],
         "nothing names the first files any more"
+    );
+}
+
+#[test]
+fn an_approval_of_packages_that_are_gone_is_taken_back() {
+    let dir = TempDir::new("gone");
+    let store = Store::new(dir.path.clone());
+    let one = files("one");
+    let approved = approval("example-tool", &one);
+    store.approve(&approved, &one).unwrap();
+    store
+        .set_installed("example-tool", &approved.digest)
+        .unwrap();
+    let unread = |_: &Approval| Err(std::io::Error::other("no packages"));
+    assert!(
+        store
+            .take_back("example-tool", unread)
+            .is_err()
+    );
+    assert_eq!(
+        store.approval("example-tool"),
+        Some(approved.clone())
+    );
+    store
+        .take_back("example-tool", |approval| {
+            assert_eq!(*approval, approved);
+            Ok(true)
+        })
+        .unwrap();
+    assert_eq!(store.approval("example-tool"), None);
+    assert_eq!(store.installed("example-tool"), None);
+    assert!(folders(&dir.path.join("example-tool")).is_empty());
+}
+
+/// The end of a second install of the same files looks like the end of the first.
+#[test]
+fn a_record_that_an_install_writes_meanwhile_stays() {
+    let dir = TempDir::new("meanwhile");
+    let store = Store::new(dir.path.clone());
+    let one = files("one");
+    let approved = approval("example-tool", &one);
+    store.approve(&approved, &one).unwrap();
+    let installs = || {
+        store
+            .set_installed("example-tool", &approved.digest)
+            .unwrap();
+    };
+    installs();
+    std::thread::scope(|scope| {
+        store
+            .take_back("example-tool", |_| {
+                let install = scope.spawn(installs);
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                assert!(!install.is_finished());
+                Ok(true)
+            })
+            .unwrap();
+    });
+    assert_eq!(
+        store.installed("example-tool"),
+        Some(approved.digest)
     );
 }
 
@@ -408,7 +488,9 @@ fn an_installed_digest_without_its_approval() {
         Some(second.clone())
     );
     assert_eq!(folders(&base), [second.digest.to_string()]);
-    store.take_back("example-tool").unwrap();
+    store
+        .take_back("example-tool", kept)
+        .unwrap();
     assert_eq!(store.approval("example-tool"), None);
     assert!(folders(&base).is_empty());
 
@@ -420,7 +502,9 @@ fn an_installed_digest_without_its_approval() {
         .unwrap();
     store.approve(&second, &two).unwrap();
     fs::remove_dir_all(base.join(one.digest().to_string())).unwrap();
-    store.take_back("example-tool").unwrap();
+    store
+        .take_back("example-tool", kept)
+        .unwrap();
     assert_eq!(
         store.approval("example-tool"),
         None,
@@ -440,7 +524,7 @@ fn a_change_waits_for_another_process() {
         &|| store.approve(&approved, &one),
         &|| store.seen("example-tool", 500),
         &|| store.write_ready(&result),
-        &|| store.take_back("example-tool"),
+        &|| store.take_back("example-tool", kept),
         &|| store.drop_ready(),
         &|| store.set_installed("example-tool", &one.digest()),
     ];
@@ -497,8 +581,12 @@ fn another_approval_takes_only_its_base_out_of_the_result() {
     fs::write(&path, &spaced).unwrap();
     approve("example-a", &one);
     approve("example-c", &one);
-    store.take_back("example-c").unwrap();
-    store.take_back("never-there").unwrap();
+    store
+        .take_back("example-c", kept)
+        .unwrap();
+    store
+        .take_back("never-there", kept)
+        .unwrap();
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
         spaced,
@@ -508,20 +596,28 @@ fn another_approval_takes_only_its_base_out_of_the_result() {
     approve("example-a", &two);
     assert_eq!(store.ready(), Some(ready(&whole[1..])));
     assert_eq!(mode(&path), 0o600);
-    store.take_back("example-b").unwrap();
+    store
+        .take_back("example-b", kept)
+        .unwrap();
     assert!(!path.exists(), "no base is left");
 
     store
         .write_ready(&ready(&whole))
         .unwrap();
-    store.take_back("example-a").unwrap();
+    store
+        .take_back("example-a", kept)
+        .unwrap();
     assert_eq!(store.ready(), Some(ready(&whole[1..])));
 
     approve("example-b", &one);
     store
         .set_installed("example-b", &one.digest())
         .unwrap();
-    assert!(store.take_back("example-b").is_err());
+    assert!(
+        store
+            .take_back("example-b", kept)
+            .is_err()
+    );
     assert_eq!(
         store.ready(),
         Some(ready(&whole[1..])),

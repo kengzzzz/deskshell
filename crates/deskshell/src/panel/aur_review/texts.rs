@@ -1,12 +1,20 @@
 //! The texts of the review, written once per change and not per frame.
 
+use std::cmp::Ordering;
 use std::fmt::Write as _;
+use std::time::SystemTime;
 
 use deskshell_core::launcher::web::encode_uri_component;
 use deskshell_pacman::review::{Label, Loaded, Needs, Problem, Stand, Waiting, shown};
+use deskshell_system::Updates;
+use deskshell_system::install::Kind;
 
 use super::Fetched;
+use crate::aur::Inputs;
 use crate::aur::desk::Entry;
+use crate::aur::step::{self, Way};
+use crate::updates::View;
+use crate::updates::list::ago;
 
 const PAGE: &str = "https://aur.archlinux.org/pkgbase/";
 const HOUR: i64 = 3600;
@@ -73,6 +81,7 @@ fn by(waiting: &Waiting, now: i64) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hue {
     Calm,
+    Now,
     Good,
     Look,
     Bad,
@@ -217,7 +226,56 @@ impl Texts {
     }
 }
 
-/// One package in the list on the left.
+pub fn checked(updates: &Updates, now: SystemTime, out: &mut String) {
+    out.clear();
+    out.push_str("from the official repositories");
+    if updates.checking {
+        out.push_str(", checking again…");
+    } else if let Some(at) = updates.checked_at {
+        out.push_str(", checked ");
+        ago(now, at, out);
+    }
+}
+
+/// Where the official updates are, for the first row of the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum System {
+    Waits(u32),
+    Runs(u32),
+    Done(u32),
+}
+
+impl System {
+    pub fn of(inputs: Inputs<'_>, run: &View) -> Option<Self> {
+        let way = inputs.way;
+        match step::now(run) {
+            Some(Kind::Install) => {
+                // A run of a shell before this one has no way.
+                let total = u32::try_from(run.total).unwrap_or(0);
+                let count = if way.system > 0 { way.system } else { total };
+                let state = if run.auth_visible { Self::Waits } else { Self::Runs };
+                (count > 0).then(|| state(count))
+            }
+            Some(_) if way.system > 0 => Some(Self::Done(way.system)),
+            _ => inputs
+                .official
+                .filter(|count| *count > 0)
+                .map(Self::Waits),
+        }
+    }
+
+    pub fn foot(self) -> &'static str {
+        match self {
+            Self::Waits(_) => {
+                "There is nothing to review here. pacman installs these when you start the update."
+            }
+            Self::Runs(_) => "There is nothing to review here. pacman installs these now.",
+            Self::Done(_) => "",
+        }
+    }
+}
+
+/// One package in the list on the left, or the system above them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListRow {
     pub base: String,
@@ -228,8 +286,63 @@ pub struct ListRow {
     pub skipped: bool,
 }
 
+/// Where the build run is with a package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Build {
+    Done,
+    Now,
+    Next,
+}
+
+impl Build {
+    /// None for a package that the run does not build, or not from the files approved now.
+    pub fn of(entry: &Entry, run: &View, way: &Way) -> Option<Self> {
+        if !run.active || run.kind != Kind::AurBuild {
+            return None;
+        }
+        let place = |wanted: &str| {
+            way.builds
+                .iter()
+                .position(|(known, _)| known == wanted)
+        };
+        let own = place(&entry.waiting.base)?;
+        if way.builds[own].1 != entry.approval.as_ref()?.digest {
+            return None;
+        }
+        Some(match own.cmp(&place(&run.item)?) {
+            Ordering::Less => Self::Done,
+            Ordering::Equal => Self::Now,
+            Ordering::Greater => Self::Next,
+        })
+    }
+}
+
 impl ListRow {
-    pub fn new(entry: &Entry, fetched: Option<&Result<Fetched, Problem>>, skipped: bool) -> Self {
+    pub fn system(system: System) -> Self {
+        let (count, symbol, label, hue) = match system {
+            System::Waits(count) => (count, "package_2", "Nothing to review", Hue::Calm),
+            System::Runs(count) => (count, "progress_activity", "Updating", Hue::Now),
+            System::Done(count) => (count, "check", "Updated", Hue::Good),
+        };
+        Self {
+            base: String::from("System"),
+            change: format!(
+                "{count} package{}",
+                if count == 1 { "" } else { "s" }
+            ),
+            label: label.to_owned(),
+            hue,
+            symbol,
+            skipped: false,
+        }
+    }
+
+    pub fn new(
+        entry: &Entry,
+        fetched: Option<&Result<Fetched, Problem>>,
+        skipped: bool,
+        build: Option<Build>,
+    ) -> Self {
         let texts = fetched
             .and_then(|fetched| fetched.as_ref().ok())
             .map(|fetched| &fetched.texts);
@@ -244,7 +357,20 @@ impl ListRow {
                 String::from("Approved, waits"),
                 Hue::Look,
             ),
-            Stand::Approved => ("check", String::from("Approved"), Hue::Good),
+            Stand::Approved => match build {
+                None => ("check", String::from("Approved"), Hue::Good),
+                Some(Build::Next) => (
+                    "check",
+                    String::from("Approved, builds next"),
+                    Hue::Good,
+                ),
+                Some(Build::Now) => (
+                    "progress_activity",
+                    String::from("Building"),
+                    Hue::Now,
+                ),
+                Some(Build::Done) => ("inventory_2", String::from("Built"), Hue::Good),
+            },
             Stand::Failed => ("error", String::from("Build failed"), Hue::Bad),
             Stand::ToReview => {
                 let (label, hue) = match fetched {

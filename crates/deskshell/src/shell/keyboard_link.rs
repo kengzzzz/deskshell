@@ -100,7 +100,6 @@ impl Shell {
                 | Panel::PowerMenu
                 | Panel::Calendar
                 | Panel::Media
-                | Panel::Updates
                 | Panel::SharePicker
                 | Panel::AurReview,
             ) => Holder::Other,

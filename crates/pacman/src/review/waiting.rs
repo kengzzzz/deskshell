@@ -3,6 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashSet};
+use std::io;
 
 use tracing::warn;
 
@@ -100,6 +101,21 @@ impl<'a> Disk<'a> {
             .map(|at| &self.local[at])
     }
 
+    /// An older version than the approved one was installed by hand after it. A `-git` package
+    /// cannot tell, because the approval has the version of the AUR and not the built one.
+    fn went_back(&self, approval: &Approval) -> bool {
+        let names = || {
+            approval
+                .packages
+                .iter()
+                .map(String::as_str)
+        };
+        !from_vcs(&approval.base, names())
+            && names()
+                .filter_map(|name| self.package(name))
+                .any(|package| vercmp(&approval.version, &package.version) == Ordering::Greater)
+    }
+
     /// Sets what is installed and the stand. `None` when nothing is left to do.
     pub fn settle(&self, mut waiting: Waiting) -> Option<Waiting> {
         let mut built = i64::MAX;
@@ -129,7 +145,9 @@ impl<'a> Disk<'a> {
         let approval = self.store.approval(base);
         let installed = approval
             .as_ref()
-            .is_some_and(|approval| self.store.installed(base) == Some(approval.digest));
+            .is_some_and(|approval| {
+                self.store.installed(base) == Some(approval.digest) && !self.went_back(approval)
+            });
         let open = approval
             .as_ref()
             .filter(|approval| !installed && (vcs || waiting.newer(&approval.version)));
@@ -241,6 +259,15 @@ pub(crate) fn from_approval(approval: Approval) -> Waiting {
         url_path: String::new(),
         stand: Stand::Approved,
     }
+}
+
+/// Takes an approval back, unless the installed packages are built from it.
+pub fn take_back(config: &Config, base: &str) -> io::Result<()> {
+    let store = Store::new(config.state.clone());
+    store.take_back(base, |approval| {
+        let (conf, local) = crate::read_system(config).map_err(io::Error::other)?;
+        Ok(Disk::new(&store, &local, &conf).went_back(approval))
+    })
 }
 
 /// What is approved and not installed yet, for the time before the first check.

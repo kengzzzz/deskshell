@@ -2,7 +2,7 @@
 
 deskshell keeps a copy of Hyprland's monitors, workspaces and windows in memory. It reads the lists once, and then follows Hyprland's events. The same code sends commands to Hyprland, for example to focus a window.
 
-Describes v0.9.0. The code is in `crates/hypr`. [All pages](README.md)
+Describes v0.9.3. The code is in `crates/hypr`. [All pages](README.md)
 
 ## What runs where
 
@@ -80,25 +80,25 @@ After each connect the store sends the notice `Synced`. A module that follows no
 | Hyprland cuts a long event in the middle of a character | The broken end becomes a replacement sign. The connection stays. | The end of a very long title is wrong until the next window list |
 | `HYPRLAND_INSTANCE_SIGNATURE` is not set | The shell runs without a store and drops all commands. | No workspaces and no windows in the bar |
 
-[`Paths`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/ipc.rs#L61 "Self { request: dir.join(\".socket.sock\")"
-[`connect_and_sync`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/store.rs#L215 "let stream = client.connect_events().await?;"
-[`SNAPSHOT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/store.rs#L24 "const SNAPSHOT: [&str; 6]"
-[`listen`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/store.rs#L346 "async fn listen("
-[`apply`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/store.rs#L421 "Events only set fields or mark lists dirty"
-[`DEBOUNCE`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/store.rs#L19 "const DEBOUNCE"
-[`mark`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/store.rs#L401 "fn mark(dirty"
-[`patched_lists`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/store.rs#L413 "fn patched_lists("
-[`Store::refresh`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/store.rs#L91 "pub fn refresh(&self)"
-[`State`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/store.rs#L28 "pub struct State {"
-[`Notice`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/store.rs#L41 "pub enum Notice {"
-[`Client::request`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/ipc.rs#L92 "pub async fn request("
-[`DEFAULT_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/ipc.rs#L15 "pub const DEFAULT_TIMEOUT"
-[`json`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/ipc.rs#L107 "pub async fn json<T"
-[`dispatch`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/ipc.rs#L114 "pub async fn dispatch("
-[`eval`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/ipc.rs#L119 "pub async fn eval("
-[`reload`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/ipc.rs#L124 "pub async fn reload("
-[`batch`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/ipc.rs#L130 "pub async fn batch("
-[`dispatches`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell.rs#L2491 "fn dispatches(&self, lua: Vec<String>"
-[`Sunset`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/sunset.rs#L166 "pub struct Sunset {"
-[`run`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/store.rs#L174 "async fn run("
-[`BACKOFF_MAX`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/hypr/src/store.rs#L21 "const BACKOFF_MAX"
+[`Paths`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/ipc.rs#L61 "Self { request: dir.join(\".socket.sock\")"
+[`connect_and_sync`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/store.rs#L215 "let stream = client.connect_events().await?;"
+[`SNAPSHOT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/store.rs#L24 "const SNAPSHOT: [&str; 6]"
+[`listen`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/store.rs#L346 "async fn listen("
+[`apply`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/store.rs#L421 "Events only set fields or mark lists dirty"
+[`DEBOUNCE`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/store.rs#L19 "const DEBOUNCE"
+[`mark`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/store.rs#L401 "fn mark(dirty"
+[`patched_lists`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/store.rs#L413 "fn patched_lists("
+[`Store::refresh`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/store.rs#L91 "pub fn refresh(&self)"
+[`State`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/store.rs#L28 "pub struct State {"
+[`Notice`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/store.rs#L41 "pub enum Notice {"
+[`Client::request`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/ipc.rs#L92 "pub async fn request("
+[`DEFAULT_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/ipc.rs#L15 "pub const DEFAULT_TIMEOUT"
+[`json`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/ipc.rs#L107 "pub async fn json<T"
+[`dispatch`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/ipc.rs#L114 "pub async fn dispatch("
+[`eval`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/ipc.rs#L119 "pub async fn eval("
+[`reload`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/ipc.rs#L124 "pub async fn reload("
+[`batch`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/ipc.rs#L130 "pub async fn batch("
+[`dispatches`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell.rs#L2513 "fn dispatches(&self, lua: Vec<String>"
+[`Sunset`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/sunset.rs#L166 "pub struct Sunset {"
+[`run`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/store.rs#L174 "async fn run("
+[`BACKOFF_MAX`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/hypr/src/store.rs#L21 "const BACKOFF_MAX"

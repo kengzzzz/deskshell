@@ -87,7 +87,7 @@ fn line(total: usize, aur: usize, aur_error: Option<&str>) -> String {
         ));
     }
     if aur > 0 {
-        line.push_str(" The AUR review in the shell updates the AUR packages.");
+        line.push_str(" Use Update in the Hub for the AUR packages.");
     }
     line
 }
@@ -142,7 +142,7 @@ mod tests {
         );
         assert_eq!(
             line(5, 2, None),
-            "5 pending updates: 3 official, 2 AUR. The AUR review in the shell updates the AUR packages."
+            "5 pending updates: 3 official, 2 AUR. Use Update in the Hub for the AUR packages."
         );
         assert_eq!(
             line(3, 0, Some("no answer")),

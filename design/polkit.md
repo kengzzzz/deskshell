@@ -2,7 +2,7 @@
 
 When a program needs admin rights, polkit asks the desktop to check the user. The shell is the polkit agent of the session. It shows a sheet under the bar, takes the PIN, and passes it to polkit's own helper, which does the check.
 
-Describes v0.9.1. The code is in `crates/polkit`, `crates/deskshell/src/auth` and `crates/deskshell/src/shell/auth_link`. [All pages](README.md)
+Describes v0.9.3. The code is in `crates/polkit`, `crates/deskshell/src/auth` and `crates/deskshell/src/shell/auth_link`. [All pages](README.md)
 
 ## What runs where
 
@@ -60,7 +60,7 @@ The user cancels with Esc or the Cancel button. A request ends with one cancel, 
 
 ## Prompts take turns
 
-Three prompts take the keyboard. They are this sheet, the same sheet for the update install, and the [keyring prompt](keyring.md). One of them is on screen at a time. The others wait in the order they came. [`queue_keyboard_surfaces`]
+Three prompts take the keyboard. They are this sheet, the [panel of the updates](updates.md#the-panel) and the [keyring prompt](keyring.md). One of them is on screen at a time. The others wait in the order they came. [`queue_keyboard_surfaces`] An update asks in its panel, which opens for this if it is closed. The same rules hold there. Only when the panel goes away during the PIN, the same sheet as this one asks in its place. [`host`]
 
 A prompt can come up while the user types somewhere else, or right after another prompt. So a key press may be meant for something else. These rules keep it from answering a prompt that nobody has read. [`ready_from`]
 
@@ -78,7 +78,7 @@ A prompt opens on the monitor that has the focus, and holds the keyboard until i
 
 | Case | What happens |
 | --- | --- |
-| The user opens a panel or a tray menu | It stays closed. A panel that is already open can be closed. |
+| The user opens a panel or a tray menu | It stays closed. A panel that is already open can be closed, but not the panel of the updates while it asks for the PIN. |
 | A program asks to share the screen | It gets a cancel at once |
 | A screenshot selection | It does not start, or it is cancelled |
 | A layer closes and takes the keyboard with it, or the session unlocks | The prompt asks for the keyboard every 50 ms, 10 times at most |
@@ -97,31 +97,32 @@ The limit of 10 is there for another program that wants the keyboard too. Withou
 | The helper fails before a PIN was sent | The request is cancelled [`failure_post`] | “Authentication failed” with the reason from PAM, or “Is the security key plugged in?” |
 | The helper does not take the PIN within 1 s | The request is cancelled [`RESPONSE_TIMEOUT`] | “Authentication failed” |
 | The files with the failed tries cannot be read | The sheet knows of no lockout. PAM still checks it. | The normal field |
-| The monitor with the prompt goes away | The prompt opens again on another one [`auth_output_removed`] | The prompt, with what was typed |
+| The monitor with the prompt goes away | The prompt opens again on another one [`auth_output_removed`] | The prompt, with what was typed. After the panel of the updates it is the sheet, and its field is empty. |
 | The shell is stopped | All requests are cancelled, and the agent unregisters | The sheet closes |
 
-[`incoming`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/polkit/src/agent.rs#L323 "fn incoming("
-[`register`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/polkit/src/agent.rs#L248 "async fn register("
-[`is_polkitd`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/polkit/src/agent.rs#L319 "fn is_polkitd(&self, sender"
-[`select`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/polkit/src/identity.rs#L62 "pub(crate) fn select(offered"
-[`Conversation::start`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/polkit/src/helper.rs#L67 "let mut child = Command::new(program)"
-[`conversation_failed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/polkit/src/agent.rs#L551 "async fn conversation_failed(&mut self) {"
-[`respond`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/polkit/src/agent.rs#L450 "async fn respond(&mut self, cookie"
-[`MAX_RESPONSE`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/polkit/src/lib.rs#L23 "pub const MAX_RESPONSE"
-[`stage`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/auth/polkit.rs#L161 "pub fn stage(&self, touch: &TouchState)"
-[`FAILLOCK_POLL`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/auth/mod.rs#L38 "pub const FAILLOCK_POLL"
-[`observe`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/auth/sheet.rs#L263 "fn observe(&mut self, source: Source) {"
-[`outcome`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/auth/polkit.rs#L198 "pub fn outcome(&mut self, outcome: Outcome)"
-[`queue_keyboard_surfaces`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/auth/mod.rs#L714 "fn queue_keyboard_surfaces(&mut self) {"
-[`ready_from`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/auth/mod.rs#L255 "fn ready_from(&self, token: u64)"
-[`CANCEL_WAIT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/auth/sheet.rs#L29 "const CANCEL_WAIT: Duration"
-[`auth_refuses_panel`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/auth_link.rs#L332 "pub(super) fn auth_refuses_panel("
-[`step`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/auth_link/claim.rs#L191 "pub(super) fn step(&mut self, has: bool)"
-[`LAST_RETRY`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/polkit/src/agent.rs#L26 "const LAST_RETRY: Duration"
-[`ask_polkitd`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/polkit/src/agent.rs#L283 "async fn ask_polkitd("
-[`POLKIT_START`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/auth/mod.rs#L40 "pub const POLKIT_START: Duration"
-[`start`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/auth/polkit.rs#L25 "pub async fn start(user: String)"
-[`owner_changed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/polkit/src/agent.rs#L684 "async fn owner_changed("
-[`failure_post`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/auth/polkit.rs#L252 "pub fn failure_post("
-[`RESPONSE_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/polkit/src/lib.rs#L25 "pub const RESPONSE_TIMEOUT"
-[`auth_output_removed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/auth_link.rs#L520 "pub(super) fn auth_output_removed(&mut self"
+[`incoming`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/polkit/src/agent.rs#L323 "fn incoming("
+[`register`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/polkit/src/agent.rs#L248 "async fn register("
+[`is_polkitd`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/polkit/src/agent.rs#L319 "fn is_polkitd(&self, sender"
+[`select`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/polkit/src/identity.rs#L62 "pub(crate) fn select(offered"
+[`Conversation::start`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/polkit/src/helper.rs#L67 "let mut child = Command::new(program)"
+[`conversation_failed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/polkit/src/agent.rs#L551 "async fn conversation_failed(&mut self) {"
+[`respond`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/polkit/src/agent.rs#L450 "async fn respond(&mut self, cookie"
+[`MAX_RESPONSE`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/polkit/src/lib.rs#L23 "pub const MAX_RESPONSE"
+[`stage`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/auth/polkit.rs#L161 "pub fn stage(&self, touch: &TouchState)"
+[`FAILLOCK_POLL`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/auth/mod.rs#L39 "pub const FAILLOCK_POLL"
+[`observe`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/auth/sheet.rs#L282 "fn observe(&mut self, source: Source) {"
+[`outcome`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/auth/polkit.rs#L198 "pub fn outcome(&mut self, outcome: Outcome)"
+[`queue_keyboard_surfaces`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/auth/mod.rs#L724 "fn queue_keyboard_surfaces(&mut self) {"
+[`ready_from`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/auth/mod.rs#L265 "fn ready_from(&self, token: u64)"
+[`CANCEL_WAIT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/auth/sheet.rs#L30 "const CANCEL_WAIT: Duration"
+[`host`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell/auth_link.rs#L121 "pub(super) fn host(&self)"
+[`auth_refuses_panel`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell/auth_link.rs#L429 "pub(super) fn auth_refuses_panel("
+[`step`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell/auth_link/claim.rs#L191 "pub(super) fn step(&mut self, has: bool)"
+[`LAST_RETRY`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/polkit/src/agent.rs#L26 "const LAST_RETRY: Duration"
+[`ask_polkitd`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/polkit/src/agent.rs#L283 "async fn ask_polkitd("
+[`POLKIT_START`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/auth/mod.rs#L41 "pub const POLKIT_START: Duration"
+[`start`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/auth/polkit.rs#L25 "pub async fn start(user: String)"
+[`owner_changed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/polkit/src/agent.rs#L684 "async fn owner_changed("
+[`failure_post`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/auth/polkit.rs#L252 "pub fn failure_post("
+[`RESPONSE_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/polkit/src/lib.rs#L25 "pub const RESPONSE_TIMEOUT"
+[`auth_output_removed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell/auth_link.rs#L618 "pub(super) fn auth_output_removed(&mut self"

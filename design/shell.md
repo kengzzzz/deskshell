@@ -2,7 +2,7 @@
 
 The shell is one process with one message loop. Services watch the system on their own tasks and threads and send what changed to that loop. The loop holds all state, draws the bars and opens at most one panel at a time.
 
-Describes v0.9.1. The code is in `crates/deskshell/src/shell.rs`, `crates/deskshell/src/shell/popover.rs`, `crates/deskshell/src/shell/clearance_link.rs`, `crates/deskshell/src/services.rs`, `crates/deskshell/src/panels.rs`, `crates/deskshell/src/panel`, `crates/deskshell/src/feed.rs`, `crates/deskshell/src/view.rs`, `crates/deskshell/src/probe.rs`. [All pages](README.md)
+Describes v0.9.3. The code is in `crates/deskshell/src/shell.rs`, `crates/deskshell/src/shell/popover.rs`, `crates/deskshell/src/shell/clearance_link.rs`, `crates/deskshell/src/services.rs`, `crates/deskshell/src/panels.rs`, `crates/deskshell/src/panel`, `crates/deskshell/src/feed.rs`, `crates/deskshell/src/view.rs`, `crates/deskshell/src/probe.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -34,7 +34,7 @@ These services start one after the other, before the loop. A step that asks a bu
 
 ## Opening a panel
 
-There are eleven panels. The launcher, overview, clipboard, keybindings, power menu, share picker and AUR review cover the whole monitor. The Hub, calendar, media and updates are popovers under the bar. [`Panel::fullscreen`]
+There are ten panels. The launcher, overview, clipboard, keybindings, power menu, share picker and updates cover the whole monitor. The Hub, calendar and media are popovers under the bar. [`Panel::fullscreen`]
 
 A bar click, a key bind through `deskshell ipc` or another panel can ask for one. The request passes these checks in this order.
 
@@ -42,23 +42,22 @@ A bar click, a key bind through `deskshell ipc` or another panel can ask for one
 | --- | --- | --- | --- |
 | 1 | The IPC call already timed out | Skipped, so a late toggle does nothing | [`route`] |
 | 2 | Media panel, but no player runs | Stays closed | [`media_refused`] |
-| 3 | Updates panel, but no update runs | Stays closed | [`updates_refused`] |
-| 4 | A password or PIN prompt is on screen | Stays closed | [`auth_refuses_panel`] |
-| 5 | This panel is already open | A toggle closes it, a show changes nothing | [`Manager::command`] |
-| 6 | Another panel is open | That one closes, this one opens |  |
-| 7 | Nothing above matched | It opens |  |
+| 3 | A password or PIN prompt is on screen | Stays closed | [`auth_refuses_panel`] |
+| 4 | This panel is already open | A toggle closes it, a show changes nothing | [`Manager::command`] |
+| 5 | Another panel is open | That one closes, this one opens |  |
+| 6 | Nothing above matched | It opens |  |
 
 ### Place and keyboard
 
 From the bar it opens on the monitor of that bar, otherwise on the monitor that Hyprland has in focus. [`choose_output`] An open tray menu and tooltip close first.
 
-A popover hangs 6 px under the bar. The media and updates popovers line up with their pill and follow it when the pill moves. A popover that replaces another one appears in place, without the small drop. [`open_panel`]
+A popover hangs 6 px under the bar. The media popover lines up with its pill and follows it when the pill moves. A popover that replaces another one appears in place, without the small drop. [`open_panel`]
 
 A panel takes the keyboard when it appears. A popover also asks Hyprland for a focus grab, which reports the first click outside of it. A full panel needs none, because it covers the monitor itself. [`grab_window`]
 
 ## Closing a panel
 
-The open panel closes on Esc, a click outside its card, the same toggle again, another panel, an action that is done, or the loss of its monitor.
+The open panel closes on Esc, a click outside its card, the same toggle again, another panel, an action that is done, or the loss of its monitor. The panel of the updates closes only with its monitor while it asks for a PIN.
 
 | Asked | Open | Closed |
 | --- | --- | --- |
@@ -77,7 +76,7 @@ The IPC call `lock lock` cancels an open color pick and starts the lock. It answ
 
 **While a password or PIN prompt is on screen**, it alone gets the input:
 
-- An open panel stays visible, but keys and clicks do nothing in it. [`inert`]
+- An open panel stays visible, but keys and clicks do nothing in it. [`inert`] The [panel of the updates](updates.md#the-panel) asks for the PIN of an update itself, and then only its PIN field works.
 - No panel and no tray menu opens. [`auth_refuses_menu`]
 - A share request gets an empty answer, which the portal reads as a cancel. [`auth_refuse_picker`]
 - A screenshot selection is cancelled before it appears. [`auth_cancels_selection`]
@@ -105,32 +104,31 @@ The groups fill four columns so that the tallest column is as short as possible.
 | The event socket of Hyprland is lost | The shell connects again, after 100 ms at first and up to 5 s later. Then it reads the whole state again. | Tabs and workspaces stand still for that time |
 | The monitor of the open panel goes away | The panel closes. | No panel |
 
-[`Shell::handle`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell.rs#L832 "fn handle(&mut self, message: Message)"
-[`redraw_scope`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell.rs#L590 "fn redraw_scope(message: &Message)"
-[`WORKERS`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/runtime.rs#L8 "pub const WORKERS"
-[`app_argv`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/mod.rs#L91 "pub fn app_argv("
-[`START_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/services.rs#L35 "const START_TIMEOUT"
-[`Panel::fullscreen`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panels.rs#L67 "pub fn fullscreen(self)"
-[`route`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panels.rs#L180 "pub fn route(cancelled: bool"
-[`media_refused`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/media.rs#L37 "pub(super) fn media_refused"
-[`updates_refused`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/install.rs#L269 "pub(super) fn updates_refused"
-[`auth_refuses_panel`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/auth_link.rs#L332 "pub(super) fn auth_refuses_panel"
-[`Manager::command`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panels.rs#L306 "Actions { close: self.open.take().map(|open| open.id), open: None }"
-[`choose_output`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panels.rs#L244 "pub fn choose_output"
-[`open_panel`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell.rs#L2032 "fn open_panel(&mut self, open: Open<window::Id>, replaces: bool)"
-[`grab_window`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/ui/src/focus_grab.rs#L62 "pub fn grab_window("
-[`Margins::close`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/margins.rs#L149 "pub(super) fn close(&mut self, id: window::Id)"
-[`panel_message`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell.rs#L1920 "\"dropped a message for a panel that closed\""
-[`close_panel`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell.rs#L2231 "fn close_panel(&mut self, id: window::Id)"
-[`session_locked`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell.rs#L707 "async fn session_locked("
-[`LOCK_WAIT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/ipc/src/table.rs#L7 "pub const LOCK_WAIT"
-[`inert`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/auth/inert.rs#L15 "pub fn inert<'a, Message, Theme, Renderer>("
-[`auth_refuses_menu`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/auth_link.rs#L351 "pub(super) fn auth_refuses_menu"
-[`auth_refuse_picker`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/auth_link.rs#L361 "pub(super) fn auth_refuse_picker("
-[`auth_cancels_selection`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/shell/auth_link.rs#L381 "pub(super) fn auth_cancels_selection"
-[`key_message`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/power.rs#L297 "pub fn key_message(key: &Key"
-[`Action::command`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/power.rs#L94 "pub fn command(self) -> Vec<String>"
-[`set_binds`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panel/keybindings/mod.rs#L138 ".filter(|bind| !bind.description.is_empty())"
-[`fold`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/core/src/keybindings.rs#L293 "pub fn fold(binds: &[Bind<'_>])"
-[`partition`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/core/src/keybindings.rs#L477 "pub fn partition(weights: &[usize], count: usize)"
-[`install_with`]: https://github.com/kengzzzz/deskshell/blob/v0.9.1/crates/deskshell/src/panic.rs#L12 "pub fn install_with("
+[`Shell::handle`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell.rs#L833 "fn handle(&mut self, message: Message)"
+[`redraw_scope`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell.rs#L591 "fn redraw_scope(message: &Message)"
+[`WORKERS`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/runtime.rs#L8 "pub const WORKERS"
+[`app_argv`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/panel/mod.rs#L90 "pub fn app_argv("
+[`START_TIMEOUT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/services.rs#L35 "const START_TIMEOUT"
+[`Panel::fullscreen`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/panels.rs#L63 "pub fn fullscreen(self)"
+[`route`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/panels.rs#L175 "pub fn route(cancelled: bool"
+[`media_refused`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell/media.rs#L37 "pub(super) fn media_refused"
+[`auth_refuses_panel`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell/auth_link.rs#L429 "pub(super) fn auth_refuses_panel"
+[`Manager::command`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/panels.rs#L301 "Actions { close: self.open.take().map(|open| open.id), open: None }"
+[`choose_output`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/panels.rs#L239 "pub fn choose_output"
+[`open_panel`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell.rs#L2047 "fn open_panel(&mut self, open: Open<window::Id>, replaces: bool)"
+[`grab_window`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/ui/src/focus_grab.rs#L62 "pub fn grab_window("
+[`Margins::close`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell/margins.rs#L178 "pub(super) fn close(&mut self, id: window::Id)"
+[`panel_message`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell.rs#L1930 "\"dropped a message for a panel that closed\""
+[`close_panel`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell.rs#L2250 "fn close_panel(&mut self, id: window::Id)"
+[`session_locked`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell.rs#L708 "async fn session_locked("
+[`LOCK_WAIT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/ipc/src/table.rs#L7 "pub const LOCK_WAIT"
+[`inert`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/auth/inert.rs#L15 "pub fn inert<'a, Message, Theme, Renderer>("
+[`auth_refuses_menu`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell/auth_link.rs#L449 "pub(super) fn auth_refuses_menu"
+[`auth_refuse_picker`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell/auth_link.rs#L459 "pub(super) fn auth_refuse_picker("
+[`auth_cancels_selection`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell/auth_link.rs#L479 "pub(super) fn auth_cancels_selection"
+[`key_message`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/panel/power.rs#L297 "pub fn key_message(key: &Key"
+[`Action::command`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/panel/power.rs#L94 "pub fn command(self) -> Vec<String>"
+[`set_binds`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/panel/keybindings/mod.rs#L138 ".filter(|bind| !bind.description.is_empty())"
+[`fold`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/core/src/keybindings.rs#L293 "pub fn fold(binds: &[Bind<'_>])"
+[`partition`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/core/src/keybindings.rs#L477 "pub fn partition(weights: &[usize], count: usize)"
+[`install_with`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/panic.rs#L12 "pub fn install_with("

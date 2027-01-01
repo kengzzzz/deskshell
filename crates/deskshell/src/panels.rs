@@ -12,13 +12,12 @@ pub enum Panel {
     Calendar,
     Media,
     Hub,
-    Updates,
     SharePicker,
     AurReview,
 }
 
 impl Panel {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 10] = [
         Self::Overview,
         Self::Clipboard,
         Self::PowerMenu,
@@ -27,7 +26,6 @@ impl Panel {
         Self::Calendar,
         Self::Media,
         Self::Hub,
-        Self::Updates,
         Self::SharePicker,
         Self::AurReview,
     ];
@@ -42,9 +40,8 @@ impl Panel {
             Self::Calendar => "Calendar",
             Self::Media => "Media",
             Self::Hub => "Hub",
-            Self::Updates => "Updates",
             Self::SharePicker => "Share picker",
-            Self::AurReview => "AUR review",
+            Self::AurReview => "Updates",
         }
     }
 
@@ -59,7 +56,6 @@ impl Panel {
             Self::Calendar => "deskshell-calendar",
             Self::Media => "deskshell-media",
             Self::Hub => "deskshell-hub",
-            Self::Updates => "deskshell-updates",
             Self::SharePicker => "deskshell-share-picker",
         }
     }
@@ -141,8 +137,7 @@ impl Target {
             Self::Calendar => Panel::Calendar,
             Self::QuickSettings | Self::Hub | Self::Notifications => Panel::Hub,
             Self::Media => Panel::Media,
-            Self::Updates => Panel::Updates,
-            Self::AurReview => Panel::AurReview,
+            Self::Updates | Self::AurReview => Panel::AurReview,
         }
     }
 }

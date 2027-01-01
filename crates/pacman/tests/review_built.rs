@@ -203,6 +203,22 @@ fn the_version_is_the_approved_one() {
     setup.fails("example-tool has the version 2.1-1 in place of 2.0-1");
 }
 
+/// One package of a base went back by hand and the other one is ahead of the AUR.
+#[test]
+fn no_package_of_a_base_goes_back() {
+    let mut setup = Setup::new(TOOL, "");
+    setup
+        .approval
+        .packages
+        .push(String::from("example-docs"));
+    setup
+        .installed
+        .push(("example-docs", "3.0-1", ""));
+    setup.package(TOOL, "2.0-1", "");
+    setup.package("example-docs", "2.0-1", "");
+    setup.fails("example-docs 2.0-1 is older than the installed 3.0-1");
+}
+
 #[test]
 fn a_git_package_is_not_older_than_the_installed_one() {
     let git = "example-tool-git";

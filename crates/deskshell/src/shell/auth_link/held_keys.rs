@@ -194,7 +194,7 @@ fn enter(pressed: bool) -> IcedEvent {
     named(key::Named::Enter, pressed)
 }
 
-fn letter(text: &str) -> IcedEvent {
+pub(super) fn letter(text: &str) -> IcedEvent {
     let key = keyboard::Key::Character(text.into());
     IcedEvent::Keyboard(keyboard::Event::KeyPressed {
         key: key.clone(),
@@ -207,7 +207,7 @@ fn letter(text: &str) -> IcedEvent {
     })
 }
 
-fn named(named: key::Named, pressed: bool) -> IcedEvent {
+pub(super) fn named(named: key::Named, pressed: bool) -> IcedEvent {
     let key = keyboard::Key::Named(named);
     let physical_key = key::Physical::Unidentified(key::NativeCode::Unidentified);
     IcedEvent::Keyboard(if pressed {

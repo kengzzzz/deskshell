@@ -213,18 +213,28 @@ impl Store {
     }
 
     /// Puts the installed approval back, because the next diff starts from it. That one cannot
-    /// be taken back.
-    pub fn take_back(&self, base: &str) -> io::Result<()> {
+    /// be taken back, unless `gone` says that its packages are no longer the installed ones.
+    /// `gone` runs under the lock and after the read of the record, which the install writes
+    /// after pacman. So a record of an install that ends now is never the one that is removed.
+    pub fn take_back(
+        &self,
+        base: &str,
+        gone: impl FnOnce(&Approval) -> io::Result<bool>,
+    ) -> io::Result<()> {
         let dir = self.dir(base)?;
         let _lock = self.lock()?;
-        let installed: Option<Installed> = self.read(base, INSTALLED);
-        if let (Some(approval), Some(installed)) = (self.approval(base), &installed)
-            && approval.digest == installed.digest
+        let mut installed: Option<Installed> = self.read(base, INSTALLED);
+        if let (Some(approval), Some(record)) = (self.approval(base), &installed)
+            && approval.digest == record.digest
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{base} is installed already"),
-            ));
+            if !gone(&approval)? {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{base} is installed already"),
+                ));
+            }
+            remove_file(&dir.join(INSTALLED))?;
+            installed = None;
         }
         match installed
             .and_then(|installed| installed.approval)

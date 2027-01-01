@@ -3,13 +3,13 @@
 use std::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use deskshell_pacman::review::{Ready, Tool};
+use deskshell_pacman::review::{Ready, Tool, shown};
 use deskshell_system::Updates;
 use deskshell_ui::fade_through::{self, inked};
 use deskshell_ui::{Theme, clip_x, icon, scroll};
 use iced::font::Weight;
 use iced::widget::text::{LineHeight, Wrapping};
-use iced::widget::{Column, Space, container, row, text};
+use iced::widget::{Column, Id, Space, container, row, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::aur::desk;
@@ -78,8 +78,9 @@ pub struct List {
 }
 
 fn write_row(name: &str, old: &str, new: &str, out: &mut Row) {
-    name.clone_into(&mut out.name);
-    let (from, shared, rest) = version_parts(old, new);
+    out.name = shown(name);
+    let (old, new) = (shown(old), shown(new));
+    let (from, shared, rest) = version_parts(&old, &new);
     out.from.clear();
     let _ = write!(out.from, "{from} → ");
     shared.clone_into(&mut out.shared);
@@ -88,18 +89,21 @@ fn write_row(name: &str, old: &str, new: &str, out: &mut Row) {
 
 impl List {
     /// The AUR packages are not in it, because this run does not touch them.
-    pub fn sync(&mut self, updates: &Updates, tools: &[Tool], now: SystemTime) {
-        let (official, _) = deskshell_system::split_updates(&updates.packages);
+    pub fn sync(&mut self, updates: &Updates, known: bool, tools: &[Tool], now: SystemTime) {
+        let packages = if known { &updates.packages[..] } else { &[] };
+        let (official, _) = deskshell_system::split_updates(packages);
         self.empty = if updates.checking {
             "Looking for pending packages…"
-        } else {
+        } else if known {
             "No pending updates found."
+        } else {
+            "The pending packages are not known."
         };
         self.header.clear();
         if updates.checking {
             self.header
                 .push_str("Checking for updates…");
-        } else {
+        } else if known {
             let count = official.len();
             let _ = write!(
                 self.header,
@@ -111,9 +115,15 @@ impl List {
                 updates.checked_at.unwrap_or(UNIX_EPOCH),
                 &mut self.header,
             );
+        } else {
+            self.header
+                .push_str("Updates not counted yet");
         }
         self.error.clear();
-        if let Some(error) = &updates.error {
+        // A check that counted has a list. Its warning is about the AUR, which is not in here.
+        if let Some(error) = &updates.error
+            && updates.answered != updates.counted
+        {
             let _ = write!(self.error, "The last check failed: {error}");
         }
         self.tools = tools.len();
@@ -123,7 +133,7 @@ impl List {
         for (tool, out) in tools.iter().zip(first) {
             write_row(&tool.name, "", "", out);
             out.from.clear();
-            tool.version.clone_into(&mut out.rest);
+            out.rest = shown(&tool.version);
             out.reboot = false;
         }
         for (package, out) in official.into_iter().zip(rest) {
@@ -188,21 +198,7 @@ impl List {
         ]
     }
 
-    pub fn view<'a, M: 'a>(&'a self, theme: &'a Theme) -> Element<'a, M> {
-        let colors = &theme.colors;
-        let header = clip_x(
-            container(
-                text(self.header.as_str())
-                    .font(theme.font(Weight::Normal))
-                    .size(12)
-                    .line_height(LineHeight::Relative(LINE))
-                    .style(inked(colors.text_secondary))
-                    .wrapping(Wrapping::None),
-            )
-            .width(Length::Fill)
-            .center_y(28),
-        );
-
+    fn rows<'a, M: 'a>(&'a self, theme: &'a Theme) -> Column<'a, M> {
         let mut rows = Column::with_capacity(self.rows.len() + 2);
         if self.rows.is_empty() {
             rows = rows.push(
@@ -210,7 +206,7 @@ impl List {
                     text(self.empty)
                         .font(theme.font(Weight::Normal))
                         .size(12)
-                        .style(inked(colors.text_muted)),
+                        .style(inked(theme.colors.text_muted)),
                 )
                 .padding(Padding { left: 10.0, ..Padding::ZERO })
                 .height(ROW)
@@ -228,12 +224,39 @@ impl List {
             }
             rows = rows.push(package_row(theme, entry));
         }
+        rows
+    }
+
+    /// The rows alone, as high as their place.
+    pub fn tall<'a, M: 'a>(&'a self, theme: &'a Theme, id: Id) -> Element<'a, M> {
+        scroll(self.rows(theme))
+            .id(id)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    pub fn view<'a, M: 'a>(&'a self, theme: &'a Theme) -> Element<'a, M> {
+        let colors = &theme.colors;
+        let header = clip_x(
+            container(
+                text(self.header.as_str())
+                    .font(theme.font(Weight::Normal))
+                    .size(12)
+                    .line_height(LineHeight::Relative(LINE))
+                    .style(inked(colors.text_secondary))
+                    .wrapping(Wrapping::None),
+            )
+            .width(Length::Fill)
+            .center_y(28),
+        );
+
         let height = self
             .content_height()
             .min(ROW * VISIBLE_ROWS);
         let background = colors.container;
         let list = container(
-            scroll(rows)
+            scroll(self.rows(theme))
                 .width(Length::Fill)
                 .height(height),
         )

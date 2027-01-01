@@ -32,6 +32,8 @@ pub const STEP_CHIPS: [(&str, &str); 4] =
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request {
+    /// What the Hub's button does depends on what waits.
+    Update,
     Start,
     Cancel,
 }

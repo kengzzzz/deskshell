@@ -10,7 +10,8 @@ use crate::updates::{APP_NAME, OWNER};
 
 pub const REVIEW: &str = "review";
 pub const BUILD: &str = "aur-build";
-pub const INSTALL: &str = "aur-install";
+/// Before the ID of the result, so an old notification never installs a newer one.
+pub const INSTALL: &str = "aur-install:";
 /// Before the path of a log, so an old notification still opens the log of its own run.
 pub const LOG: &str = "log:";
 
@@ -94,9 +95,9 @@ fn error_or(job: &Job, other: &str) -> String {
     plain(&sentence(error))
 }
 
-/// None when the PIN sheet opens and every package was built.
-pub fn built(desk: &Desk, job: &Job, sheet_opens: bool) -> Option<Post> {
-    let ready = if sheet_opens { 0 } else { desk.ready_packages().count() };
+/// None when the review panel offers the install and every package was built.
+pub fn built(desk: &Desk, job: &Job, offered: bool) -> Option<Post> {
+    let ready = if offered { 0 } else { desk.ready_packages().count() };
     let failure = match &job.failed[..] {
         [] => None,
         [one] => Some(format!("{one} did not build")),
@@ -110,7 +111,11 @@ pub fn built(desk: &Desk, job: &Job, sheet_opens: bool) -> Option<Post> {
             desk.ready_packages()
                 .map(|package| package.name.as_str()),
         );
-        let mut actions = vec![(INSTALL.to_owned(), "Install")];
+        let mut actions: Actions = desk
+            .ready
+            .iter()
+            .map(|ready| (format!("{INSTALL}{}", ready.id()), "Install"))
+            .collect();
         if let Some(failure) = failure {
             body.push(' ');
             body.push_str(&plain(&failure));
@@ -137,7 +142,7 @@ pub fn built(desk: &Desk, job: &Job, sheet_opens: bool) -> Option<Post> {
             log_action(job).into_iter().collect(),
         ));
     }
-    if sheet_opens {
+    if offered {
         return None;
     }
     let reason =

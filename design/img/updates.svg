@@ -39,7 +39,7 @@ text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: c
 <text class="name" x="80" y="78">Mirrors, AUR</text><text class="note" x="80" y="95">over the network</text>
 <text class="name" x="80" y="138">pacman folder</text><text class="note" x="80" y="155">what is installed</text>
 <text class="name" x="330" y="106">Update check</text><text class="note" x="330" y="125">own thread, up to 120 s</text>
-<text class="name" x="330" y="225">Shell loop</text><text class="note" x="330" y="244">Hub, bar, PIN sheet</text>
+<text class="name" x="330" y="225">Shell loop</text><text class="note" x="330" y="244">Hub, bar, panel</text>
 <text class="name" x="330" y="333">Install job</text><text class="note" x="330" y="352">task, follows the run</text>
 <text class="name" x="560" y="225">systemd</text><text class="note" x="560" y="244">user manager</text>
 <text class="name" x="752" y="282">Runner</text><text class="note" x="752" y="301">deskshell update-run</text>

@@ -41,7 +41,6 @@ pub enum Message {
     Hub(hub::Message),
     Calendar(calendar::Message),
     Share(share::Message),
-    Updates(updates::Message),
     AurReview(aur_review::Message),
 }
 
@@ -128,6 +127,8 @@ pub struct Env<'a> {
     pub hub: Option<hub::Inputs<'a>>,
     pub updates: Option<&'a crate::updates::View>,
     pub aur: Option<crate::aur::Inputs<'a>>,
+    /// Only while the review panel is drawn and a run asks it for the PIN.
+    pub pin: Option<&'a crate::auth::Auth>,
 }
 
 #[derive(Debug, Default)]
@@ -155,6 +156,7 @@ impl Sources {
             hub: None,
             updates: None,
             aur: None,
+            pin: None,
         }
     }
 }
@@ -170,7 +172,6 @@ pub struct Contents {
     pub hub: hub::Hub,
     pub calendar: calendar::Calendar,
     pub share: share::SharePicker,
-    pub updates: updates::Updates,
     pub aur_review: aur_review::AurReview,
 }
 
@@ -239,7 +240,6 @@ impl Contents {
                 .aur_review
                 .open(_env)
                 .map(Message::AurReview),
-            _ => Task::none(),
         }
     }
 
@@ -308,11 +308,6 @@ impl Contents {
                 .share
                 .update(message, env, effects)
                 .map(Message::Share),
-            Message::Updates(message) => {
-                self.updates
-                    .update(message, env, effects);
-                Task::none()
-            }
             Message::AurReview(message) => self
                 .aur_review
                 .update(message, env, effects)
@@ -336,11 +331,6 @@ impl Contents {
             Panel::Calendar => Some(self.calendar.view(env)),
             Panel::SharePicker => Some(self.share.view(env)),
             Panel::AurReview => Some(self.aur_review.view(env)),
-            Panel::Updates => Some(
-                self.updates
-                    .view(env)
-                    .map(Message::Updates),
-            ),
         }
     }
 

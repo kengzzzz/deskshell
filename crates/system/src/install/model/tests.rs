@@ -529,6 +529,58 @@ fn each_end_is_marked_once() {
     assert_eq!(model.state().ended, Some(at(5)));
 }
 
+/// The last count is still right then.
+#[test]
+fn a_run_that_installed_nothing_keeps_the_count() {
+    let end = Instant::now();
+    for (launch, phase, stamp) in [
+        (install(3), "done", Some(end)),
+        (install(3), "failed", Some(end)),
+        (install(3), "cancelled", None),
+        (aur_build(), "done", None),
+        (aur_build(), "failed", None),
+    ] {
+        let mut out = Vec::new();
+        let mut model = Model::new();
+        let kind = format!(r#""kind":"{}""#, launch.kind().name());
+        model.start(RUN, launch, &mut out);
+        model.launched(true, &mut out);
+        state(
+            &mut model,
+            &state_json(ID, "running", &kind),
+            &mut out,
+        );
+        assert!(!model.mark_end(end));
+        state(
+            &mut model,
+            &state_json(ID, phase, &kind),
+            &mut out,
+        );
+        assert!(model.mark_end(end), "a check follows each run");
+        assert_eq!(model.state().ended, stamp, "{kind} {phase}");
+    }
+}
+
+/// The check of the unit can come before the last message of the runner.
+#[test]
+fn a_gone_unit_marks_the_end_once_last_json_is_read() {
+    let end = Instant::now();
+    let cancelled = state_json(ID, "cancelled", "");
+    for (last, stamp) in [(Some(cancelled.as_str()), None), (None, Some(end))] {
+        let mut out = Vec::new();
+        let mut model = at_pin();
+        assert!(!model.mark_end(end));
+        model.unit_checked(Unit::Inactive, &mut out);
+        assert!(
+            !model.mark_end(end),
+            "nobody knows yet how it ended"
+        );
+        model.apply_last(last, &mut out);
+        assert!(model.mark_end(end) && !model.mark_end(end));
+        assert_eq!(model.state().ended, stamp, "{last:?}");
+    }
+}
+
 #[test]
 fn a_run_ends_once() {
     let mut model = at_touch();

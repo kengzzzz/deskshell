@@ -1,17 +1,19 @@
 //! Where packages stand, the step after each run and the notifications, with made-up packages.
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use deskshell_notify::Post;
 use deskshell_pacman::review::{
     Approval, Digest, Failure, Member, Needs, Ready, ReadyBase, ReadyPackage, Stand, Tool, Waiting,
 };
+use deskshell_system::Updates;
 use deskshell_system::install::{Ended, Job, Kind, Launch, Outcome};
 
 use self::pc::{Pc, files, files_with};
 use super::Inputs;
 use super::desk::{Desk, Entry};
-use super::step::{self, Step, after};
+use super::step::{self, Step, Watch, Way, after};
 use crate::updates::{Gap, View};
 
 #[path = "../../tests/aur_common/pc.rs"]
@@ -87,7 +89,8 @@ fn desk(entries: impl IntoIterator<Item = Entry>, ready: Option<Ready>) -> Desk 
 }
 
 fn inputs(desk: &Desk, official: u32) -> Inputs<'_> {
-    Inputs { desk, official, config: None }
+    static UNCHECKED: LazyLock<Updates> = LazyLock::new(Updates::default);
+    Inputs { desk, official: Some(official), system: &UNCHECKED, config: None, way: Way::NONE }
 }
 
 fn button(desk: &Desk, official: u32) -> Option<String> {
@@ -100,12 +103,16 @@ fn the_main_button_of_each_state() {
     use Stand::{Approved, Failed, ToReview};
 
     let two = || [entry("example-tool", Approved), entry("example-lib", Approved)];
-    assert_eq!(button(&Desk::default(), 12), None);
-    assert_eq!(
-        button(&desk([entry("example-tool", ToReview)], None), 12),
-        None,
-        "nothing is approved"
-    );
+    assert_eq!(button(&Desk::default(), 0), None);
+    let waits = desk([entry("example-tool", ToReview)], None);
+    assert_eq!(button(&waits, 0), None, "nothing is approved");
+    for desk in [&Desk::default(), &waits] {
+        assert_eq!(
+            button(desk, 12).as_deref(),
+            Some("Update system"),
+            "the system waits for no review"
+        );
+    }
     assert_eq!(
         button(&desk([entry("example-tool", Failed)], None), 0),
         None,
@@ -176,7 +183,7 @@ fn the_text_in_place_of_the_main_button() {
         ),
     ] {
         let desk = desk(entries, None);
-        assert_eq!(button(&desk, 12), None);
+        assert_eq!(button(&desk, 0), None);
         assert_eq!(step::idle(&desk), wanted);
     }
 }
@@ -297,7 +304,7 @@ fn keys(post: &Post) -> Vec<&str> {
 #[test]
 fn the_build_follows_only_a_finished_install() {
     let approved = desk([entry("example-tool", Stand::Approved)], None);
-    let next = |ended: &Ended, desk: &Desk| after(ended, desk, true);
+    let next = |ended: &Ended, desk: &Desk| after(ended, desk, Watch::Run);
     let done = ended(Kind::Install, Outcome::Done);
     assert_eq!(next(&done, &approved).step, Some(Step::Build));
     for outcome in [Outcome::Failed, Outcome::Cancelled] {
@@ -318,32 +325,134 @@ fn the_build_follows_only_a_finished_install() {
 }
 
 #[test]
-fn the_sheet_opens_by_itself_only_over_the_open_review() {
+fn the_second_pin_comes_by_itself_only_in_place_of_the_run() {
     let built = desk(
         [entry("example-tool", Stand::Ready)],
         Some(ready(&["example-tool"])),
     );
     let done = ended(Kind::AurBuild, Outcome::Done);
-    let open = after(&done, &built, true);
+    let open = after(&done, &built, Watch::Run);
     assert_eq!(
         (open.step, open.post),
         (Some(Step::Install), None)
     );
-    let closed = after(&done, &built, false);
+    let reads = after(&done, &built, Watch::Package);
+    assert_eq!(
+        (reads.step, reads.post),
+        (None, None),
+        "the button under the list offers it"
+    );
+    let closed = after(&done, &built, Watch::Away);
     assert_eq!(closed.step, None);
     let post = closed.post.unwrap();
     assert_eq!(post.summary, "1 AUR package is ready");
     assert_eq!(post.body, "example-tool.");
-    assert_eq!(keys(&post), ["aur-install"]);
+    let install = format!("aur-install:{}", ready(&["example-tool"]).id());
+    assert_eq!(keys(&post), [install.as_str()]);
     let late = Ended { unit_gone: false, ..done };
-    let late = after(&late, &built, true);
-    assert_eq!(late.step, None);
-    assert_eq!(keys(&late.post.unwrap()), ["aur-install"]);
+    for watch in [Watch::Run, Watch::Package] {
+        let late = after(&late, &built, watch);
+        assert_eq!(late.step, None);
+        assert_eq!(keys(&late.post.unwrap()), [install.as_str()]);
+    }
+}
+
+#[test]
+fn the_row_of_steps_follows_one_press() {
+    let mut tool = entry("example-tool", Stand::Approved);
+    tool.waiting
+        .packages
+        .push(Member { name: String::from("example-docs"), installed: String::from("1-1") });
+    let desk = desk(
+        [tool, entry("example-lib", Stand::Approved)],
+        None,
+    );
+    let build = |bases: &[&str]| Launch::AurBuild {
+        bases: bases
+            .iter()
+            .map(|base| ((*base).to_owned(), digest(base)))
+            .collect(),
+    };
+    let update = |total, tools: &[&str]| Launch::Install {
+        total,
+        tools: tools
+            .iter()
+            .map(|tool| (*tool).to_owned())
+            .collect(),
+    };
+    let install = |total| Launch::AurInstall { id: digest("example-tool"), total };
+    let labels = |way: &Way| {
+        way.steps
+            .iter()
+            .map(|(_, label)| label.clone())
+            .collect::<Vec<_>>()
+    };
+
+    let mut way = Way::default();
+    way.starts(&update(12, &["example-cc"]), &desk, false);
+    assert_eq!(
+        labels(&way),
+        ["Update system", "Build 2", "Install 3"]
+    );
+    way.starts(
+        &build(&["example-tool", "example-lib"]),
+        &desk,
+        true,
+    );
+    assert_eq!(
+        labels(&way),
+        ["Update system", "Build 2", "Install 3"]
+    );
+    assert_eq!(
+        way.builds,
+        ["example-tool", "example-lib"].map(|base| (base.to_owned(), digest(base)))
+    );
+    way.starts(&install(2), &desk, true);
+    assert_eq!(
+        labels(&way),
+        ["Update system", "Build 2", "Install 2"],
+        "one package was not built"
+    );
+
+    way.starts(&install(2), &desk, false);
+    assert_eq!(labels(&way), ["Install 2"]);
+    way.starts(&build(&["example-lib"]), &desk, false);
+    assert_eq!(labels(&way), ["Build 1", "Install 1"]);
+    way.starts(
+        &update(0, &["example-cc"]),
+        &Desk::default(),
+        false,
+    );
+    assert_eq!(labels(&way), ["Install build tools"]);
+    way.starts(&update(0, &[]), &Desk::default(), false);
+    assert_eq!(labels(&way), ["Update system"]);
+}
+
+#[test]
+fn the_run_that_goes_on() {
+    use Kind::{AurBuild, AurInstall, Install};
+    let over = |kind, done| View { gap: Some(Gap::Over { kind, done }), ..View::default() };
+    assert_eq!(step::now(&View::default()), None);
+    let active = View { active: true, kind: AurBuild, ..View::default() };
+    assert_eq!(step::now(&active), Some(AurBuild));
+    let starts = View { gap: Some(Gap::Starts(AurInstall)), ..View::default() };
+    assert_eq!(step::now(&starts), Some(AurInstall));
+    for kind in [Install, AurBuild, AurInstall] {
+        assert_eq!(step::now(&over(kind, true)), Some(kind));
+    }
+    assert_eq!(
+        step::now(&over(AurBuild, false)),
+        Some(AurBuild),
+        "the other packages can be ready"
+    );
+    for kind in [Install, AurInstall] {
+        assert_eq!(step::now(&over(kind, false)), None, "{kind:?}");
+    }
 }
 
 #[test]
 fn the_toasts_of_a_build() {
-    let post = |desk: &Desk, failed: &[&str], error: &str, open| {
+    let post = |desk: &Desk, failed: &[&str], error: &str, watch| {
         let mut ended = ended(Kind::AurBuild, Outcome::Done);
         ended.job.error = error.to_owned();
         ended.job.failed = failed
@@ -353,22 +462,23 @@ fn the_toasts_of_a_build() {
         ended.job.log = failed
             .first()
             .map(|base| PathBuf::from(format!("/logs/aur-build-{base}.log")));
-        after(&ended, desk, open).post.unwrap()
+        after(&ended, desk, watch).post.unwrap()
     };
     let part = desk(
         [entry("example-tool", Stand::Ready), entry("example-lib", Stand::Failed)],
         Some(ready(&["example-tool"])),
     );
     let failed = ["example-lib"];
-    let shown = post(&part, &failed, "cc", false);
+    let shown = post(&part, &failed, "cc", Watch::Away);
     assert_eq!(shown.summary, "1 AUR package is ready");
     assert_eq!(
         shown.body,
         "example-tool. example-lib did not build."
     );
     let log = "log:/logs/aur-build-example-lib.log";
-    assert_eq!(keys(&shown), ["aur-install", log]);
-    let over = post(&part, &failed, "cc: a < b & c", true);
+    let install = format!("aur-install:{}", ready(&["example-tool"]).id());
+    assert_eq!(keys(&shown), [install.as_str(), log]);
+    let over = post(&part, &failed, "cc: a < b & c", Watch::Run);
     assert_eq!(over.summary, "example-lib did not build");
     assert_eq!(
         over.body, "cc: a &lt; b &amp; c.",
@@ -376,10 +486,13 @@ fn the_toasts_of_a_build() {
     );
     assert_eq!(keys(&over), [log]);
     let error = "One or more PGP signatures could not be verified!";
-    assert_eq!(post(&part, &failed, error, true).body, error);
+    assert_eq!(
+        post(&part, &failed, error, Watch::Package).body,
+        error
+    );
 
     let old = desk([entry("example-lib", Stand::Failed)], None);
-    let stopped = post(&old, &[], "The build stopped", false);
+    let stopped = post(&old, &[], "The build stopped", Watch::Away);
     assert_eq!(stopped.summary, "The AUR build stopped");
     assert_eq!(
         stopped.body, "The build stopped. The packages stay approved.",
@@ -401,7 +514,7 @@ fn the_toasts_of_a_build() {
         &missing,
         &["example-tool", "example-lib"],
         "cc",
-        false,
+        Watch::Away,
     );
     assert_eq!(shown.summary, "2 AUR packages did not build");
     assert_eq!(
@@ -414,7 +527,7 @@ fn the_toasts_of_a_build() {
 fn the_toasts_of_an_aur_install() {
     let result = |outcome, job: Job| {
         let ended = Ended { job: Box::new(job), ..ended(Kind::AurInstall, outcome) };
-        after(&ended, &Desk::default(), true)
+        after(&ended, &Desk::default(), Watch::Run)
     };
     let done = result(
         Outcome::Done,
@@ -491,12 +604,14 @@ fn no_toast_of_an_aur_run_offers_a_terminal() {
     for desk in &desks {
         for kind in [Kind::AurBuild, Kind::AurInstall] {
             for outcome in [Outcome::Done, Outcome::Failed, Outcome::Cancelled] {
-                for (gone, open) in [(true, true), (true, false), (false, true), (false, false)] {
-                    let ended = Ended { unit_gone: gone, ..ended(kind, outcome) };
-                    let next = after(&ended, desk, open);
-                    if let Some(post) = next.post {
-                        posts += 1;
-                        assert!(!keys(&post).contains(&"terminal"), "{post:?}");
+                for gone in [true, false] {
+                    for watch in [Watch::Run, Watch::Package, Watch::Away] {
+                        let ended = Ended { unit_gone: gone, ..ended(kind, outcome) };
+                        let next = after(&ended, desk, watch);
+                        if let Some(post) = next.post {
+                            posts += 1;
+                            assert!(!keys(&post).contains(&"terminal"), "{post:?}");
+                        }
                     }
                 }
             }
@@ -574,7 +689,7 @@ fn where_a_package_stands_comes_from_the_disk() {
     pc.build(&["example-tool"]);
     assert_eq!(pc.stands(&all), [Stand::Ready]);
     pc.store
-        .take_back("example-tool")
+        .take_back("example-tool", |_| Ok(false))
         .unwrap();
     assert_eq!(pc.stands(&all), [Stand::ToReview]);
     assert_eq!(

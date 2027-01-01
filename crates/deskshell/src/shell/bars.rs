@@ -27,7 +27,7 @@ use tracing::{debug, info, warn};
 use super::{Message, Shell};
 use crate::bar::{self, Bars, Highlight, Request, Surface, anim, menu, osd, tabs};
 use crate::feed::Feed;
-use crate::panels::Op;
+use crate::panels::{Op, Panel};
 use crate::record_cmd::owner;
 use crate::record_cmd::state::Running;
 use crate::services::Links;
@@ -552,22 +552,18 @@ impl Shell {
         }
     }
 
-    fn bar_pill_inset(&mut self, id: window::Id, pill: bar::Pill, edge: f32) -> Task<Message> {
+    fn bar_media_inset(&mut self, id: window::Id, edge: f32) -> Task<Message> {
         if let Some(surface) = self
             .bars
             .iter_mut()
             .find(|surface| surface.id == id)
         {
-            surface.pill_insets.set(pill, edge);
+            surface.media_inset = Some(edge);
         }
-        let open = self
-            .panels
-            .current()
-            .and_then(|open| super::panel_pill(open.panel));
-        if open != Some(pill) {
-            return Task::none();
+        match self.panels.current() {
+            Some(open) if open.panel == Panel::Media => self.sync_popover_margin(),
+            _ => Task::none(),
         }
-        self.sync_popover_margin()
     }
 
     pub(super) fn bar_margins_changed(&mut self, before: Margin) -> Task<Message> {
@@ -1407,7 +1403,7 @@ impl Shell {
             bar::Message::Redraw => return Task::none(),
             bar::Message::Frame(at) => return self.bar_frame(id, at),
             bar::Message::MaxWidth(width) => return self.bar_max_width(id, width),
-            bar::Message::PillInset(pill, edge) => return self.bar_pill_inset(id, pill, edge),
+            bar::Message::MediaInset(edge) => return self.bar_media_inset(id, edge),
             bar::Message::MenuPlace(x) => return self.bar_menu_place(id, x),
             bar::Message::TipPlace(target, x) => {
                 return if self.bar.bars.move_tip(id, target, x) {
@@ -2767,7 +2763,7 @@ mod tests {
                     message,
                     Message::Bar(
                         _,
-                        bar::Message::PillInset(..) | bar::Message::MaxWidth(_)
+                        bar::Message::MediaInset(_) | bar::Message::MaxWidth(_)
                     )
                 ));
                 let waits = matches!(message, Message::Bar(_, bar::Message::Hover(..)));
@@ -2929,11 +2925,7 @@ mod tests {
     #[test]
     fn a_popover_opens_under_a_pill_that_still_grows() {
         let _motion = motion::isolate(motion::State::DEFAULT);
-        let inset = |rig: &BarRig| {
-            rig.shell.bars[0]
-                .pill_insets
-                .get(bar::Pill::Media)
-        };
+        let inset = |rig: &BarRig| rig.shell.bars[0].media_inset;
         let start = Instant::now();
         let mut rest = BarRig::new(Boot::inert());
         rest.shell

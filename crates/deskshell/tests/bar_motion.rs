@@ -7,7 +7,7 @@ use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use deskshell::bar::anim::{CHIP, PILL_PAD, SPACING};
-use deskshell::bar::{self, Bars, Highlight, Hover, Message, Pill, Surface, tray};
+use deskshell::bar::{self, Bars, Highlight, Hover, Message, Surface, tray};
 use deskshell_apps::Index;
 use deskshell_hypr::{Address, State, Window, Workspace, WorkspaceRef};
 use deskshell_media::{PlaybackStatus, Player, Players, mpris};
@@ -171,7 +171,6 @@ impl Operation for Extents {
 struct Reports {
     max_width: usize,
     media: usize,
-    updates: usize,
 }
 
 #[derive(Debug)]
@@ -310,15 +309,10 @@ impl Rig {
                         self.sync(now);
                     }
                 }
-                Message::PillInset(pill, inset) => {
+                Message::MediaInset(inset) => {
                     reports += 1;
-                    match pill {
-                        Pill::Media => self.reports.media += 1,
-                        Pill::Updates => self.reports.updates += 1,
-                    }
-                    self.surface
-                        .pill_insets
-                        .set(pill, inset);
+                    self.reports.media += 1;
+                    self.surface.media_inset = Some(inset);
                 }
                 Message::Hover(target, entered, bounds) => {
                     self.hovers
@@ -606,7 +600,7 @@ fn a_whole_transition_reports_once_and_at_rest() {
                 continue;
             }
             rig.reports = Reports::default();
-            let before = rig.surface.pill_insets;
+            let before = rig.surface.media_inset;
             let start = start + round * Duration::from_secs(10);
             (case.set)(&mut rig, on, start);
             let steps = rig.play(start);
@@ -618,9 +612,9 @@ fn a_whole_transition_reports_once_and_at_rest() {
                     case.name
                 );
             }
-            let Reports { max_width, media, updates } = rig.reports;
+            let Reports { max_width, media } = rig.reports;
             assert!(
-                max_width <= 1 && media <= 1 && updates <= 1,
+                max_width <= 1 && media <= 1,
                 "{}: {:?} in {} frames",
                 case.name,
                 rig.reports,
@@ -633,7 +627,7 @@ fn a_whole_transition_reports_once_and_at_rest() {
             );
             if case.left {
                 assert_eq!(
-                    rig.surface.pill_insets, before,
+                    rig.surface.media_inset, before,
                     "{}: the right group kept its place",
                     case.name
                 );
@@ -651,15 +645,12 @@ fn a_whole_transition_reports_once_and_at_rest() {
             (case.set)(&mut still, on, start);
             still.sync(start);
             still.frame(start);
-            for pill in [Pill::Media, Pill::Updates] {
-                if still.bars.shows(pill) {
-                    assert_eq!(
-                        rig.surface.pill_insets.get(pill),
-                        still.surface.pill_insets.get(pill),
-                        "{}: {pill:?} ends at its place at rest",
-                        case.name
-                    );
-                }
+            if still.bars.media.active {
+                assert_eq!(
+                    rig.surface.media_inset, still.surface.media_inset,
+                    "{}: the media pill ends at its place at rest",
+                    case.name
+                );
             }
             assert_eq!(
                 rig.surface.max_width, still.surface.max_width,

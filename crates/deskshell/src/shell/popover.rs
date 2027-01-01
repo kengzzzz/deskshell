@@ -87,8 +87,7 @@ mod tests {
     use super::super::auth_link::sheet_size;
     use super::super::auth_link::tests::{place, place_at};
     use super::super::tests::{
-        Change, deliver, installing, known_output, one_output, one_output_with, open, output,
-        playing,
+        Change, deliver, known_output, one_output, one_output_with, open, output, playing,
     };
     use super::super::{Boot, Effect, Message, Shell};
     use super::*;
@@ -98,7 +97,7 @@ mod tests {
     use crate::panels::{Op, Panel};
 
     const MS: Duration = Duration::from_millis(1);
-    const POPOVERS: [Panel; 4] = [Panel::Hub, Panel::Calendar, Panel::Media, Panel::Updates];
+    const POPOVERS: [Panel; 3] = [Panel::Hub, Panel::Calendar, Panel::Media];
 
     struct Screen {
         renderer: iced::Renderer,
@@ -252,9 +251,7 @@ mod tests {
     fn with_players_in(mut boot: Boot) -> Shell {
         let (_, receiver) = watch::channel(playing());
         boot.bar.mpris = Some((mpsc::unbounded_channel().0, receiver));
-        let (mut shell, _) = one_output_with(boot);
-        installing(&mut shell, true);
-        shell
+        one_output_with(boot).0
     }
 
     #[test]
@@ -480,7 +477,7 @@ mod tests {
         let _ = shell.panel_command_on(Panel::Media, Op::Toggle, Some(1));
         assert_eq!(first_row(&shell), 6, "from the bar");
         let id = current(&shell);
-        let _ = shell.run_effect(id, Effect::Show(Panel::Updates));
+        let _ = shell.run_effect(id, Effect::Show(Panel::Calendar));
         assert_eq!(first_row(&shell), 6, "by its own message");
     }
 

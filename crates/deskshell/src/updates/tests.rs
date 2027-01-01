@@ -163,7 +163,7 @@ fn the_sheet_source_and_texts() {
     assert!(!sheet::source(&install::State::default(), true).visible);
 
     let mut text = Text::default();
-    sheet::text(1, &[], &mut text);
+    sheet::text(Some(1), &[], &mut text);
     assert_eq!(text.title, "Install 1 update");
     assert_eq!(text.subtitle, "pacman · root");
     assert_eq!(
@@ -175,7 +175,7 @@ fn the_sheet_source_and_texts() {
         "PIN sent. Tap the key's contact when it blinks to update 1 package."
     );
     assert_eq!(text.final_step, "Update");
-    sheet::text(12, &[], &mut text);
+    sheet::text(Some(12), &[], &mut text);
     assert_eq!(text.title, "Install 12 updates");
     assert_eq!(
         text.touch_text,
@@ -208,25 +208,39 @@ fn the_texts_of_both_sheets() {
         [tool("example-cc", "3.0-1"), tool("example-make", "4-1"), tool("example-ld", "1-1")];
     for (count, tools, title, touch, step) in [
         (
-            12,
+            Some(12),
             &tools[..1],
             "Install 12 updates and example-cc",
             "install 12 updates and example-cc",
             "Update",
         ),
         (
-            1,
+            Some(1),
             &tools[..3],
             "Install 1 update and 3 build tools",
             "install 1 update and 3 build tools",
             "Update",
         ),
         (
-            0,
+            Some(0),
             &tools[..2],
             "Install example-cc and example-make",
             "install example-cc and example-make",
             "Install",
+        ),
+        (
+            None,
+            &tools[..1],
+            "Install updates and example-cc",
+            "install updates and example-cc",
+            "Update",
+        ),
+        (
+            None,
+            &[],
+            "Install updates",
+            "update the system",
+            "Update",
         ),
     ] {
         sheet::text(count, tools, &mut text);
@@ -256,7 +270,7 @@ fn the_second_sheet_shows_what_the_run_was_launched_with() {
     link.set_plan(Plan::Aur(Some(two)));
     assert_eq!(link.wants_plan(), None);
     let pending = Updates { total: 9, official: 9, ..Updates::default() };
-    link.set_updates(&pending, SystemTime::now());
+    link.set_updates(&pending, true, SystemTime::now());
     assert_eq!(
         link.text().title,
         "Install 2 AUR packages",
@@ -298,7 +312,7 @@ fn the_sheet_hook() {
         updates_sheet(&link, &TouchState::default(), None)
             .text
             .title,
-        "Install 0 updates"
+        "Install updates"
     );
 
     let mut state = job(Phase::Auth, "", 0, 3);
@@ -346,7 +360,7 @@ fn the_sheet_hook() {
         checked_at: Some(SystemTime::now()),
         ..Updates::default()
     };
-    link.set_updates(&pending, SystemTime::now());
+    link.set_updates(&pending, true, SystemTime::now());
     assert_eq!(
         link.text().title,
         "Install 1 update",
@@ -638,7 +652,12 @@ fn the_list_texts() {
         ..Updates::default()
     };
     let mut list = List::default();
-    list.sync(&updates, &[], checked + Duration::from_secs(300));
+    list.sync(
+        &updates,
+        true,
+        &[],
+        checked + Duration::from_secs(300),
+    );
     assert_eq!(
         list.header(),
         "2 packages · checked 5 min ago",
@@ -653,7 +672,7 @@ fn the_list_texts() {
     assert_eq!(list.content_height(), 2.0 * 32.0);
 
     let tools = [tool("example-cc", "3.0-1")];
-    list.sync(&updates, &tools, checked);
+    list.sync(&updates, true, &tools, checked);
     assert_eq!(
         list.highlights().collect::<Vec<_>>(),
         [("", "", "3.0-1"), rows[0], rows[1]],
@@ -664,11 +683,11 @@ fn the_list_texts() {
         3.0 * 32.0 + 2.0 * 26.0,
         "each part has a heading"
     );
-    list.sync(&Updates::default(), &tools, checked);
+    list.sync(&Updates::default(), true, &tools, checked);
     assert_eq!(list.content_height(), 32.0 + 26.0);
 
     let checking = Updates { checking: true, ..Updates::default() };
-    list.sync(&checking, &[], SystemTime::now());
+    list.sync(&checking, true, &[], SystemTime::now());
     assert_eq!(list.header(), "Checking for updates…");
     assert_eq!(list.content_height(), 32.0);
     let one = Updates {
@@ -676,7 +695,7 @@ fn the_list_texts() {
         checked_at: Some(checked),
         ..Updates::default()
     };
-    list.sync(&one, &[], checked);
+    list.sync(&one, true, &[], checked);
     assert_eq!(list.header(), "1 package · checked just now");
     assert_eq!(list.content_height(), 32.0);
     assert_eq!(list.error(), "");
@@ -685,9 +704,15 @@ fn the_list_texts() {
         error: Some(String::from(
             "no server of core answered: HTTP 503",
         )),
+        answered: Some(Instant::now()),
         ..one
     };
-    list.sync(&failed, &[], checked + Duration::from_secs(7200));
+    list.sync(
+        &failed,
+        true,
+        &[],
+        checked + Duration::from_secs(7200),
+    );
     assert_eq!(
         list.header(),
         "1 package · checked 2 h ago",
@@ -697,7 +722,26 @@ fn the_list_texts() {
         list.error(),
         "The last check failed: no server of core answered: HTTP 503"
     );
-    let fixed = Updates { error: None, ..failed };
-    list.sync(&fixed, &[], checked);
+    let no_aur = Updates { counted: failed.answered, ..failed.clone() };
+    list.sync(&no_aur, true, &[], checked);
+    assert_eq!(
+        list.error(),
+        "",
+        "the official list is a good one"
+    );
+    let fixed = Updates { error: None, ..failed.clone() };
+    list.sync(&fixed, true, &[], checked);
     assert_eq!(list.error(), "");
+
+    list.sync(&failed, false, &tools, checked);
+    assert_eq!(list.header(), "Updates not counted yet");
+    assert_eq!(
+        list.highlights().collect::<Vec<_>>(),
+        [("", "", "3.0-1")],
+        "the list is from before a run, and the build tools are still right"
+    );
+    assert_eq!(
+        list.error(),
+        "The last check failed: no server of core answered: HTTP 503"
+    );
 }

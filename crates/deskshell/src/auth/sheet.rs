@@ -8,6 +8,7 @@ use deskshell_ui::shake::Failure;
 use deskshell_ui::theme::dim;
 use deskshell_ui::{Theme, clip_x, pill_button, shake, touch_indicator};
 use iced::font::Weight;
+use iced::keyboard::key::{Key, Named};
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{Column, Row, Space, button, container, row, stack};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
@@ -140,10 +141,12 @@ pub enum Focus {
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    /// Holds the whole field, so it names the request whose field it was.
+    /// Holds the whole field, so it names the field that it was typed in.
     Input(u64, Secret),
     Submit,
     Enter,
+    /// `Esc` in the field, in its order among the other keys there. [`super::Message`] takes it.
+    Escape,
     Cancel,
     Sync,
     FormHeight(f32),
@@ -154,6 +157,18 @@ impl Message {
     pub fn redraws(&self) -> bool {
         !matches!(self, Self::FormHeight(_) | Self::DetailsHeight(_))
     }
+}
+
+/// Where a sheet is drawn, with the scale factor of that surface.
+#[derive(Debug, Clone, Copy)]
+pub enum Place {
+    Card {
+        scale_factor: f32,
+    },
+    /// In a panel that is higher than the form and names the steps itself.
+    Panel {
+        scale_factor: f32,
+    },
 }
 
 /// What the step before showed last, for as long as it fades out.
@@ -180,6 +195,8 @@ pub struct Sheet {
     left: Left,
     touch_asked: Option<Instant>,
     request: u64,
+    /// Grows with every reset and sent PIN, so a key that came before that fills the field no more.
+    field: u64,
     failure: Failure,
     form_height: Option<f32>,
     details_height: Option<f32>,
@@ -197,6 +214,7 @@ impl Sheet {
             left: Left::default(),
             touch_asked: None,
             request: 0,
+            field: 0,
             failure: Failure::default(),
             form_height: None,
             details_height: None,
@@ -217,9 +235,9 @@ impl Sheet {
         self.pin.as_str()
     }
 
-    /// Grows with every reset.
-    pub fn request(&self) -> u64 {
-        self.request
+    /// What the next [`Message::Input`] has to name.
+    pub fn field(&self) -> u64 {
+        self.field
     }
 
     pub fn touched(&self) -> bool {
@@ -229,15 +247,15 @@ impl Sheet {
     pub fn update(&mut self, message: Message, source: &Source, locked: bool) -> Option<Outcome> {
         self.observe(*source);
         match message {
-            Message::Input(request, pin) => {
-                if request == self.request && self.focus(source, locked) == Focus::Input {
+            Message::Input(field, pin) => {
+                if field == self.field && self.focus(source, locked) == Focus::Input {
                     self.pin = pin;
                 }
                 None
             }
             Message::Submit | Message::Enter => self.submit(*source, locked),
             Message::Cancel => (source.visible && source.can_cancel).then_some(Outcome::Cancel),
-            Message::Sync => None,
+            Message::Sync | Message::Escape => None,
             Message::FormHeight(height) => {
                 self.form_height = Some(height);
                 self.returned = None;
@@ -252,6 +270,7 @@ impl Sheet {
 
     pub fn reset(&mut self) {
         self.pin.clear();
+        self.field += 1;
         self.touched = false;
         self.seen.stage = Stage::Idle;
         self.seen.failed = false;
@@ -293,6 +312,7 @@ impl Sheet {
         if self.pin.is_empty() || source.waiting() || locked || !source.visible {
             return None;
         }
+        self.field += 1;
         Some(Outcome::Submit(self.pin.take()))
     }
 
@@ -328,8 +348,12 @@ impl Sheet {
         text: &'a Text,
         faillock: Option<&'a Lockout>,
         mut details: Option<Element<'a, Message>>,
-        scale_factor: f32,
+        place: Place,
     ) -> Element<'a, Message> {
+        let (scale_factor, card) = match place {
+            Place::Card { scale_factor } => (scale_factor, true),
+            Place::Panel { scale_factor } => (scale_factor, false),
+        };
         let locked = faillock.filter(|lockout| lockout.locked());
         let shown = *source;
         let steps = fade_through(shown.touching(), move |touching| {
@@ -337,7 +361,8 @@ impl Sheet {
             let Left { source, touched } =
                 if leaves { self.left } else { Left { source: shown, touched: self.touched } };
             let content = if touching {
-                container(self.touch_step(theme, source, touched, text)).center_y(Length::Fill)
+                container(self.touch_step(theme, source, touched, text, card))
+                    .center_y(Length::Fill)
             } else {
                 let field = shake(
                     self.pin_field(theme, source, locked, leaves),
@@ -349,10 +374,11 @@ impl Sheet {
                     source,
                     text,
                     locked,
-                    details.take(),
-                    field.into(),
+                    (details.take(), field.into()),
+                    card,
                 );
-                container(body(Measure::new(form, Message::FormHeight)))
+                let form = Measure::new(form, Message::FormHeight);
+                if card { container(body(form)) } else { container(form).center_y(Length::Fill) }
             };
             content
                 .padding(Padding { top: MARGIN, bottom: MARGIN, left: SIDE, right: SIDE })
@@ -365,7 +391,7 @@ impl Sheet {
             self.touch_asked
                 .map(|asked| asked + CANCEL_WAIT),
         );
-        frame(theme, steps)
+        if card { frame(theme, steps) } else { steps.into() }
     }
 
     fn pin_form<'a>(
@@ -374,8 +400,8 @@ impl Sheet {
         source: Source,
         text: &'a Text,
         locked: Option<&'a Lockout>,
-        details: Option<Element<'a, Message>>,
-        field: Element<'a, Message>,
+        (details, field): (Option<Element<'a, Message>>, Element<'a, Message>),
+        chips: bool,
     ) -> Element<'a, Message> {
         let colors = &theme.colors;
         let alert = locked.is_some() || source.failed;
@@ -435,7 +461,7 @@ impl Sheet {
                 colors.text_primary,
             ))
             .push(subtitle);
-        let header = row![badge, texts, stage_chips(theme)]
+        let header = row![badge, texts, chips.then(|| stage_chips(theme))]
             .spacing(SPACING)
             .align_y(Alignment::Center);
 
@@ -481,14 +507,15 @@ impl Sheet {
             None if away => AWAY,
             None => "YubiKey PIN",
         };
-        let request = self.request;
+        let field = self.field;
         let input = deskshell_ui::text_input("", self.pin.as_str())
             .id(self.kind.input_id())
             .secure(true)
             .keep_focus(true)
             .on_input_maybe(
-                enabled.then_some(move |pin: String| Message::Input(request, Secret::new(pin))),
+                enabled.then_some(move |pin: String| Message::Input(field, Secret::new(pin))),
             )
+            .on_key(|key, _, _| matches!(key, Key::Named(Named::Escape)).then_some(Message::Escape))
             .on_submit(Message::Enter)
             .submit_once(true)
             .digit_keys(true)
@@ -599,6 +626,7 @@ impl Sheet {
         source: Source,
         touched: bool,
         text: &'a Text,
+        chips: bool,
     ) -> Element<'a, Message> {
         let colors = &theme.colors;
         let waiting = source.key_waiting();
@@ -626,10 +654,11 @@ impl Sheet {
             (Step { label: "Touch", done: touched && !waiting, current: waiting }),
             (Step { label: text.final_step, done: false, current: touched && !waiting }),
         ];
-        let mut chips = Row::with_capacity(3).spacing(6);
-        for step in steps {
-            chips = chips.push(step.chip(theme));
-        }
+        let chips = chips.then(|| {
+            Row::with_children(steps.map(|step| step.chip(theme)))
+                .spacing(6)
+                .padding(Padding { top: 8.0, ..Padding::ZERO })
+        });
         let texts = Column::with_capacity(4)
             .spacing(4)
             .width(Length::Fill)
@@ -647,7 +676,6 @@ impl Sheet {
                 Weight::Normal,
                 colors.text_secondary,
             ))
-            .push(Space::new().height(4))
             .push(chips);
         let mut step = row![indicator, texts]
             .spacing(24)
@@ -796,7 +824,7 @@ mod tests {
 
     fn typed(sheet: &mut Sheet, source: &Source, pin: &str) {
         sheet.update(
-            Message::Input(sheet.request, Secret::new(pin)),
+            Message::Input(sheet.field, Secret::new(pin)),
             source,
             false,
         );
@@ -866,7 +894,14 @@ mod tests {
                 };
                 let mut messages = Vec::new();
                 let mut ui = UserInterface::build(
-                    sheet.view(&theme, &pin, &text, None, None, 1.0),
+                    sheet.view(
+                        &theme,
+                        &pin,
+                        &text,
+                        None,
+                        None,
+                        Place::Card { scale_factor: 1.0 },
+                    ),
                     Size::new(style::WIDTH as f32, MIN_HEIGHT),
                     cache,
                     &mut renderer,
@@ -919,7 +954,7 @@ mod tests {
         assert_eq!(sheet.update(Message::Submit, &pin, true), None);
         assert_eq!(sheet.focus(&pin, true), Focus::Sheet);
         sheet.update(
-            Message::Input(sheet.request, Secret::new("123")),
+            Message::Input(sheet.field, Secret::new("123")),
             &pin,
             true,
         );

@@ -2,7 +2,7 @@
 
 For people who type in more than one keyboard layout. deskshell remembers the layout of each window and of each panel with a text field, and sets it when that window or panel gets the keyboard. A PIN prompt always gets the first layout.
 
-Describes v0.9.0. The code is in `crates/deskshell/src/keyboard_layout`, `crates/deskshell/src/shell/keyboard_link.rs`. [All pages](README.md)
+Describes v0.9.3. The code is in `crates/deskshell/src/keyboard_layout`, `crates/deskshell/src/shell/keyboard_link.rs`. [All pages](README.md)
 
 ## What runs where
 
@@ -71,16 +71,16 @@ The lock runs without the shell, so it switches layouts itself. If the active la
 
 `DESKSHELL_KEYBOARD_LAYOUT=0` in the environment of the shell turns the module off. [`enabled`]
 
-[`keyboard_holder`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/shell/keyboard_link.rs#L69 "fn keyboard_holder("
-[`Memory::step`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/memory.rs#L180 "pub fn step(&mut self, look"
-[`look`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/mod.rs#L295 "async fn look("
-[`note`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/mod.rs#L248 "fn note(&mut self, notice: Notice)"
-[`COMMANDS`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/mod.rs#L501 "const COMMANDS: [&str; 4]"
-[`just_plugged`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/plug.rs#L45 "pub fn just_plugged()"
-[`QUIET`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/memory.rs#L17 "const QUIET: [&str; 6]"
-[`RELOAD_SETTLE`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/mod.rs#L26 "const RELOAD_SETTLE"
-[`lock_is_busy`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/mod.rs#L405 "fn lock_is_busy("
-[`switch`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/mod.rs#L421 "async fn switch(&mut self"
-[`RETRY`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/mod.rs#L33 "const RETRY: [Duration; 2]"
-[`load`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/store.rs#L24 "pub fn load(path"
-[`enabled`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/keyboard_layout/mod.rs#L35 "pub fn enabled("
+[`keyboard_holder`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell/keyboard_link.rs#L69 "fn keyboard_holder("
+[`Memory::step`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/keyboard_layout/memory.rs#L180 "pub fn step(&mut self, look"
+[`look`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/keyboard_layout/mod.rs#L295 "async fn look("
+[`note`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/keyboard_layout/mod.rs#L248 "fn note(&mut self, notice: Notice)"
+[`COMMANDS`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/keyboard_layout/mod.rs#L501 "const COMMANDS: [&str; 4]"
+[`just_plugged`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/keyboard_layout/plug.rs#L45 "pub fn just_plugged()"
+[`QUIET`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/keyboard_layout/memory.rs#L17 "const QUIET: [&str; 6]"
+[`RELOAD_SETTLE`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/keyboard_layout/mod.rs#L26 "const RELOAD_SETTLE"
+[`lock_is_busy`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/keyboard_layout/mod.rs#L405 "fn lock_is_busy("
+[`switch`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/keyboard_layout/mod.rs#L421 "async fn switch(&mut self"
+[`RETRY`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/keyboard_layout/mod.rs#L33 "const RETRY: [Duration; 2]"
+[`load`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/keyboard_layout/store.rs#L24 "pub fn load(path"
+[`enabled`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/keyboard_layout/mod.rs#L35 "pub fn enabled("

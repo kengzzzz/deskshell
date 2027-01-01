@@ -37,7 +37,7 @@ text { font-family: "IBM Plex Sans", system-ui, "Noto Sans", sans-serif; fill: c
 <text class="name" x="305" y="83">Fetch and compare</text><text class="note" x="305" y="102">runs no package code</text>
 <text class="name" x="520" y="83">Review panel</text><text class="note" x="520" y="102">you approve</text>
 <text class="name" x="735" y="83">Approval</text><text class="note" x="735" y="102">files and digest on disk</text>
-<text class="name" x="75" y="253">First PIN</text><text class="note" x="75" y="272">after Install</text>
+<text class="name" x="75" y="253">First PIN</text><text class="note" x="75" y="272">after the button</text>
 <text class="name" x="305" y="253">Official packages</text><text class="note" x="305" y="272">build tools, Flatpak</text>
 <text class="name" x="520" y="253">Build run</text><text class="note" x="520" y="272">starts by itself</text>
 <text class="name" x="735" y="253">Check</text><text class="note" x="735" y="272">name, version, script</text>

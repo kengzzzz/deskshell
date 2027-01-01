@@ -91,6 +91,7 @@ impl Shell {
                     hub: None,
                     updates: None,
                     aur: None,
+                    pin: None,
                 };
                 self.contents
                     .prewarm(Panel::Media, &env)

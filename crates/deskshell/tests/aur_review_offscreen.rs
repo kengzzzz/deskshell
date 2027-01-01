@@ -1,4 +1,4 @@
-//! Offscreen renders of the AUR review with made-up packages.
+//! Offscreen renders of the panel of the updates with made-up packages.
 
 mod aur_common;
 #[path = "common/one_test.rs"]
@@ -8,17 +8,21 @@ mod rig;
 
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::{Duration, SystemTime};
 use std::{env, fs};
 
 use aur_common::pc::files_of;
-use aur_common::{HOUR, NOW, desk, entry, unchanged, waiting};
+use aur_common::{HOUR, NOW, desk, entry, ready, unchanged, waiting};
+use deskshell::auth::Auth;
 use deskshell::panel::aur_review::Message;
+use deskshell::updates::sheet::Plan;
 use deskshell::updates::{Gap, View};
 use deskshell_pacman::review::{
     Choice, File, Files, Loaded, Member, Needs, Problem, Stand, Tool, Waiting,
 };
-use deskshell_system::install::Kind;
-use rig::{MS, Rig, page_down};
+use deskshell_system::install::{Kind, Launch, PamStage};
+use deskshell_system::{Package, Updates};
+use rig::{MS, Rig, asks, page_down, works};
 
 const SUM: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 const OLD_SUM: &str = "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752";
@@ -45,7 +49,7 @@ fn renders() {
     };
 
     let mut rig = list([normal()]);
-    rig.official = 12;
+    rig.official = Some(12);
     shoot(&mut rig, "normal-change");
     shoot(&mut list([first_review()]), "first-review");
     shoot(&mut list([install_script()]), "install-script");
@@ -103,7 +107,7 @@ fn renders() {
             Problem::Unreachable(reason.to_owned()),
         )));
     }
-    rig.official = 12;
+    rig.official = Some(12);
     shoot(&mut rig, "unreachable");
 
     let mut rig = Rig::new(desk([
@@ -122,6 +126,188 @@ fn renders() {
         ..View::default()
     };
     shoot(&mut rig, "refused-while-building");
+    runs(&dir);
+    system(&dir);
+}
+
+/// The official updates, alone and beside packages.
+fn system(dir: &Path) {
+    let shoot = |rig: &mut Rig, name: &str| {
+        rig.play(1300 * MS);
+        rig.shoot(&dir.join(format!("system-{name}.png")));
+    };
+    let checked =
+        || Updates { checked_at: Some(SystemTime::now() - Duration::from_secs(120)), ..official() };
+    let alone = || {
+        let mut rig = Rig::new(desk([]));
+        rig.official = Some(12);
+        rig.system = checked();
+        rig.send(Message::Refresh);
+        rig
+    };
+    shoot(&mut alone(), "alone");
+    let mut rig = alone();
+    rig.system.error = Some(String::from(
+        "no server of extra answered: Connection refused",
+    ));
+    rig.send(Message::Refresh);
+    shoot(&mut rig, "error");
+    for (name, official) in [("nothing", Some(0)), ("nothing-unknown", None)] {
+        let mut rig = Rig::new(desk([]));
+        rig.official = official;
+        shoot(&mut rig, name);
+    }
+    rig.official = Some(0);
+    rig.send(Message::Refresh);
+    shoot(&mut rig, "nothing-error");
+    let launch = Launch::Install { total: 12, tools: Vec::new() };
+    let mut rig = alone();
+    rig.way
+        .starts(&launch, &rig.desk, false);
+    rig.runs_with(
+        &asks(Kind::Install, PamStage::Pin),
+        auth(Plan::Update(Vec::new())),
+    );
+    shoot(&mut rig, "pin");
+
+    let mut rig = list([normal()]);
+    rig.official = Some(12);
+    rig.system = checked();
+    rig.send(Message::ShowSystem);
+    shoot(&mut rig, "beside-packages");
+    rig.way
+        .starts(&launch, &rig.desk, false);
+    let mut update = works(Kind::Install);
+    (update.job.done, update.job.total) = (Some(5), Some(12));
+    rig.runs(&update);
+    shoot(&mut rig, "updates");
+    let bases = Vec::new();
+    rig.way
+        .starts(&Launch::AurBuild { bases }, &rig.desk, true);
+    rig.runs(&works(Kind::AurBuild));
+    shoot(&mut rig, "updated");
+}
+
+/// The steps of one update, in the order of the mock.
+fn runs(dir: &Path) {
+    const BASES: [&str; 3] = ["example-lib", "example-theme-git", "example-tool"];
+    let shoot = |rig: &mut Rig, name: &str| {
+        rig.play(1900 * MS);
+        rig.shoot(&dir.join(format!("run-{name}.png")));
+    };
+    let of = |stands: [Stand; 3]| {
+        desk(
+            BASES
+                .iter()
+                .zip(stands)
+                .map(|(base, stand)| entry(base, stand)),
+        )
+    };
+    let mut rig = Rig::new(of([Stand::Approved; 3]));
+    for base in BASES {
+        rig.fetched(Ok(unchanged(base)));
+    }
+    rig.official = Some(12);
+    rig.send(Message::Refresh);
+    shoot(&mut rig, "0-start");
+
+    let tool = Tool { name: String::from("example-cc"), version: String::from("3.0-1") };
+    let launch = Launch::Install { total: 12, tools: vec![tool.name.clone()] };
+    rig.way
+        .starts(&launch, &rig.desk, false);
+    let pin = asks(Kind::Install, PamStage::Pin);
+    rig.runs_with(&pin, auth(Plan::Update(vec![tool.clone()])));
+    shoot(&mut rig, "1-pin");
+    let mut wrong = pin.clone();
+    wrong.auth_attempt = Some(2);
+    rig.runs_with(&wrong, auth(Plan::Update(vec![tool.clone()])));
+    shoot(&mut rig, "2-wrong-pin");
+    rig.runs_with(
+        &asks(Kind::Install, PamStage::Touch),
+        auth(Plan::Update(vec![tool])),
+    );
+    shoot(&mut rig, "3-touch");
+
+    let mut update = works(Kind::Install);
+    update.job.step = String::from("install");
+    update.job.current = String::from("example-driver");
+    (update.job.done, update.job.total) = (Some(5), Some(12));
+    update.furthest_step = 2;
+    rig.runs(&update);
+    shoot(&mut rig, "4-update");
+    rig.run = View {
+        gap: Some(Gap::Over { kind: Kind::Install, done: true }),
+        kind: Kind::Install,
+        ..View::default()
+    };
+    rig.send(Message::Refresh);
+    shoot(&mut rig, "5-gap");
+
+    let launch = Launch::AurBuild {
+        bases: rig
+            .desk
+            .builds()
+            .map(|(entry, digest)| (entry.waiting.base.clone(), digest))
+            .collect(),
+    };
+    rig.way.starts(&launch, &rig.desk, true);
+    let mut build = works(Kind::AurBuild);
+    build.job.item = Some(String::from("example-theme-git"));
+    (build.job.index, build.job.count) = (2, 3);
+    rig.run.gap = None;
+    rig.runs(&build);
+    shoot(&mut rig, "6-build");
+    rig.send(Message::Select(2));
+    shoot(&mut rig, "7-reading-while-it-builds");
+
+    rig.run = View::default();
+    rig.desk = of([Stand::Ready, Stand::Ready, Stand::ToReview]);
+    rig.fetched(Ok(normal()));
+    shoot(&mut rig, "8-still-reading");
+
+    rig.desk = of([Stand::Ready; 3]);
+    let result = ready(&BASES);
+    let launch = Launch::AurInstall { id: result.id(), total: 3 };
+    rig.way.starts(&launch, &rig.desk, true);
+    rig.runs_with(
+        &asks(Kind::AurInstall, PamStage::Pin),
+        auth(Plan::Aur(Some(result))),
+    );
+    shoot(&mut rig, "9-second-pin");
+}
+
+/// The PIN step with what it installs.
+fn auth(plan: Plan) -> Auth {
+    let mut auth = Auth::default();
+    auth.updates.set_plan(plan);
+    auth.updates.set_updates(
+        &official(),
+        true,
+        SystemTime::UNIX_EPOCH + Duration::from_secs(720),
+    );
+    auth
+}
+
+fn official() -> Updates {
+    let packages = ["kernel", "driver", "shell", "browser"]
+        .into_iter()
+        .chain((0..8).map(|_| "font"))
+        .map(|name| Package {
+            name: format!("example-{name}"),
+            old: String::from("7.4.0-1"),
+            new: String::from("7.4.1-1"),
+            aur: false,
+            reboot: name == "kernel",
+        })
+        .collect();
+    Updates {
+        ready: true,
+        total: 12,
+        official: 12,
+        packages,
+        checked_at: Some(SystemTime::UNIX_EPOCH),
+        ..Updates::default()
+    }
 }
 
 /// These packages, and three others in other states.

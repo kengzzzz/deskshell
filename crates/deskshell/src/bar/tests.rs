@@ -224,7 +224,7 @@ fn right_group() {
     let mut bars = bars();
     assert_eq!(
         update(&bars, Message::Updates),
-        Some(Request::Panel(Panel::Updates))
+        Some(Request::Panel(Panel::AurReview))
     );
     assert_eq!(
         update(&bars, Message::Media(Button::Left)),
@@ -368,7 +368,7 @@ fn highlights_follow_the_open_panel() {
     assert_eq!(Highlight::of(None), Highlight::default());
     assert!(Highlight::of(Some(Panel::Hub)).hub);
     assert!(Highlight::of(Some(Panel::Media)).media);
-    assert!(Highlight::of(Some(Panel::Updates)).updates);
+    assert!(Highlight::of(Some(Panel::AurReview)).updates);
     assert_eq!(
         Highlight::of(Some(Panel::Launcher)),
         Highlight::default()

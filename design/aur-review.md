@@ -2,7 +2,7 @@
 
 An AUR package is a build script that anyone can upload. So deskshell first shows what changed in it, and builds only the files that you approved. The build runs in a closed systemd unit without sudo and without your files. Your PIN comes at the end, when the built packages are checked. No AUR helper takes part. deskshell fetches the files, `makepkg` builds and `pacman` installs.
 
-Describes v0.9.0. The code is in `crates/pacman/src/review`, `crates/system/src/install`, `crates/deskshell/src/aur`, `crates/deskshell/src/panel/aur_review`, `crates/deskshell/src/shell/aur_link.rs`. [All pages](README.md)
+Describes v0.9.3. The code is in `crates/pacman/src/review`, `crates/system/src/install`, `crates/deskshell/src/aur`, `crates/deskshell/src/panel/aur_review`, `crates/deskshell/src/shell/aur_link.rs`. [All pages](README.md)
 
 ## The flow
 
@@ -13,10 +13,10 @@ sudo is not logged in while code from the AUR runs. The first run drops its logi
 |  | Step | Why | Code |
 | --- | --- | --- | --- |
 | 1 | You review and approve. This can be days before the update. | Reading needs no root rights, so it needs no PIN. | [`act`] |
-| 2 | Install starts the first run. It updates the official packages and Flatpak, and installs the missing build tools. Without an official update and without a missing tool, this run and its PIN are left out. | AUR packages are built against the newest libraries. A tool stays installed, so it costs a PIN only once. | [`CHILD_SCRIPT`] |
+| 2 | The button at the bottom left starts the first run. It updates the official packages and Flatpak, and installs the missing build tools. Without an official update and without a missing tool, this run and its PIN are left out. | AUR packages are built against the newest libraries. A tool stays installed, so it costs a PIN only once. | [`CHILD_SCRIPT`] |
 | 3 | When that run ended well, the build run starts by itself. It builds the approved packages one after the other. | A package that was built against older libraries may not start after the update. | [`after`]<br>[`run`] |
-| 4 | If the review panel is open and has the keyboard, the second PIN sheet opens by itself. Otherwise a toast with an Install button says that the packages are ready. | The sheet never takes the keyboard from another program. | [`built`] |
-| 5 | After the second PIN, `pacman -U` installs them. | The PIN is for the packages that the sheet names, and for nothing else. | [`AUR_INSTALL_SCRIPT`] |
+| 4 | If the review panel shows the build, it asks for the second PIN by itself. If it shows a package, only its button changes to Install. If the panel is closed or has no keyboard, or the session is locked, a toast with an Install button says that the packages are ready. The button of an older toast installs nothing else. It only opens the panel. | The PIN field never covers what you read, and never takes the keyboard from another program. | [`Watch`]<br>[`built`] |
+| 5 | After the second PIN, `pacman -U` installs them. | The PIN is for the packages that are named above the field, and for nothing else. | [`AUR_INSTALL_SCRIPT`] |
 
 The three runs use the same unit, so two of them never run together. The next one starts only when systemd reports the old one as gone. The shell reads the next step from the end of the last run and from the disk, so a restart of the shell does not lose it. How a run, its PIN and its cancel work is on the [page about package updates](updates.md). [`Kind`]
 
@@ -35,7 +35,21 @@ An approval covers only packages that are installed already and that no official
 
 ## The panel
 
-It opens from the Hub, from the update list or with `deskshell ipc review toggle`. On the left are the packages, on the right is what changed since your last approval. A package that was never approved is shown in full. The build tools that it needs stand above the diff.
+It is the [panel of all updates](updates.md#the-panel). It opens with Update in the Hub or with `deskshell ipc review toggle`. On the left are the packages below System, on the right is what changed since your last approval. A package that was never approved is shown in full. The build tools that it needs stand above the diff.
+
+### The run
+
+The run is in the same panel. At the bottom left is the button that starts it, and then a row with its progress. A click on that row shows the run on the right, in place of the diff. A click on a package shows its diff again, and the run goes on. A panel that opens during a run shows the run. [`run_view`]
+
+| The right side shows | What is in it |
+| --- | --- |
+| The steps | What one press leads through, such as “Update system”, “Build 3”, “Install 3”. A key stands at each step that asks for a PIN. What you approve or take back during the update changes the steps after it. [`Way`] |
+| The PIN and the touch | What the run installs, and the field for the PIN. Every key goes to the field, and the list is locked. |
+| The progress | The step and how much is done, with Log and Stop. While packages are built, the list on the left says which one is built now. |
+
+**Closing the panel never stops a run.** It goes on, the bar shows it, and a toast tells the end. Only Stop ends a build. At the PIN field Esc and Cancel end the run, because it has not changed anything yet. The panel shows the package again then, and closes only if there is no package in it. Nothing else can close it while it asks. [`auth_takes_escape`] If the prompt ends while you still type, for example after 300 s, `A`, `S` and `Enter` do nothing until you pause for one second. If its monitor goes away, a small sheet opens with an empty field. [`auth_host_closed`]
+
+After an install the panel closes if no package is left in it.
 
 ### Labels
 
@@ -67,11 +81,12 @@ Approve works after the diff was on the screen for one second and the end of eac
 
 | Key | Does |
 | --- | --- |
-| `Up` `Down` | Chooses a package |
-| `Page Up` `Page Down` `Space` | Scrolls the diff |
+| `Up` `Down` | Chooses a package or System |
+| `Page Up` `Page Down` `Space` | Scrolls the diff, or the list of System |
 | `A` | Approves, or takes an approval back that is not installed yet |
 | `S` | Skips the package until the panel opens again |
-| `Esc` | Closes the panel |
+| `Enter` | Presses the button at the bottom left, or shows the run. It needs no approval. What is not approved waits. |
+| `Esc` | Closes the panel. A run goes on. |
 
 ## Where a package stands
 
@@ -80,9 +95,11 @@ The state of a package comes from the files on disk and the last update check. I
 | To review | Approved | Build failed | Ready |
 | --- | --- | --- | --- |
 | The AUR has an update, and its files are not approved. | The approved files are not installed yet. | The build of exactly these files failed. | The package is built and checked. |
-| You approve or skip. | The next build takes them. | Only “Build again” starts it again. | It waits for the second PIN. |
+| You approve or skip. | The next build takes them. | Only “Build again” starts it again. If official updates wait or are not known, the system update comes first. | It waits for the second PIN. |
 
 A package that is built from the newest commit of a project, such as a `-git` package, often has a higher version than the AUR shows. For these the date of the AUR files counts and not the version. New commits of the project alone do not start a build. [`from_vcs`]
+
+If you install an older version by hand, the package comes back as approved, because you have read these files already. Take back sends it to the review again. A `-git` package does not come back before its files change on the AUR, because its version does not tell which one is older. [`went_back`]
 
 ## The closed build
 
@@ -111,9 +128,9 @@ The build run reads each finished package before it offers it. [`check_built`]
 | Checked | Must be |
 | --- | --- |
 | Name | A name that the approval covers, once each. Other packages from the same build are left out. |
-| Version | The approved one. For a `-git` package it is the installed one or a newer one. |
+| Version | The approved one. A `-git` package can have another one. No package may be older than the installed one. |
 | Install script | The approved file, byte for byte. |
-| Dependencies | All installed, or part of the same result. Otherwise pacman would install more than the PIN sheet names. |
+| Dependencies | All installed, or part of the same result. Otherwise pacman would install more than what is named at the PIN field. |
 
 The result lists each package file with its SHA-256. The second PIN is for this list. Before pacman starts, the run checks the list, the files and the approvals again. It also asks pacman, without root, what it would install. If that is not exactly the list, nothing is installed. This comes once before the PIN and once after it. [`planned`] If the installed packages changed since the build, the result is dropped and the packages are built again. [`check_ready`] [`stamp`]
 
@@ -145,35 +162,42 @@ deskshell never opens a terminal for an AUR package. For these cases the panel s
 | The first run fails or is cancelled | No build starts. The packages stay approved. | As for each update |
 | One build fails | The others go on. The failed one is not built again by itself. | “Build failed”, with “Open log” and “Build again” |
 | A build takes more than 3 hours | It is stopped and counts as failed. | The same |
-| You cancel a build | The closed unit is stopped. The packages stay approved. | The button to build them |
+| You press Stop during a build | The closed unit is stopped. The packages stay approved. | The button to build them |
+| You close the panel during a run | The run goes on. | The progress in the bar, and a toast at the end |
 | The run dies during a build | systemd ends the closed unit with it. The packages stay approved. | A toast that the build stopped |
 | The shell restarts | The run goes on. The new shell shows it and takes the next step once. | The progress again |
 | pacman would install more than the list | Nothing is installed, and no PIN is asked. The built files stay. | The names of the other packages |
 | pacman refuses the packages | Nothing is installed. The built files stay. | The last error line and “Open log” |
 
-[`act`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/aur_review/mod.rs#L490 "fn act(&mut self, token"
-[`CHILD_SCRIPT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/runner.rs#L51 "pub const CHILD_SCRIPT"
-[`after`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/aur/step.rs#L138 "pub fn after("
-[`run`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/build.rs#L85 "pub async fn run("
-[`built`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/aur/toast.rs#L98 "pub fn built("
-[`AUR_INSTALL_SCRIPT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/runner.rs#L69 "pub const AUR_INSTALL_SCRIPT"
-[`Kind`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/launch.rs#L6 "pub enum Kind"
-[`load`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/load.rs#L160 "pub fn load("
-[`unpack`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/files.rs#L58 "pub fn unpack("
-[`digest`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/files.rs#L167 "pub fn digest("
-[`approve`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/store.rs#L174 "pub fn approve("
-[`labels`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/labels.rs#L65 "pub fn labels("
-[`parts`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/text.rs#L33 "pub fn parts("
-[`changes`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/diff.rs#L100 "pub fn changes("
-[`Note`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/diff.rs#L54 "pub enum Note"
-[`wrap`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/aur_review/document.rs#L190 "fn wrap("
-[`READING`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/aur_review/gate.rs#L18 "pub const READING"
-[`may_act`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/deskshell/src/panel/aur_review/mod.rs#L510 "fn may_act("
-[`stand`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/waiting.rs#L126 "fn stand(&self"
-[`from_vcs`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/waiting.rs#L47 "pub fn from_vcs("
-[`build`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/closed.rs#L91 "pub async fn build("
-[`closed_properties`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/systemd.rs#L230 "fn closed_properties"
-[`check_built`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/built.rs#L38 "pub fn check_built("
-[`planned`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/aur.rs#L294 "pub async fn planned("
-[`check_ready`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/system/src/install/aur.rs#L269 "pub async fn check_ready("
-[`stamp`]: https://github.com/kengzzzz/deskshell/blob/v0.9.0/crates/pacman/src/review/store.rs#L79 "pub fn stamp("
+[`act`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/panel/aur_review/mod.rs#L620 "fn act(&mut self, token"
+[`CHILD_SCRIPT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/system/src/install/runner.rs#L51 "pub const CHILD_SCRIPT"
+[`after`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/aur/step.rs#L258 "pub fn after("
+[`run`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/system/src/install/build.rs#L85 "pub async fn run("
+[`Watch`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/aur/step.rs#L248 "pub enum Watch"
+[`built`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/aur/toast.rs#L99 "pub fn built("
+[`AUR_INSTALL_SCRIPT`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/system/src/install/runner.rs#L69 "pub const AUR_INSTALL_SCRIPT"
+[`Kind`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/system/src/install/launch.rs#L6 "pub enum Kind"
+[`load`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/pacman/src/review/load.rs#L160 "pub fn load("
+[`unpack`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/pacman/src/review/files.rs#L58 "pub fn unpack("
+[`digest`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/pacman/src/review/files.rs#L167 "pub fn digest("
+[`approve`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/pacman/src/review/store.rs#L174 "pub fn approve("
+[`run_view`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/panel/aur_review/view.rs#L648 "fn run_view<'a>("
+[`Way`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/aur/step.rs#L63 "pub struct Way"
+[`auth_takes_escape`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell/auth_link.rs#L381 "pub(super) fn auth_takes_escape("
+[`auth_host_closed`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/shell/auth_link.rs#L386 "pub(super) fn auth_host_closed("
+[`labels`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/pacman/src/review/labels.rs#L65 "pub fn labels("
+[`parts`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/pacman/src/review/text.rs#L33 "pub fn parts("
+[`changes`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/pacman/src/review/diff.rs#L100 "pub fn changes("
+[`Note`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/pacman/src/review/diff.rs#L54 "pub enum Note"
+[`wrap`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/panel/aur_review/document.rs#L190 "fn wrap("
+[`READING`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/panel/aur_review/gate.rs#L19 "pub const READING"
+[`may_act`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/deskshell/src/panel/aur_review/mod.rs#L646 "fn may_act("
+[`stand`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/pacman/src/review/waiting.rs#L142 "fn stand(&self"
+[`from_vcs`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/pacman/src/review/waiting.rs#L48 "pub fn from_vcs("
+[`build`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/system/src/install/closed.rs#L91 "pub async fn build("
+[`closed_properties`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/system/src/systemd.rs#L230 "fn closed_properties"
+[`check_built`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/pacman/src/review/built.rs#L38 "pub fn check_built("
+[`planned`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/system/src/install/aur.rs#L294 "pub async fn planned("
+[`check_ready`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/system/src/install/aur.rs#L269 "pub async fn check_ready("
+[`stamp`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/pacman/src/review/store.rs#L79 "pub fn stamp("
+[`went_back`]: https://github.com/kengzzzz/deskshell/blob/v0.9.3/crates/pacman/src/review/waiting.rs#L106 "fn went_back("

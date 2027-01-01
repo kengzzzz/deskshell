@@ -122,6 +122,11 @@ fn path(value: Option<&Value>) -> Option<PathBuf> {
 }
 
 impl Job {
+    /// Not after a cancel, which the runner takes only before pacman starts, and not after a build.
+    pub fn may_have_installed(&self) -> bool {
+        self.kind != Kind::AurBuild && self.phase != Some(Phase::Cancelled)
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         let value: Value = serde_json::from_str(text).ok()?;
         Some(Self::from_map(value.as_object()?))
@@ -612,11 +617,16 @@ impl Model {
         }
     }
 
-    /// Stamps the end of a run, and is true then. The packages have to be checked after it.
+    /// True at the end of a run, when the packages have to be checked. The stamp makes the last
+    /// count old, so a run that installed nothing gets none. While `last.json` is still to be read
+    /// nobody knows that yet.
     pub fn mark_end(&mut self, now: Instant) -> bool {
+        if self.gone.is_some() {
+            return false;
+        }
         let active = self.state.active();
         let ended = std::mem::replace(&mut self.was_active, active) && !active;
-        if ended {
+        if ended && self.state.job.may_have_installed() {
             self.state.ended = Some(now);
         }
         ended

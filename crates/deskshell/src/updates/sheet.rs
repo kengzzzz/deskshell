@@ -62,16 +62,24 @@ fn common(what: &str, to: &str, out: &mut Text) {
     );
 }
 
-pub fn text(count: u32, tools: &[Tool], out: &mut Text) {
-    let (updates, packages) =
-        if count == 1 { ("update", "package") } else { ("updates", "packages") };
+/// `count` is None while nobody knows it.
+pub fn text(count: Option<u32>, tools: &[Tool], out: &mut Text) {
+    let packages = if count == Some(1) { "package" } else { "packages" };
+    let updates = match count {
+        None => String::from("updates"),
+        Some(1) => String::from("1 update"),
+        Some(count) => format!("{count} updates"),
+    };
     if tools.is_empty() {
-        common(
-            &format!("{count} {updates}"),
-            &format!("update {count} {packages}"),
-            out,
-        );
         out.final_step = "Update";
+        match count {
+            None | Some(0) => common("updates", "update the system", out),
+            Some(count) => common(
+                &updates,
+                &format!("update {count} {packages}"),
+                out,
+            ),
+        }
         return;
     }
     let names: Vec<&str> = tools
@@ -79,10 +87,10 @@ pub fn text(count: u32, tools: &[Tool], out: &mut Text) {
         .map(|tool| tool.name.as_str())
         .collect();
     let names = tool_names(&names);
-    let (what, step) = if count == 0 {
+    let (what, step) = if count == Some(0) {
         (names, "Install")
     } else {
-        (format!("{count} {updates} and {names}"), "Update")
+        (format!("{updates} and {names}"), "Update")
     };
     common(&what, &format!("install {what}"), out);
     out.final_step = step;
@@ -113,7 +121,7 @@ pub struct Link {
     plan: Option<Plan>,
     /// The plan is a guess from before the first read of the disk.
     guess: bool,
-    count: u32,
+    count: Option<u32>,
     text: Text,
     list: List,
 }
@@ -125,7 +133,7 @@ impl Default for Link {
             job: install::State::default(),
             plan: None,
             guess: false,
-            count: 0,
+            count: None,
             text: Text::default(),
             list: List::default(),
         };
@@ -178,13 +186,16 @@ impl Link {
         (!known || self.guess).then_some(kind)
     }
 
-    pub fn set_updates(&mut self, updates: &Updates, now: SystemTime) {
-        self.count = updates.official;
+    /// `known` is false when `updates` are from before the last run, or no check has found any yet.
+    pub fn set_updates(&mut self, updates: &Updates, known: bool, now: SystemTime) {
+        self.count = known.then_some(updates.official);
         self.write_text();
         match &self.plan {
             Some(Plan::Aur(ready)) => self.list.sync_ready(ready.as_ref()),
-            Some(Plan::Update(tools)) => self.list.sync(updates, tools, now),
-            None => self.list.sync(updates, &[], now),
+            Some(Plan::Update(tools)) => self
+                .list
+                .sync(updates, known, tools, now),
+            None => self.list.sync(updates, known, &[], now),
         }
     }
 

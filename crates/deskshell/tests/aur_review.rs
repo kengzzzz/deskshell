@@ -8,23 +8,28 @@ use std::ops::Add as _;
 use std::sync::Arc;
 
 use aur_common::pc::{Aur, Pc, files_of};
-use aur_common::{NOW, desk, entry, unchanged, waiting};
+use aur_common::{NOW, desk, digest, entry, unchanged, waiting};
 use deskshell::aur::Request;
 use deskshell::aur::step::Step;
 use deskshell::panel::Effect;
 use deskshell::panel::aur_review::Message;
-use deskshell::updates::{Gap, View};
+use deskshell::updates::{self, Gap, View};
 use deskshell_pacman::Config;
 use deskshell_pacman::review::{Loaded, Member, Problem, Stand, Waiting};
-use deskshell_system::install::Kind;
+use deskshell_system::install::{Kind, PamStage};
+use deskshell_system::{Package, Updates};
 use deskshell_ui::Theme;
 use iced::advanced::text::{self, Paragraph as _};
 use iced::alignment::Vertical;
 use iced::font::Weight;
+use iced::keyboard::key::{Code, Named};
 use iced::keyboard::{self, Modifiers};
 use iced::mouse;
 use iced::{Event, Size, window};
-use rig::{FRAME, HOLD, LET_GO, MS, Rig, down, page_down, page_up, press, release, space, up};
+use rig::{
+    FRAME, HOLD, LET_GO, MS, Rig, asks, down, named, page_down, page_up, press, release, space, up,
+    works,
+};
 
 fn lines_of(base: &str, lines: usize) -> String {
     let mut text = format!("pkgname={base}\n");
@@ -991,6 +996,7 @@ fn build_again_waits_for_a_result_and_for_another_run() {
         [View { gap: Some(started), ..View::default() }, View { active: true, ..View::default() }]
     {
         rig.run = run;
+        rig.send(Message::Select(0));
         assert_eq!(click(&mut rig, "Build again"), []);
         assert!(
             rig.find("Another run is active")
@@ -1075,4 +1081,604 @@ fn a_long_text_in_the_list_ends_with_an_ellipsis() {
             "{shown} has room for more"
         );
     }
+}
+
+fn enter() -> Event {
+    named(Named::Enter, Code::Enter)
+}
+
+fn enter_up() -> Event {
+    Event::Keyboard(keyboard::Event::KeyReleased {
+        key: keyboard::Key::Named(Named::Enter),
+        modified_key: keyboard::Key::Named(Named::Enter),
+        physical_key: keyboard::key::Physical::Code(Code::Enter),
+        location: keyboard::Location::Standard,
+        modifiers: Modifiers::default(),
+    })
+}
+
+/// Two approved packages, and the files of the first one are on the screen.
+fn two() -> Rig {
+    let mut rig = Rig::new(desk(
+        ["example-lib", "example-tool"].map(|base| entry(base, Stand::Approved)),
+    ));
+    for base in ["example-lib", "example-tool"] {
+        rig.fetched(Ok(unchanged(base)));
+    }
+    rig
+}
+
+/// The package on the right side has these buttons, and the run and the system have not.
+fn on_package(rig: &mut Rig) -> bool {
+    let shown = rig.find("Take back").is_some() || rig.find("Approve").is_some();
+    let other = rig.review.shows_run() || rig.review.shows_system();
+    assert_ne!(shown, other);
+    shown
+}
+
+#[test]
+fn only_the_pin_field_hears_a_key_or_a_click_while_it_asks() {
+    for stage in [PamStage::Pin, PamStage::Touch] {
+        let mut rig = two();
+        rig.read();
+        rig.runs(&asks(Kind::Install, stage));
+        rig.read();
+        assert!(!on_package(&mut rig));
+        let places = ["example-tool", "example-lib", "Updating · Waiting"].map(|wanted| {
+            rig.texts()
+                .into_iter()
+                .find(|(text, _)| text.starts_with(wanted))
+                .unwrap_or_else(|| panic!("no {wanted} in the list"))
+                .1
+                .center()
+        });
+        let keys = [
+            press('a', false),
+            press('s', false),
+            space(),
+            down(),
+            up(),
+            page_down(),
+            page_up(),
+            enter(),
+        ];
+        let mut heard = Vec::new();
+        for key in keys {
+            heard.extend(rig.messages(&[key], false));
+        }
+        for place in places {
+            rig.point(place);
+            heard.extend(rig.messages(&[HOLD], false));
+            heard.extend(rig.messages(&[LET_GO], false));
+        }
+        assert!(
+            heard
+                .iter()
+                .all(|message| matches!(message, Message::Pin(_))),
+            "{stage:?}: {heard:?}"
+        );
+    }
+}
+
+/// The key goes up after the PIN was sent, and the package is on the screen by then.
+#[test]
+fn a_key_of_the_pin_step_counts_for_nothing_after_it() {
+    let mut rig = rig(3);
+    rig.runs(&asks(Kind::Install, PamStage::Pin));
+    rig.read();
+    rig.batch(&[press('a', false), enter()]);
+    rig.run = View::default();
+    rig.pin = None;
+    rig.send(Message::Refresh);
+    assert!(on_package(&mut rig));
+    for _ in 0..60 {
+        rig.play(33 * MS);
+        rig.batch(&[press('a', false), enter()]);
+    }
+    assert_eq!(rig.requests(), []);
+    rig.batch(&[release('a'), press('a', false)]);
+    assert_eq!(approved(&mut rig), ["example-lib"]);
+}
+
+/// A prompt can end while somebody types, after 300 s or by `deskshell ipc updates cancel`.
+#[test]
+fn the_rest_of_a_pin_presses_nothing_in_the_review() {
+    let key = |rig: &mut Rig, key: char| rig.batch(&[press(key, false), release(key)]);
+    let mut rig = rig(3);
+    rig.desk
+        .entries
+        .push(entry("example-player", Stand::Approved));
+    rig.runs(&asks(Kind::Install, PamStage::Pin));
+    rig.read();
+    key(&mut rig, '1');
+    rig.run = View::default();
+    rig.pin = None;
+    rig.send(Message::Refresh);
+    for _ in 0..6 {
+        rig.play(300 * MS);
+        key(&mut rig, '1');
+    }
+    for end in ['s', 'a'] {
+        rig.play(300 * MS);
+        key(&mut rig, end);
+    }
+    rig.play(300 * MS);
+    rig.batch(&[enter(), enter_up()]);
+    assert_eq!(rig.requests(), []);
+    assert!(rig.find("Skipped").is_none());
+
+    rig.read();
+    rig.batch(&[enter(), enter_up()]);
+    assert_eq!(rig.requests(), [Request::Run(Step::Build)]);
+}
+
+#[test]
+fn enter_starts_the_button_and_then_shows_the_run() {
+    let mut rig = two();
+    rig.batch(&[enter(), enter()]);
+    assert_eq!(
+        rig.requests(),
+        [Request::Run(Step::Build)],
+        "a held key presses once"
+    );
+    rig.runs(&works(Kind::AurBuild));
+    assert!(!on_package(&mut rig));
+
+    rig.send(Message::Select(1));
+    assert!(on_package(&mut rig));
+    rig.runs(&works(Kind::AurBuild));
+    assert!(
+        on_package(&mut rig),
+        "a change of the run takes nothing away"
+    );
+    rig.batch(&[enter_up()]);
+    rig.batch(&[enter()]);
+    assert!(!on_package(&mut rig));
+    assert_eq!(rig.requests(), []);
+}
+
+#[test]
+fn a_start_that_the_shell_refused_keeps_the_package() {
+    let mut rig = two();
+    rig.batch(&[enter()]);
+    assert!(rig.find("Take back").is_some());
+    rig.send(Message::Refresh);
+    assert!(on_package(&mut rig));
+}
+
+#[test]
+fn the_bottom_row_shows_the_run_and_the_list_a_package() {
+    let mut rig = two();
+    let mut run = works(Kind::AurBuild);
+    run.job.item = Some(String::from("example-lib"));
+    (run.job.index, run.job.count) = (1, 2);
+    rig.runs(&run);
+    assert!(
+        on_package(&mut rig),
+        "it was started somewhere else"
+    );
+    rig.point_at("Building 1 of 2 · example-lib");
+    rig.batch(&[HOLD, LET_GO]);
+    assert!(!on_package(&mut rig));
+    rig.point_at("example-tool");
+    rig.batch(&[HOLD, LET_GO]);
+    assert!(on_package(&mut rig));
+    assert_eq!(rig.requests(), []);
+
+    rig.send(Message::ShowRun);
+    rig.runs(&Default::default());
+    assert!(on_package(&mut rig), "the run is over");
+}
+
+#[test]
+fn reading_starts_new_after_the_run_was_on_the_screen() {
+    let mut rig = rig(3);
+    rig.runs(&works(Kind::AurBuild));
+    rig.read();
+    rig.send(Message::ShowRun);
+    rig.read();
+    tap(&mut rig);
+    assert_eq!(rig.requests(), [], "the package is not there");
+    rig.batch(&[press('s', false), release('s')]);
+    assert!(rig.find("Skipped").is_none(), "nobody sees it");
+    rig.batch(&[down()]);
+    assert!(
+        on_package(&mut rig),
+        "the key shows the package again"
+    );
+    rig.play(900 * MS);
+    assert!(
+        rig.find("Scroll to the end of the file to approve")
+            .is_none(),
+        "its ends were on the screen"
+    );
+    tap(&mut rig);
+    assert_eq!(
+        rig.requests(),
+        [],
+        "it is there for less than a second"
+    );
+    rig.read();
+    tap(&mut rig);
+    assert_eq!(approved(&mut rig), ["example-lib"]);
+}
+
+/// The unit of a cancelled run is not gone yet, and nothing can start.
+#[test]
+fn nothing_in_the_gap_after_a_cancel_takes_the_package_away() {
+    let mut rig = two();
+    rig.run = View { gap: Some(Gap::Over { kind: Kind::Install, done: false }), ..View::default() };
+    rig.send(Message::Refresh);
+    assert!(on_package(&mut rig));
+    let mut heard = rig.messages(&[enter()], false);
+    rig.point_at("Finishing the update");
+    heard.extend(rig.messages(&[HOLD], false));
+    heard.extend(rig.messages(&[LET_GO], false));
+    assert!(heard.is_empty(), "{heard:?}");
+}
+
+/// Its button is not there, and the package is built all the same.
+#[test]
+fn an_approved_package_cannot_be_skipped() {
+    let mut rig = two();
+    rig.batch(&[press('s', false), release('s')]);
+    assert!(rig.find("Skipped").is_none());
+}
+
+#[test]
+fn the_list_says_how_far_the_build_is() {
+    let bases = ["example-lib", "example-theme-git", "example-tool"];
+    let mut rig = Rig::new(desk(
+        bases
+            .map(|base| entry(base, Stand::Approved))
+            .into_iter()
+            .chain([entry("example-player", Stand::Approved)]),
+    ));
+    rig.way.builds = bases
+        .map(|base| (base.to_owned(), digest(base)))
+        .into();
+    let mut run = works(Kind::AurBuild);
+    run.job.item = Some(String::from("example-theme-git"));
+    rig.runs(&run);
+    let labels = |rig: &mut Rig| {
+        rig.texts()
+            .into_iter()
+            .map(|(text, _)| text)
+            .filter(|text| {
+                ["Built", "Building", "Approved"]
+                    .iter()
+                    .any(|label| text.starts_with(label))
+                    && !text.contains("example")
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        labels(&mut rig),
+        ["Built", "Building", "Approved, builds next", "Approved"]
+    );
+
+    // A newer version was approved after its build.
+    let approval = rig.desk.entries[0].approval.as_mut();
+    approval.expect("an approval").digest = digest("a newer example-lib");
+    rig.send(Message::Refresh);
+    assert_eq!(
+        labels(&mut rig),
+        ["Approved", "Building", "Approved, builds next", "Approved"]
+    );
+}
+
+/// A button and a row that take the place of each other under a held press.
+#[test]
+fn a_press_on_the_progress_row_starts_nothing_after_the_run() {
+    let mut rig = two();
+    let run = works(Kind::AurBuild);
+    rig.runs(&run);
+    let row = rig.run.hub_text.clone();
+    rig.point_at(&row);
+    rig.batch(&[HOLD]);
+    rig.runs(&Default::default());
+    assert!(
+        rig.find("Build and install 2")
+            .is_some()
+    );
+    rig.batch(&[LET_GO]);
+    assert_eq!(rig.requests(), []);
+
+    rig.batch(&[HOLD]);
+    rig.runs(&run);
+    rig.batch(&[LET_GO]);
+    assert_eq!(rig.requests(), []);
+    assert!(
+        on_package(&mut rig),
+        "the press was for the button"
+    );
+}
+
+#[test]
+fn a_download_takes_no_press_from_the_run() {
+    let mut rig = Rig::new(desk(
+        ["example-lib", "example-tool"].map(|base| entry(base, Stand::ToReview)),
+    ));
+    rig.runs(&works(Kind::AurBuild));
+    rig.send(Message::ShowRun);
+    rig.point_at("Stop");
+    rig.batch(&[HOLD]);
+    rig.fetched(Ok(unchanged("example-lib")));
+    rig.effects.clear();
+    rig.batch(&[LET_GO]);
+    assert!(
+        matches!(
+            rig.effects[..],
+            [Effect::Updates(updates::Request::Cancel)]
+        ),
+        "{:?}",
+        rig.effects
+    );
+}
+
+#[test]
+fn stop_ends_a_build_and_the_log_is_not_behind_the_panel() {
+    let mut rig = two();
+    rig.runs(&works(Kind::AurBuild));
+    rig.send(Message::ShowRun);
+    rig.point_at("Stop");
+    rig.batch(&[HOLD, LET_GO]);
+    let effects = std::mem::take(&mut rig.effects);
+    assert!(
+        matches!(
+            effects[..],
+            [Effect::Updates(updates::Request::Cancel)]
+        ),
+        "{effects:?}"
+    );
+    rig.point_at("Log");
+    rig.batch(&[HOLD, LET_GO]);
+    let effects = std::mem::take(&mut rig.effects);
+    assert!(
+        matches!(effects[..], [Effect::Close, Effect::Spawn { .. }]),
+        "{effects:?}"
+    );
+
+    rig.runs(&works(Kind::AurInstall));
+    assert!(rig.find("Stop").is_none(), "pacman runs");
+}
+
+/// Two packages to review, and official updates.
+fn with_system() -> Rig {
+    let mut rig = Rig::new(desk(
+        ["example-lib", "example-tool"].map(|base| entry(base, Stand::ToReview)),
+    ));
+    for base in ["example-lib", "example-tool"] {
+        rig.fetched(Ok(unchanged(base)));
+    }
+    rig.official = Some(1);
+    let package = |name: &str, aur| Package {
+        name: name.to_owned(),
+        old: String::from("1.0-1"),
+        new: String::from("1.1-1"),
+        aur,
+        reboot: false,
+    };
+    rig.system = Updates {
+        ready: true,
+        total: 2,
+        official: 1,
+        aur: 1,
+        packages: vec![package("example-font", false), package("example-theme", true)],
+        ..Updates::default()
+    };
+    rig.send(Message::Refresh);
+    rig.requests();
+    rig
+}
+
+#[test]
+fn the_system_is_above_the_packages_and_needs_no_review() {
+    let mut rig = with_system();
+    assert!(
+        on_package(&mut rig),
+        "a package is there first, because it waits for a person"
+    );
+    assert!(rig.find("1 package").is_some());
+    assert!(rig.find("Nothing to review").is_some());
+    let system = rig.find("System").unwrap();
+    assert!(system.y < rig.find("example-lib").unwrap().y);
+
+    rig.point_at("System");
+    rig.batch(&[HOLD, LET_GO]);
+    assert!(rig.review.shows_system() && !on_package(&mut rig));
+    assert!(rig.find("example-font").is_some());
+    assert!(
+        rig.find("example-theme").is_none(),
+        "the AUR packages are in the list on the left"
+    );
+    rig.read();
+    tap(&mut rig);
+    rig.batch(&[press('s', false), release('s')]);
+    assert_eq!(rig.requests(), [], "there is nothing to approve");
+    assert!(
+        rig.find("Skipped").is_none(),
+        "nobody sees the package"
+    );
+}
+
+#[test]
+fn up_and_down_go_over_the_system_too() {
+    let mut rig = with_system();
+    let place = |rig: &mut Rig| {
+        if rig.review.shows_system() {
+            return "the system";
+        }
+        assert!(on_package(rig));
+        if rig.find_all("example-lib").len() > 1 { "the first" } else { "the second" }
+    };
+    for (key, wanted) in [
+        (down(), "the second"),
+        (down(), "the system"),
+        (down(), "the first"),
+        (up(), "the system"),
+        (up(), "the second"),
+        (up(), "the first"),
+    ] {
+        rig.batch(&[key]);
+        assert_eq!(place(&mut rig), wanted);
+    }
+}
+
+#[test]
+fn a_package_starts_new_after_the_system_was_on_the_screen() {
+    let mut rig = with_system();
+    rig.read();
+    rig.send(Message::ShowSystem);
+    rig.read();
+    rig.batch(&[down()]);
+    assert!(on_package(&mut rig));
+    rig.play(900 * MS);
+    tap(&mut rig);
+    assert_eq!(
+        rig.requests(),
+        [],
+        "it is there for less than a second"
+    );
+    rig.read();
+    tap(&mut rig);
+    assert_eq!(approved(&mut rig), ["example-lib"]);
+}
+
+/// The list is from before the last run then, and the run asks pacman itself.
+#[test]
+fn a_list_that_may_be_installed_already_is_not_shown() {
+    let mut rig = with_system();
+    let mut run = works(Kind::Install);
+    run.job.total = Some(1);
+    for (official, listed) in [(Some(1), true), (None, false)] {
+        rig.official = official;
+        rig.runs(&run);
+        rig.send(Message::ShowSystem);
+        assert!(rig.review.shows_system());
+        assert_eq!(rig.find("example-font").is_some(), listed);
+        assert_eq!(
+            rig.find("The pending packages are not known.")
+                .is_some(),
+            !listed
+        );
+    }
+}
+
+/// What is not approved waits for the next time.
+#[test]
+fn enter_updates_the_system_without_an_approval() {
+    for on_system in [false, true] {
+        let mut rig = with_system();
+        if on_system {
+            rig.send(Message::ShowSystem);
+        }
+        assert!(rig.find("Update system").is_some());
+        rig.batch(&[enter()]);
+        assert_eq!(rig.requests(), [Request::Run(Step::Update)]);
+    }
+}
+
+#[test]
+fn the_system_goes_away_with_its_updates() {
+    let mut rig = with_system();
+    rig.send(Message::ShowSystem);
+    rig.official = Some(0);
+    rig.send(Message::Refresh);
+    assert!(rig.find("System").is_none());
+    assert!(on_package(&mut rig));
+
+    rig.desk = desk([]);
+    rig.send(Message::Refresh);
+    assert!(
+        rig.find("No updates wait for you")
+            .is_some()
+    );
+}
+
+/// Only a good check can say that no updates wait.
+#[test]
+fn an_empty_panel_tells_what_the_check_knows() {
+    let mut rig = Rig::new(desk([]));
+    let good = Updates { ready: true, ..Updates::default() };
+    let failed =
+        Updates { error: Some(String::from("no server of core answered")), ..good.clone() };
+    let checking = Updates { checking: true, ..failed.clone() };
+    for (official, system, text) in [
+        (Some(0), &good, "No updates wait for you"),
+        (None, &good, "Checking for updates…"),
+        (Some(0), &checking, "Checking for updates…"),
+        (Some(0), &failed, "The last check had a problem"),
+        (None, &failed, "The last check had a problem"),
+    ] {
+        rig.official = official;
+        rig.system = system.clone();
+        rig.send(Message::Refresh);
+        assert!(
+            rig.find(text).is_some(),
+            "{official:?} {system:?}"
+        );
+        assert_eq!(
+            rig.find("no server of core answered")
+                .is_some(),
+            text == "The last check had a problem"
+        );
+    }
+}
+
+/// A run can start before the first check, and then there is nothing else to show.
+#[test]
+fn up_and_down_stay_at_a_run_that_is_alone() {
+    let mut rig = Rig::new(desk([]));
+    rig.official = None;
+    rig.runs(&works(Kind::Install));
+    rig.open();
+    for key in [down(), up()] {
+        rig.batch(&[key]);
+        assert!(rig.review.shows_run());
+        assert!(
+            rig.find("Checking for updates…")
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn the_page_keys_scroll_the_list_of_the_system() {
+    let mut rig = with_system();
+    rig.system.packages = (0..100)
+        .map(|index| Package {
+            name: format!("example-{index:02}"),
+            old: String::from("1.0-1"),
+            new: String::from("1.1-1"),
+            aur: false,
+            reboot: false,
+        })
+        .collect();
+    rig.send(Message::ShowSystem);
+    let lowest = |rig: &mut Rig| {
+        places(rig)
+            .into_iter()
+            .fold(0.0, f32::max)
+    };
+    assert_eq!(lowest(&mut rig), 0.0);
+    rig.batch(&[named(Named::PageDown, Code::PageDown)]);
+    assert!(lowest(&mut rig) > 300.0);
+    rig.batch(&[named(Named::PageUp, Code::PageUp)]);
+    assert_eq!(lowest(&mut rig), 0.0);
+}
+
+#[test]
+fn a_panel_that_opens_during_a_run_shows_it() {
+    let mut rig = with_system();
+    rig.runs(&works(Kind::Install));
+    assert!(
+        on_package(&mut rig),
+        "an open panel stays where it is"
+    );
+    rig.open();
+    assert!(!on_package(&mut rig));
+    rig.runs(&Default::default());
+    rig.open();
+    assert!(on_package(&mut rig));
 }

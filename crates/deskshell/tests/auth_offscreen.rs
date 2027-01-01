@@ -130,10 +130,11 @@ fn polkit(dir: &Path, theme: &Theme, renderer: &mut iced::Renderer) {
         "a one-line message gives 220"
     );
 
+    let field = sheet.sheet(SheetKind::Polkit).field();
     message(
         &mut sheet,
         POLKIT,
-        Message::Sheet(SheetMessage::Input(1, Secret::new("123456"))),
+        Message::Sheet(SheetMessage::Input(field, Secret::new("123456"))),
     );
     render(
         dir,
@@ -185,10 +186,13 @@ fn polkit(dir: &Path, theme: &Theme, renderer: &mut iced::Renderer) {
         Instant::now() - TAKEOVER_GRACE,
         &mut Vec::new(),
     );
+    let field = starting
+        .sheet(SheetKind::Polkit)
+        .field();
     message(
         &mut starting,
         POLKIT,
-        Message::Sheet(SheetMessage::Input(1, Secret::new("123456"))),
+        Message::Sheet(SheetMessage::Input(field, Secret::new("123456"))),
     );
     message(
         &mut starting,

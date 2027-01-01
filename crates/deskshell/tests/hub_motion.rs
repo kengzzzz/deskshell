@@ -2056,45 +2056,57 @@ fn the_updates_card_shows_a_check_mark_only_after_a_good_check() {
 }
 
 #[test]
-fn aur_updates_alone_offer_the_review_in_place_of_the_install() {
+fn whatever_waits_has_one_button() {
     let _motion = motion::isolate(State::DEFAULT);
-    let mut rig = Rig::new(full());
-    // The network card has a terminal icon of its own.
-    let terminals = |found: &Found| {
-        found
-            .texts
-            .iter()
-            .filter(|(text, _)| text == "terminal")
-            .count()
-    };
-    let found = rig.found();
-    assert!(found.text("Install").is_some() && found.text("Review").is_some());
-    assert_eq!(terminals(&found), 2);
-    rig.change(MS, |rig| {
-        let updates = &mut rig.sources.system.updates;
-        (updates.total, updates.official, updates.aur) = (3, 0, 3);
-        rig.refresh();
-    });
-    rig.play(rig.now);
-    let found = rig.found();
-    assert!(found.text("Install").is_none());
-    assert_eq!(terminals(&found), 1);
-    let review = found.text("Review").unwrap();
-    over(&mut rig, review.center());
-    rig.messages.clear();
-    rig.events(&[press()]);
-    rig.events(&[release()]);
-    let sent = clicks(&mut rig);
-    assert!(
-        matches!(sent[..], [Message::Controls(Ctl::Review)]),
-        "{sent:?}"
-    );
+    for (official, aur) in [(12, 3), (12, 0), (0, 3)] {
+        let mut rig = Rig::new(full());
+        rig.change(MS, |rig| {
+            let updates = &mut rig.sources.system.updates;
+            (updates.total, updates.official, updates.aur) = (official + aur, official, aur);
+            rig.refresh();
+        });
+        rig.play(rig.now);
+        let found = rig.found();
+        for old in ["Install", "Review", "refresh"] {
+            assert!(
+                found.text(old).is_none(),
+                "{old} with {official} and {aur}"
+            );
+        }
+        let button = found.text("Update").unwrap();
+        over(&mut rig, button.center());
+        rig.messages.clear();
+        rig.events(&[press()]);
+        rig.events(&[release()]);
+        let sent = clicks(&mut rig);
+        assert!(
+            matches!(sent[..], [Message::Controls(Ctl::Update)]),
+            "{sent:?}"
+        );
+
+        rig.change(MS, |rig| {
+            rig.install = Some(View { ended: Some(rig.now), ..View::default() });
+        });
+        rig.play(rig.now);
+        let found = rig.found();
+        assert!(
+            found
+                .text("Checking for updates…")
+                .is_some()
+        );
+        assert!(
+            found.text("Update").is_some(),
+            "the AUR packages wait also without a count"
+        );
+    }
 }
 
 #[test]
-fn a_run_that_ended_offers_no_install_until_a_later_check_answered() {
+fn a_run_that_ended_offers_no_update_until_a_later_check_answered() {
     let _motion = motion::isolate(State::DEFAULT);
-    let mut rig = Rig::new(full());
+    let mut sources = full();
+    sources.aur = Desk::default();
+    let mut rig = Rig::new(sources);
     let started = rig.now;
     let ended = started + Duration::from_secs(5);
     let answer = |rig: &mut Rig, started, left: u32, error: Option<&str>| {
@@ -2119,7 +2131,7 @@ fn a_run_that_ended_offers_no_install_until_a_later_check_answered() {
     let shown = |rig: &mut Rig| {
         let found = rig.found();
         (
-            found.text("Install").is_some(),
+            found.text("Update").is_some(),
             found.text("12").is_some(),
             found
                 .text("Checking for updates…")

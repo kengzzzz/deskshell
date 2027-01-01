@@ -56,40 +56,11 @@ pub enum Hover {
     InUse,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pill {
-    Updates,
-    Media,
-}
-
 /// The tray item whose menu hangs from the bar, and the place of the icon the menu took.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenMenu {
     pub item: String,
     pub x: f32,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct PillInsets {
-    updates: Option<f32>,
-    media: Option<f32>,
-}
-
-impl PillInsets {
-    pub fn get(&self, pill: Pill) -> Option<f32> {
-        match pill {
-            Pill::Updates => self.updates,
-            Pill::Media => self.media,
-        }
-    }
-
-    pub fn set(&mut self, pill: Pill, edge: f32) {
-        let slot = match pill {
-            Pill::Updates => &mut self.updates,
-            Pill::Media => &mut self.media,
-        };
-        *slot = Some(edge);
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -116,7 +87,8 @@ pub enum Message {
     Recording,
     Frame(Instant),
     MaxWidth(f32),
-    PillInset(Pill, f32),
+    /// The right edge of the media pill, from the right end of the bar.
+    MediaInset(f32),
     /// Where the icon stands whose menu is open.
     MenuPlace(f32),
 }
@@ -156,7 +128,7 @@ pub struct Surface {
     pub height: u32,
     pub hovered: Option<Hover>,
     pub max_width: Option<f32>,
-    pub pill_insets: PillInsets,
+    pub media_inset: Option<f32>,
     pub menu: Option<OpenMenu>,
     pub anim: anim::Anim,
 }
@@ -170,7 +142,7 @@ impl Surface {
             height,
             hovered: None,
             max_width: None,
-            pill_insets: PillInsets::default(),
+            media_inset: None,
             menu: None,
             anim: anim::Anim::default(),
         }
@@ -218,7 +190,7 @@ impl Highlight {
         Self {
             hub: panel == Some(Panel::Hub),
             media: panel == Some(Panel::Media),
-            updates: panel == Some(Panel::Updates),
+            updates: panel == Some(Panel::AurReview),
         }
     }
 }
@@ -329,13 +301,6 @@ impl Bars {
         self.widths.measure(&self.hypr, theme);
     }
 
-    pub fn shows(&self, pill: Pill) -> bool {
-        match pill {
-            Pill::Updates => self.update.active,
-            Pill::Media => self.media.active,
-        }
-    }
-
     /// The deadline of the next item that leaves every bar.
     pub fn next_exit(&self) -> Option<Instant> {
         [
@@ -387,7 +352,7 @@ impl Bars {
             | Message::TipPlace(..)
             | Message::Frame(_)
             | Message::MaxWidth(_)
-            | Message::PillInset(..)
+            | Message::MediaInset(_)
             | Message::MenuPlace(_) => None,
             Message::Launcher(Button::Left) => Some(Request::Panel(Panel::Launcher)),
             Message::Launcher(Button::Right) => Some(Request::Panel(Panel::Keybindings)),
@@ -447,7 +412,7 @@ impl Bars {
                     lua::focus_window(tabs.windows[at].address, true).into(),
                 ))
             }
-            Message::Updates => Some(Request::Panel(Panel::Updates)),
+            Message::Updates => Some(Request::Panel(Panel::AurReview)),
             Message::Media(Button::Left) => Some(Request::Panel(Panel::Media)),
             Message::Media(Button::Right) => Some(Request::Media(MprisCommand::PlayPause)),
             Message::Media(Button::Middle) => None,

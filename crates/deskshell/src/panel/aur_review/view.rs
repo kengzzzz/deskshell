@@ -1,6 +1,8 @@
-//! The review card: the packages on the left, and the files of one of them on the right.
+//! The card of all updates: the system and the packages on the left. On the right are the files of a
+//! package, the official updates or the run.
 
 use deskshell_pacman::review::{Problem, Stand};
+use deskshell_system::install::Kind;
 use deskshell_ui::theme::{dim, lift};
 use deskshell_ui::{
     FULL_OUTPUT_FADE, Theme, card, clip_x, divider, icon, inner_radius, pill_button, pressable,
@@ -15,13 +17,19 @@ use super::cut::Cut;
 use super::diff::Diff;
 use super::fresh::Fresh;
 use super::gate::Gate;
-use super::texts::{FileText, Hue, ListRow, Need};
-use super::{Action, AurReview, Fetched, Message, inputs_of};
+use super::texts::{FileText, Hue, ListRow, Need, System};
+use super::{Action, AurReview, Fetched, Message, Side, inputs_of};
+use crate::aur::Inputs;
 use crate::aur::desk::Entry;
 use crate::aur::step;
+use crate::auth::inert::inert;
+use crate::auth::{SheetKind, Surface};
+use crate::bar::update::ring;
 use crate::panel::clipboard::row::{Colors as RowColors, Row as PackageRow};
-use crate::panel::updates::view_of;
+use crate::panel::launcher::focused_scale;
+use crate::panel::updates::{self as progress, view_of};
 use crate::panel::{self, Env};
+use crate::updates::View;
 
 const WIDTH: f32 = 1200.0;
 const LIST: f32 = 280.0;
@@ -40,6 +48,11 @@ const BODY: f32 =
     HEAD + LABELS + FACTS + DIFF_ROWS * super::ROW + 2.0 * WELL_PAD + FOOT + 4.0 * GAP + 2.0 * PAD;
 const EMPTY: f32 = 120.0;
 const PACKAGE: f32 = 70.0;
+const BETWEEN: f32 = 2.0;
+const HEADING: f32 = 26.0;
+/// As wide as the form of the PIN sheet.
+const RUN: f32 = 644.0;
+const LOCKED: f32 = 0.45;
 
 /// Plex's line box is 1.3 em.
 pub(super) const PLEX: f32 = 1.3;
@@ -63,6 +76,7 @@ fn hue(theme: &Theme, hue: Hue) -> (Color, Color) {
     let colors = &theme.colors;
     match hue {
         Hue::Calm => (colors.text_secondary, colors.container_high),
+        Hue::Now => (colors.tint, colors.tint_container),
         Hue::Good => (colors.success, colors.success_container),
         Hue::Look => (colors.warning, colors.warning_container),
         Hue::Bad => (colors.danger, colors.danger_container),
@@ -84,37 +98,38 @@ fn plate<'a>(
 impl AurReview {
     pub fn view<'a>(&'a self, env: &Env<'a>) -> Element<'a, panel::Message> {
         let theme = env.theme;
-        let desk = inputs_of(env).desk;
-        let content: Element<'a, Message> = if desk.is_empty() {
-            container(
-                row![
-                    icon("check_circle")
-                        .size(24.0)
-                        .color(theme.colors.success),
-                    line(
-                        theme,
-                        "No AUR updates wait for you",
-                        14.0,
-                        Weight::Normal,
-                        theme.colors.text_secondary,
-                    ),
-                ]
-                .spacing(GAP)
-                .align_y(Alignment::Center),
-            )
-            .center_x(Length::Fill)
-            .center_y(EMPTY)
-            .into()
+        let inputs = inputs_of(env);
+        let desk = inputs.desk;
+        let run = view_of(env);
+        let side = self.side(env, env.pin.is_some());
+        let on_run = side == Side::Run;
+        let asks = env.pin.is_some();
+        let on_package = side == Side::Package;
+        let content: Element<'a, Message> = if desk.is_empty() && self.system.is_none() && !on_run {
+            container(nothing(theme, inputs))
+                .center_x(Length::Fill)
+                .center_y(EMPTY)
+                .into()
         } else {
             let shown = self
                 .position(desk)
                 .and_then(|at| Some((&desk.entries[at], self.list.get(at)?)));
+            let right = if on_run {
+                Some(Fresh::new(run_key(env), run_view(env)).into())
+            } else if on_package {
+                shown.map(|(entry, texts)| self.package(env, entry, texts))
+            } else {
+                self.system
+                    .as_ref()
+                    .map(|(system, texts)| self.official(theme, *system, texts))
+            };
+            let list = container(self.packages(env, side))
+                .width(LIST)
+                .padding(PAD);
             row![
-                container(self.packages(env))
-                    .width(LIST)
-                    .padding(PAD),
+                Element::from(inert(list, asks)),
                 divider::vertical(theme),
-                container(shown.map(|(entry, texts)| self.package(env, entry, texts)))
+                container(right)
                     .width(Length::Fill)
                     .padding(PAD),
             ]
@@ -125,64 +140,118 @@ impl AurReview {
             card(theme, content)
                 .padding(0)
                 .max_width(WIDTH),
-            self.token,
+            on_package.then_some(self.token),
         )
-        .waits(self.decision.is_some() && !self.due)
-        .act(
-            self.may_act()
-                .then_some(Message::Act(self.token)),
-        )
-        .skip(Some(Message::Skip(self.showing)));
+        .off(asks)
+        .waits(self.decision.is_some() && !self.due && on_package)
+        .act((self.may_act() && on_package).then_some(Message::Act(self.token)))
+        .skip((self.may_skip() && on_package).then_some(Message::Skip(self.showing)))
+        .enter(if step::now(run).is_some() {
+            Some(Message::ShowRun)
+        } else if step::between(run, desk).is_some() {
+            None
+        } else {
+            step::next(inputs).map(Message::Run)
+        });
         panel::floating(Element::from(gate).map(panel::Message::AurReview))
     }
 
-    fn packages<'a>(&'a self, env: &Env<'a>) -> Element<'a, Message> {
+    fn packages<'a>(&'a self, env: &Env<'a>, side: Side) -> Element<'a, Message> {
         let theme = env.theme;
         let desk = inputs_of(env).desk;
-        let at = self.position(desk);
+        let on_system = side == Side::System;
+        let on_run = side == Side::Run;
+        let at = self
+            .position(desk)
+            .filter(|_| !on_system);
+        let fade = if env.pin.is_some() { LOCKED } else { 1.0 };
         let title = container(line(
             theme,
-            "AUR updates",
+            "Updates",
             15.0,
             Weight::Semibold,
             theme.colors.text_primary,
         ))
         .padding([0, 10])
         .center_y(HEAD - GAP);
-        let rows = Column::with_children(
-            self.list
-                .iter()
-                .enumerate()
-                .map(|(index, package)| package_row(theme, index, package, at == Some(index))),
-        )
-        .spacing(2);
-        let current = at.map(|index| scroll::Current {
-            index,
-            top: index as f32 * (PACKAGE + 2.0),
-            height: PACKAGE,
+        let system = self
+            .system
+            .as_ref()
+            .map(|(_, texts)| package_row(theme, texts, Message::ShowSystem, on_system, fade));
+        let heading = (!self.list.is_empty()).then(|| {
+            container(line(
+                theme,
+                "AUR",
+                11.0,
+                Weight::Semibold,
+                dim(theme.colors.text_muted, fade),
+            ))
+            .padding([0, 12])
+            .center_y(HEADING)
         });
+        let top = if system.is_some() { PACKAGE + BETWEEN } else { 0.0 } + HEADING + BETWEEN;
+        let rows = Column::with_capacity(self.list.len() + 2)
+            .push(system)
+            .push(heading)
+            .extend(
+                self.list
+                    .iter()
+                    .enumerate()
+                    .map(|(index, package)| {
+                        let selected = at == Some(index) && !on_run;
+                        package_row(
+                            theme,
+                            package,
+                            Message::Select(index),
+                            selected,
+                            fade,
+                        )
+                    }),
+            )
+            .spacing(BETWEEN);
+        let current = if on_system {
+            Some(scroll::Current { index: 0, top: 0.0, height: PACKAGE })
+        } else {
+            at.map(|index| scroll::Current {
+                index: index + 1,
+                top: top + index as f32 * (PACKAGE + BETWEEN),
+                height: PACKAGE,
+            })
+        };
         column![
             title,
             scroll(rows)
                 .current(current)
                 .width(Length::Fill)
                 .height(Length::Fill),
-            self.main(env),
+            self.main(env, on_run),
         ]
         .spacing(GAP)
         .into()
     }
 
-    /// The step after the review, or what runs now.
-    fn main<'a>(&'a self, env: &Env<'a>) -> Element<'a, Message> {
+    /// The step after the review, or what runs now. A press that is held while one takes the place
+    /// of another starts nothing.
+    fn main<'a>(&'a self, env: &Env<'a>, on_run: bool) -> Element<'a, Message> {
         let theme = env.theme;
         let colors = &theme.colors;
         let run = view_of(env);
-        let note = |content: &'a str| -> Element<'a, Message> {
-            clip_x(
+        let inputs = inputs_of(env);
+        let goes_on =
+            if run.active { Some(run.hub_text.as_str()) } else { step::between(run, inputs.desk) };
+        if let Some(text) = goes_on {
+            return Fresh::new(0, run_row(theme, run, text, on_run)).into();
+        }
+        match step::next(inputs) {
+            Some(step) => Fresh::new(
+                1 + step as u64,
+                start_button(theme, &self.button, Message::Run(step)),
+            )
+            .into(),
+            None => clip_x(
                 container(line(
                     theme,
-                    content,
+                    step::idle(inputs.desk),
                     12.0,
                     Weight::Normal,
                     colors.text_muted,
@@ -190,25 +259,7 @@ impl AurReview {
                 .center_x(Length::Fill)
                 .center_y(FOOT),
             )
-            .into()
-        };
-        if run.active {
-            return note(&run.hub_text);
-        }
-        let inputs = inputs_of(env);
-        if let Some(text) = step::between(run, inputs.desk) {
-            return note(text);
-        }
-        match step::next(inputs) {
-            Some(step) => pill_button(theme, "", &self.button)
-                .base(colors.accent)
-                .ink(colors.accent_text)
-                .height(FOOT)
-                .width(LIST - 2.0 * PAD)
-                .fade_out(FULL_OUTPUT_FADE)
-                .on_press(Message::Run(step))
-                .into(),
-            None => note(step::idle(inputs.desk)),
+            .into(),
         }
     }
 
@@ -223,14 +274,67 @@ impl AurReview {
             .then(|| step::again_waits(entry, inputs_of(env).desk, view_of(env)));
         let fetched = self.packages.get(&entry.waiting.base);
         let files = fetched.and_then(|fetched| fetched.as_ref().ok());
+        let by = files.map_or("", |files| files.texts.by.as_str());
+        let by_hand = files.is_some_and(|files| {
+            let needs = &files.loaded.needs;
+            files.binary().is_some() || !needs.aur_only.is_empty() || !needs.keys.is_empty()
+        });
         column![
-            head(theme, texts, files),
+            head(theme, texts, by, by_hand),
             labels(theme, files),
             Fresh::new(
                 self.showing,
                 column![facts(theme, files), self.well(theme, entry, fetched)].spacing(GAP),
             ),
             self.foot(theme, entry, files, again),
+        ]
+        .spacing(GAP)
+        .into()
+    }
+
+    /// There is nothing to approve, so it has no button.
+    fn official<'a>(
+        &'a self,
+        theme: &'a Theme,
+        system: System,
+        texts: &'a ListRow,
+    ) -> Element<'a, Message> {
+        let colors = &theme.colors;
+        let done = matches!(system, System::Done(_));
+        let list = if done {
+            notice(
+                theme,
+                "check_circle",
+                "The system is updated",
+                "",
+                None,
+            )
+        } else {
+            self.official
+                .tall(theme, self.official_rows.0.clone())
+        };
+        let ground = if done { colors.well } else { colors.container };
+        let (foot, ink) = match self.official.error() {
+            "" => (system.foot(), colors.text_muted),
+            error => (error, colors.warning),
+        };
+        column![
+            head(
+                theme,
+                texts,
+                if done { "" } else { &self.checked },
+                false
+            ),
+            plate(list, ground, inner_radius(theme, PAD))
+                .padding(WELL_PAD)
+                .width(Length::Fill)
+                .height(Length::Fill),
+            clip_x(
+                container(line(theme, foot, 12.0, Weight::Normal, ink))
+                    .padding([0, 4])
+                    .width(Length::Fill)
+                    .center_y(FOOT),
+            ),
         ]
         .spacing(GAP)
         .into()
@@ -380,7 +484,7 @@ impl AurReview {
                         ),
                 );
         }
-        if action != Some(Action::TakeBack) {
+        if self.may_skip() {
             buttons = buttons.push(key_button(
                 theme,
                 "Skip",
@@ -462,14 +566,175 @@ impl AurReview {
     }
 }
 
-fn package_row<'a>(
+/// What goes on, and a press on it shows more.
+fn run_row<'a>(
     theme: &'a Theme,
-    index: usize,
-    package: &'a ListRow,
+    run: &'a View,
+    text: &'a str,
     selected: bool,
 ) -> Element<'a, Message> {
     let colors = &theme.colors;
-    let fade = if package.skipped { 0.6 } else { 1.0 };
+    let (rest, ink) = if selected {
+        (colors.accent_container, colors.text_primary)
+    } else {
+        (colors.container, colors.text_secondary)
+    };
+    let spins = run.indeterminate || !run.active;
+    pressable(
+        row![
+            ring(
+                run.progress,
+                spins,
+                true,
+                false,
+                colors.container_highest,
+                colors.accent,
+            ),
+            Cut::new(text, theme.font(Weight::Normal), 12.0, ink),
+        ]
+        .spacing(8)
+        .height(Length::Fill)
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding { left: 8.0, right: 14.0, ..Padding::ZERO })
+    .width(Length::Fill)
+    .height(FOOT)
+    .fill(rest, colors.container_high)
+    .radius(FOOT / 2.0)
+    .fade_out(FULL_OUTPUT_FADE)
+    .on_press_maybe(
+        step::now(run)
+            .is_some()
+            .then_some(Message::ShowRun),
+    )
+    .into()
+}
+
+fn start_button<'a>(theme: &'a Theme, label: &'a str, message: Message) -> Element<'a, Message> {
+    let colors = &theme.colors;
+    let ink = colors.accent_text;
+    let key = plate(
+        icon("keyboard_return")
+            .size(14.0)
+            .color(ink),
+        dim(ink, 0.14),
+        6.0,
+    )
+    .center_x(20)
+    .center_y(20);
+    pressable(
+        container(
+            row![line(theme, label, 13.0, Weight::Semibold, ink), key]
+                .spacing(8)
+                .align_y(Alignment::Center),
+        )
+        .center(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(FOOT)
+    .fill(colors.accent, lift(colors.accent))
+    .radius(FOOT / 2.0)
+    .fade_out(FULL_OUTPUT_FADE)
+    .on_press(message)
+    .into()
+}
+
+/// The same while nothing takes the place of a button on it.
+fn run_key(env: &Env<'_>) -> u64 {
+    2 * view_of(env).kind as u64 + u64::from(env.pin.is_some())
+}
+
+/// The PIN and touch step of the run, or its progress, under the steps that it leads through.
+fn run_view<'a>(env: &Env<'a>) -> Element<'a, Message> {
+    let theme = env.theme;
+    let run = view_of(env);
+    let content: Element<'a, Message> = if let Some(auth) = env.pin {
+        let width = Surface::Sheet(SheetKind::Updates).width() as f32;
+        container(
+            auth.updates_step(theme, focused_scale(env).unwrap_or(1.0))
+                .map(Message::Pin),
+        )
+        .width(width)
+        .height(Length::Fill)
+        .into()
+    } else {
+        let progress = match step::between(run, inputs_of(env).desk) {
+            Some(text) if !run.active => progress::gap(theme, text),
+            _ => progress::run(theme, run),
+        };
+        container(progress.map(Message::Progress))
+            .width(RUN)
+            .into()
+    };
+    column![
+        way(env),
+        container(content)
+            .center(Length::Fill)
+            // In the middle of the card and not of the place below the steps.
+            .padding(Padding { bottom: HEAD + GAP, ..Padding::ZERO }),
+    ]
+    .spacing(GAP)
+    .into()
+}
+
+fn way<'a>(env: &Env<'a>) -> Element<'a, Message> {
+    let theme = env.theme;
+    let colors = &theme.colors;
+    let steps = &inputs_of(env).way.steps;
+    let now = step::now(view_of(env));
+    let at = steps
+        .iter()
+        .position(|(kind, _)| Some(*kind) == now);
+    let mut chips = Row::with_capacity(2 * steps.len())
+        .spacing(8)
+        .align_y(Alignment::Center);
+    for (index, (kind, label)) in steps.iter().enumerate() {
+        let done = at.is_some_and(|at| index < at);
+        let (ink, ground) = if done {
+            (colors.success, colors.success_container)
+        } else if at == Some(index) {
+            (colors.accent_text, colors.accent)
+        } else {
+            (colors.text_muted, colors.container_high)
+        };
+        let symbol =
+            if done { Some("check") } else { (*kind != Kind::AurBuild).then_some("passkey") };
+        if index > 0 {
+            chips = chips.push(
+                plate(Space::new(), colors.border, 1.0)
+                    .width(16)
+                    .height(2),
+            );
+        }
+        chips = chips.push(
+            plate(
+                Row::with_capacity(2)
+                    .push(symbol.map(|symbol| icon(symbol).size(16.0).color(ink)))
+                    .push(line(theme, label, 12.0, Weight::Semibold, ink))
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                ground,
+                14.0,
+            )
+            .padding([0, 12])
+            .center_y(28),
+        );
+    }
+    container(chips)
+        .center_x(Length::Fill)
+        .center_y(HEAD)
+        .into()
+}
+
+fn package_row<'a>(
+    theme: &'a Theme,
+    package: &'a ListRow,
+    message: Message,
+    selected: bool,
+    fade: f32,
+) -> Element<'a, Message> {
+    let colors = &theme.colors;
+    let fade = if package.skipped { 0.6 * fade } else { fade };
     let (ink, _) = hue(theme, package.hue);
     let cut =
         |content, size, weight, ink| Cut::new(content, theme.font(weight), size, dim(ink, fade));
@@ -504,8 +769,8 @@ fn package_row<'a>(
         PACKAGE,
         inner_radius(theme, PAD),
         RowColors { selected: colors.accent_container, hovered: colors.container },
-        Message::Select(index),
-        Message::Select(index),
+        message.clone(),
+        message,
     )
     .selected(selected)
     .into()
@@ -514,14 +779,10 @@ fn package_row<'a>(
 fn head<'a>(
     theme: &'a Theme,
     package: &'a ListRow,
-    files: Option<&'a Fetched>,
+    by: &'a str,
+    by_hand: bool,
 ) -> Element<'a, Message> {
     let colors = &theme.colors;
-    let by = files.map_or("", |files| files.texts.by.as_str());
-    let by_hand = files.is_some_and(|files| {
-        let needs = &files.loaded.needs;
-        files.binary().is_some() || !needs.aur_only.is_empty() || !needs.keys.is_empty()
-    });
     let texts = column![
         row![
             line(
@@ -689,6 +950,60 @@ fn page_button(theme: &Theme) -> Element<'_, Message> {
         .fade_out(FULL_OUTPUT_FADE)
         .on_press(Message::OpenPage)
         .into()
+}
+
+/// In place of the list. Only a good check can say that no updates wait.
+fn nothing<'a>(theme: &'a Theme, inputs: Inputs<'a>) -> Element<'a, Message> {
+    let colors = &theme.colors;
+    let check = inputs.system;
+    let error = check
+        .error
+        .as_deref()
+        .filter(|_| !check.checking);
+    let (symbol, color, title) = if error.is_some() {
+        (
+            "warning",
+            colors.warning,
+            "The last check had a problem",
+        )
+    } else if check.checking || inputs.official.is_none() {
+        (
+            "sync",
+            colors.text_secondary,
+            "Checking for updates…",
+        )
+    } else {
+        (
+            "check_circle",
+            colors.success,
+            "No updates wait for you",
+        )
+    };
+    let reason = error.map(|error| {
+        line(
+            theme,
+            error,
+            12.0,
+            Weight::Normal,
+            colors.text_muted,
+        )
+    });
+    row![
+        icon(symbol).size(24.0).color(color),
+        column![
+            line(
+                theme,
+                title,
+                14.0,
+                Weight::Normal,
+                colors.text_secondary
+            ),
+            reason,
+        ],
+    ]
+    .spacing(GAP)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 fn notice<'a>(

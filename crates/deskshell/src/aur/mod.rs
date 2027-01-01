@@ -7,16 +7,21 @@ pub mod toast;
 use std::sync::Arc;
 
 use deskshell_pacman::review::{Loaded, Waiting};
+use deskshell_system::Updates;
 
 use self::desk::Desk;
-use self::step::Step;
+use self::step::{Step, Way};
 
-/// What the panel, the Hub and the popover read.
+/// What the panel reads.
 #[derive(Debug, Clone, Copy)]
 pub struct Inputs<'a> {
     pub desk: &'a Desk,
-    pub official: u32,
+    /// None while no check has counted them.
+    pub official: Option<u32>,
+    /// The last update check, for the list of the official updates.
+    pub system: &'a Updates,
     pub config: Option<&'a Arc<deskshell_pacman::Config>>,
+    pub way: &'a Way,
 }
 
 /// What a surface asks the shell for. A step is the one its button showed.

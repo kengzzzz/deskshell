@@ -7,7 +7,7 @@ use deskshell_notify::{Post, State as NotifyState};
 use deskshell_pacman::review::{Digest, Failure, Files, Loaded, Ready, SrcInfo, Stand, needs};
 use deskshell_system::install::{self, Command, Effect, Job, Notice, Outcome, PamStage, Phase};
 use deskshell_ui::focus_grab;
-use iced_exwlshell::reexport::KeyboardInteractivity;
+use iced_exwlshell::reexport::{KeyboardInteractivity, Layer};
 use iced_test::runtime::Action;
 use iced_test::runtime::task::into_stream;
 use tokio::sync::mpsc;
@@ -27,7 +27,17 @@ enum Seen {
     /// The answer to a press in the review.
     Told(u64, bool),
     Sheet(KeyboardInteractivity),
+    /// The review takes the keyboard for a PIN, or gives it back.
+    Keyboard(KeyboardInteractivity),
+    /// The review comes above a fullscreen window for a PIN, or goes back.
+    Layer(Layer),
 }
+
+const TAKES: [Seen; 3] = [
+    Seen::Layer(Layer::Overlay),
+    Seen::Keyboard(KeyboardInteractivity::OnDemand),
+    Seen::Keyboard(KeyboardInteractivity::Exclusive),
+];
 
 struct Rig {
     pc: Pc,
@@ -105,7 +115,8 @@ impl Rig {
                 };
                 match message {
                     Message::NewLayerShell { settings, id } => {
-                        if self.shell.auth.surface_of(id).is_some() {
+                        let auth = &self.shell.auth;
+                        if auth.surface_of(id).is_some() && auth.host() != Some(id) {
                             seen.push(Seen::Sheet(settings.keyboard_interactivity));
                         }
                         tasks.push(
@@ -113,12 +124,10 @@ impl Rig {
                                 .update(Message::MarginSent(id)),
                         );
                     }
-                    Message::KeyboardInteractivityChange { id, .. } => {
-                        tasks.push(
-                            self.shell
-                                .update(Message::MarginSent(id)),
-                        );
+                    Message::KeyboardInteractivityChange { keyboard_interactivity, .. } => {
+                        seen.push(Seen::Keyboard(keyboard_interactivity));
                     }
+                    Message::LayerChange { layer, .. } => seen.push(Seen::Layer(layer)),
                     Message::MarginChange { .. }
                     | Message::LayoutChange { .. }
                     | Message::RemoveWindow(_) => {}
@@ -155,6 +164,22 @@ impl Rig {
         self.settle(task).await
     }
 
+    /// A press on the button of the open review.
+    async fn press(&mut self, step: Step) {
+        self.review(aur_review::Message::Run(step))
+            .await;
+    }
+
+    async fn review(&mut self, message: aur_review::Message) -> Vec<Seen> {
+        let open = self
+            .shell
+            .aur_review_open()
+            .expect("the review is open");
+        let message = Message::Panel(open.id, panel::Message::AurReview(message));
+        let task = self.shell.update(message);
+        self.settle(task).await
+    }
+
     fn stand(&self, base: &str) -> Option<Stand> {
         self.shell
             .aur
@@ -172,7 +197,9 @@ impl Rig {
         let launch = launches.pop()?;
         self.runs += 1;
         let run_id = self.runs.to_string();
+        let ended = self.job.borrow().ended;
         self.job.send_replace(install::State {
+            ended,
             run_id: run_id.clone(),
             unit_active: true,
             job: Job {
@@ -212,7 +239,9 @@ impl Rig {
             };
             state.job = Job { id: state.job.id.clone(), phase: Some(phase), ..job.clone() };
             state.unit_active = false;
-            state.ended = Some(Instant::now());
+            if state.job.may_have_installed() {
+                state.ended = Some(Instant::now());
+            }
         });
         self.changed().await;
     }
@@ -304,6 +333,46 @@ impl Rig {
         self.changed().await
     }
 
+    /// The panel is open and shows the run on its right side.
+    fn shows_run(&self) -> bool {
+        self.open_panel() == Some(Panel::AurReview)
+            && self
+                .shell
+                .contents
+                .aur_review
+                .shows_run()
+    }
+
+    /// The button in the Hub.
+    async fn update(&mut self) {
+        let _ = open(&mut self.shell, Panel::Hub);
+        let task = self
+            .shell
+            .updates_request(updates::Request::Update);
+        self.settle(task).await;
+        assert_eq!(
+            self.open_panel(),
+            Some(Panel::AurReview),
+            "the Hub made room for it"
+        );
+    }
+
+    fn official(&self, count: u32) {
+        self.counts
+            .send_modify(|state| state.updates.official = count);
+    }
+
+    /// A check that started after the last run has an answer.
+    fn counted(&self) {
+        self.counts
+            .send_modify(|state| state.updates.counted = Some(Instant::now()));
+    }
+
+    async fn cancelled(&mut self) {
+        self.ended(Outcome::Cancelled, true, Job::default())
+            .await;
+    }
+
     fn sheet(&self) -> &updates::sheet::Link {
         &self.shell.auth.state.updates
     }
@@ -325,6 +394,10 @@ fn loaded(pc: &Pc, base: &str, files: Files) -> Arc<Loaded> {
 
 fn build(base: &str, digest: Digest) -> Launch {
     Launch::AurBuild { bases: vec![(base.to_owned(), digest)] }
+}
+
+fn installs(ready: &Ready) -> String {
+    format!("{}{}", toast::INSTALL, ready.id())
 }
 
 fn actions(post: &Post) -> Vec<&str> {
@@ -366,6 +439,24 @@ async fn an_approval_is_on_the_disk_before_the_panel_hears_of_it() {
     );
 }
 
+/// The approval is the one that was installed, and then an older package came over it by hand.
+#[tokio::test]
+async fn a_package_that_went_back_can_be_taken_back() {
+    let mut rig = Rig::new(&["example-tool"]).await;
+    rig.pc.approve("example-tool");
+    rig.pc
+        .store
+        .set_installed("example-tool", &files("example-tool").digest())
+        .unwrap();
+    rig.read().await;
+    assert_eq!(rig.stand("example-tool"), Some(Stand::Approved));
+    let seen = rig
+        .request(Request::TakeBack { token: 1, base: String::from("example-tool") })
+        .await;
+    assert_eq!(rig.stand("example-tool"), Some(Stand::ToReview));
+    assert_eq!(seen, [], "the panel is closed");
+}
+
 #[tokio::test]
 async fn a_press_is_answered_without_a_store() {
     let mut rig = Rig::new(&["example-tool"]).await;
@@ -379,9 +470,9 @@ async fn a_press_is_answered_without_a_store() {
 #[tokio::test]
 async fn an_older_read_never_replaces_a_newer_one() {
     let mut rig = Rig::new(&["example-tool"]).await;
-    let older = rig.shell.aur.turn(|_| Ok(())).await;
+    let older = rig.shell.aur.turn(|_, _| Ok(())).await;
     rig.pc.approve("example-tool");
-    let newer = rig.shell.aur.turn(|_| Ok(())).await;
+    let newer = rig.shell.aur.turn(|_, _| Ok(())).await;
     for read in [newer, older] {
         let task = rig.shell.aur_event(Event::Read(read));
         rig.settle(task).await;
@@ -460,15 +551,15 @@ async fn one_press_leads_through_the_whole_update() {
         .await;
     assert_eq!(rig.button(), Some(Step::Update));
 
-    rig.request(Request::Run(Step::Update))
-        .await;
+    rig.press(Step::Update).await;
     assert_eq!(
         rig.started().await,
         Some(Launch::Install { total: 12, tools: vec![String::from("example-cc")] })
     );
     assert_eq!(
         rig.asks_for_a_pin().await,
-        [Seen::Sheet(KeyboardInteractivity::Exclusive)]
+        TAKES,
+        "the review asks, and no sheet opens"
     );
     assert_eq!(rig.sheet().list().highlights().count(), 1);
 
@@ -485,11 +576,11 @@ async fn one_press_leads_through_the_whole_update() {
         rig.started().await,
         Some(Launch::AurInstall { id: ready.id(), total: 1 })
     );
-    assert_eq!(rig.posts(), [], "the sheet says it");
+    assert_eq!(rig.posts(), [], "the review says it");
     assert_eq!(
         rig.asks_for_a_pin().await,
-        [Seen::Sheet(KeyboardInteractivity::Exclusive)],
-        "it takes the keyboard over from the review"
+        TAKES,
+        "the same panel asks again"
     );
     assert!(rig.shell.auth_has_keyboard());
     assert_eq!(rig.open_panel(), Some(Panel::AurReview));
@@ -519,6 +610,11 @@ async fn one_press_leads_through_the_whole_update() {
     let posts = rig.posts();
     assert_eq!(posts.len(), 1, "{posts:?}");
     assert_eq!(posts[0].summary, "1 AUR package updated");
+    assert_eq!(
+        rig.open_panel(),
+        None,
+        "nothing is left to review"
+    );
 }
 
 #[tokio::test]
@@ -542,13 +638,13 @@ async fn a_shell_that_starts_between_two_runs_takes_the_next_step_once() {
     // The next shell starts between the build and the second PIN.
     let pc = Pc::with(&["example-tool"]);
     pc.approve("example-tool");
-    pc.build(&["example-tool"]);
+    let ready = pc.build(&["example-tool"]);
     let mut rig = Rig::start(pc, None);
     rig.done(Kind::AurBuild).await;
     assert_eq!(rig.starts(), [], "the review is closed");
     let posts = rig.posts();
     assert_eq!(posts.len(), 1, "{posts:?}");
-    assert_eq!(actions(&posts[0]), [toast::INSTALL]);
+    assert_eq!(actions(&posts[0]), [installs(&ready)]);
 }
 
 #[tokio::test]
@@ -567,14 +663,21 @@ async fn a_shell_that_starts_during_the_second_pin_shows_what_it_installs() {
             ..Job::default()
         };
     });
-    rig.asks_for_a_pin().await;
+    assert_eq!(
+        rig.asks_for_a_pin().await,
+        TAKES,
+        "the panel opens for it, and no sheet"
+    );
+    assert!(rig.shows_run());
     assert_eq!(rig.sheet().text().title, "Install 1 AUR package");
-    assert_eq!(rig.sheet().list().highlights().count(), 0);
-    rig.read().await;
-    assert_eq!(rig.sheet().list().highlights().count(), 1);
+    assert_eq!(
+        rig.sheet().list().highlights().count(),
+        1,
+        "the panel opened and read what was built"
+    );
     rig.pc
         .store
-        .take_back("example-tool")
+        .take_back("example-tool", |_| Ok(false))
         .unwrap();
     rig.read().await;
     assert_eq!(
@@ -590,6 +693,7 @@ async fn a_failed_build_starts_again_only_by_its_button() {
     for base in ["example-tool", "example-lib"] {
         rig.pc.approve(base);
     }
+    rig.official(0);
     rig.read().await;
     rig.request(Request::Run(Step::Build))
         .await;
@@ -602,7 +706,7 @@ async fn a_failed_build_starts_again_only_by_its_button() {
         .unwrap();
     rig.pc
         .store
-        .take_back("example-tool")
+        .take_back("example-tool", |_| Ok(false))
         .unwrap();
     let log = PathBuf::from("/logs/aur-build-example-lib.log");
     let job = Job {
@@ -618,7 +722,6 @@ async fn a_failed_build_starts_again_only_by_its_button() {
     let posts = rig.posts();
     assert_eq!(posts.len(), 1, "{posts:?}");
     assert_eq!(actions(&posts[0]), [toast::log_key(&log)]);
-    rig.done(Kind::Install).await;
     assert_eq!(rig.starts(), []);
     assert_eq!(rig.button(), None);
 
@@ -655,6 +758,7 @@ async fn a_failed_build_does_not_replace_a_result_that_waits() {
         .store
         .set_failed("example-lib", &failure)
         .unwrap();
+    rig.official(0);
     rig.read().await;
     assert_eq!(rig.button(), Some(Step::Install));
 
@@ -726,6 +830,7 @@ async fn a_failed_build_starts_with_its_missing_tool() {
 async fn a_stopped_build_starts_again_after_the_next_update() {
     let mut rig = Rig::new(&["example-tool"]).await;
     rig.pc.approve("example-tool");
+    rig.official(0);
     rig.read().await;
     rig.open_review();
     rig.request(Request::Run(Step::Build))
@@ -734,15 +839,87 @@ async fn a_stopped_build_starts_again_after_the_next_update() {
     let job = Job { kind: Kind::AurBuild, ..Job::default() };
     rig.ended(Outcome::Cancelled, true, job)
         .await;
+    rig.official(12);
     rig.read().await;
     assert_eq!(rig.starts(), []);
     assert_eq!(rig.posts(), [], "the maintainer stopped it");
     assert_eq!(rig.stand("example-tool"), Some(Stand::Approved));
-    assert_eq!(rig.button(), Some(Step::Build));
+    assert_eq!(
+        rig.button(),
+        Some(Step::Update),
+        "the official updates still wait"
+    );
 
     rig.done(Kind::Install).await;
     let digest = files("example-tool").digest();
     assert_eq!(rig.starts(), [build("example-tool", digest)]);
+}
+
+#[tokio::test]
+async fn the_row_of_steps_follows_what_is_decided_during_the_update() {
+    let mut rig = Rig::new(&["example-tool", "example-lib"]).await;
+    rig.pc.approve("example-tool");
+    rig.read().await;
+    rig.open_review();
+    rig.press(Step::Update).await;
+    rig.started().await.unwrap();
+    let steps = |rig: &Rig| {
+        rig.shell
+            .aur
+            .way
+            .steps
+            .iter()
+            .map(|(_, label)| label.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        steps(&rig),
+        ["Update system", "Build 1", "Install 1"]
+    );
+    rig.pc.approve("example-lib");
+    rig.read().await;
+    assert_eq!(
+        steps(&rig),
+        ["Update system", "Build 2", "Install 2"]
+    );
+    for (token, base) in [(1, "example-tool"), (2, "example-lib")] {
+        let base = base.to_owned();
+        rig.request(Request::TakeBack { token, base })
+            .await;
+    }
+    assert_eq!(steps(&rig), ["Update system"]);
+
+    rig.pc.approve("example-tool");
+    rig.read().await;
+    rig.done(Kind::Install).await;
+    rig.started().await.unwrap();
+    rig.pc.approve("example-lib");
+    rig.read().await;
+    assert_eq!(
+        steps(&rig),
+        ["Update system", "Build 1", "Install 1"],
+        "the build has its packages"
+    );
+}
+
+#[tokio::test]
+async fn the_review_stays_open_while_something_is_left() {
+    let mut rig = Rig::new(&["example-tool", "example-lib"]).await;
+    rig.pc.approve("example-tool");
+    rig.official(0);
+    rig.read().await;
+    rig.open_review();
+    rig.press(Step::Build).await;
+    rig.started().await.unwrap();
+    rig.built().await;
+    rig.started().await.unwrap();
+    rig.pc
+        .installed("example-tool", "2.5.0-1");
+    rig.pc.store.drop_ready().unwrap();
+    rig.done(Kind::AurInstall).await;
+    assert_eq!(rig.stand("example-tool"), None);
+    assert_eq!(rig.stand("example-lib"), Some(Stand::ToReview));
+    assert_eq!(rig.open_panel(), Some(Panel::AurReview));
 }
 
 #[tokio::test]
@@ -751,10 +928,10 @@ async fn files_that_are_approved_during_a_build_wait_for_the_next_one() {
     for base in ["example-tool", "example-lib"] {
         rig.pc.approve(base);
     }
+    rig.official(0);
     rig.read().await;
     rig.open_review();
-    rig.request(Request::Run(Step::Build))
-        .await;
+    rig.press(Step::Build).await;
     rig.started().await.unwrap();
 
     let newer = loaded(
@@ -795,6 +972,7 @@ async fn files_that_are_approved_during_a_build_wait_for_the_next_one() {
     rig.ended(Outcome::Done, true, job)
         .await;
     assert_eq!(rig.starts(), []);
+    rig.counted();
     rig.request(Request::Run(Step::Build))
         .await;
     assert_eq!(rig.starts(), [build("example-tool", digest)]);
@@ -816,9 +994,10 @@ async fn a_run_that_cannot_start_is_told() {
 }
 
 #[tokio::test]
-async fn a_closed_review_gets_a_toast_and_no_sheet() {
+async fn a_closed_review_gets_a_toast_that_opens_it_for_the_pin() {
     let mut rig = Rig::new(&["example-tool"]).await;
     rig.pc.approve("example-tool");
+    rig.official(0);
     rig.read().await;
     rig.request(Request::Run(Step::Build))
         .await;
@@ -828,46 +1007,46 @@ async fn a_closed_review_gets_a_toast_and_no_sheet() {
     assert_eq!(rig.starts(), []);
     let posts = rig.posts();
     assert_eq!(posts.len(), 1, "{posts:?}");
-    assert_eq!(actions(&posts[0]), [toast::INSTALL]);
+    assert_eq!(actions(&posts[0]), [installs(&ready)]);
 
-    let task = rig.shell.updates_action(toast::INSTALL);
+    let task = rig
+        .shell
+        .updates_action(&installs(&ready));
     rig.settle(task).await;
+    assert!(rig.shows_run(), "the button was for the PIN");
     assert_eq!(
         rig.started().await,
         Some(Launch::AurInstall { id: ready.id(), total: 1 })
     );
-    assert_eq!(
-        rig.asks_for_a_pin().await,
-        [Seen::Sheet(KeyboardInteractivity::Exclusive)]
-    );
+    assert_eq!(rig.asks_for_a_pin().await, TAKES);
 }
 
 /// The review is open with the keyboard, and it started a build.
 async fn building() -> (Rig, window::Id) {
     let mut rig = Rig::new(&["example-tool"]).await;
     rig.pc.approve("example-tool");
+    rig.official(0);
     rig.read().await;
     let review = rig.open_review();
-    rig.request(Request::Run(Step::Build))
-        .await;
+    rig.press(Step::Build).await;
     rig.started().await.unwrap();
     (rig, review)
 }
 
 /// The toast offers the install, and nothing else happens.
-fn assert_offered_once(rig: &mut Rig) {
+fn assert_offered_once(rig: &mut Rig, ready: &Ready) {
     assert_eq!(rig.starts(), []);
     let posts = rig.posts();
     assert_eq!(posts.len(), 1, "{posts:?}");
-    assert_eq!(actions(&posts[0]), [toast::INSTALL]);
+    assert_eq!(actions(&posts[0]), [installs(ready)]);
 }
 
 #[tokio::test]
 async fn a_review_without_the_keyboard_gets_a_toast_and_no_sheet() {
     let (mut rig, review) = building().await;
     rig.keyboard(review, false);
-    rig.built().await;
-    assert_offered_once(&mut rig);
+    let ready = rig.built().await;
+    assert_offered_once(&mut rig, &ready);
     rig.keyboard(review, true);
     rig.read().await;
     assert_eq!(
@@ -879,11 +1058,78 @@ async fn a_review_without_the_keyboard_gets_a_toast_and_no_sheet() {
 }
 
 #[tokio::test]
+async fn a_build_that_ends_under_a_package_changes_only_the_button() {
+    let (mut rig, review) = building().await;
+    assert!(
+        rig.shell
+            .contents
+            .aur_review
+            .shows_run()
+    );
+    rig.review(aur_review::Message::Select(0))
+        .await;
+    let ready = rig.built().await;
+    assert_eq!(
+        rig.starts(),
+        [],
+        "a PIN field would cover the diff"
+    );
+    assert_eq!(
+        rig.posts(),
+        [],
+        "the button of the review says it"
+    );
+    assert!(
+        !rig.shell
+            .contents
+            .aur_review
+            .shows_run()
+    );
+    assert_eq!(rig.button(), Some(Step::Install));
+
+    rig.press(Step::Install).await;
+    assert_eq!(
+        rig.started().await,
+        Some(Launch::AurInstall { id: ready.id(), total: 1 })
+    );
+    assert_eq!(rig.asks_for_a_pin().await, TAKES);
+    assert_eq!(rig.shell.auth.host(), Some(review));
+}
+
+/// The rule of the maintainer: a closed panel stops nothing.
+#[tokio::test]
+async fn a_review_that_closes_during_its_build_leaves_the_install_to_a_toast() {
+    let (mut rig, _) = building().await;
+    let task = rig
+        .shell
+        .panel_command(Panel::AurReview, Op::Hide);
+    rig.settle(task).await;
+    assert_eq!(rig.open_panel(), None);
+    assert!(
+        rig.commands.try_recv().is_err(),
+        "no stop and no cancel"
+    );
+    let ready = rig.built().await;
+    assert_offered_once(&mut rig, &ready);
+
+    let task = rig
+        .shell
+        .updates_action(&installs(&ready));
+    rig.settle(task).await;
+    assert!(rig.shows_run(), "the button was for the PIN");
+    assert_eq!(
+        rig.started().await,
+        Some(Launch::AurInstall { id: ready.id(), total: 1 })
+    );
+    assert_eq!(rig.asks_for_a_pin().await, TAKES);
+}
+
+#[tokio::test]
 async fn no_sheet_opens_by_itself_under_the_lock() {
     let (mut rig, _) = building().await;
     rig.lock(true).await;
-    rig.built().await;
-    assert_offered_once(&mut rig);
+    let ready = rig.built().await;
+    assert_offered_once(&mut rig, &ready);
     rig.lock(false).await;
     rig.read().await;
     assert_eq!(rig.starts(), [], "the toast says it already");
@@ -921,7 +1167,7 @@ async fn nothing_starts_until_the_unit_of_the_run_before_is_gone() {
 async fn a_run_that_started_in_between_leaves_the_next_step_to_the_toast() {
     let mut rig = Rig::new(&["example-tool"]).await;
     rig.pc.approve("example-tool");
-    rig.pc.build(&["example-tool"]);
+    let ready = rig.pc.build(&["example-tool"]);
     rig.read().await;
     rig.open_review();
     rig.job
@@ -939,13 +1185,14 @@ async fn a_run_that_started_in_between_leaves_the_next_step_to_the_toast() {
     assert_eq!(rig.starts(), []);
     let posts = rig.posts();
     assert_eq!(posts.len(), 1, "{posts:?}");
-    assert_eq!(actions(&posts[0]), [toast::INSTALL]);
+    assert_eq!(actions(&posts[0]), [installs(&ready)]);
 }
 
 #[tokio::test]
 async fn a_build_that_was_started_by_hand_needs_no_toast() {
     let mut rig = Rig::new(&["example-tool"]).await;
     rig.pc.approve("example-tool");
+    rig.official(0);
     rig.read().await;
     let ended = || Ended {
         run_id: String::from("1"),
@@ -1015,6 +1262,7 @@ async fn no_run_starts_beside_another() {
 async fn the_button_of_an_old_toast_opens_the_review() {
     for key in [toast::REVIEW, toast::BUILD, toast::INSTALL] {
         let mut rig = Rig::new(&["example-tool"]).await;
+        rig.official(0);
         let task = rig.shell.updates_action(key);
         rig.settle(task).await;
         assert_eq!(rig.starts(), [], "{key}");
@@ -1049,8 +1297,7 @@ async fn nothing_starts_by_hand_between_two_runs() {
     rig.pc.approve("example-tool");
     rig.read().await;
     rig.open_review();
-    rig.request(Request::Run(Step::Update))
-        .await;
+    rig.press(Step::Update).await;
     rig.started().await.unwrap();
 
     let gap = |rig: &Rig| rig.shell.updates.view.gap;
@@ -1122,6 +1369,8 @@ async fn the_button_comes_back_when_nothing_follows_a_run() {
     }
 
     // A run whose start failed has no end.
+    rig.official(0);
+    rig.counted();
     rig.request(Request::Run(Step::Build))
         .await;
     assert_eq!(rig.starts().len(), 1);
@@ -1159,4 +1408,488 @@ async fn a_late_end_of_an_earlier_run_does_not_bring_the_last_one_back() {
     rig.request(Request::Run(Step::Update))
         .await;
     assert_eq!(rig.refreshed, refreshed + 3);
+}
+
+#[tokio::test]
+async fn the_button_in_the_hub_asks_for_the_pin_when_nothing_is_to_review() {
+    let mut rig = Rig::new(&[]).await;
+    rig.update().await;
+    assert!(
+        rig.shows_run(),
+        "at once, not with the first word of it"
+    );
+    assert_eq!(
+        rig.started().await,
+        Some(Launch::Install { total: 12, tools: Vec::new() })
+    );
+    assert_eq!(rig.asks_for_a_pin().await, TAKES);
+
+    let mut rig = Rig::new(&["example-tool"]).await;
+    rig.pc.approve("example-tool");
+    rig.read().await;
+    rig.update().await;
+    assert_eq!(
+        rig.started().await,
+        Some(Launch::Install { total: 12, tools: Vec::new() })
+    );
+
+    let mut rig = Rig::new(&["example-tool"]).await;
+    rig.pc.approve("example-tool");
+    rig.read().await;
+    rig.official(0);
+    rig.update().await;
+    assert!(rig.shows_run());
+    assert_eq!(
+        rig.started().await,
+        Some(build(
+            "example-tool",
+            files("example-tool").digest()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn the_button_in_the_hub_shows_first_what_is_to_review() {
+    let mut rig = Rig::new(&["example-lib", "example-tool"]).await;
+    rig.pc.approve("example-lib");
+    rig.read().await;
+    rig.update().await;
+    assert!(
+        !rig.shows_run()
+            && !rig
+                .shell
+                .contents
+                .aur_review
+                .shows_system()
+    );
+    assert_eq!(rig.starts(), [], "a package waits for its review");
+
+    rig.press(Step::Update).await;
+    assert!(rig.shows_run(), "what is not approved waits");
+    assert_eq!(
+        rig.started().await,
+        Some(Launch::Install { total: 12, tools: Vec::new() })
+    );
+}
+
+/// A build against old libraries can be broken after the next system update.
+#[tokio::test]
+async fn nothing_is_built_while_the_official_updates_are_not_known() {
+    let system = Some(Launch::Install { total: 12, tools: Vec::new() });
+    let unknown = Some(Launch::Install { total: 0, tools: Vec::new() });
+    for (outcome, wanted) in [(Outcome::Cancelled, system), (Outcome::Failed, unknown.clone())] {
+        let mut rig = Rig::new(&["example-tool"]).await;
+        rig.pc.approve("example-tool");
+        rig.read().await;
+        rig.update().await;
+        rig.started().await.unwrap();
+        rig.ended(outcome, true, Job::default())
+            .await;
+        rig.update().await;
+        assert_eq!(rig.started().await, wanted, "{outcome:?}");
+    }
+
+    let mut rig = Rig::new(&["example-tool"]).await;
+    rig.pc.approve("example-tool");
+    rig.read().await;
+    rig.counts
+        .send_modify(|state| state.updates = Updates::default());
+    rig.update().await;
+    assert_eq!(
+        rig.started().await,
+        unknown,
+        "before the first check"
+    );
+    assert_eq!(rig.sheet().text().title, "Install updates");
+}
+
+#[tokio::test]
+async fn the_button_in_the_hub_starts_nothing_beside_a_run() {
+    let mut rig = Rig::new(&["example-tool"]).await;
+    rig.pc.approve("example-tool");
+    rig.official(0);
+    rig.read().await;
+    rig.request(Request::Run(Step::Build))
+        .await;
+    rig.update().await;
+    assert!(
+        rig.shows_run(),
+        "the job has not answered the start yet"
+    );
+    rig.started().await.unwrap();
+    rig.update().await;
+    assert!(rig.shows_run());
+    assert_eq!(rig.starts(), []);
+    let job = Job { kind: Kind::AurBuild, ..Job::default() };
+    rig.over(Outcome::Done, &job).await;
+    rig.update().await;
+    assert!(rig.shows_run(), "the next step is not known yet");
+    assert_eq!(rig.starts(), []);
+
+    let mut rig = Rig::new(&[]).await;
+    rig.official(0);
+    rig.update().await;
+    assert_eq!(rig.starts(), [], "nothing waits");
+}
+
+#[tokio::test]
+async fn a_start_over_ipc_opens_the_panel_at_the_run() {
+    let mut rig = Rig::new(&["example-tool"]).await;
+    let task = rig
+        .shell
+        .updates_request(updates::Request::Start);
+    rig.settle(task).await;
+    assert!(rig.shows_run());
+    rig.started().await.unwrap();
+    assert_eq!(rig.asks_for_a_pin().await, TAKES);
+}
+
+/// The panel was closed right after the press.
+#[tokio::test]
+async fn the_pin_opens_the_closed_panel_again() {
+    for panel in [None, Some(Panel::Launcher)] {
+        let mut rig = Rig::new(&[]).await;
+        rig.update().await;
+        rig.started().await.unwrap();
+        let task = rig
+            .shell
+            .panel_command(Panel::AurReview, Op::Hide);
+        rig.settle(task).await;
+        if let Some(panel) = panel {
+            let _ = open(&mut rig.shell, panel);
+        }
+        assert_eq!(
+            rig.asks_for_a_pin().await,
+            TAKES,
+            "over {panel:?}"
+        );
+        assert!(rig.shows_run());
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_leaves_only_what_is_to_review_on_the_screen() {
+    let mut rig = Rig::new(&[]).await;
+    rig.update().await;
+    rig.started().await.unwrap();
+    rig.asks_for_a_pin().await;
+    rig.over(Outcome::Cancelled, &Job::default())
+        .await;
+    assert!(
+        rig.shows_run(),
+        "the list of the system does not flash by"
+    );
+    rig.cancelled().await;
+    assert_eq!(rig.open_panel(), None);
+
+    let mut rig = Rig::new(&["example-tool"]).await;
+    rig.update().await;
+    rig.press(Step::Update).await;
+    rig.started().await.unwrap();
+    rig.asks_for_a_pin().await;
+    rig.cancelled().await;
+    assert_eq!(rig.open_panel(), Some(Panel::AurReview));
+    assert!(
+        !rig.shows_run()
+            && !rig
+                .shell
+                .contents
+                .aur_review
+                .shows_system()
+    );
+}
+
+#[tokio::test]
+async fn the_panel_closes_after_a_system_update_when_nothing_is_left() {
+    for (bases, left) in [(&[][..], None), (&["example-tool"][..], Some(Panel::AurReview))] {
+        let mut rig = Rig::new(bases).await;
+        rig.update().await;
+        rig.press(Step::Update).await;
+        rig.started().await.unwrap();
+        rig.done(Kind::Install).await;
+        assert_eq!(rig.open_panel(), left, "{bases:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_panel_stays_while_official_updates_wait() {
+    let mut rig = Rig::new(&[]).await;
+    rig.update().await;
+    rig.started().await.unwrap();
+    rig.ended(Outcome::Failed, true, Job::default())
+        .await;
+    assert_eq!(
+        rig.open_panel(),
+        Some(Panel::AurReview),
+        "the update failed"
+    );
+
+    for (official, left) in [(12, Some(Panel::AurReview)), (0, None)] {
+        let mut rig = Rig::new(&["example-tool"]).await;
+        rig.pc.approve("example-tool");
+        rig.pc.build(&["example-tool"]);
+        rig.read().await;
+        rig.official(official);
+        rig.update().await;
+        assert!(matches!(
+            rig.started().await,
+            Some(Launch::AurInstall { .. })
+        ));
+        rig.pc
+            .installed("example-tool", "2.5.0-1");
+        rig.pc
+            .store
+            .set_installed("example-tool", &files("example-tool").digest())
+            .unwrap();
+        rig.pc.store.drop_ready().unwrap();
+        rig.done(Kind::AurInstall).await;
+        assert!(rig.shell.aur.desk.is_empty());
+        assert_eq!(
+            rig.open_panel(),
+            left,
+            "{official} official updates"
+        );
+    }
+}
+
+/// The end of a run can be read after the next one started.
+#[tokio::test]
+async fn the_late_end_of_a_run_does_not_close_the_panel_of_the_next_one() {
+    let mut rig = Rig::new(&[]).await;
+    rig.update().await;
+    rig.started().await.unwrap();
+    rig.over(Outcome::Done, &Job::default())
+        .await;
+    let ended = Ended {
+        run_id: String::from("1"),
+        kind: Kind::Install,
+        outcome: Outcome::Done,
+        unit_gone: true,
+        job: Box::new(Job::default()),
+    };
+    rig.job.send_modify(|state| {
+        state.run_id = String::from("2");
+        state.unit_active = true;
+        state.job =
+            Job { id: Some(String::from("2")), phase: Some(Phase::Running), ..Job::default() };
+    });
+    rig.changed().await;
+    rig.effects(vec![Effect::Ended(ended)])
+        .await;
+    assert!(rig.shows_run());
+}
+
+#[tokio::test]
+async fn the_panel_has_the_last_check_from_its_opening_on() {
+    let mut rig = Rig::new(&[]).await;
+    rig.open_review();
+    assert!(
+        rig.shell
+            .contents
+            .aur_review
+            .shows_system()
+    );
+    assert_eq!(rig.shell.aur.system.official, 12);
+    rig.official(3);
+    assert_eq!(rig.shell.aur.system.official, 12);
+    let task = rig.shell.aur_event(Event::Counted);
+    rig.settle(task).await;
+    assert_eq!(rig.shell.aur.system.official, 3);
+}
+
+/// A check and a press can come in one frame, and then the press is for the button before it.
+#[tokio::test]
+async fn a_press_on_the_button_of_before_a_check_starts_nothing() {
+    for (now, pressed, next) in [(3, Step::Build, Step::Update), (0, Step::Update, Step::Build)] {
+        let mut rig = Rig::new(&["example-tool"]).await;
+        rig.pc.approve("example-tool");
+        rig.read().await;
+        rig.open_review();
+        rig.official(now);
+        let refreshed = rig.refreshed;
+        rig.press(pressed).await;
+        assert_eq!(rig.starts(), [], "{pressed:?}");
+        assert!(
+            rig.refreshed > refreshed,
+            "the button is drawn again"
+        );
+        assert!(!rig.shows_run());
+        rig.press(next).await;
+        assert_eq!(rig.starts().len(), 1, "{next:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_package_is_built_again_only_after_the_system_update() {
+    let digest = files("example-tool").digest();
+    let direct = build("example-tool", digest);
+    let update = |total| Launch::Install { total, tools: Vec::new() };
+    for (official, wanted) in [(Some(0), direct.clone()), (Some(12), update(12)), (None, update(0))]
+    {
+        let mut rig = Rig::new(&["example-tool"]).await;
+        rig.pc.approve("example-tool");
+        let failure = Failure { digest, error: String::from("cc") };
+        rig.pc
+            .store
+            .set_failed("example-tool", &failure)
+            .unwrap();
+        rig.read().await;
+        match official {
+            Some(count) => rig.official(count),
+            None => {
+                rig.counts
+                    .send_modify(|state| state.updates = Updates::default());
+            }
+        }
+        let request = Request::BuildAgain(String::from("example-tool"));
+        rig.request(request).await;
+        assert_eq!(
+            rig.started().await.as_ref(),
+            Some(&wanted),
+            "{official:?}"
+        );
+        if wanted != direct {
+            rig.done(Kind::Install).await;
+            assert_eq!(
+                rig.starts(),
+                std::slice::from_ref(&direct),
+                "{official:?}"
+            );
+        }
+    }
+}
+
+/// The Hub has the counts of a check before the packages of it are read.
+#[tokio::test]
+async fn the_button_in_the_hub_knows_the_packages_of_the_last_check() {
+    let mut rig = Rig::new(&[]).await;
+    assert!(rig.shell.aur.desk.is_empty());
+    rig.pc
+        .installed("example-tool", "2.4.1-1");
+    rig.waits
+        .send_replace(found(&["example-tool"]));
+    rig.update().await;
+    assert_eq!(rig.stand("example-tool"), Some(Stand::ToReview));
+    assert!(!rig.shows_run());
+    assert_eq!(rig.starts(), [], "a package waits for its review");
+}
+
+#[tokio::test]
+async fn a_start_over_ipc_between_two_runs_leaves_the_next_step_alone() {
+    let mut rig = Rig::new(&["example-tool"]).await;
+    rig.pc.approve("example-tool");
+    rig.read().await;
+    rig.update().await;
+    rig.started().await.unwrap();
+    rig.over(Outcome::Done, &Job::default())
+        .await;
+    let task = rig
+        .shell
+        .updates_request(updates::Request::Start);
+    rig.settle(task).await;
+    assert_eq!(rig.starts(), []);
+    assert!(rig.shows_run());
+    rig.done(Kind::Install).await;
+    let digest = files("example-tool").digest();
+    assert_eq!(rig.starts(), [build("example-tool", digest)]);
+}
+
+#[tokio::test]
+async fn an_old_toast_does_not_install_a_newer_result() {
+    let mut rig = Rig::new(&["example-tool", "example-lib"]).await;
+    for base in ["example-tool", "example-lib"] {
+        rig.pc.approve(base);
+    }
+    let old = rig.pc.build(&["example-tool"]);
+    let new = rig.pc.build(&["example-lib"]);
+    rig.read().await;
+    for (ready, wanted) in [
+        (&old, None),
+        (
+            &new,
+            Some(Launch::AurInstall { id: new.id(), total: 1 }),
+        ),
+    ] {
+        let task = rig
+            .shell
+            .updates_action(&installs(ready));
+        rig.settle(task).await;
+        assert_eq!(rig.started().await, wanted);
+        assert_eq!(rig.open_panel(), Some(Panel::AurReview));
+    }
+}
+
+#[tokio::test]
+async fn official_updates_that_a_check_finds_during_an_install_keep_the_panel() {
+    for (adopted, found, left) in [
+        (false, 12, Some(Panel::AurReview)),
+        (false, 0, None),
+        (true, 12, Some(Panel::AurReview)),
+        (true, 0, None),
+    ] {
+        let pc = Pc::with(&["example-tool"]);
+        pc.approve("example-tool");
+        pc.build(&["example-tool"]);
+        let mut rig = Rig::start(pc, None);
+        rig.counts
+            .send_modify(|state| state.updates = Updates::default());
+        rig.read().await;
+        rig.open_review();
+        if adopted {
+            rig.job.send_modify(|state| {
+                state.run_id = String::from("1");
+                state.unit_active = true;
+                state.job = Job {
+                    id: Some(String::from("1")),
+                    kind: Kind::AurInstall,
+                    phase: Some(Phase::Running),
+                    ..Job::default()
+                };
+            });
+            rig.changed().await;
+        } else {
+            rig.press(Step::Install).await;
+            rig.started().await.unwrap();
+        }
+        rig.counts.send_modify(|state| {
+            state.updates.ready = true;
+            state.updates.counted = Some(Instant::now());
+            state.updates.official = found;
+        });
+        let task = rig.shell.aur_event(Event::Counted);
+        rig.settle(task).await;
+        rig.pc
+            .installed("example-tool", "2.5.0-1");
+        rig.pc.store.drop_ready().unwrap();
+        rig.done(Kind::AurInstall).await;
+        assert!(rig.shell.aur.desk.is_empty());
+        assert_eq!(rig.open_panel(), left, "{adopted} {found}");
+    }
+}
+
+#[tokio::test]
+async fn the_first_pin_has_no_list_from_before_the_last_run() {
+    let mut rig = Rig::new(&["example-tool"]).await;
+    rig.pc.approve("example-tool");
+    rig.read().await;
+    rig.counts.send_modify(|state| {
+        state.updates.packages = vec![deskshell_system::Package {
+            name: String::from("glibc"),
+            old: String::from("2.42-1"),
+            new: String::from("2.42-2"),
+            ..Default::default()
+        }];
+    });
+    for (outcome, title, rows) in
+        [(Outcome::Failed, "Install 12 updates", 1), (Outcome::Cancelled, "Install updates", 0)]
+    {
+        rig.request(Request::Run(Step::Update))
+            .await;
+        rig.started().await.unwrap();
+        rig.asks_for_a_pin().await;
+        assert_eq!(rig.sheet().text().title, title);
+        assert_eq!(rig.sheet().list().highlights().count(), rows);
+        rig.ended(outcome, true, Job::default())
+            .await;
+    }
 }

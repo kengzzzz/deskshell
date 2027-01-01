@@ -3,24 +3,26 @@
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use deskshell_notify::Command as NotifyCommand;
 use deskshell_pacman::Config;
-use deskshell_pacman::review::{Stand, Store, Waiting};
-use deskshell_system::State as SystemState;
-use deskshell_system::install::{Ended, Kind, Launch};
+use deskshell_pacman::review::{Stand, Store, Waiting, take_back};
+use deskshell_system::install::{Ended, Kind, Launch, Outcome};
+use deskshell_system::{State as SystemState, Updates};
 use iced::futures::{Stream, StreamExt, stream};
 use iced::{Subscription, Task, window};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
+use super::install::LIST_TICK;
 use super::{Message, Shell, bars, hub};
 use crate::aur::desk::Desk;
-use crate::aur::step::{self, Step};
+use crate::aur::step::{self, Step, Watch, Way};
 use crate::aur::{Inputs, Request};
 use crate::feed::Feed;
 use crate::panel::{self, aur_review};
-use crate::panels::{Op, Panel};
+use crate::panels::{Op, Open, Panel};
 use crate::services::AurWaits;
 use crate::updates::sheet::Plan;
 
@@ -30,9 +32,11 @@ type Waits = watch::Receiver<AurWaits>;
 pub enum Event {
     /// An update check had an answer.
     Checked,
-    /// The system service or a run changed, maybe the number of updates.
+    /// The system service or a run changed, maybe the official updates, or their age did.
     Counted,
     Read(Option<Read>),
+    /// The button in the Hub was pressed. The desk can be older than the counts beside it.
+    Update(Option<Read>),
     Stored {
         token: u64,
         read: Option<Read>,
@@ -64,6 +68,11 @@ pub(super) struct AurLink {
     turns: Arc<Mutex<u64>>,
     turn: u64,
     pub(super) desk: Desk,
+    way: Way,
+    /// A copy for the open panel, which cannot borrow from the service.
+    system: Updates,
+    /// There were official updates when they were last known during this run.
+    official_waited: bool,
 }
 
 impl AurLink {
@@ -76,18 +85,27 @@ impl AurLink {
             turns: Arc::default(),
             turn: 0,
             desk: Desk::default(),
+            way: Way::default(),
+            system: Updates::default(),
+            official_waited: false,
         }
     }
 
-    pub(super) fn inputs(&self, official: u32) -> Inputs<'_> {
-        Inputs { desk: &self.desk, official, config: self.config.as_ref() }
+    pub(super) fn inputs(&self, official: Option<u32>) -> Inputs<'_> {
+        Inputs {
+            desk: &self.desk,
+            official,
+            system: &self.system,
+            config: self.config.as_ref(),
+            way: &self.way,
+        }
     }
 
     /// `write` and the read after it run on a thread of their own. None without a store, or when
     /// the thread did not end well.
     fn turn<W>(&self, write: W) -> impl Future<Output = Option<Read>> + Send + use<W>
     where
-        W: FnOnce(&Store) -> io::Result<()> + Send + 'static,
+        W: FnOnce(&Config, &Store) -> io::Result<()> + Send + 'static,
     {
         let sources = self
             .config
@@ -102,7 +120,7 @@ impl AurLink {
                     let mut turn = turns
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner);
-                    let wrote = write(&Store::new(config.state.clone()));
+                    let wrote = write(&config, &Store::new(config.state.clone()));
                     *turn += 1;
                     (*turn, wrote.map_err(|err| err.to_string()))
                 };
@@ -182,7 +200,11 @@ impl Hash for Counts {
 fn official_changes(counts: &Counts) -> impl Stream<Item = ()> + use<> {
     let read = |receiver: &watch::Receiver<SystemState>| {
         let updates = &receiver.borrow().updates;
-        (updates.official, updates.counted)
+        (
+            updates.official,
+            updates.counted,
+            updates.checking,
+        )
     };
     let last = read(&counts.receiver);
     stream::unfold(
@@ -221,12 +243,17 @@ impl Shell {
                 Subscription::run_with(counts, official_changes)
                     .map(|_| Message::Aur(Event::Counted)),
             );
+            if self.contents.aur_review.shows_system() {
+                subscriptions.push(
+                    iced::time::every(LIST_TICK).map(|_: Instant| Message::Aur(Event::Counted)),
+                );
+            }
         }
         subscriptions
     }
 
     pub(super) fn aur_read(&self) -> Task<Message> {
-        Task::perform(self.aur.turn(|_| Ok(())), |read| {
+        Task::perform(self.aur.turn(|_, _| Ok(())), |read| {
             Message::Aur(Event::Read(read))
         })
     }
@@ -237,8 +264,12 @@ impl Shell {
                 self.aur.checked();
                 self.aur_read()
             }
-            Event::Counted => self.aur_changed(),
+            Event::Counted => {
+                self.aur_copy_system();
+                self.aur_changed()
+            }
             Event::Read(read) => self.aur_take(read),
+            Event::Update(read) => Task::batch([self.aur_take(read), self.aur_next()]),
             Event::Stored { token, read } => {
                 let result = answer(read.as_ref());
                 if let Err(error) = &result {
@@ -274,13 +305,33 @@ impl Shell {
                     );
                     return taken;
                 }
-                Task::batch([taken, self.aur_after(&ended)])
+                let over =
+                    running.is_none() && self.aur.desk.is_empty() && !self.official_left(&ended);
+                let close = if over && self.aur_review_open().is_some() {
+                    info!("nothing is left to do, the panel closes");
+                    self.panel_command(Panel::AurReview, Op::Hide)
+                } else {
+                    Task::none()
+                };
+                Task::batch([taken, self.aur_after(&ended), close])
             }
+        }
+    }
+
+    /// After a cancel they wait too, but the maintainer wants to leave.
+    fn official_left(&self, ended: &Ended) -> bool {
+        match (ended.kind, ended.outcome) {
+            (_, Outcome::Cancelled) | (Kind::Install, Outcome::Done) => false,
+            (Kind::Install, Outcome::Failed) => true,
+            (Kind::AurBuild | Kind::AurInstall, _) => self.aur.official_waited,
         }
     }
 
     fn aur_take(&mut self, read: Option<Read>) -> Task<Message> {
         if read.is_some_and(|read| self.aur.take(read)) {
+            if step::now(&self.updates.view) == Some(Kind::Install) {
+                self.aur.way.decided(&self.aur.desk);
+            }
             Task::batch([
                 self.aur_changed(),
                 self.hub_changed(hub::Change::Aur),
@@ -295,25 +346,46 @@ impl Shell {
         self.aur_tell_review(aur_review::Message::Refresh)
     }
 
+    pub(super) fn aur_copy_system(&mut self) {
+        if let Some((_, state)) = &self.bar.links().system {
+            self.aur
+                .system
+                .clone_from(&state.borrow().updates);
+        }
+        if let Some(count) = self.official_updates() {
+            self.aur.official_waited = count > 0;
+        }
+    }
+
+    pub(super) fn aur_review_open(&self) -> Option<Open<window::Id>> {
+        self.panels
+            .current()
+            .copied()
+            .filter(|open| open.panel == Panel::AurReview)
+    }
+
     /// Keys that go to another window must not go into a PIN field, and under the lock nobody sees
-    /// a sheet.
-    fn aur_review_has_keyboard(&self) -> bool {
-        !self.auth.session_locked()
-            && self
-                .panels
-                .current()
-                .is_some_and(|open| {
-                    open.panel == Panel::AurReview && self.keyboard_focus.contains(&open.id)
-                })
+    /// one.
+    fn aur_watch(&self) -> Watch {
+        let seen = self
+            .aur_review_open()
+            .is_some_and(|open| self.keyboard_focus.contains(&open.id));
+        if !seen || self.auth.session_locked() {
+            Watch::Away
+        } else if self.contents.aur_review.shows_run() {
+            Watch::Run
+        } else {
+            Watch::Package
+        }
     }
 
     fn aur_tell_review(&self, message: aur_review::Message) -> Task<Message> {
-        match self.panels.current() {
-            Some(open) if open.panel == Panel::AurReview => Task::done(Message::Panel(
+        match self.aur_review_open() {
+            Some(open) => Task::done(Message::Panel(
                 open.id,
                 panel::Message::AurReview(message),
             )),
-            _ => Task::none(),
+            None => Task::none(),
         }
     }
 
@@ -321,7 +393,9 @@ impl Shell {
         match request {
             Request::Approve { token, loaded } => {
                 info!(base = loaded.waiting.base, digest = %loaded.digest, "an AUR package is approved");
-                let write = move |store: &Store| store.approve(&loaded.approval(), &loaded.files);
+                let write = move |_: &Config, store: &Store| {
+                    store.approve(&loaded.approval(), &loaded.files)
+                };
                 Task::perform(self.aur.turn(write), move |read| {
                     Message::Aur(Event::Stored { token, read })
                 })
@@ -333,7 +407,7 @@ impl Shell {
                 );
                 Task::perform(
                     self.aur
-                        .turn(move |store| store.take_back(&base)),
+                        .turn(move |config, _| take_back(config, &base)),
                     move |read| Message::Aur(Event::Stored { token, read }),
                 )
             }
@@ -344,16 +418,18 @@ impl Shell {
                 }
                 self.aur_read()
             }
-            Request::Run(step) if self.updates.view.gap.is_some() => {
-                debug!(?step, "another run goes on, dropped");
-                Task::none()
+            // The button can be older than the last check, because a press and a check can come
+            // in the same frame.
+            Request::Run(step) if !self.aur_offers(step) => {
+                debug!(?step, "it is not the next step any more, dropped");
+                self.aur_changed()
             }
             Request::Run(step) => self.aur_run(step),
         }
     }
 
-    /// The failure stays until the runner starts the build. With a missing build tool the Install
-    /// run comes first, and its end builds only what does not count as failed.
+    /// The failure stays until the runner starts the build. When the Install run has to come first,
+    /// its end builds only what does not count as failed.
     fn aur_build_again(&mut self, base: String) -> Task<Message> {
         let desk = &self.aur.desk;
         let failed = desk.entries.iter().find(|entry| {
@@ -367,13 +443,13 @@ impl Shell {
             debug!(base, "it cannot be built again now");
             return Task::none();
         };
-        if entry.needs.tools.is_empty() {
+        if entry.needs.tools.is_empty() && self.official_updates() == Some(0) {
             let bases = vec![(base, approval.digest)];
-            return self.aur_launch(Launch::AurBuild { bases });
+            return self.aur_launch(Launch::AurBuild { bases }, false);
         }
         Task::perform(
             self.aur
-                .turn(move |store| store.clear_failed(&base)),
+                .turn(move |_, store| store.clear_failed(&base)),
             |read| Message::Aur(Event::Again(read)),
         )
     }
@@ -381,7 +457,7 @@ impl Shell {
     pub(super) fn aur_run(&mut self, step: Step) -> Task<Message> {
         let inputs = self.aur.inputs(self.official_updates());
         match step::launch(step, inputs) {
-            Some(launch) => self.aur_launch(launch),
+            Some(launch) => self.aur_launch(launch, false),
             None => {
                 debug!(?step, "nothing is left to run");
                 Task::none()
@@ -389,12 +465,18 @@ impl Shell {
         }
     }
 
-    fn aur_launch(&mut self, launch: Launch) -> Task<Message> {
+    fn aur_launch(&mut self, launch: Launch, follows: bool) -> Task<Message> {
         if self.updates.busy() {
             debug!(?launch, "another run is active, dropped");
             return Task::none();
         }
         info!(?launch, "a run starts");
+        self.aur.official_waited = self
+            .official_updates()
+            .is_some_and(|count| count > 0);
+        self.aur
+            .way
+            .starts(&launch, &self.aur.desk, follows);
         self.auth
             .state
             .updates
@@ -406,17 +488,13 @@ impl Shell {
     }
 
     pub(super) fn aur_ended(&self, ended: Ended) -> Task<Message> {
-        Task::perform(self.aur.turn(|_| Ok(())), move |read| {
+        Task::perform(self.aur.turn(|_, _| Ok(())), move |read| {
             Message::Aur(Event::Ended { ended, read })
         })
     }
 
     fn aur_after(&mut self, ended: &Ended) -> Task<Message> {
-        let next = step::after(
-            ended,
-            &self.aur.desk,
-            self.aur_review_has_keyboard(),
-        );
+        let next = step::after(ended, &self.aur.desk, self.aur_watch());
         info!(
             run_id = ended.run_id,
             kind = ended.kind.name(),
@@ -433,19 +511,57 @@ impl Shell {
             .step
             .and_then(|step| step::launch(step, inputs))
         {
-            Some(launch) => self.aur_launch(launch),
+            Some(launch) => self.aur_launch(launch, true),
             None => Task::none(),
+        }
+    }
+
+    /// The button in the Hub.
+    pub(super) fn aur_update(&self) -> Task<Message> {
+        Task::perform(self.aur.turn(|_, _| Ok(())), |read| {
+            Message::Aur(Event::Update(read))
+        })
+    }
+
+    /// Nothing may start by hand while a run goes on or its end is not followed up.
+    fn aur_goes_on(&self) -> bool {
+        self.updates.busy() || self.updates.view.gap.is_some()
+    }
+
+    fn aur_offers(&self, step: Step) -> bool {
+        let inputs = self.aur.inputs(self.official_updates());
+        !self.aur_goes_on() && step::next(inputs) == Some(step)
+    }
+
+    /// What waits for a review comes before the run.
+    fn aur_next(&mut self) -> Task<Message> {
+        let waits = self.aur.desk.count(Stand::ToReview) > 0;
+        let goes_on = self.aur_goes_on();
+        let inputs = self.aur.inputs(self.official_updates());
+        match step::next(inputs).filter(|_| !waits && !goes_on) {
+            Some(step) => self.aur_start(step),
+            None => self.panel_command(Panel::AurReview, Op::Show),
+        }
+    }
+
+    /// The run starts first, because the panel opens at a run that goes on.
+    fn aur_start(&mut self, step: Step) -> Task<Message> {
+        let run = self.aur_run(step);
+        Task::batch([run, self.panel_command(Panel::AurReview, Op::Show)])
+    }
+
+    pub(super) fn aur_start_if_free(&mut self, step: Step) -> Task<Message> {
+        if self.aur_goes_on() {
+            self.panel_command(Panel::AurReview, Op::Show)
+        } else {
+            self.aur_start(step)
         }
     }
 
     /// The button of a notification, which can be older than the last change.
     pub(super) fn aur_action(&mut self, step: Step) -> Task<Message> {
-        let ready = match step {
-            Step::Install => self.aur.desk.ready.is_some(),
-            Step::Update | Step::Build => self.aur.desk.builds().next().is_some(),
-        };
-        if ready && !self.updates.busy() && self.updates.view.gap.is_none() {
-            self.aur_run(step)
+        if self.aur_offers(step) {
+            self.aur_start(step)
         } else {
             self.panel_command(Panel::AurReview, Op::Show)
         }

@@ -68,7 +68,7 @@ The card is 480 pixels wide, hangs under the bar and takes no keyboard. Its seco
 
 | Case | Why |
 | --- | --- |
-| The sheet for admin prompts or for the update install is open | The sheet has a touch step of its own |
+| The sheet for admin prompts is open, or the [panel of the updates](updates.md#the-panel) asks for the PIN | Both have a touch step of their own |
 | The [keyring prompt](keyring.md#the-yubikey) waits for the YubiKey | That prompt says it itself |
 | The wait began under the [lock screen](lock.md) | The touch is for the unlock, and the lock shows it |
 

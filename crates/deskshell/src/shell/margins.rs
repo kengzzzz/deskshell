@@ -1,16 +1,40 @@
-//! Margin, size, keyboard and close requests, one in flight per surface, so none overtakes an
-//! older one.
+//! Margin, size, layer, keyboard and close requests, one in flight per surface, so none overtakes
+//! an older one.
 
 use iced::{Task, window};
-use iced_exwlshell::reexport::{Anchor, KeyboardInteractivity, LayerSize, Margin};
+use iced_exwlshell::reexport::{Anchor, KeyboardInteractivity, Layer, LayerSize, Margin};
 
 use super::Message;
+
+#[derive(Debug, Clone, Copy)]
+enum Keyboard {
+    Take,
+    Share,
+}
+
+impl Keyboard {
+    fn requests(self, id: window::Id) -> Vec<Message> {
+        let layer = |layer| Message::LayerChange { id, layer };
+        let keyboard = |keyboard_interactivity| Message::KeyboardInteractivityChange {
+            id,
+            keyboard_interactivity,
+        };
+        match self {
+            Self::Take => vec![
+                layer(Layer::Overlay),
+                keyboard(KeyboardInteractivity::OnDemand),
+                keyboard(KeyboardInteractivity::Exclusive),
+            ],
+            Self::Share => vec![keyboard(KeyboardInteractivity::OnDemand), layer(Layer::Top)],
+        }
+    }
+}
 
 #[derive(Debug, Default, Clone, Copy)]
 struct Pending {
     margin: Option<Margin>,
     layout: Option<(Anchor, LayerSize)>,
-    take_keyboard: bool,
+    keyboard: Option<Keyboard>,
 }
 
 #[derive(Debug)]
@@ -66,11 +90,20 @@ impl Margins {
     }
 
     /// Hyprland 0.57.2 gives the keyboard to a mapped layer only when it turns exclusive. So an
-    /// exclusive one turns on demand and exclusive again, each in its own commit.
+    /// exclusive one turns on demand and exclusive again, each in its own commit. A fullscreen window
+    /// hides a Top layer that has the keyboard too, so the surface goes above everything for it.
     pub(super) fn take_keyboard(&mut self, id: window::Id) -> Task<Message> {
         self.change(
             id,
-            Pending { take_keyboard: true, ..Pending::default() },
+            Pending { keyboard: Some(Keyboard::Take), ..Pending::default() },
+        )
+    }
+
+    /// The surface keeps the keyboard until another one is clicked, and is a Top layer again.
+    pub(super) fn share_keyboard(&mut self, id: window::Id) -> Task<Message> {
+        self.change(
+            id,
+            Pending { keyboard: Some(Keyboard::Share), ..Pending::default() },
         )
     }
 
@@ -88,7 +121,7 @@ impl Margins {
             Some(Held { pending, .. }) => {
                 pending.margin = change.margin.or(pending.margin);
                 pending.layout = change.layout.or(pending.layout);
-                pending.take_keyboard |= change.take_keyboard;
+                pending.keyboard = change.keyboard.or(pending.keyboard);
                 Task::none()
             }
             None => {
@@ -98,15 +131,11 @@ impl Margins {
                 let layout = change
                     .layout
                     .map(|(anchor, size)| Task::done(Message::LayoutChange { id, anchor, size }));
-                let keyboard = [KeyboardInteractivity::OnDemand, KeyboardInteractivity::Exclusive]
+                let keyboard = change
+                    .keyboard
                     .into_iter()
-                    .filter(|_| change.take_keyboard)
-                    .map(|keyboard_interactivity| {
-                        Task::done(Message::KeyboardInteractivityChange {
-                            id,
-                            keyboard_interactivity,
-                        })
-                    });
+                    .flat_map(|keyboard| keyboard.requests(id))
+                    .map(Task::done);
                 let send = margin
                     .into_iter()
                     .chain(layout)
@@ -137,9 +166,9 @@ impl Margins {
             layout: pending
                 .layout
                 .filter(|layout| in_flight.layout != Some(*layout)),
-            take_keyboard: pending.take_keyboard,
+            keyboard: pending.keyboard,
         };
-        if next.margin.is_none() && next.layout.is_none() && !next.take_keyboard {
+        if next.margin.is_none() && next.layout.is_none() && next.keyboard.is_none() {
             return Task::none();
         }
         self.change(id, next)
@@ -179,6 +208,7 @@ mod tests {
     enum Out {
         Margin(window::Id, i32),
         Height(window::Id, u32),
+        Layer(window::Id, Layer),
         Keyboard(window::Id, KeyboardInteractivity),
         Sent(window::Id),
         Removed(window::Id),
@@ -197,6 +227,7 @@ mod tests {
                 Action::Output(Message::LayoutChange { id, size, .. }) => {
                     Some(Out::Height(id, size.to_set().1))
                 }
+                Action::Output(Message::LayerChange { id, layer }) => Some(Out::Layer(id, layer)),
                 Action::Output(Message::KeyboardInteractivityChange {
                     id,
                     keyboard_interactivity,
@@ -307,6 +338,7 @@ mod tests {
         let mut margins = Margins::default();
         let id = window::Id::unique();
         let pair = [
+            Out::Layer(id, Layer::Overlay),
             Out::Keyboard(id, KeyboardInteractivity::OnDemand),
             Out::Keyboard(id, KeyboardInteractivity::Exclusive),
             Out::Sent(id),
@@ -326,6 +358,33 @@ mod tests {
     }
 
     #[test]
+    fn the_last_word_about_the_keyboard_counts() {
+        let mut margins = Margins::default();
+        let id = window::Id::unique();
+        let shares = [
+            Out::Keyboard(id, KeyboardInteractivity::OnDemand),
+            Out::Layer(id, Layer::Top),
+            Out::Sent(id),
+        ];
+        let _ = margins.take_keyboard(id);
+        assert_eq!(outputs(margins.take_keyboard(id)), []);
+        assert_eq!(outputs(margins.share_keyboard(id)), []);
+        assert_eq!(outputs(margins.sent(id)), shares);
+        assert_eq!(outputs(margins.take_keyboard(id)), []);
+        assert_eq!(
+            outputs(margins.sent(id)),
+            [
+                Out::Layer(id, Layer::Overlay),
+                Out::Keyboard(id, KeyboardInteractivity::OnDemand),
+                Out::Keyboard(id, KeyboardInteractivity::Exclusive),
+                Out::Sent(id),
+            ]
+        );
+        assert_eq!(outputs(margins.sent(id)), []);
+        assert_eq!(outputs(margins.share_keyboard(id)), shares);
+    }
+
+    #[test]
     fn a_surface_takes_the_keyboard_after_its_size_and_not_once_it_closes() {
         let mut margins = Margins::default();
         let id = window::Id::unique();
@@ -336,6 +395,7 @@ mod tests {
             outputs(margins.sent(id)),
             [
                 Out::Height(id, 456),
+                Out::Layer(id, Layer::Overlay),
                 Out::Keyboard(id, KeyboardInteractivity::OnDemand),
                 Out::Keyboard(id, KeyboardInteractivity::Exclusive),
                 Out::Sent(id),

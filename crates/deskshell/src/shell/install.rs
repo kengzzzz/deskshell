@@ -11,7 +11,7 @@ use deskshell_system::install;
 use iced::futures::{Stream, StreamExt, stream};
 use iced::{Subscription, Task};
 use tokio::sync::{mpsc, oneshot, watch};
-use tracing::{debug, info};
+use tracing::debug;
 
 use super::{Message, Shell};
 use crate::aur::step::Step;
@@ -22,7 +22,7 @@ use crate::panel::{self, hub};
 use crate::panels::{Op, Panel};
 use crate::updates::{self, Event, Request};
 
-const LIST_TICK: Duration = Duration::from_secs(30);
+pub(super) const LIST_TICK: Duration = Duration::from_secs(30);
 
 const CANCEL_NO_JOB: &str = "The update install stopped.";
 
@@ -131,6 +131,7 @@ impl Shell {
     }
 
     pub(super) fn updates_sheet_sync(&mut self, texts: bool) -> Task<Message> {
+        let known = self.official_updates().is_some();
         let link = &mut self.auth.state.updates;
         if !link.connected()
             && let Some(commands) = self.updates.commands()
@@ -147,7 +148,11 @@ impl Shell {
             link.adopt_plan(self.aur.plan(kind), self.aur.was_read());
         }
         if visible && let Some((_, receiver)) = &self.bar.links().system {
-            link.set_updates(&receiver.borrow().updates, SystemTime::now());
+            link.set_updates(
+                &receiver.borrow().updates,
+                known,
+                SystemTime::now(),
+            );
         }
         self.auth_event(auth::Event::Updates)
     }
@@ -168,21 +173,17 @@ impl Shell {
         task
     }
 
-    /// The updates that the next run installs. A count from before the last run says nothing.
-    pub(super) fn official_updates(&self) -> u32 {
-        self.bar
-            .links()
-            .system
-            .as_ref()
-            .map_or(0, |(_, state)| {
-                let updates = &state.borrow().updates;
-                if self.updates.view.count_is_old(updates) { 0 } else { updates.official }
-            })
+    /// The updates that the next run installs. None before the first check, and after a run until
+    /// a check has counted them again.
+    pub(super) fn official_updates(&self) -> Option<u32> {
+        let (_, state) = self.bar.links().system.as_ref()?;
+        let updates = &state.borrow().updates;
+        let known = updates.ready && !self.updates.view.count_is_old(updates);
+        known.then_some(updates.official)
     }
 
     pub(super) fn updates_changed(&mut self) -> Task<Message> {
-        let mut tasks = Vec::with_capacity(4);
-        let active = self.updates.view.active;
+        let mut tasks = Vec::with_capacity(2);
         if self
             .bar
             .bars
@@ -197,16 +198,6 @@ impl Shell {
                 panel::Message::Hub(hub::Message::Redraw),
             ))),
             Some(open) if open.panel == Panel::AurReview => tasks.push(self.aur_changed()),
-            Some(open) if open.panel == Panel::Updates && active => {
-                tasks.push(Task::done(Message::Panel(
-                    open.id,
-                    panel::Message::Updates(panel::updates::Message::Redraw),
-                )));
-            }
-            Some(open) if open.panel == Panel::Updates => {
-                info!("the install ended, the updates popover closes");
-                tasks.push(self.panel_command(Panel::Updates, Op::Hide));
-            }
             _ => {}
         }
         Task::batch(tasks)
@@ -235,10 +226,11 @@ impl Shell {
         .discard()
     }
 
-    /// Cancel names the run the view shows, so it never stops a run the popover did not draw.
+    /// Cancel names the run the view shows, so it never stops a run the panel did not draw.
     pub(super) fn updates_request(&mut self, request: Request) -> Task<Message> {
         let command = match request {
-            Request::Start => return self.aur_run(Step::Update),
+            Request::Start => return self.aur_start_if_free(Step::Update),
+            Request::Update => return self.aur_update(),
             Request::Cancel => {
                 install::Command::Cancel { run_id: self.updates.view.run_id.clone() }
             }
@@ -256,28 +248,21 @@ impl Shell {
         match key {
             toast::REVIEW => return self.panel_command(Panel::AurReview, Op::Show),
             toast::BUILD => return self.aur_action(Step::Build),
-            toast::INSTALL => return self.aur_action(Step::Install),
             _ => {}
+        }
+        if let Some(id) = key.strip_prefix(toast::INSTALL) {
+            let ready = self.aur.desk.ready.as_ref();
+            return if ready.is_some_and(|ready| ready.id().to_string() == id) {
+                self.aur_action(Step::Install)
+            } else {
+                self.panel_command(Panel::AurReview, Op::Show)
+            };
         }
         match updates::action_argv(key, &updates::log_dir()) {
             Some(argv) => super::spawn(&argv, None, &self.forced_env),
             None => debug!(key, "no such update action"),
         }
         Task::none()
-    }
-
-    pub(super) fn updates_refused(&self, panel: Panel, op: Op) -> bool {
-        let refused = panel == Panel::Updates
-            && op != Op::Hide
-            && !self
-                .panels
-                .current()
-                .is_some_and(|open| open.panel == Panel::Updates)
-            && !self.updates.view.active;
-        if refused {
-            debug!("no install runs, the updates popover stays closed");
-        }
-        refused
     }
 }
 
@@ -506,7 +491,7 @@ mod tests {
         assert_eq!(
             super::super::redraw_scope(&Message::Panel(
                 id,
-                panel::Message::Updates(panel::updates::Message::Redraw)
+                panel::Message::AurReview(panel::aur_review::Message::Refresh)
             )),
             Scope::Window(id)
         );

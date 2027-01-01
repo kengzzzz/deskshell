@@ -1,4 +1,4 @@
-//! The review of AUR updates: what changed in each package, and the approval.
+//! The panel of all updates: the review of the AUR packages, the official ones, and the run.
 
 mod cut;
 mod diff;
@@ -13,9 +13,13 @@ use std::sync::{Arc, LazyLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use deskshell_pacman::review::{self, Digest, Loaded, Problem, Stand};
+use deskshell_system::Updates;
 use deskshell_system::install::build::log_name;
 use iced::Task;
+use iced::advanced::widget::operation::Scrollable;
+use iced::advanced::widget::{Operation, operate};
 use iced::widget::{Id, operation, scrollable};
+use iced::{Rectangle, Vector};
 use tracing::debug;
 
 use self::diff::Place;
@@ -23,23 +27,39 @@ pub use self::diff::ROW;
 use self::document::Document;
 pub use self::gate::READING;
 pub(super) use self::texts::grouped;
-use self::texts::{ListRow, Texts};
+use self::texts::{Build, ListRow, System, Texts};
+use super::updates::{self as progress, view_of};
 use super::{Effect, Env, clipboard, open_url};
 use crate::aur::desk::{Desk, Entry};
-use crate::aur::step::{self, Step};
+use crate::aur::step::{self, Step, Way};
 use crate::aur::{Inputs, Request};
-use crate::updates;
+use crate::auth;
+use crate::updates::list::{self, List};
+use crate::updates::{self, View};
 
 /// What fits at the full width of the card. The diff cuts itself again where it has less.
 const COLUMNS: usize = 114;
 
 static NOTHING: LazyLock<Desk> = LazyLock::new(Desk::default);
+static UNCHECKED: LazyLock<Updates> = LazyLock::new(Updates::default);
 
 fn inputs_of<'a>(env: &Env<'a>) -> Inputs<'a> {
     match env.aur {
         Some(inputs) => inputs,
-        None => Inputs { desk: &NOTHING, official: 0, config: None },
+        None => Inputs {
+            desk: &NOTHING,
+            official: None,
+            system: &UNCHECKED,
+            config: None,
+            way: Way::NONE,
+        },
     }
+}
+
+/// Nothing follows a run that was cancelled or failed. Without a package there is nothing to go
+/// back to, so its end stays on the screen until the panel closes.
+fn goes_on(run: &View, desk: &Desk) -> bool {
+    step::now(run).is_some() || desk.is_empty() && run.gap.is_some()
 }
 
 /// The fetched files of one package with their diff, cut on the worker thread.
@@ -89,6 +109,8 @@ pub enum Message {
     Refresh,
     Move(i32),
     Select(usize),
+    /// The official updates come on the right.
+    ShowSystem,
     Page(i32),
     /// Only draws the panel, because iced applies a scroll operation without drawing it.
     Scrolled,
@@ -120,6 +142,12 @@ pub enum Message {
     OpenPage,
     CopyKey(usize),
     Run(Step),
+    /// The run comes on the right, in place of the package.
+    ShowRun,
+    /// A button of the progress.
+    Progress(progress::Message),
+    /// The shell gives it to the PIN step and never to this panel.
+    Pin(auth::Message),
     /// The shell wrote what `token` asked for, or could not.
     Stored {
         token: u64,
@@ -134,11 +162,41 @@ enum Action {
 }
 
 #[derive(Debug)]
-struct DiffId(Id);
+struct ScrollId(Id);
 
-impl Default for DiffId {
+impl Default for ScrollId {
     fn default() -> Self {
         Self(Id::unique())
+    }
+}
+
+/// Scrolls a list by its own height, less one row.
+struct ScrollPages {
+    id: Id,
+    pages: i32,
+}
+
+impl Operation<Message> for ScrollPages {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Message>)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        _translation: Vector,
+        state: &mut dyn Scrollable,
+    ) {
+        if id == Some(&self.id) {
+            let y = self.pages as f32 * (bounds.height - list::ROW).max(list::ROW);
+            state.scroll_by(
+                scrollable::AbsoluteOffset { x: 0.0, y },
+                bounds,
+                content,
+            );
+        }
     }
 }
 
@@ -158,10 +216,21 @@ struct Storing {
     approves: bool,
 }
 
+/// What the right side shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Side {
+    /// The selected one.
+    #[default]
+    Package,
+    System,
+    Run,
+}
+
 #[derive(Debug, Default)]
 pub struct AurReview {
     opening: u64,
     selected: Option<String>,
+    side: Side,
     skipped: Vec<String>,
     packages: HashMap<String, Result<Fetched, Problem>>,
     /// The files of the last openings. The AUR takes seconds to pack an archive.
@@ -170,7 +239,7 @@ pub struct AurReview {
     /// Counts what the diff showed. Its place, its rows and the seen ends start new with it.
     showing: u64,
     /// Of this showing alone, so a scroll that was asked for before a change moves nothing after it.
-    diff: DiffId,
+    diff: ScrollId,
     /// Counts the decisions, so a press on an old one is known.
     token: u64,
     decision: Option<Decision>,
@@ -180,6 +249,11 @@ pub struct AurReview {
     columns: Option<usize>,
     /// What the last frame showed of the diff.
     drawn: Option<Place>,
+    system: Option<(System, ListRow)>,
+    /// Written while the right side shows it.
+    official: List,
+    official_rows: ScrollId,
+    checked: String,
     list: Vec<ListRow>,
     button: String,
 }
@@ -187,6 +261,7 @@ pub struct AurReview {
 impl AurReview {
     pub fn open(&mut self, env: &Env<'_>) -> Task<Message> {
         self.release();
+        self.side = Side::Run;
         let entries = &inputs_of(env).desk.entries;
         self.kept.retain(|base, _| {
             entries
@@ -227,13 +302,19 @@ impl AurReview {
             }
             Message::Page(pages) => return self.page(pages),
             Message::Jump(file) => return self.jump(file),
+            Message::Pin(_) => return Task::none(),
             Message::Refresh => {}
+            Message::Move(_) if self.side == Side::Run => self.show(Side::Package),
             Message::Move(offset) => self.move_selection(desk, offset),
             Message::Select(index) => {
                 if let Some(entry) = desk.entries.get(index) {
                     self.select(&entry.waiting.base);
+                    self.show(Side::Package);
                 }
             }
+            Message::ShowSystem => self.show(Side::System),
+            Message::ShowRun => self.show(Side::Run),
+            Message::Progress(message) => progress::update(message, env, effects),
             Message::Columns(columns) => {
                 self.columns = Some(columns);
                 for fetched in self.packages.values_mut().flatten() {
@@ -320,6 +401,8 @@ impl AurReview {
                 if let Some(base) = &self.selected {
                     effects.push(Effect::Aur(Request::BuildAgain(base.clone())));
                 }
+                self.show(Side::Run);
+                return Task::none();
             }
             Message::OpenLog => {
                 if let Some(base) = &self.selected {
@@ -345,7 +428,12 @@ impl AurReview {
                     )));
                 }
             }
-            Message::Run(step) => effects.push(Effect::Aur(Request::Run(step))),
+            // The run is not in `env` before the effect, so a sync would bring the package back.
+            Message::Run(step) => {
+                effects.push(Effect::Aur(Request::Run(step)));
+                self.show(Side::Run);
+                return Task::none();
+            }
             Message::Stored { token, result } => {
                 let Some(stored) = self
                     .storing
@@ -391,9 +479,40 @@ impl AurReview {
         }
     }
 
+    /// What was read before the change does not count after it.
+    fn show(&mut self, side: Side) {
+        if self.side != side {
+            self.side = side;
+            self.token += 1;
+            self.due = false;
+            self.shows_anew();
+        }
+    }
+
+    pub fn shows_run(&self) -> bool {
+        self.side == Side::Run
+    }
+
+    pub fn shows_system(&self) -> bool {
+        self.side == Side::System
+    }
+
+    /// What can be shown of what was chosen. A start that the shell refused shows no run.
+    fn side(&self, env: &Env<'_>, asks: bool) -> Side {
+        let desk = inputs_of(env).desk;
+        let only_run = desk.entries.is_empty() && self.system.is_none();
+        if asks || (self.side == Side::Run || only_run) && goes_on(view_of(env), desk) {
+            Side::Run
+        } else if desk.entries.is_empty() || self.side == Side::System && self.system.is_some() {
+            Side::System
+        } else {
+            Side::Package
+        }
+    }
+
     fn shows_anew(&mut self) {
         self.showing += 1;
-        self.diff = DiffId::default();
+        self.diff = ScrollId::default();
         self.drawn = None;
         self.error = None;
         if let Some(fetched) = self.shown_mut() {
@@ -408,14 +527,21 @@ impl AurReview {
             .position(|entry| entry.waiting.base == *selected)
     }
 
+    /// The system is the first one, when it is in the list.
     fn move_selection(&mut self, desk: &Desk, offset: i32) {
-        let count = desk.entries.len() as i64;
+        let first = usize::from(self.system.is_some());
+        let count = (first + desk.entries.len()) as i64;
         if count == 0 {
             return;
         }
-        let at = self.position(desk).unwrap_or(0) as i64;
-        let next = (at + i64::from(offset)).rem_euclid(count) as usize;
-        self.select(&desk.entries[next].waiting.base);
+        let at = if self.shows_system() { 0 } else { first + self.position(desk).unwrap_or(0) };
+        let next = (at as i64 + i64::from(offset)).rem_euclid(count) as usize;
+        if next < first {
+            self.show(Side::System);
+        } else {
+            self.select(&desk.entries[next - first].waiting.base);
+            self.show(Side::Package);
+        }
     }
 
     /// To the next package that waits for a decision, or nowhere.
@@ -454,6 +580,10 @@ impl AurReview {
 
     /// Counts from the last drawn frame, so no press goes over a page that was not drawn.
     fn page(&self, pages: i32) -> Task<Message> {
+        if self.shows_system() {
+            return operate(ScrollPages { id: self.official_rows.0.clone(), pages })
+                .chain(Task::done(Message::Scrolled));
+        }
         let (Some(fetched), Some(place)) = (self.shown(), self.drawn) else {
             return Task::none();
         };
@@ -507,6 +637,12 @@ impl AurReview {
         Some(request)
     }
 
+    fn may_skip(&self) -> bool {
+        self.decision
+            .as_ref()
+            .is_none_or(|decision| decision.action != Action::TakeBack)
+    }
+
     fn may_act(&self) -> bool {
         self.due
             && self.storing.is_none()
@@ -548,6 +684,15 @@ impl AurReview {
     fn sync(&mut self, env: &Env<'_>) {
         let inputs = inputs_of(env);
         let desk = inputs.desk;
+        let run = view_of(env);
+        self.system = System::of(inputs, run).map(|system| (system, ListRow::system(system)));
+        self.show(self.side(env, run.auth_visible));
+        if self.shows_system() {
+            let now = SystemTime::now();
+            self.official
+                .sync(inputs.system, inputs.official.is_some(), &[], now);
+            texts::checked(inputs.system, now, &mut self.checked);
+        }
         if self.position(desk).is_none() {
             let first = desk
                 .entries
@@ -574,6 +719,7 @@ impl AurReview {
                     self.packages.get(&entry.waiting.base),
                     self.skipped
                         .contains(&entry.waiting.base),
+                    Build::of(entry, run, inputs.way),
                 )
             }));
         self.button = step::next(inputs).map_or_else(String::new, |next| step::label(next, inputs));

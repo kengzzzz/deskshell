@@ -1,10 +1,10 @@
-//! The updates popover layout.
+//! The layout of a run's progress.
 
 use deskshell_system::install::{Kind, StepState};
-use deskshell_ui::{Theme, clip_x, icon, panel_frame, pill_button};
+use deskshell_ui::{Theme, clip_x, icon, pill_button};
 use iced::font::Weight;
 use iced::widget::text::{LineHeight, Span, Wrapping};
-use iced::widget::{Row, Space, column, container, mouse_area, rich_text, row, text};
+use iced::widget::{Row, Space, column, container, rich_text, row, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, padding};
 
 use super::Message;
@@ -16,27 +16,58 @@ const LINE: f32 = 1.3;
 const TEXT_MARGIN: f32 = 16.0;
 const SPACING: f32 = 14.0;
 const STEP: f32 = 32.0;
+const BUTTON: f32 = 40.0;
 const BADGE: f32 = 44.0;
 const PERCENT: f32 = 24.0;
 const PERCENT_SIGN: f32 = PERCENT * 0.8;
 
-pub fn view<'a>(theme: &'a Theme, view: &'a View, review: bool) -> Element<'a, Message> {
-    let colors = &theme.colors;
-    let body = column![
-        header(theme, view),
-        progress_bar(
-            view.progress,
-            view.indeterminate,
-            colors.container_highest,
-            colors.accent,
-        ),
-        if view.kind == Kind::AurBuild { build(theme) } else { steps(theme, view) },
-        buttons(theme, view, review),
+pub fn run<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
+    let icon = if view.auth_visible { "passkey" } else { "deployed_code" };
+    let title = if view.auth_visible {
+        "Waiting for authorization"
+    } else if view.kind == Kind::AurBuild {
+        "Building"
+    } else {
+        "Installing"
+    };
+    let percent = (!view.indeterminate).then_some(view.percent.as_str());
+    column![
+        header(theme, icon, title, &view.subtitle, percent),
+        bar(theme, view.progress, view.indeterminate),
+        // A build has no steps. Their place stays, so the bar does not move between the runs.
+        if view.kind == Kind::AurBuild {
+            Space::new().height(STEP).into()
+        } else {
+            steps(theme, view)
+        },
+        buttons(theme, view),
     ]
     .spacing(SPACING)
-    .width(Length::Fill);
-    // The card swallows its own clicks.
-    mouse_area(panel_frame(theme, body)).into()
+    .width(Length::Fill)
+    .into()
+}
+
+/// The time between two runs, as high as a run.
+pub fn gap<'a>(theme: &'a Theme, text: &'a str) -> Element<'a, Message> {
+    column![
+        header(theme, "deployed_code", text, "", None),
+        bar(theme, 0.0, true),
+        Space::new().height(STEP),
+        Space::new().height(BUTTON),
+    ]
+    .spacing(SPACING)
+    .width(Length::Fill)
+    .into()
+}
+
+fn bar<'a>(theme: &Theme, progress: f32, indeterminate: bool) -> Element<'a, Message> {
+    let colors = &theme.colors;
+    progress_bar(
+        progress,
+        indeterminate,
+        colors.container_highest,
+        colors.accent,
+    )
 }
 
 fn line<'a>(
@@ -54,11 +85,17 @@ fn line<'a>(
         .wrapping(Wrapping::None)
 }
 
-fn header<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
+fn header<'a>(
+    theme: &'a Theme,
+    symbol: &'a str,
+    title: &'a str,
+    subtitle: &'a str,
+    percent: Option<&'a str>,
+) -> Element<'a, Message> {
     let colors = &theme.colors;
     let tint = colors.tint_container;
     let badge = container(
-        icon(if view.auth_visible { "passkey" } else { "deployed_code" })
+        icon(symbol)
             .size(22.0)
             .fill(true)
             .color(colors.tint),
@@ -69,13 +106,6 @@ fn header<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
         border: Border { radius: (BADGE / 2.0).into(), ..Border::default() },
         ..container::Style::default()
     });
-    let title = if view.auth_visible {
-        "Waiting for authorization"
-    } else if view.kind == Kind::AurBuild {
-        "Building"
-    } else {
-        "Installing"
-    };
     let texts = column![
         line(
             theme,
@@ -87,7 +117,7 @@ fn header<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
         clip_x(
             container(line(
                 theme,
-                &view.subtitle,
+                subtitle,
                 12.0,
                 Weight::Normal,
                 colors.text_muted
@@ -102,9 +132,9 @@ fn header<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
         .spacing(SPACING)
         .align_y(Alignment::Center)
         .height(BADGE);
-    if !view.indeterminate {
+    if let Some(percent) = percent {
         let spans: [Span<'a, (), iced::Font>; 2] = [
-            Span::new(view.percent.as_str()).color(colors.text_primary),
+            Span::new(percent).color(colors.text_primary),
             Span::new("%")
                 .size(PERCENT_SIGN)
                 .color(colors.text_muted),
@@ -121,22 +151,6 @@ fn header<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
         );
     }
     header.into()
-}
-
-/// As high as the steps, so the card keeps its size.
-fn build<'a>(theme: &'a Theme) -> Element<'a, Message> {
-    clip_x(
-        container(line(
-            theme,
-            "It is closed off from sudo and your files. The install asks for a PIN after it.",
-            12.0,
-            Weight::Normal,
-            theme.colors.text_secondary,
-        ))
-        .width(Length::Fill)
-        .center_y(STEP),
-    )
-    .into()
 }
 
 fn steps<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
@@ -185,24 +199,18 @@ fn steps<'a>(theme: &'a Theme, view: &'a View) -> Element<'a, Message> {
     .into()
 }
 
-fn buttons<'a>(theme: &'a Theme, view: &'a View, review: bool) -> Element<'a, Message> {
+fn buttons<'a>(theme: &'a Theme, view: &'a View) -> Row<'a, Message> {
     let colors = &theme.colors;
-    let mut buttons = Row::with_capacity(5)
+    let mut buttons = Row::with_capacity(3)
         .push(
             pill_button(theme, "article", "Log")
                 .ink(colors.text_primary)
-                .height(40.0)
+                .height(BUTTON)
                 .on_press(Message::Log),
         )
-        .push(review.then(|| {
-            pill_button(theme, "rate_review", "Review")
-                .ink(colors.text_primary)
-                .height(40.0)
-                .on_press(Message::Review)
-        }))
         .spacing(8)
         .align_y(Alignment::Center)
-        .height(40);
+        .height(BUTTON);
     if view.can_stop {
         buttons = buttons
             .push(Space::new().width(Length::Fill))
@@ -210,7 +218,7 @@ fn buttons<'a>(theme: &'a Theme, view: &'a View, review: bool) -> Element<'a, Me
                 pill_button(theme, "stop", "Stop")
                     .base(colors.danger_container)
                     .ink(colors.danger)
-                    .height(40.0)
+                    .height(BUTTON)
                     .on_press(Message::Stop),
             );
     } else {
@@ -226,15 +234,6 @@ fn buttons<'a>(theme: &'a Theme, view: &'a View, review: bool) -> Element<'a, Me
         ));
     }
     buttons
-        .push(
-            pill_button(theme, "", "Hide")
-                .base(colors.accent)
-                .ink(colors.accent_text)
-                .height(40.0)
-                .width(72.0)
-                .on_press(Message::Hide),
-        )
-        .into()
 }
 
 fn text_inset(theme: &Theme) -> f32 {

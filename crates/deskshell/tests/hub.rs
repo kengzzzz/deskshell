@@ -396,32 +396,17 @@ fn performance_during_a_boost_is_a_pick() {
 #[test]
 fn the_update_row() {
     let mut harness = Harness::new(full());
-    let terminal = spawn(&[
-        "deskshell",
-        "launch",
-        "--",
-        "kitty",
-        "--class",
-        "deskshell-floating",
-        "--",
-        "deskshell",
-        "update-terminal",
-    ]);
     assert_eq!(
-        harness.control(Ctl::Terminal),
-        (vec![], vec![terminal])
-    );
-    assert_eq!(
-        harness.control(Ctl::Install),
+        harness.control(Ctl::Update),
         (
             vec![],
-            vec![PanelEffect::Updates(deskshell::updates::Request::Start), PanelEffect::Close]
+            vec![PanelEffect::Updates(deskshell::updates::Request::Update)]
         ),
-        "Install starts the flow and closes the Hub"
+        "the shell knows what comes first"
     );
     assert_eq!(
         harness.control(Ctl::Details),
-        (vec![], vec![PanelEffect::Show(Panel::Updates)])
+        (vec![], vec![PanelEffect::Show(Panel::AurReview)])
     );
     assert_eq!(
         harness.control(Ctl::RefreshUpdates).0,

@@ -1,4 +1,4 @@
-//! Offscreen renders of the updates popover, pill, Hub row, list, ring and auth sheet.
+//! Offscreen renders of a run's progress, the pill, Hub row, list, ring and auth sheet.
 
 mod hub_common;
 #[path = "common/one_test.rs"]
@@ -11,16 +11,15 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
 
-use deskshell::aur;
 use deskshell::auth::{self, Auth, SheetKind, Surface as AuthSurface};
 use deskshell::bar::{self, Bars, Highlight, Surface};
 use deskshell::panel::Sources;
 use deskshell::panel::hub::{self, Hub};
-use deskshell::panel::updates::{self as updates_panel, Updates};
+use deskshell::panel::updates::run;
 use deskshell::updates::View;
 use deskshell::updates::list::List;
 use deskshell::updates::sheet::Plan;
-use deskshell_pacman::review::{Stand, Tool};
+use deskshell_pacman::review::Tool;
 use deskshell_system::install::{self, Job, Kind, PamStage, Phase};
 use deskshell_system::{Package, Updates as Pending, is_reboot_package};
 use deskshell_ui::anim::clock;
@@ -39,6 +38,7 @@ use iced_test::runtime::user_interface::{self, UserInterface};
 
 const WALLPAPER: Color = Color::from_rgb8(0x3a, 0x4a, 0x6b);
 const MARGIN: f32 = 20.0;
+const RUN: Size = Size::new(540.0, 166.0);
 
 fn main() -> ExitCode {
     // SAFETY: this test has no harness, so no other thread exists yet.
@@ -84,27 +84,25 @@ fn renders() {
     let mut hooks = job(Phase::Running, "hooks", 12, 12);
     hooks.furthest_step = 3;
 
-    let popovers = [
-        ("popover-launch", &launch),
-        ("popover-pin", &pin),
-        ("popover-touch", &touch),
-        ("popover-sync", &sync),
-        ("popover-install", &installing),
-        ("popover-hooks", &hooks),
+    let mut build = job(Phase::Running, "", 0, 0);
+    build.runner_can_stop = true;
+    build.job.kind = Kind::AurBuild;
+    build.job.item = Some(String::from("example-tool"));
+    (build.job.index, build.job.count) = (1, 2);
+
+    let runs = [
+        ("run-launch", &launch),
+        ("run-pin", &pin),
+        ("run-touch", &touch),
+        ("run-sync", &sync),
+        ("run-install", &installing),
+        ("run-hooks", &hooks),
+        ("run-build", &build),
     ];
-    for (name, state) in popovers {
+    for (name, state) in runs {
         let view = view_of(state);
-        let mut env = sources.env(&theme);
-        env.updates = Some(&view);
-        let panel = Updates;
-        render(
-            &dir,
-            name,
-            theme.frame_size(updates_panel::CONTENT),
-            panel.view(&env).map(|_| ()),
-        );
+        render(&dir, name, RUN, run(&theme, &view).map(|_| ()));
     }
-    builds(&dir, &theme, &sources);
     let install_view = view_of(&installing);
     assert_eq!(install_view.subtitle, "Upgrading mesa · 5 of 12");
     assert_eq!(install_view.percent, "42");
@@ -156,6 +154,7 @@ fn renders() {
     let checked = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     list.sync(
         &pending(checked),
+        true,
         &[],
         checked + Duration::from_secs(720),
     );
@@ -171,7 +170,12 @@ fn renders() {
         )),
         ..pending(checked)
     };
-    list.sync(&failed, &[], checked + Duration::from_secs(7200));
+    list.sync(
+        &failed,
+        true,
+        &[],
+        checked + Duration::from_secs(7200),
+    );
     render(
         &dir,
         "list-error",
@@ -181,30 +185,6 @@ fn renders() {
 
     rings(&dir, &theme);
     sheets(&dir, &theme, checked);
-}
-
-/// A build has no steps. The review button is there while AUR packages wait.
-fn builds(dir: &Path, theme: &Theme, sources: &Sources) {
-    let desk = aur_common::desk([
-        aur_common::entry("example-tool", Stand::Approved),
-        aur_common::entry("example-lib", Stand::ToReview),
-    ]);
-    let mut state = job(Phase::Running, "", 0, 0);
-    state.runner_can_stop = true;
-    state.job.kind = Kind::AurBuild;
-    state.job.item = Some(String::from("example-tool"));
-    (state.job.index, state.job.count) = (1, 2);
-    let mut view = View::default();
-    view.write(&state, true);
-    let mut env = sources.env(theme);
-    env.updates = Some(&view);
-    env.aur = Some(aur::Inputs { desk: &desk, official: 0, config: None });
-    render(
-        dir,
-        "popover-build",
-        theme.frame_size(updates_panel::CONTENT),
-        Updates.view(&env).map(|_| ()),
-    );
 }
 
 fn job(phase: Phase, step: &str, done: i64, total: i64) -> install::State {
@@ -463,6 +443,7 @@ fn sheets(dir: &Path, theme: &Theme, checked: SystemTime) {
         auth.updates.set_job(state);
         auth.updates.set_updates(
             &pending(checked),
+            true,
             checked + Duration::from_secs(720),
         );
         let _ = auth.event(auth::Event::Updates, &mut Vec::new());
@@ -493,6 +474,7 @@ fn sheets(dir: &Path, theme: &Theme, checked: SystemTime) {
         auth.updates.set_job(&state);
         auth.updates.set_updates(
             &pending(checked),
+            true,
             checked + Duration::from_secs(720),
         );
         let _ = auth.event(auth::Event::Updates, &mut Vec::new());

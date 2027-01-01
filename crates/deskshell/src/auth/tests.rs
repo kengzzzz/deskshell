@@ -65,8 +65,8 @@ fn sheet(message: sheet::Message) -> Message {
 
 fn typed(auth: &mut Auth, surface: Surface, pin: &str) {
     let Surface::Sheet(kind) = surface else { panic!("{surface:?} has no PIN") };
-    let request = auth.sheet(kind).request();
-    let input = sheet::Message::Input(request, Secret::new(pin));
+    let field = auth.sheet(kind).field();
+    let input = sheet::Message::Input(field, Secret::new(pin));
     auth.message(surface, sheet(input), &mut Vec::new());
 }
 
@@ -1471,6 +1471,32 @@ fn a_sheet_field_enter_acts_once_until_its_release() {
         &mut requests,
     );
     assert_eq!(responses(&requests), ["2222"]);
+}
+
+/// The widget still holds the sent PIN when a key comes in the frame of the `Enter`.
+#[test]
+fn a_key_after_the_enter_puts_no_sent_pin_back_into_the_field() {
+    let (updates, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let mut auth = open_prompt(UPDATES, &updates);
+    drawn_updates(&mut auth);
+    typed(&mut auth, UPDATES, "1111");
+    let mut requests = Vec::new();
+    let field = auth.sheet(SheetKind::Updates).field();
+    auth.message(
+        UPDATES,
+        sheet(sheet::Message::Enter),
+        &mut requests,
+    );
+    assert!(sent.try_recv().is_ok());
+    let late = sheet::Message::Input(field, Secret::new("11112"));
+    auth.message(UPDATES, sheet(late), &mut requests);
+    assert_eq!(auth.sheet(SheetKind::Updates).pin(), "");
+    auth.updates
+        .set_job(&install_prompt("1", 2));
+    auth.event(Event::Updates, &mut requests);
+    assert_eq!(auth.sheet(SheetKind::Updates).pin(), "");
+    typed(&mut auth, UPDATES, "2222");
+    assert_eq!(auth.sheet(SheetKind::Updates).pin(), "2222");
 }
 
 #[test]

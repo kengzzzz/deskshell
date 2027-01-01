@@ -13,10 +13,9 @@ use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Pa
 use super::hypr::Dot;
 use super::update::Update;
 use super::widgets::{Button, Group, groups, spot};
-use super::{Bars, Highlight, Hover, Message, Pill, Surface, in_use, media, recording, tabs, tray};
+use super::{Bars, Highlight, Hover, Message, Surface, in_use, media, recording, tabs, tray};
 
 const MEDIA_PILL: Id = Id::new("bar-media-pill");
-const UPDATE_PILL: Id = Id::new("bar-update-pill");
 const MENU_ICON: Id = Id::new("bar-menu-icon");
 const TIP_SPOT: Id = Id::new("bar-tip-spot");
 
@@ -65,12 +64,7 @@ pub fn view<'a>(
         right(bars, surface, theme, highlight),
     )
     .on_max_width(Message::MaxWidth)
-    .on_inset(MEDIA_PILL, |inset| {
-        Message::PillInset(Pill::Media, inset)
-    })
-    .on_inset(UPDATE_PILL, |inset| {
-        Message::PillInset(Pill::Updates, inset)
-    })
+    .on_inset(MEDIA_PILL, Message::MediaInset)
     .on_place(
         MENU_ICON,
         surface.menu.as_ref().map(|menu| menu.x),
@@ -681,8 +675,7 @@ fn update_pill<'a>(
     .hover(if panel { colors.container_highest } else { colors.container_high })
     .radius(theme.sizes.bar_pill_radius - inset)
     .shrink(inset)
-    .on_press(|button, _| (button == Button::Left).then_some(Message::Updates))
-    .id(UPDATE_PILL);
+    .on_press(|button, _| (button == Button::Left).then_some(Message::Updates));
     if panel {
         area = area.base(colors.container_highest);
     }

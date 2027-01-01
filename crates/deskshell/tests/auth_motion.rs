@@ -194,13 +194,13 @@ impl Rig {
     }
 
     fn type_pin(&mut self, ms: u32, pin: &str) {
-        let request = self
+        let field = self
             .auth
             .sheet(SheetKind::Polkit)
-            .request();
+            .field();
         self.message(
             ms,
-            Message::Sheet(SheetMessage::Input(request, Secret::new(pin))),
+            Message::Sheet(SheetMessage::Input(field, Secret::new(pin))),
         );
     }
 
@@ -1199,7 +1199,7 @@ impl Rig {
         };
         self.auth
             .updates
-            .set_updates(&updates, now);
+            .set_updates(&updates, true, now);
     }
 
     fn stage(&mut self, ms: u32, stage: PamStage, attempt: i64) {
@@ -1673,16 +1673,13 @@ fn a_click_acts_when_the_line_about_the_keyboard_changes_in_it() {
     let mut updates = updates_sheet();
     let (commands, mut sent) = tokio::sync::mpsc::unbounded_channel();
     updates.auth.updates.connect(commands);
-    let request = updates
+    let field = updates
         .auth
         .sheet(SheetKind::Updates)
-        .request();
+        .field();
     updates.message(
         LATER,
-        Message::Sheet(SheetMessage::Input(
-            request,
-            Secret::new("123456"),
-        )),
+        Message::Sheet(SheetMessage::Input(field, Secret::new("123456"))),
     );
     let mut keyring = Rig::new(Surface::Keyring, PASSWORD_ID);
     keyring.event(0, password_prompt(":1.7", 1, ""));

@@ -25,7 +25,7 @@ pub static NOW: LazyLock<i64> = LazyLock::new(|| {
         .as_secs() as i64
 });
 
-fn digest(base: &str) -> Digest {
+pub fn digest(base: &str) -> Digest {
     pc::files(base).digest()
 }
 

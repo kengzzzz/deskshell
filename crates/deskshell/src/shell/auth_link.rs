@@ -35,6 +35,8 @@ use deskshell_polkit::{Command as PolkitCommand, Event as PolkitEvent, Flow};
 
 mod claim;
 
+const UPDATES: Surface = Surface::Sheet(auth::SheetKind::Updates);
+
 #[derive(Debug, Clone, Copy)]
 struct Open {
     id: window::Id,
@@ -42,6 +44,8 @@ struct Open {
     height: u32,
     top: i32,
     room: Room,
+    /// `id` is the review panel, which draws this prompt in its own card.
+    hosted: bool,
 }
 
 pub struct AuthLink {
@@ -57,6 +61,10 @@ pub struct AuthLink {
     requests: Vec<Request>,
     focus: Option<&'static str>,
     claim: Claim,
+    /// The panel whose PIN step got an `Esc` that is still down.
+    spent_escape: Option<window::Id>,
+    /// The panel went away during this PIN step, so the sheet has it.
+    panel_lost: bool,
 }
 
 impl AuthLink {
@@ -86,6 +94,8 @@ impl AuthLink {
             requests: Vec::with_capacity(4),
             focus: None,
             claim: Claim::new(),
+            spent_escape: None,
+            panel_lost: false,
         }
     }
 
@@ -106,10 +116,26 @@ impl AuthLink {
             .into_iter()
             .find(|surface| self.surfaces[surface.index()].is_some_and(|open| open.id == id))
     }
+
+    /// The panel that shows the PIN step of the updates itself.
+    pub(super) fn host(&self) -> Option<window::Id> {
+        self.surfaces[UPDATES.index()]
+            .filter(|open| open.hosted)
+            .map(|open| open.id)
+    }
 }
 
 impl Shell {
     pub(super) fn auth_message(&mut self, id: window::Id, message: auth::Message) -> Task<Message> {
+        match message {
+            auth::Message::Escape if self.auth.host() == Some(id) => {
+                self.auth.spent_escape = Some(id);
+            }
+            auth::Message::Released(auth::Key::Escape) | auth::Message::KeyboardLeft => {
+                self.auth.spent_escape = None;
+            }
+            _ => {}
+        }
         let Some(surface) = self.auth.surface_of(id) else {
             return Task::none();
         };
@@ -160,9 +186,14 @@ impl Shell {
             }
         }
         self.auth.requests = requests;
-        for surface in Surface::ALL {
-            if let Some(task) = self.auth_sync_surface(surface) {
-                tasks.push(task);
+        // What closes goes first, because its surface keeps the panel of the updates closed.
+        for opens in [false, true] {
+            for surface in Surface::ALL {
+                if self.auth.state.visible(surface) == opens
+                    && let Some(task) = self.auth_sync_surface(surface)
+                {
+                    tasks.push(task);
+                }
             }
         }
         Task::batch(tasks)
@@ -236,49 +267,26 @@ impl Shell {
         let visible = self.auth.state.visible(surface);
         let height = self.auth.state.height(surface);
         let slot = surface.index();
+        if surface == UPDATES && !visible {
+            self.auth.panel_lost = false;
+        }
         match self.auth.surfaces[slot] {
-            None if visible => {
-                let height = self
-                    .auth
-                    .state
-                    .open_height(surface, &self.theme);
-                let output = {
-                    let state = self
-                        .hypr_state
-                        .as_ref()
-                        .map(watch::Receiver::borrow);
-                    panels::choose_output(
-                        state
-                            .as_ref()
-                            .and_then(|state| state.focused_monitor.as_deref()),
-                        self.outputs
-                            .iter()
-                            .map(|output| (output.id, output.name.as_deref())),
-                    )
+            None if visible && surface == UPDATES && !self.auth.panel_lost => {
+                let opens = self.panel_command(Panel::AurReview, Op::Show);
+                let asks = match self.aur_review_open() {
+                    Some(panel) => self.auth_host_pin(panel, height),
+                    None => self.auth_open_sheet(surface),
                 };
-                let id = window::Id::unique();
-                info!(
-                    surface = surface.namespace(),
-                    "auth surface opens"
-                );
-                let top = self.popover_top(output);
-                let room = self.bar_room(output);
-                self.auth.surfaces[slot] = Some(Open { id, output, height, top, room });
-                let shot = if surface.keyboard() {
-                    self.auth.claim.prompt_opens();
-                    self.auth.state.set_away(false);
-                    self.screenshot_yield()
-                } else {
-                    Task::none()
-                };
-                let settings = auth_settings(surface, output, height, room, top);
-                Some(Task::batch([
-                    shot,
-                    self.margins.hold(
-                        id,
-                        Task::done(Message::NewLayerShell { settings, id }),
-                    ),
-                ]))
+                Some(Task::batch([opens, asks]))
+            }
+            None if visible => Some(self.auth_open_sheet(surface)),
+            Some(open) if open.hosted => {
+                if visible {
+                    return None;
+                }
+                info!("the panel of the updates has its PIN answer");
+                self.auth.surfaces[slot] = None;
+                Some(self.margins.share_keyboard(open.id))
             }
             Some(open) if !visible => {
                 info!(
@@ -301,6 +309,89 @@ impl Shell {
             }
             _ => None,
         }
+    }
+
+    fn auth_host_pin(&mut self, panel: panels::Open<window::Id>, height: u32) -> Task<Message> {
+        info!("the panel of the updates asks for the PIN");
+        self.auth.surfaces[UPDATES.index()] = Some(Open {
+            id: panel.id,
+            output: panel.output,
+            height,
+            top: 0,
+            room: Room::default(),
+            hosted: true,
+        });
+        self.auth.claim.prompt_opens();
+        self.auth.state.set_away(false);
+        // It can have the keyboard already, and then no focus event tells it.
+        if self.keyboard_focus.contains(&panel.id) {
+            self.auth
+                .claim
+                .keyboard_moved(true, clock::now());
+        }
+        Task::batch([self.screenshot_yield(), self.margins.take_keyboard(panel.id)])
+    }
+
+    fn auth_open_sheet(&mut self, surface: Surface) -> Task<Message> {
+        let height = self
+            .auth
+            .state
+            .open_height(surface, &self.theme);
+        let output = {
+            let state = self
+                .hypr_state
+                .as_ref()
+                .map(watch::Receiver::borrow);
+            panels::choose_output(
+                state
+                    .as_ref()
+                    .and_then(|state| state.focused_monitor.as_deref()),
+                self.outputs
+                    .iter()
+                    .map(|output| (output.id, output.name.as_deref())),
+            )
+        };
+        let id = window::Id::unique();
+        info!(
+            surface = surface.namespace(),
+            "auth surface opens"
+        );
+        let top = self.popover_top(output);
+        let room = self.bar_room(output);
+        self.auth.surfaces[surface.index()] =
+            Some(Open { id, output, height, top, room, hosted: false });
+        let shot = if surface.keyboard() {
+            self.auth.claim.prompt_opens();
+            self.auth.state.set_away(false);
+            self.screenshot_yield()
+        } else {
+            Task::none()
+        };
+        let settings = auth_settings(surface, output, height, room, top);
+        Task::batch([
+            shot,
+            self.margins.hold(
+                id,
+                Task::done(Message::NewLayerShell { settings, id }),
+            ),
+        ])
+    }
+
+    /// An `Esc` that belongs to a PIN step closes no panel.
+    pub(super) fn auth_takes_escape(&self, id: window::Id) -> bool {
+        self.auth.host() == Some(id) || self.auth.spent_escape == Some(id)
+    }
+
+    /// The panel went away with its PIN step, so the sheet asks instead. What was typed is gone.
+    pub(super) fn auth_host_closed(&mut self, id: window::Id) -> Task<Message> {
+        if self.auth.host() != Some(id) {
+            return Task::none();
+        }
+        info!("the panel of the updates closed during its PIN step");
+        self.auth.surfaces[UPDATES.index()] = None;
+        self.auth.panel_lost = true;
+        self.auth.state.updates_moved();
+        self.auth_apply()
     }
 
     pub(super) fn auth_view(&self, id: window::Id) -> Option<Element<'_, Message>> {
@@ -327,17 +418,24 @@ impl Shell {
             .any(|surface| surface.keyboard() && self.auth.surfaces[surface.index()].is_some())
     }
 
+    /// Also after the PIN step, until the release of its `Esc`. A closed panel gets no release.
+    fn auth_hears_keys(&self) -> bool {
+        let spent = self.auth.spent_escape;
+        self.auth_has_keyboard() || spent.is_some_and(|id| self.panels.panel_of(id).is_some())
+    }
+
     /// Hyprland 0.57.2 gives the keyboard to a layer surface that maps with OnDemand focus, even
     /// while an exclusive one holds it. So no panel opens while an auth surface holds the keyboard.
     pub(super) fn auth_refuses_panel(&self, panel: Panel, op: Op) -> bool {
-        if op == Op::Hide || !self.auth_has_keyboard() {
+        if !self.auth_has_keyboard() {
             return false;
         }
-        if self
+        let open = self
             .panels
             .current()
-            .is_some_and(|open| open.panel == panel)
-        {
+            .filter(|open| open.panel == panel);
+        let asks = open.is_some_and(|open| self.auth.host() == Some(open.id));
+        if !asks && (op == Op::Hide || open.is_some()) {
             return false;
         }
         info!(
@@ -411,7 +509,7 @@ impl Shell {
         let mut tasks = Vec::with_capacity(Surface::ALL.len());
         for surface in Surface::ALL {
             let slot = surface.index();
-            let Some(open) = self.auth.surfaces[slot] else {
+            let Some(open) = self.auth.surfaces[slot].filter(|open| !open.hosted) else {
                 continue;
             };
             let top = self.popover_top(open.output);
@@ -520,7 +618,7 @@ impl Shell {
     pub(super) fn auth_output_removed(&mut self, output: u32) -> Task<Message> {
         let mut closes = Vec::new();
         for slot in &mut self.auth.surfaces {
-            if let Some(open) = slot.filter(|open| open.output == Some(output)) {
+            if let Some(open) = slot.filter(|open| open.output == Some(output) && !open.hosted) {
                 closes.push(self.margins.close(open.id));
                 *slot = None;
             }
@@ -555,7 +653,7 @@ impl Shell {
                     .map(|_| Message::AuthEvent(Event::Clock(faillock::unix_now()))),
             );
         }
-        if self.auth_has_keyboard() {
+        if self.auth_hears_keys() {
             subscriptions.push(event::listen_with(auth_key));
         }
         if let (Some(id), Some(since)) = (
@@ -707,12 +805,16 @@ impl Shell {
             height: 220,
             top: 60,
             room: Room::default(),
+            hosted: false,
         });
     }
 }
 
 #[cfg(test)]
 mod held_keys;
+
+#[cfg(test)]
+mod hosted;
 
 #[cfg(test)]
 pub(super) mod tests {
@@ -756,7 +858,7 @@ pub(super) mod tests {
     ) -> window::Id {
         let id = window::Id::unique();
         shell.auth.surfaces[surface.index()] =
-            Some(Open { id, output: None, height: 220, top: 60, room });
+            Some(Open { id, output: None, height: 220, top: 60, room, hosted: false });
         id
     }
 
@@ -1012,6 +1114,7 @@ pub(super) mod tests {
             height: 128,
             top: 60,
             room: Room::default(),
+            hosted: false,
         });
         assert!(!shell.auth_has_keyboard());
         assert!(!shell.auth_refuses_panel(Panel::Launcher, Op::Show));
@@ -1020,12 +1123,12 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_updates_popover_stays_closed_while_a_sheet_holds_the_keyboard() {
+    fn the_panel_of_the_updates_stays_closed_while_a_sheet_holds_the_keyboard() {
         let mut shell = shell();
         hold_keyboard(&mut shell, true);
-        assert!(shell.auth_refuses_panel(Panel::Updates, Op::Show));
-        assert!(shell.auth_refuses_panel(Panel::Updates, Op::Toggle));
-        let _ = shell.panel_command(Panel::Updates, Op::Show);
+        assert!(shell.auth_refuses_panel(Panel::AurReview, Op::Show));
+        assert!(shell.auth_refuses_panel(Panel::AurReview, Op::Toggle));
+        let _ = shell.panel_command(Panel::AurReview, Op::Show);
         assert_eq!(open_panel(&shell), None);
         hold_keyboard(&mut shell, false);
         shell.auth.surfaces[Surface::Sheet(SheetKind::Updates).index()] = Some(Open {
@@ -1034,11 +1137,12 @@ pub(super) mod tests {
             height: 220,
             top: 60,
             room: Room::default(),
+            hosted: false,
         });
-        assert!(shell.auth_refuses_panel(Panel::Updates, Op::Show));
+        assert!(shell.auth_refuses_panel(Panel::AurReview, Op::Show));
         hold_keyboard(&mut shell, false);
         shell.auth.surfaces[Surface::Sheet(SheetKind::Updates).index()] = None;
-        assert!(!shell.auth_refuses_panel(Panel::Updates, Op::Show));
+        assert!(!shell.auth_refuses_panel(Panel::AurReview, Op::Show));
     }
 
     #[test]
@@ -1977,7 +2081,7 @@ pub(super) mod tests {
                 .collect();
             let updates = deskshell_system::Updates { total, packages, ..Default::default() };
             let link = &mut shell.auth.state.updates;
-            link.set_updates(&updates, std::time::SystemTime::UNIX_EPOCH);
+            link.set_updates(&updates, true, std::time::SystemTime::UNIX_EPOCH);
             link.set_job(&Install {
                 run_id: total.to_string(),
                 unit_active: true,

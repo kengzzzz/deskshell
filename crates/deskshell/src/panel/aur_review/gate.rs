@@ -5,6 +5,7 @@
 
 use std::time::{Duration, Instant};
 
+use deskshell_ui::anim::clock;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay, renderer};
@@ -19,16 +20,27 @@ pub const READING: Duration = Duration::from_secs(1);
 
 pub struct Gate<'a> {
     content: Element<'a, Message>,
-    token: u64,
+    token: Option<u64>,
     waits: bool,
     act: Option<Message>,
     skip: Option<Message>,
+    enter: Option<Message>,
+    off: bool,
 }
 
 impl<'a> Gate<'a> {
-    /// `token` changes with the package, its files and what a press would do.
-    pub fn new(content: impl Into<Element<'a, Message>>, token: u64) -> Self {
-        Self { content: content.into(), token, waits: false, act: None, skip: None }
+    /// `token` changes with the package, its files and what a press would do. None while the run is
+    /// on the screen, so no change of the package behind it takes a press on Stop or Cancel.
+    pub fn new(content: impl Into<Element<'a, Message>>, token: Option<u64>) -> Self {
+        Self {
+            content: content.into(),
+            token,
+            waits: false,
+            act: None,
+            skip: None,
+            enter: None,
+            off: false,
+        }
     }
 
     /// Publishes [`Message::Due`] when `token` was on the screen for [`READING`].
@@ -47,6 +59,18 @@ impl<'a> Gate<'a> {
         self
     }
 
+    pub fn enter(mut self, enter: Option<Message>) -> Self {
+        self.enter = enter;
+        self
+    }
+
+    /// Every key is for the content. After it nothing counts that was still typed for it, which is
+    /// a key that stays down, or one without a pause of [`READING`] before it.
+    pub fn off(mut self, off: bool) -> Self {
+        self.off = off;
+        self
+    }
+
     fn press(
         &self,
         key: &Key,
@@ -54,6 +78,9 @@ impl<'a> Gate<'a> {
         modifiers: Modifiers,
         fresh: bool,
     ) -> Option<Message> {
+        if self.off {
+            return None;
+        }
         match key {
             Key::Named(Named::ArrowDown) => return Some(Message::Move(1)),
             Key::Named(Named::ArrowUp) => return Some(Message::Move(-1)),
@@ -63,6 +90,9 @@ impl<'a> Gate<'a> {
         }
         if !fresh || modifiers.control() || modifiers.alt() || modifiers.logo() {
             return None;
+        }
+        if matches!(key, Key::Named(Named::Enter)) {
+            return self.enter.clone();
         }
         match key
             .to_latin(physical)?
@@ -78,11 +108,14 @@ impl<'a> Gate<'a> {
 
 #[derive(Debug, Default)]
 struct State {
-    token: Option<u64>,
+    token: Option<Option<u64>>,
     since: Option<Instant>,
     told: bool,
     /// iced_exwlshell sends the repeats of a held key as plain presses.
     held: Vec<Physical>,
+    off: bool,
+    /// The last key for a content that has gone, or the moment in which it went.
+    typed: Option<Instant>,
 }
 
 impl Widget<Message, iced::Theme, iced::Renderer> for Gate<'_> {
@@ -133,6 +166,9 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Gate<'_> {
         viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<State>();
+        if std::mem::replace(&mut state.off, self.off) && !self.off {
+            state.typed = Some(clock::now());
+        }
         if state.token != Some(self.token) {
             let replaced = state
                 .token
@@ -170,7 +206,9 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Gate<'_> {
                 let due = *state.since.get_or_insert(*now) + READING;
                 if *now >= due {
                     state.told = true;
-                    shell.publish(Message::Due(self.token));
+                    if let Some(token) = self.token {
+                        shell.publish(Message::Due(token));
+                    }
                 } else {
                     shell.request_redraw_at(due);
                 }
@@ -187,9 +225,16 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Gate<'_> {
                 if fresh {
                     state.held.push(*physical_key);
                 }
-                if let Some(message) = self.press(key, *physical_key, *modifiers, fresh) {
+                let now = clock::now();
+                let typing = state
+                    .typed
+                    .is_some_and(|typed| now < typed + READING);
+                if let Some(message) = self.press(key, *physical_key, *modifiers, fresh && !typing)
+                {
                     shell.publish(message);
                     shell.capture_event();
+                } else if fresh && state.typed.is_some() {
+                    state.typed = Some(now);
                 }
             }
             Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {

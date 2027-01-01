@@ -9,12 +9,16 @@ use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use deskshell::aur::desk::Desk;
+use deskshell::aur::step::Way;
 use deskshell::aur::{Inputs, Request};
+use deskshell::auth::{self, Auth};
 use deskshell::panel::aur_review::{AurReview, Fetched, Message};
 use deskshell::panel::{self, Effect, Env};
 use deskshell::updates::View;
 use deskshell_pacman::Config;
 use deskshell_pacman::review::{Loaded, Problem};
+use deskshell_system::Updates;
+use deskshell_system::install::{Job, Kind, PamStage, Phase, State as Run};
 use deskshell_ui::anim::clock;
 use deskshell_ui::{Theme, fonts};
 use iced::advanced::graphics::text::font_system;
@@ -66,10 +70,15 @@ pub struct Rig {
     sources: panel::Sources,
     pub review: AurReview,
     pub desk: Desk,
-    pub official: u32,
+    pub official: Option<u32>,
+    /// The last update check.
+    pub system: Updates,
     /// Without it the panel fetches nothing.
     pub config: Option<Arc<Config>>,
     pub run: View,
+    pub way: Way,
+    /// The run asks for its PIN in this panel.
+    pub pin: Option<Auth>,
     pub cursor: mouse::Cursor,
     pub now: Instant,
     pub effects: Vec<Effect>,
@@ -81,6 +90,7 @@ pub fn press(key: char, repeat: bool) -> Event {
     let code = match key {
         'a' => Code::KeyA,
         's' => Code::KeyS,
+        '1' => Code::Digit1,
         _ => panic!("no such key in these tests"),
     };
     let text = key.to_string();
@@ -158,6 +168,34 @@ pub fn page_up() -> Event {
     named(Named::PageUp, Code::PageUp)
 }
 
+/// A run of this kind that works.
+pub fn works(kind: Kind) -> Run {
+    Run {
+        run_id: String::from("1"),
+        unit_active: true,
+        runner_can_stop: kind == Kind::AurBuild,
+        job: Job {
+            id: Some(String::from("1")),
+            kind,
+            phase: Some(Phase::Running),
+            download: Some(-1),
+            ..Job::default()
+        },
+        ..Run::default()
+    }
+}
+
+/// A run of this kind that waits for its PIN, or for a touch.
+pub fn asks(kind: Kind, stage: PamStage) -> Run {
+    let mut run = works(kind);
+    run.job.phase = Some(Phase::Auth);
+    run.pam_stage = stage;
+    run.auth_attempt = Some(1);
+    run.submitted_attempt = (stage == PamStage::Touch).then_some(1);
+    run.runner_can_stop = true;
+    run
+}
+
 pub const HOLD: Event = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
 pub const LET_GO: Event = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
 
@@ -177,9 +215,12 @@ impl Rig {
             sources: panel::Sources::default(),
             review: AurReview::default(),
             desk,
-            official: 0,
+            official: Some(0),
+            system: Updates::default(),
             config: None,
             run: View::default(),
+            way: Way::default(),
+            pin: None,
             cursor: mouse::Cursor::Unavailable,
             now: Instant::now(),
             effects: Vec::new(),
@@ -198,8 +239,11 @@ impl Rig {
         env.aur = Some(Inputs {
             desk: &self.desk,
             official: self.official,
+            system: &self.system,
             config: self.config.as_ref(),
+            way: &self.way,
         });
+        env.pin = self.pin.as_ref();
         clock::at(self.now, || {
             run(&mut self.review, &env, &mut self.effects)
         })
@@ -263,8 +307,11 @@ impl Rig {
         env.aur = Some(Inputs {
             desk: &self.desk,
             official: self.official,
+            system: &self.system,
             config: self.config.as_ref(),
+            way: &self.way,
         });
+        env.pin = self.pin.as_ref();
         let mut ui = clock::at(self.now, || {
             UserInterface::build(
                 self.review.view(&env),
@@ -276,6 +323,19 @@ impl Rig {
         let out = run(&mut ui, &mut self.renderer);
         self.cache = ui.into_cache();
         out
+    }
+
+    pub fn runs(&mut self, run: &Run) {
+        self.runs_with(run, Auth::default());
+    }
+
+    /// What the shell knows of the run. A run that asks does it in this panel.
+    pub fn runs_with(&mut self, run: &Run, mut auth: Auth) {
+        self.run.write(run, true);
+        auth.updates.set_job(run);
+        auth.event(auth::Event::Updates, &mut Vec::new());
+        self.pin = self.run.auth_visible.then_some(auth);
+        self.send(Message::Refresh);
     }
 
     fn operate(&mut self, task: Task<Message>) {
@@ -334,16 +394,18 @@ impl Rig {
 
     /// What the events say, before the panel hears it.
     pub fn messages(&mut self, events: &[Event], draws: bool) -> Vec<Message> {
-        let cursor = self.cursor;
+        let (cursor, now) = (self.cursor, self.now);
         let mut messages = Vec::new();
         let state = self.with_ui(|ui, renderer| {
-            let (state, _) = ui.update(
-                events,
-                cursor,
-                renderer,
-                &mut clipboard::Null,
-                &mut messages,
-            );
+            let (state, _) = clock::at(now, || {
+                ui.update(
+                    events,
+                    cursor,
+                    renderer,
+                    &mut clipboard::Null,
+                    &mut messages,
+                )
+            });
             if draws {
                 draw(ui, renderer, cursor);
             }

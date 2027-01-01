@@ -1,12 +1,11 @@
-//! The update ring, progress bar and popover buttons through iced's `UserInterface`.
+//! The update ring, the progress bar and the buttons of a run through iced's `UserInterface`.
 
 use std::time::{Duration, Instant};
 
 use deskshell::bar::update::ring;
+use deskshell::panel::updates as run;
 use deskshell::panel::updates::progress::progress_bar;
-use deskshell::panel::updates::{self as popover, Updates};
 use deskshell::panel::{Effect, Sources};
-use deskshell::panels::Panel;
 use deskshell::updates::{self, Request, View};
 use deskshell_system::install::{self, Job, Kind, PamStage, Phase};
 use deskshell_ui::anim::clock;
@@ -246,7 +245,7 @@ fn the_progress_bar_slides_only_while_indeterminate() {
 
 #[test]
 fn the_slide_and_its_easing() {
-    use popover::progress::{fill_width, in_out_quad, slide_x};
+    use run::progress::{fill_width, in_out_quad, slide_x};
     assert_eq!(in_out_quad(0.0), 0.0);
     assert_eq!(in_out_quad(0.25), 0.125);
     assert_eq!(in_out_quad(0.5), 0.5);
@@ -281,33 +280,29 @@ fn running_view(can_stop: bool) -> View {
 }
 
 #[test]
-fn the_popover_buttons() {
+fn the_buttons_of_a_run() {
     let theme = Theme::default();
     let sources = Sources::default();
     let mut env = sources.env(&theme);
     let auth = running_view(true);
     env.updates = Some(&auth);
-    let mut popover = Updates;
     let mut effects = Vec::new();
-    popover.update(popover::Message::Stop, &env, &mut effects);
-    popover.update(popover::Message::Hide, &env, &mut effects);
-    popover.update(popover::Message::Log, &env, &mut effects);
-    popover.update(popover::Message::Redraw, &env, &mut effects);
+    run::update(run::Message::Stop, &env, &mut effects);
+    run::update(run::Message::Log, &env, &mut effects);
     assert_eq!(
         effects,
         [
             Effect::Updates(Request::Cancel),
             Effect::Close,
             Effect::Spawn { argv: updates::log_argv(&updates::log_path()), cwd: None },
-        ]
+        ],
+        "the log would open behind the panel"
     );
     let running = running_view(false);
     env.updates = Some(&running);
     effects.clear();
-    popover.update(popover::Message::Stop, &env, &mut effects);
+    run::update(run::Message::Stop, &env, &mut effects);
     assert!(effects.is_empty(), "no Stop while pacman runs");
-    popover.update(popover::Message::Review, &env, &mut effects);
-    assert_eq!(effects, [Effect::Show(Panel::AurReview)]);
 }
 
 #[test]
@@ -333,9 +328,9 @@ fn log_opens_the_log_of_the_run_that_runs() {
         let mut env = sources.env(&theme);
         env.updates = Some(&view);
         let mut effects = Vec::new();
-        Updates.update(popover::Message::Log, &env, &mut effects);
+        run::update(run::Message::Log, &env, &mut effects);
         assert_eq!(
-            effects,
+            effects[1..],
             [Effect::Spawn { argv: updates::log_argv(&log), cwd: None }]
         );
     }

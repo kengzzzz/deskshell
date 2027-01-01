@@ -64,7 +64,7 @@ pub fn check_built(
         }
         let old = installed(name).ok_or_else(|| format!("{name} is no longer installed"))?;
         let version = &package.version;
-        if vcs && vercmp(version, &old) == Ordering::Less {
+        if vercmp(version, &old) == Ordering::Less {
             return Err(format!(
                 "{name} {version} is older than the installed {old}"
             ));

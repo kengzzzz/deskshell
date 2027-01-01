@@ -30,6 +30,7 @@ use keyring::service::{self as keyring_service, Command as KeyringCommand};
 use keyring::view::KeyringPrompt;
 use polkit::Polkit;
 pub use secret::Secret;
+use sheet::Place;
 pub use sheet::{Outcome, Sheet, SheetKind, Source, Stage, Text};
 use touch::{TouchPrompt, WaitLock};
 
@@ -130,6 +131,15 @@ impl Message {
             | Self::Sheet(sheet::Message::Enter)
             | Self::Keyring(Form::PasswordEnter | Form::ConfirmEnter) => Some(Key::Enter),
             _ => None,
+        }
+    }
+}
+
+impl From<sheet::Message> for Message {
+    fn from(message: sheet::Message) -> Self {
+        match message {
+            sheet::Message::Escape => Self::Escape,
+            message => Self::Sheet(message),
         }
     }
 }
@@ -759,6 +769,44 @@ impl Auth {
         self.updates_run = run.map(str::to_owned);
     }
 
+    /// Another surface asks for the PIN of the same run now.
+    pub fn updates_moved(&mut self) {
+        // The release of a key that is down goes to the surface that is gone.
+        if self.keyboard_queue.first() == Some(&Surface::Sheet(SheetKind::Updates)) {
+            self.held = Held::default();
+        }
+        self.sheets[SheetKind::Updates as usize].reset();
+        self.updates_drawn = Drawn { locked: self.updates_drawn.locked, ..Drawn::default() };
+    }
+
+    /// The updates sheet without its card, for the review panel.
+    pub fn updates_step<'a>(&'a self, theme: &'a Theme, scale_factor: f32) -> Element<'a, Message> {
+        self.updates_view(theme, Place::Panel { scale_factor })
+    }
+
+    fn updates_view<'a>(&'a self, theme: &'a Theme, place: Place) -> Element<'a, Message> {
+        let token = self.updates_request;
+        let updates = updates_sheet(&self.updates, &self.touch, Some(theme));
+        let view = self
+            .sheet(SheetKind::Updates)
+            .view(
+                theme,
+                &updates.source,
+                updates.text,
+                Some(self.faillock.lockout()),
+                updates.details,
+                place,
+            )
+            .map(Message::from);
+        shown::shown(
+            view,
+            token,
+            self.updates_drawn.ready_from(token),
+            Message::Shown(token),
+        )
+        .into()
+    }
+
     /// `scale_factor` is the surface's.
     pub fn view<'a>(
         &'a self,
@@ -778,9 +826,9 @@ impl Auth {
                         self.polkit.text(),
                         Some(self.faillock.lockout()),
                         None,
-                        scale_factor,
+                        Place::Card { scale_factor },
                     )
-                    .map(Message::Sheet);
+                    .map(Message::from);
                 shown::shown(
                     view,
                     token,
@@ -790,27 +838,7 @@ impl Auth {
                 .into()
             }
             Surface::Sheet(SheetKind::Updates) => {
-                let kind = SheetKind::Updates;
-                let token = self.updates_request;
-                let updates = updates_sheet(&self.updates, &self.touch, Some(theme));
-                let view = self
-                    .sheet(kind)
-                    .view(
-                        theme,
-                        &updates.source,
-                        updates.text,
-                        Some(self.faillock.lockout()),
-                        updates.details,
-                        scale_factor,
-                    )
-                    .map(Message::Sheet);
-                shown::shown(
-                    view,
-                    token,
-                    self.updates_drawn.ready_from(token),
-                    Message::Shown(token),
-                )
-                .into()
+                self.updates_view(theme, Place::Card { scale_factor })
             }
             Surface::Keyring => {
                 let serial = self.keyring_state.serial();

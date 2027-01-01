@@ -555,9 +555,9 @@ fn roomy(dir: &Path, panel_sources: &deskshell::panel::Sources, hub: &Hub, input
         size,
         surface().expand(Size::new(2.0 * shift, 2.0 * shift))
     );
-    let expected = text_bounds(hub, &panel_sources.env(&tight), inputs, "Install");
+    let expected = text_bounds(hub, &panel_sources.env(&tight), inputs, "Update");
     assert_eq!(
-        text_bounds(&roomy, &env, inputs, "Install"),
+        text_bounds(&roomy, &env, inputs, "Update"),
         Rectangle { x: expected.x + shift, y: expected.y + shift, ..expected },
         "a roomier padding grows the surface, so the content keeps its layout"
     );

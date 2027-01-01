@@ -35,7 +35,7 @@ Only one shell can own the socket. It holds a lock on `deskshell.sock.lock` as l
 | --- | --- |
 | `overview`, `launcher`, `clipboard`, `powermenu`, `keybindings`, `calendar`, `media`, `hub`, `quicksettings`, `notifications` | `toggle`, `show`, `hide`. The last three all open the Hub. |
 | `updates` | `toggle`, `start`, `cancel` |
-| `review` | `toggle` |
+| `review` | `toggle`, the same panel as `updates toggle` |
 | `media` | `playPause`, `pause`, `next`, `previous` |
 | `hub` | `toggleKeepAwake` |
 | `notifications` | `toggleDnd`, `clear`, `count` |
