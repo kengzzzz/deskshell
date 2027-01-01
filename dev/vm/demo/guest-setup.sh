@@ -6,7 +6,11 @@ BIN=$1
 h=/home/tester
 
 cp /etc/pam.d/deskshell-test /etc/pam.d/login
-sed -i 's/^touch_delay_ms=.*/touch_delay_ms=1300/' /etc/fakeu2f.conf
+sed -i 's/^touch_delay_ms=.*/touch_delay_ms=1000/' /etc/fakeu2f.conf
+# The fake key never reports a touch wait on its hidraw node, so the shell and the lock get the
+# touch view only when they cannot open the node.
+echo 'KERNEL=="hidraw*", TAG-="uaccess"' > /etc/udev/rules.d/72-demo.rules
+udevadm control --reload
 timedatectl set-ntp false
 date -s "$(date +%F) 21:34:00" > /dev/null
 
@@ -128,6 +132,45 @@ cat > $h/notes.txt <<'EOF'
 EOF
 chmod 755 $h/show.sh
 chown -R tester:tester $h/.config $h/.local $h/show.sh $h/*.txt
+
+# Four made-up packages wait in a repository of the guest. Real updates are ignored.
+pending=$(pacman -Qqu | tr '\n' ' ') || true
+repo=/srv/demo
+mkdir -p $repo/core $repo/extra $repo/demo
+cp /var/lib/pacman/sync/core.db $repo/core/
+cp /var/lib/pacman/sync/extra.db $repo/extra/
+package() {
+    dir=$(mktemp -d)
+    printf 'pkgname = %s\npkgbase = %s\npkgver = %s-1\npkgdesc = Made up for the demo\nurl = https://example.org\n' \
+        "$1" "$1" "$2" > "$dir/.PKGINFO"
+    printf 'builddate = 1700000000\npackager = Demo\nsize = 4096\narch = any\n' >> "$dir/.PKGINFO"
+    printf 'post_upgrade() {\n    sleep 0.4\n}\n' > "$dir/.INSTALL"
+    install -d "$dir/usr/share/$1"
+    echo "$2" > "$dir/usr/share/$1/version"
+    bsdtar -C "$dir" --zstd -cf "$3/$1-$2-1-any.pkg.tar.zst" .PKGINFO .INSTALL usr
+}
+old=$(mktemp -d)
+for entry in demo-kernel:7.4.1:7.4.2 demo-fonts:2.3:2.4 demo-icons:48.0:48.1 demo-tools:1.9:2.0; do
+    name=${entry%%:*}
+    versions=${entry#*:}
+    package "$name" "${versions%:*}" "$old"
+    package "$name" "${versions#*:}" $repo/demo
+done
+pacman -U --noconfirm "$old"/*.pkg.tar.zst
+repo-add -q $repo/demo/demo.db.tar.gz $repo/demo/*.pkg.tar.zst
+systemd-run --quiet --unit=demo-mirror python3 -m http.server --bind 127.0.0.1 --directory $repo 8099
+sed -i '/^\[core\]/,$d; /^NoProgressBar/d' /etc/pacman.conf
+sed -i "s/^\[options\]/&\nIgnorePkg = $pending/" /etc/pacman.conf
+for name in core extra demo; do
+    printf '[%s]\nSigLevel = Never\nServer = http://127.0.0.1:8099/%s\n' $name $name >> /etc/pacman.conf
+done
+rm -f /var/lib/pacman/sync/*
+for _ in $(seq 50); do pacman -Sy > /dev/null 2>&1 && break; sleep 0.1; done
+cp /etc/pam.d/deskshell-test /etc/pam.d/sudo
+echo 'tester ALL=(ALL) ALL' > /etc/sudoers.d/tester
+chmod 440 /etc/sudoers.d/tester
+ln -s "$BIN/deskshell" /usr/bin/deskshell
+install -Dm755 /tmp/demo/update-askpass /usr/lib/deskshell/update-askpass
 
 # Core isolation needs a CPU with one larger L3 cache, and the rights to limit both slices.
 install -d /run/demo-l3 /etc/systemd/system/user@1000.service.d

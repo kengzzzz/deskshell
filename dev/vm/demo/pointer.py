@@ -27,6 +27,20 @@ def bezier(a, b, c, d, t):
     return tuple(sum(w * p for w, p in zip(weights, axis)) for axis in zip(a, b, c, d))
 
 
+def reach(t):
+    # The minimum jerk curve of a reaching hand: slow, fast, slow.
+    return t * t * t * (10 - 15 * t + 6 * t * t)
+
+
+def glide(t):
+    # Already moving at the start and still moving at the end, so a drag has no pause.
+    def smooth(u):
+        return u * u * (3 - 2 * u)
+
+    low = smooth(0.08)
+    return (smooth(0.08 + 0.84 * t) - low) / (1 - 2 * low)
+
+
 class Pointer:
     def __init__(self, path, width, height):
         self.size = (width, height)
@@ -61,7 +75,7 @@ class Pointer:
     def button(self, down):
         self.call("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": "left"}}]})
 
-    def curve(self, c1, c2, end, ms):
+    def curve(self, c1, c2, end, ms, ease):
         points = [bezier(self.at, c1, c2, end, i / SAMPLES) for i in range(SAMPLES + 1)]
         travelled = [0.0]
         for a, b in zip(points, points[1:]):
@@ -71,8 +85,7 @@ class Pointer:
         while t < 1.0:
             time.sleep(1 / RATE)
             t = min((time.monotonic() - begin) * 1000 / ms, 1.0)
-            # The minimum jerk curve of a reaching hand: slow, fast, slow.
-            way = t * t * t * (10 - 15 * t + 6 * t * t) * travelled[-1]
+            way = ease(t) * travelled[-1]
             self.put(*points[min(bisect.bisect_left(travelled, way), SAMPLES)])
 
     def step(self, text):
@@ -85,9 +98,9 @@ class Pointer:
             bend = (0.06 * (y0 - y), 0.06 * (x - x0))
             c1 = (x0 + (x - x0) / 3 + bend[0], y0 + (y - y0) / 3 + bend[1])
             c2 = (x - (x - x0) / 3 + bend[0], y - (y - y0) / 3 + bend[1])
-            self.curve(c1, c2, (x, y), float(args[1]))
+            self.curve(c1, c2, (x, y), float(args[1]), reach)
         elif kind == "curve":
-            self.curve(*map(point, args[:3]), float(args[3]))
+            self.curve(*map(point, args[:3]), float(args[3]), glide)
         elif kind == "down":
             self.button(True)
         elif kind == "up":

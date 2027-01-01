@@ -9,15 +9,16 @@ vm=$root/dev/vm/vm
 out=${1:-$root/assets/readme-demo.gif}
 profile=${DEMO_PROFILE:-debug}
 wallpaper=${DEMO_WALLPAPER:-$here/wallpaper.jpg}
-read -ra scenes <<< "${DEMO_SCENES:-launcher hub media calendar overview lock}"
+read -ra scenes <<< "${DEMO_SCENES:-launcher media calendar hub updates overview lock}"
 screen_w=1760
 screen_h=800
 width=${DEMO_WIDTH:-1232}
-fps=${DEMO_FPS:-25}
+# The guest draws about 30 frames per second. A GIF has steps of 10 ms, so 30 ms is the closest.
+fps=${DEMO_FPS:-33.333}
 lossy=${DEMO_LOSSY:-50}
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/deskshell-demo/pkg
 # The media panel's buttons are glyphs of the Nerd Font.
-packages=(papirus-icon-theme libqalculate adwaita-cursors ttf-jetbrains-mono-nerd networkmanager hostapd gifsicle)
+packages=(papirus-icon-theme libqalculate adwaita-cursors ttf-jetbrains-mono-nerd networkmanager hostapd gifsicle sudo python)
 # More vCPUs than the default 2 let llvmpipe keep the shell's animations near 30 fps.
 export DESKSHELL_VM_CPUS=${DESKSHELL_VM_CPUS:-6}
 
@@ -80,14 +81,12 @@ note "installing ${packages[*]}"
 
 note "setting up the session"
 "$vm" ssh "$slot" mkdir -p /tmp/demo
-for file in "$work"/{wallpaper.png,photo.six,cover1.png,cover2.png} "$here/hyprland.lua" "$here/guest-setup.sh"; do
+for file in "$work"/{wallpaper.png,photo.six,cover1.png,cover2.png} "$here/hyprland.lua" "$here/guest-setup.sh" \
+    "$root/packaging/update-askpass"; do
     "$vm" push "$slot" "$file" /tmp/demo/
 done
 "$vm" ssh "$slot" sh /tmp/demo/guest-setup.sh "$bin" > /dev/null
 "$vm" hid "$slot" plug
-# The fake key never reports a touch wait on its hidraw node, so the lock gets the touch view
-# only when it cannot open the node.
-"$vm" ssh "$slot" 'setfacl -b /dev/hidraw*'
 
 marks=$work/marks
 qmp=${DESKSHELL_VM_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/deskshell-vm}/slots/$slot/qmp
@@ -114,60 +113,68 @@ rest=1040,500
 
 scene_launcher() {
     ipc launcher toggle
-    hold 0.3
+    hold 0.2
     typing pho
-    hold 0.5
+    hold 0.35
     key ctrl-a backspace
     typing '12*7+3'
-    hold 0.7
+    hold 0.5
     key esc
-    hold 0.2
+    hold 0.1
 }
 
+scene_media() {
+    pointer at:$rest to:1390,32:500 wait:50 click
+    hold 0.35
+    pointer at:1390,32 to:1262,296:350 wait:60 click
+    hold 0.55
+    pointer at:1262,296 key:esc to:1665,32:380
+}
+
+scene_calendar() {
+    pointer at:1665,32 wait:50 click
+    hold 0.4
+    pointer at:1665,32 to:1320,90:350 wait:50 click
+    hold 0.35
+    pointer at:1320,90 click
+    hold 0.35
+    pointer at:1320,90 key:esc to:$rest:350
+}
+
+# Two notifications go, and the update brings one. So the bar counts as many as at the start.
 scene_hub() {
     guest as-tester busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications \
         org.freedesktop.Notifications Notify "'susssasa{sv}i'" Terminal 0 utilities-terminal \
         "'Build finished'" "'demo compiled in 42 s'" 0 0 4000
-    hold 0.5
-    pointer at:$rest to:1592,32:600 wait:100 click
-    hold 0.5
-    pointer at:1592,32 to:1578,106:350 wait:80 click
-    hold 0.55
-    pointer at:1578,106 to:430,180:700
-    hold 0.6
-    pointer at:430,180 to:558,158:350 wait:150 click
+    hold 0.3
+    pointer at:$rest to:1592,32:450 wait:50 click
     hold 0.45
-    pointer at:558,158 key:esc to:1390,32:750
+    pointer at:1592,32 to:1578,106:250 wait:50 click
+    hold 0.35
+    pointer at:1578,106 to:558,158:550 wait:60 click
+    hold 0.3
+    pointer at:558,158 to:556,160:60 click
+    hold 0.25
 }
 
-scene_media() {
-    pointer at:1390,32 wait:80 click
-    hold 0.5
-    pointer at:1390,32 to:1262,296:450 wait:100 click
-    hold 0.9
-    pointer at:1262,296 key:esc to:1665,32:500
+scene_updates() {
+    pointer at:556,160 to:1179,636:500 wait:50 click to:$rest:350
+    hold 0.2
+    typing 123456
+    hold 0.1
+    key ret
+    hold 0.1
+    guest 'while as-tester systemctl --user -q is-active system-update.service; do sleep 0.05; done'
+    hold 1
+    pointer at:$rest to:1723,83:400 wait:50 click
 }
 
-scene_calendar() {
-    pointer at:1665,32 wait:80 click
-    hold 0.5
-    pointer at:1665,32 to:1320,90:450 wait:80 click
-    hold 0.6
-    pointer at:1320,90 click
-    hold 0.6
-    pointer at:1320,90 key:esc to:$rest:450
-}
-
-# The drag swings out over the other cards of both workspaces, and rests before the drop, so the
-# glide after it stands alone. A move right after the press would take the neighbouring card.
+# One move without a stop: the card is let go on the way, and slides into place while the pointer
+# goes on.
 scene_overview() {
     ipc overview show
+    pointer at:1723,83 to:700,470:550 down curve:1020,397:1080,322:880,245:1000 up to:$rest:550 key:esc
     hold 0.3
-    pointer at:$rest to:700,470:500 wait:100 down wait:120 \
-        curve:1550,540:1650,110:880,245:2500 wait:200 up
-    hold 1.1
-    pointer at:880,245 key:esc wait:150 to:$rest:550
-    hold 0.5
 }
 
 scene_lock() {
@@ -179,7 +186,7 @@ scene_lock() {
     hold 0.2
     key ret
     # The touch wait (touch_delay_ms in guest-setup.sh), the check and the fade out, then the desktop.
-    hold 2
+    hold 1.5
 }
 
 # Both run in the guest.
@@ -212,7 +219,7 @@ capture=$!
 # The toasts of the setup are gone and its load has settled before the first frame.
 sleep 4
 mark start
-hold 0.8
+hold 0.4
 for scene in "${scenes[@]}"; do
     note "$scene"
     mark "scene $scene"
