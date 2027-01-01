@@ -1,12 +1,15 @@
 //! Offscreen renders of the Hub with made-up service states, plus clicks through its view.
 
 mod hub_common;
+#[path = "common/one_test.rs"]
+mod one_test;
 
 use std::assert_matches;
 use std::borrow::Cow;
 use std::env;
 use std::fs;
 use std::path::Path;
+use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -30,7 +33,7 @@ use iced_test::selector::Candidate;
 
 const MARGIN: f32 = 20.0;
 
-fn main() {
+fn main() -> ExitCode {
     // SAFETY: this test has no harness, so no other thread exists yet.
     unsafe {
         for key in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"] {
@@ -38,6 +41,10 @@ fn main() {
         }
         env::set_var("ICED_TEST_BACKEND", "tiny-skia");
     }
+    one_test::run(renders)
+}
+
+fn renders() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("offscreen/hub");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();

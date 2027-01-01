@@ -4,7 +4,6 @@
 use std::assert_matches;
 use std::future::Future;
 use std::io::{Read, Write};
-use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -12,6 +11,7 @@ use std::time::{Duration, Instant};
 use deskshell_auth::worker::{
     FrameError, Outcome, Secret, ToParent, ToWorker, WORKER_FAILURE, Worker, WorkerError,
 };
+use libtest_mimic::{Arguments, Trial};
 use tokio::time::timeout;
 
 const PIN: &[u8] = b"123456";
@@ -509,42 +509,24 @@ fn main() -> ExitCode {
     {
         return ExitCode::from(fake(scenario));
     }
-    let filters: Vec<&str> = args
-        .iter()
-        .map(String::as_str)
-        .filter(|a| !a.starts_with('-'))
+    let mut args = Arguments::from_args();
+    args.test_threads.get_or_insert(1);
+    let trials = tests()
+        .into_iter()
+        .map(|(name, test)| {
+            Trial::test(name, move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async {
+                    timeout(Duration::from_secs(20), test())
+                        .await
+                        .expect("test timed out");
+                });
+                Ok(())
+            })
+        })
         .collect();
-    let mut failed = Vec::new();
-    let mut ran = 0;
-    for (name, test) in tests() {
-        if !filters.is_empty() && !filters.iter().any(|f| name.contains(f)) {
-            continue;
-        }
-        ran += 1;
-        let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            rt.block_on(async {
-                timeout(Duration::from_secs(20), test())
-                    .await
-                    .expect("test timed out");
-            });
-        }));
-        println!(
-            "test {name} ... {}",
-            if result.is_ok() { "ok" } else { "FAILED" }
-        );
-        if result.is_err() {
-            failed.push(name);
-        }
-    }
-    println!(
-        "\ntest result: {}. {} passed; {} failed",
-        if failed.is_empty() { "ok" } else { "FAILED" },
-        ran - failed.len(),
-        failed.len()
-    );
-    if failed.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    libtest_mimic::run(&args, trials).exit_code()
 }

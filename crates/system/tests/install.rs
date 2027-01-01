@@ -6,7 +6,7 @@ use std::assert_matches;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::future::Future;
-use std::io::{BufRead, BufReader, Write as _};
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
@@ -30,6 +30,7 @@ use deskshell_system::install::{
     Pin, STOPPED_ERROR, Service,
 };
 use deskshell_system::systemd::{Systemd, TransientService};
+use libtest_mimic::{Arguments, Trial};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -229,10 +230,6 @@ macro_rules! tests {
 }
 
 fn run_tests() -> ExitCode {
-    let filter: Vec<String> = std::env::args()
-        .skip(1)
-        .filter(|arg| !arg.starts_with('-'))
-        .collect();
     let list = tests![
         a_run_from_start_to_finish,
         a_wrong_pin_then_the_right_one,
@@ -282,39 +279,18 @@ fn run_tests() -> ExitCode {
         a_start_before_the_end_is_reported_waits_for_it,
         a_shell_started_after_a_build_reports_its_end_once,
     ];
-    let mut failed = Vec::new();
-    let mut ran = 0;
-    for (name, test) in list {
-        if !filter.is_empty()
-            && !filter
-                .iter()
-                .any(|f| name.contains(f.as_str()))
-        {
-            continue;
-        }
-        ran += 1;
-        print!("test {name} ... ");
-        let _ = std::io::stdout().flush();
-        let result = std::panic::catch_unwind(|| runtime().block_on(test()));
-        if result.is_ok() {
-            println!("ok");
-        } else {
-            println!("FAILED");
-            failed.push(name);
-        }
-    }
-    println!(
-        "\ntest result: {}. {} passed; {} failed",
-        if failed.is_empty() { "ok" } else { "FAILED" },
-        ran - failed.len(),
-        failed.len()
-    );
-    if failed.is_empty() {
-        ExitCode::SUCCESS
-    } else {
-        println!("failures: {failed:?}");
-        ExitCode::FAILURE
-    }
+    let mut args = Arguments::from_args();
+    args.test_threads.get_or_insert(1);
+    let trials = list
+        .into_iter()
+        .map(|(name, test)| {
+            Trial::test(name, move || {
+                runtime().block_on(test());
+                Ok(())
+            })
+        })
+        .collect();
+    libtest_mimic::run(&args, trials).exit_code()
 }
 
 #[derive(Debug, Default)]

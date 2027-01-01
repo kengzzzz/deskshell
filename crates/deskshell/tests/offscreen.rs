@@ -1,5 +1,8 @@
 //! Offscreen renders of the skeleton's panels. The bar has its own in `bar_offscreen.rs`.
 
+#[path = "common/one_test.rs"]
+mod one_test;
+
 use std::borrow::Cow;
 use std::env;
 use std::fs;
@@ -7,6 +10,7 @@ use std::path::Path;
 
 mod common;
 
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use cosmic_text::{Attrs, Buffer, Family, Metrics, Shaping};
@@ -22,7 +26,7 @@ use iced_test::Simulator;
 
 type Message = ();
 
-fn main() {
+fn main() -> ExitCode {
     // SAFETY: this test has no harness, so no other thread exists yet.
     unsafe {
         for key in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"] {
@@ -30,6 +34,10 @@ fn main() {
         }
         env::set_var("ICED_TEST_BACKEND", "tiny-skia");
     }
+    one_test::run(renders)
+}
+
+fn renders() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("offscreen/deskshell");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();

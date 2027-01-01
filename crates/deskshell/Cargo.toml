@@ -47,6 +47,7 @@ test-hooks = []
 [dev-dependencies]
 iced_test.workspace = true
 image.workspace = true
+libtest-mimic.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "test-util", "time"] }
 
 [[test]]

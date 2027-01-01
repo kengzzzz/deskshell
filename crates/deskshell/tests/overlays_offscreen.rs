@@ -1,10 +1,14 @@
 //! Offscreen renders of the clipboard and keybindings panels with fixture data.
 
+#[path = "common/one_test.rs"]
+mod one_test;
+
 use std::borrow::Cow;
 use std::env;
 use std::fs;
 use std::io::Cursor;
 use std::path::Path;
+use std::process::ExitCode;
 
 use deskshell::panel::clipboard::{self, Clipboard, Message as ClipMessage};
 use deskshell::panel::keybindings::{Keybindings, Message as KeyMessage};
@@ -32,7 +36,7 @@ const LIST: &str = "9\tแชทกลุ่ม: สวัสดีครับ 
     2\tA much longer paragraph of copied text that runs past the width of its row\n\
     1\thttp://localhost:8080/\n";
 
-fn main() {
+fn main() -> ExitCode {
     // SAFETY: this test has no harness, so no other thread exists yet.
     unsafe {
         for key in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"] {
@@ -40,6 +44,10 @@ fn main() {
         }
         env::set_var("ICED_TEST_BACKEND", "tiny-skia");
     }
+    one_test::run(renders)
+}
+
+fn renders() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("offscreen/overlays");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();

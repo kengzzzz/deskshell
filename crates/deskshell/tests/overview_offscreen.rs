@@ -1,12 +1,15 @@
 //! Offscreen renders of the overview with fake Hyprland state and placeholder thumbnails.
 
 mod common;
+#[path = "common/one_test.rs"]
+mod one_test;
 mod overview_common;
 
 use std::borrow::Cow;
 use std::env;
 use std::fs;
 use std::path::Path;
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,7 +27,7 @@ use tokio::sync::watch;
 
 type Message = ();
 
-fn main() {
+fn main() -> ExitCode {
     // SAFETY: this test has no harness, so no other thread exists yet.
     unsafe {
         for key in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"] {
@@ -32,6 +35,10 @@ fn main() {
         }
         env::set_var("ICED_TEST_BACKEND", "tiny-skia");
     }
+    one_test::run(renders)
+}
+
+fn renders() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("offscreen/overview");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();

@@ -1,9 +1,13 @@
 //! Offscreen renders of the bar, OSD, tooltips, tray menu and bar transitions.
 
+#[path = "common/one_test.rs"]
+mod one_test;
+
 use std::borrow::Cow;
 use std::env;
 use std::fs;
 use std::path::Path;
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,7 +33,7 @@ const BAR: (f32, f32) = (1260.0, 48.0);
 const BACKDROP: [u8; 3] = [0x3a, 0x4a, 0x6b];
 const WIDE: (f32, f32) = (1920.0, 48.0);
 
-fn main() {
+fn main() -> ExitCode {
     // SAFETY: this test has no harness, so no other thread exists yet.
     unsafe {
         for key in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"] {
@@ -37,6 +41,10 @@ fn main() {
         }
         env::set_var("ICED_TEST_BACKEND", "tiny-skia");
     }
+    one_test::run(renders)
+}
+
+fn renders() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("offscreen/bar");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();

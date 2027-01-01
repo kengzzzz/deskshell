@@ -21,6 +21,7 @@ wayland-protocols-hyprland.workspace = true
 
 [dev-dependencies]
 iced_test.workspace = true
+libtest-mimic.workspace = true
 
 [[test]]
 name = "offscreen"

@@ -21,6 +21,7 @@ zbus.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+libtest-mimic.workspace = true
 tokio = { workspace = true, features = ["net", "signal", "test-util"] }
 
 [lints]

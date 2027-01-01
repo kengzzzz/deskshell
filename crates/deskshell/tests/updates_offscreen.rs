@@ -1,11 +1,14 @@
 //! Offscreen renders of the updates popover, pill, Hub row, list, ring and auth sheet.
 
 mod hub_common;
+#[path = "common/one_test.rs"]
+mod one_test;
 
 use std::borrow::Cow;
 use std::env;
 use std::fs;
 use std::path::Path;
+use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
 
 use deskshell::aur;
@@ -37,7 +40,7 @@ use iced_test::runtime::user_interface::{self, UserInterface};
 const WALLPAPER: Color = Color::from_rgb8(0x3a, 0x4a, 0x6b);
 const MARGIN: f32 = 20.0;
 
-fn main() {
+fn main() -> ExitCode {
     // SAFETY: this test has no harness, so no other thread exists yet.
     unsafe {
         for key in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"] {
@@ -45,6 +48,10 @@ fn main() {
         }
         env::set_var("ICED_TEST_BACKEND", "tiny-skia");
     }
+    one_test::run(renders)
+}
+
+fn renders() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("offscreen/updates");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();

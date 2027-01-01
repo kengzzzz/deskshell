@@ -1,9 +1,13 @@
 //! Offscreen renders of Thai notification text. `DESKSHELL_OFFSCREEN_WGPU=1` renders with wgpu.
 
+#[path = "common/one_test.rs"]
+mod one_test;
+
 use std::borrow::Cow;
 use std::env;
 use std::fs;
 use std::path::Path;
+use std::process::ExitCode;
 
 use deskshell::notification::{self, Body, Content, Settings};
 use deskshell_notify::{Entry, Urgency};
@@ -16,7 +20,7 @@ use iced_test::Simulator;
 
 const WIDTH: f32 = 600.0;
 
-fn main() {
+fn main() -> ExitCode {
     let wgpu = env::var_os("DESKSHELL_OFFSCREEN_WGPU").is_some_and(|value| value == "1");
     // SAFETY: this test has no harness, so no other thread exists yet.
     unsafe {
@@ -28,6 +32,10 @@ fn main() {
             if wgpu { "wgpu" } else { "tiny-skia" },
         );
     }
+    one_test::run(renders)
+}
+
+fn renders() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("offscreen/thai");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();

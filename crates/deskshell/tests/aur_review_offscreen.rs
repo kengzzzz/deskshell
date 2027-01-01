@@ -1,10 +1,13 @@
 //! Offscreen renders of the AUR review with made-up packages.
 
 mod aur_common;
+#[path = "common/one_test.rs"]
+mod one_test;
 #[path = "aur_common/rig.rs"]
 mod rig;
 
 use std::path::Path;
+use std::process::ExitCode;
 use std::{env, fs};
 
 use aur_common::pc::files_of;
@@ -20,7 +23,7 @@ use rig::{MS, Rig, page_down};
 const SUM: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 const OLD_SUM: &str = "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752";
 
-fn main() {
+fn main() -> ExitCode {
     // SAFETY: this test has no harness, so no other thread exists yet.
     unsafe {
         for key in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"] {
@@ -28,6 +31,10 @@ fn main() {
         }
         env::set_var("ICED_TEST_BACKEND", "tiny-skia");
     }
+    one_test::run(renders)
+}
+
+fn renders() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("offscreen/aur-review");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();

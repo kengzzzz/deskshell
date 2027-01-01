@@ -35,6 +35,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 jiff = "1.1.1"
 libc = "0.2.191"
 libloading = "0.9.1"
+libtest-mimic = "0.8.2"
 pulseaudio = "0.3.2"
 realfft = "3.5.1"
 rustix = "1.1.6"

@@ -20,6 +20,7 @@ tracing = { workspace = true, optional = true }
 zeroize.workspace = true
 
 [dev-dependencies]
+libtest-mimic.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 tracing-subscriber.workspace = true
 

@@ -1,9 +1,13 @@
 //! Offscreen renders of the polkit, keyring and touch auth surfaces.
 
+#[path = "common/one_test.rs"]
+mod one_test;
+
 use std::borrow::Cow;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -34,13 +38,17 @@ const SCALE: f32 = 2.0;
 const POLKIT: Surface = Surface::Sheet(SheetKind::Polkit);
 const BACKDROP: Color = Color::from_rgb8(0x2a, 0x30, 0x4a);
 
-fn main() {
+fn main() -> ExitCode {
     // SAFETY: this test has no harness, so no other thread exists yet.
     unsafe {
         for key in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"] {
             env::remove_var(key);
         }
     }
+    one_test::run(renders)
+}
+
+fn renders() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("offscreen/auth");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();

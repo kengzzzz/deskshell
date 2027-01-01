@@ -1,10 +1,14 @@
 //! Offscreen renders of the media panel with made-up players and art, plus control clicks.
 
+#[path = "common/one_test.rs"]
+mod one_test;
+
 use std::assert_matches;
 use std::borrow::Cow;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,7 +29,7 @@ const PAUSE: &str = "\u{f04c}";
 const PREVIOUS: &str = "\u{f048}";
 const NEXT: &str = "\u{f051}";
 
-fn main() {
+fn main() -> ExitCode {
     // SAFETY: this test has no harness, so no other thread exists yet.
     unsafe {
         for key in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"] {
@@ -33,6 +37,10 @@ fn main() {
         }
         env::set_var("ICED_TEST_BACKEND", "tiny-skia");
     }
+    one_test::run(renders)
+}
+
+fn renders() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("offscreen/media");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
