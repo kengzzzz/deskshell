@@ -763,7 +763,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "deskshell"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "deskshell-apps",
  "deskshell-auth",
@@ -802,7 +802,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-apps"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "rustix 1.1.6",
  "tokio",
@@ -811,7 +811,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-auth"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "libc",
  "libtest-mimic",
@@ -825,7 +825,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-bridge"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "rustix 1.1.6",
  "serde",
@@ -842,7 +842,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-core"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "jiff",
  "ryu-js",
@@ -852,7 +852,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-gpg"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "deskshell-auth",
  "rustix 1.1.6",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-greeter"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "deskshell-auth",
  "deskshell-hypr",
@@ -887,7 +887,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-hypr"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -898,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-idle"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "deskshell-hypr",
  "deskshell-system",
@@ -915,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-ipc"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "libc",
  "thiserror 2.0.21",
@@ -925,7 +925,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-keyring"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "aes",
  "base64",
@@ -943,7 +943,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-lock"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "deskshell-auth",
  "deskshell-hypr",
@@ -964,7 +964,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-media"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "pulseaudio",
  "realfft",
@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-net"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "futures-core",
  "thiserror 2.0.21",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-notify"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "jiff",
  "serde",
@@ -1001,7 +1001,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-pacman"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "flate2",
  "jiff",
@@ -1016,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-pam"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "deskshell-auth",
  "libc",
@@ -1025,7 +1025,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-polkit"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "libc",
  "thiserror 2.0.21",
@@ -1037,7 +1037,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-system"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "ash",
  "deskshell-hypr",
@@ -1055,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-tray"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -1066,7 +1066,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-ui"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "iced",
  "iced_exwlshell",
@@ -1084,7 +1084,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-wallpaper"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "image",
  "libc",
@@ -1098,7 +1098,7 @@ dependencies = [
 
 [[package]]
 name = "deskshell-wl"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "ash",
  "iced",
