@@ -12,6 +12,7 @@ A new link is written as [`label`]: crates/path.rs "text on the line" and gets i
 import re
 import subprocess
 import sys
+from functools import cache
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -40,10 +41,11 @@ def unescape(text):
     return re.sub(r"\\(.)", r"\1", text)
 
 
+@cache
 def source(tag, path):
     # Before the release commit is tagged, the working tree is what the tag will hold.
     if not tagged(tag):
-        return (ROOT / path).read_text()
+        return (ROOT / path).read_text() if (ROOT / path).exists() else ""
     return git("show", f"{tag}:{path}").stdout
 
 
@@ -145,13 +147,12 @@ def changed(page, release):
     errors, files = broken(page), set()
     for tag in sorted({link[0] for link in links} | ({about[1]} if about else set())):
         mine = [link for link in links if link[0] == tag]
-        if not tagged(tag):
-            if release:
-                errors.append(f"there is no tag {tag or 'for a new link'}")
-            for _, path, title, label, line in mine:
-                now = (ROOT / path).read_text().splitlines() if (ROOT / path).exists() else []
-                if not (0 < line <= len(now) and title in now[line - 1]):
-                    errors.append(f"{label} is not at line {line} of {path}")
+        if release and not tagged(tag):
+            errors.append(f"there is no tag {tag or 'for a new link'}")
+        for _, path, title, label, line in mine:
+            lines = source(tag, path).splitlines()
+            if not (0 < line <= len(lines) and title in lines[line - 1]):
+                errors.append(f"{label} is not at line {line} of {path}")
         since = base(tag, page)
         if not since:
             continue
