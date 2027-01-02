@@ -56,7 +56,7 @@ Every color and size lives in one theme file that reloads on save. Thai text and
 To check a page against the code:
 
 1. Follow its code links. Each one opens the function behind the claim, at the release the page describes.
-2. Run `design/links.py`. It fails when code that a page links to changed since the page was checked, and when a code file belongs to no page. It also lists files with other changes. Read those pages again.
+2. Run `design/links.py`. It fails when code that a page links to changed since the page was checked, when a code file belongs to no page, and when a link line cannot be read or a linked page or picture is missing. It also lists files with other changes. Read those pages again.
 3. When a page is right again, run `design/links.py TAG design/PAGE.md` to point its links at the new release. It stops if a linked function is gone.
 
 The release workflow runs `design/links.py --release` before it builds, so a release cannot come with links to changed code. The script does not read the text. A claim without a code link needs a person to check it.

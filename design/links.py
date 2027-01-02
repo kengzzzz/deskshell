@@ -2,7 +2,8 @@
 """Keeps the design pages in step with the code.
 
 design/links.py              lists the pages to read again, and fails when code that a page links to
-                             changed, a link is at the wrong line, or no page names a code file
+                             changed, a link is at the wrong line or cannot be read, a linked page
+                             or picture is missing, or no page names a code file
 design/links.py --release    fails also when a page describes a release that has no tag
 design/links.py TAG PAGE...  points a page's links at TAG, once its text was checked against it
 
@@ -19,6 +20,7 @@ WEB = "https://github.com/kengzzzz/deskshell/blob"
 LINK = re.compile(
     rf'^(\[[^\]]+\]: )(?:{re.escape(WEB)}/([^/\s]+)/)?([^#\s]+)(?:#L(\d+))? "(.*)"$', re.M
 )
+LINE = re.compile(r"^ *\[.*\]:.*$", re.M)
 ABOUT = re.compile(r"^Describes (\S+)\. The code is in (.*?)\. \[", re.M)
 ITEM = re.compile(
     r"\s*(?:pub(?:\([^)]*\))? )?(?:default |const |async |unsafe |extern \"C\" )*"
@@ -45,8 +47,34 @@ def source(tag, path):
     return git("show", f"{tag}:{path}").stdout
 
 
+def listed(page):
+    """The files and folders in the line about the code."""
+    about = ABOUT.search(page.read_text())
+    return re.findall(r"`([^`]+)`", about[2]) if about else []
+
+
+def broken(page):
+    """What the other checks cannot read or find."""
+    text = page.read_text()
+    lines = LINE.findall(text)
+    errors = [f"cannot read the link line {line}" for line in lines if not LINK.fullmatch(line)]
+    labels = {line.split("]:")[0].lstrip(" [") for line in lines}
+    for full, short in re.findall(r"\]\[([^\]]+)\]|\[(`[^`\n]+`)\](?![(\[])", LINE.sub("", text)):
+        if (full or short) not in labels:
+            errors.append(f"no link line for {full or short}")
+    for path in re.findall(r"\]\((?!https?:)([^)#]+)", text):
+        if not (page.parent / path).exists():
+            errors.append(f"there is no {path}")
+    if page.name != "README.md" and not listed(page):
+        errors.append("cannot read the line that starts with Describes")
+    for path in listed(page):
+        if not (ROOT / path).exists() and not (ROOT / f"{path}.rs").exists():
+            errors.append(f"there is no {path}")
+    return errors
+
+
 def pin(tag, page):
-    errors = []
+    errors = [f"{page.name}: {error}" for error in broken(page)]
 
     def link(match):
         label, _, path, _, title = match.groups()
@@ -102,10 +130,8 @@ def is_code(path):
 
 
 def named(page):
-    """The files and folders in the line about the code. A folder stands for its module file too."""
-    about = ABOUT.search(page.read_text())
-    paths = re.findall(r"`([^`]+)`", about[2]) if about else []
-    return [p for path in paths for p in (path, f"{path}.rs") if (ROOT / p).exists()]
+    """The listed files and folders that exist. A folder stands for its module file too."""
+    return [p for path in listed(page) for p in (path, f"{path}.rs") if (ROOT / p).exists()]
 
 
 def changed(page, release):
@@ -116,7 +142,7 @@ def changed(page, release):
         for label, tag, path, line, title in LINK.findall(text)
     ]
     about = ABOUT.search(text)
-    errors, files = [], set()
+    errors, files = broken(page), set()
     for tag in sorted({link[0] for link in links} | ({about[1]} if about else set())):
         mine = [link for link in links if link[0] == tag]
         if not tagged(tag):
